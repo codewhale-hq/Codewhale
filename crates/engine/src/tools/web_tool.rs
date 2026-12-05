@@ -193,6 +193,11 @@ impl ToolSpec for WebTool {
         false
     }
 
+    fn refusal_before_approval(&self, input: &Value, context: &ToolContext) -> Option<ToolResult> {
+        super::web::consent::planned_search_refusal(self.name, input, context)
+            .map(ToolResult::success)
+    }
+
     async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
         let action = self.required_action(&input)?;
         let input = self.strip_action(input)?;

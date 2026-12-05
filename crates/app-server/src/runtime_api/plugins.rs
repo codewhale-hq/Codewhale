@@ -2230,16 +2230,18 @@ pub(super) async fn get_plugin_service(
     }
     let (grant, revision, registry) = validated_service_grant(&state, &selector, &headers).await?;
     let plugin = registry.get(&selector).ok_or_else(ui_stale_revision)?;
-    let service_state = if plugin.inventory.native == 0 {
-        "not_declared"
+    let (service_state, reason) = if plugin.inventory.native == 0 {
+        ("not_declared", None)
     } else if !codewhale_plugins::activation::extension_host_policy_enabled() {
-        "disabled"
+        ("disabled", None)
     } else {
-        codewhale_engine::extension_host::manager().native_service_state(&grant.authority)
+        codewhale_engine::extension_host::manager().native_service_status(&grant.authority)
     };
-    Ok(Json(
-        serde_json::json!({"revision":revision,"state":service_state}),
-    ))
+    let mut payload = serde_json::json!({"revision":revision,"state":service_state});
+    if let Some(reason) = reason {
+        payload["reason"] = serde_json::json!(reason);
+    }
+    Ok(Json(payload))
 }
 
 pub(super) async fn plugin_route_bridge(

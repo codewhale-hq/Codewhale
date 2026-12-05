@@ -342,6 +342,10 @@ export function apply(ctx) {
     )
     .await?;
     assert_eq!(failed["state"], "failed");
+    assert!(
+        failed["reason"].as_str().is_some_and(|s| !s.is_empty()),
+        "{failed}"
+    );
     let active = send_json_ok(
         client.get(&service_url).header("If-Match", ready_revision),
         "activated service",

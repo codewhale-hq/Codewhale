@@ -802,8 +802,98 @@ async fn a_broker_ticket_is_refused_by_core_call_checkpoint_question_and_subagen
             .await,
         "subagent/start",
     );
+    refused(
+        shared
+            .core_calls
+            .serve_subagent(
+                shared,
+                HostCohort::reviewed(),
+                HOST,
+                HostRequest::SubagentPrompt(super::protocol::SubagentPromptParams {
+                    owner: alpha.clone(),
+                    ticket: network.clone(),
+                    child_id: "child".into(),
+                    prompt: "follow up".into(),
+                    mode: "queue".into(),
+                }),
+                cx(5),
+            )
+            .await,
+        "subagent/prompt",
+    );
     let (still_good, _) = host.call(&echo(), &alpha, &network, "network").await;
     assert!(still_good.is_ok(), "{still_good:?}");
+}
+
+#[tokio::test]
+async fn subagent_prompt_enforces_ticket_owner_and_retired_child_gating() {
+    let cx = |id| HostRequestContext::for_test(id).0;
+    let _policy = TestPolicyGuard::extension_host(true);
+    let _offer = TestOffer::only(&[HostService::Network]);
+    let plugins = Plugins::new(&[("alpha", &["network"]), ("beta", &[])]);
+    let host = host(&plugins.config.workspace);
+    let alpha = host.load(&plugins, "alpha");
+    let beta = host.load(&plugins, "beta");
+    let guard = host.mint(HostCohort::reviewed(), &alpha);
+    let subagent_ticket = guard
+        .subagent_ticket()
+        .expect("subagent ticket")
+        .to_string();
+    let shared = &host.manager.shared;
+
+    let wrong_owner = shared
+        .core_calls
+        .serve_subagent(
+            shared,
+            HostCohort::reviewed(),
+            HOST,
+            HostRequest::SubagentPrompt(super::protocol::SubagentPromptParams {
+                owner: beta.clone(),
+                ticket: subagent_ticket.clone(),
+                child_id: "member-1".into(),
+                prompt: "hello".into(),
+                mode: "queue".into(),
+            }),
+            cx(10),
+        )
+        .await;
+    assert_eq!(wrong_owner.unwrap_err().code, error_code::REFUSED);
+
+    let disposed = shared
+        .core_calls
+        .serve_subagent(
+            shared,
+            HostCohort::reviewed(),
+            HOST,
+            HostRequest::SubagentDispose(super::protocol::SubagentHandleParams {
+                owner: alpha.clone(),
+                ticket: subagent_ticket.clone(),
+                child_id: "member-1".into(),
+            }),
+            cx(11),
+        )
+        .await;
+    assert!(disposed.is_ok(), "{disposed:?}");
+
+    let retired = shared
+        .core_calls
+        .serve_subagent(
+            shared,
+            HostCohort::reviewed(),
+            HOST,
+            HostRequest::SubagentPrompt(super::protocol::SubagentPromptParams {
+                owner: alpha.clone(),
+                ticket: subagent_ticket,
+                child_id: "member-1".into(),
+                prompt: "hello after retire".into(),
+                mode: "followup".into(),
+            }),
+            cx(12),
+        )
+        .await;
+    let err = retired.unwrap_err();
+    assert_eq!(err.code, error_code::REFUSED);
+    assert!(err.message.contains("retired"), "{err:?}");
 }
 
 #[tokio::test]

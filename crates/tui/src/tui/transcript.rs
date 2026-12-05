@@ -10,6 +10,7 @@
 //! cells because wrapping and visibility depend on them.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ratatui::{
@@ -119,6 +120,8 @@ enum TranscriptBoundary {
 pub struct TranscriptViewCache {
     width: u16,
     options: TranscriptRenderOptions,
+    workspace: Option<PathBuf>,
+    workspace_changed: bool,
     /// Explicit per-cell fold intent affects rendering without changing cell
     /// revisions. Keyed by original virtual cell index.
     cell_folds: HashMap<usize, TranscriptFold>,
@@ -167,6 +170,8 @@ impl TranscriptViewCache {
         Self {
             width: 0,
             options: TranscriptRenderOptions::default(),
+            workspace: None,
+            workspace_changed: false,
             cell_folds: HashMap::new(),
             newest_work_receipt: None,
             newest_user_turn: None,
@@ -191,6 +196,13 @@ impl TranscriptViewCache {
 
     pub(crate) fn set_streaming_source_receipt(&mut self, receipt: Option<StreamingSourceReceipt>) {
         self.streaming_source_receipt = receipt;
+    }
+
+    pub fn set_workspace(&mut self, workspace: Option<&Path>) {
+        if self.workspace.as_deref() != workspace {
+            self.workspace = workspace.map(Path::to_path_buf);
+            self.workspace_changed = true;
+        }
     }
 
     #[cfg(test)]
@@ -339,7 +351,9 @@ impl TranscriptViewCache {
         // Collapsed reasoning has a fixed preview budget; viewport height
         // does not participate in wrapping or cached cell identity.
         self.options.thinking_checkpoints = options.thinking_checkpoints;
-        let layout_changed = self.width != width || self.options != options || identity_changed;
+        let workspace_changed = std::mem::take(&mut self.workspace_changed);
+        let layout_changed =
+            self.width != width || self.options != options || identity_changed || workspace_changed;
         let folded_changed = self.cell_folds != *cell_folds;
         let revisions_match = cell_revisions.len() == total_cells;
         // Cells `0..unchanged` were rendered at exactly these revisions, so
@@ -419,6 +433,26 @@ impl TranscriptViewCache {
         self.seen_revisions.truncate(total_cells);
         let mut dirty_cells = 0usize;
         let mut streaming_tail_update = None;
+        let workspace = self.workspace.clone();
+        let mut link_memo: HashMap<
+            String,
+            Option<codewhale_tui_kit::markdown_render::ResolvedLink>,
+        > = HashMap::new();
+        let mut workspace_resolver = workspace.as_deref().map(|ws| {
+            move |candidate: &str| -> Option<codewhale_tui_kit::markdown_render::ResolvedLink> {
+                if let Some(cached) = link_memo.get(candidate) {
+                    return cached.clone();
+                }
+                let resolved = crate::tui::history::parse_workspace_link_candidate(candidate, ws)
+                    .and_then(|(target, line)| {
+                        crate::tui::history::file_uri_for_path(&target.path).map(|uri| {
+                            codewhale_tui_kit::markdown_render::ResolvedLink { target: uri, line }
+                        })
+                    });
+                link_memo.insert(candidate.to_string(), resolved.clone());
+                resolved
+            }
+        });
 
         for idx in unchanged..total_cells {
             // A mismatched revision vector is never trusted.
@@ -542,7 +576,16 @@ impl TranscriptViewCache {
                 .is_some_and(|newest| newest != idx);
             cell_options.newest_user_turn = matches!(cell, HistoryCell::User { .. })
                 && newest_user_turn.is_some_and(|newest| newest == idx);
-            let rendered = render_cached_cell(cell, current_rev, width, cell_options, fold);
+            let rendered = render_cached_cell(
+                cell,
+                current_rev,
+                width,
+                cell_options,
+                fold,
+                workspace_resolver.as_mut().map(|resolver| {
+                    resolver as &mut codewhale_tui_kit::markdown_render::WorkspaceLinkResolver<'_>
+                }),
+            );
             if let Some(slot) = self.per_cell.get_mut(idx) {
                 *slot = rendered;
                 self.seen_revisions[idx] = current_rev;
@@ -1007,6 +1050,7 @@ fn render_cached_cell(
     width: u16,
     options: TranscriptRenderOptions,
     fold: Option<TranscriptFold>,
+    link_resolver: Option<&mut codewhale_tui_kit::markdown_render::WorkspaceLinkResolver<'_>>,
 ) -> CachedCell {
     let is_tool_groupable = matches!(cell, HistoryCell::Tool(_));
     let render_width = if is_tool_groupable {
@@ -1014,7 +1058,8 @@ fn render_cached_cell(
     } else {
         width
     };
-    let (rendered, fold_action) = cell.lines_with_copy_metadata_folded(render_width, options, fold);
+    let (rendered, fold_action) =
+        cell.lines_with_copy_metadata_folded_and_links(render_width, options, fold, link_resolver);
     let mut lines = Vec::with_capacity(rendered.len());
     let mut links = Vec::with_capacity(rendered.len());
     let mut copy_separators = Vec::with_capacity(rendered.len());

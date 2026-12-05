@@ -1363,6 +1363,7 @@ fn unaccepted_usage_turn(thread_id: &str, turn_id: &str) -> TurnRecord {
         item_ids: Vec::new(),
         steer_count: 0,
         agent_mail_message_id: None,
+        input_source: None,
         artifacts: Vec::new(),
         workspace: None,
         workspace_snapshots: Vec::new(),
@@ -1655,6 +1656,12 @@ pub struct CreateThreadRequest {
     pub environments: Vec<TurnEnvironmentParams>,
     #[serde(default, alias = "parentThreadId")]
     pub parent_thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_edge_kind: Option<super::ThreadEdgeKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<ThreadOrigin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub executor: Option<CreateThreadExecutor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2084,8 +2091,31 @@ pub(super) fn runtime_turn_request_fingerprint(
 }
 
 #[derive(Debug, Clone)]
+pub struct CheckpointThreadRetiredError(pub String);
+
+impl std::fmt::Display for CheckpointThreadRetiredError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CheckpointThreadRetiredError {}
+
+#[derive(Debug, Clone)]
+pub struct CheckpointWorkerUnprovableError(pub String);
+
+impl std::fmt::Display for CheckpointWorkerUnprovableError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CheckpointWorkerUnprovableError {}
+
+#[derive(Debug, Clone)]
 pub(super) enum RuntimeTurnInputSource {
     ExternalUser,
+    ContinuedFromCheckpoint,
     WatchEvent(Box<WatchEventReceipt>),
     Review(codewhale_protocol::op::ReviewOperation),
     ExtensionCommand {
@@ -2114,7 +2144,7 @@ pub(super) enum RuntimeTurnInputSource {
 impl RuntimeTurnInputSource {
     pub(super) fn provenance(&self) -> crate::core::ops::UserInputProvenance {
         match self {
-            Self::ExternalUser | Self::Review(_) => {
+            Self::ExternalUser | Self::ContinuedFromCheckpoint | Self::Review(_) => {
                 crate::core::ops::UserInputProvenance::ExternalUser
             }
             Self::ExtensionCommand { .. } | Self::WatchEvent(_) => {
@@ -2130,9 +2160,24 @@ impl RuntimeTurnInputSource {
         }
     }
 
+    pub(super) fn turn_source_label(&self) -> &'static str {
+        match self {
+            Self::ExternalUser => "external_user",
+            Self::ContinuedFromCheckpoint => "continued from checkpoint",
+            Self::WatchEvent(_) => "watch_event",
+            Self::Review(_) => "review",
+            Self::ExtensionCommand { .. } => "extension_command",
+            Self::AgentMail { .. } => "agent_mail",
+            Self::GoalContinuation { .. } => "goal_continuation",
+            Self::Scheduled { .. } => "scheduled",
+            Self::AsyncCompletionWake => "async_completion_wake",
+        }
+    }
+
     pub(super) fn mail_message_id(&self) -> Option<&str> {
         match self {
             Self::ExternalUser
+            | Self::ContinuedFromCheckpoint
             | Self::Review(_)
             | Self::ExtensionCommand { .. }
             | Self::WatchEvent(_) => None,
@@ -2146,6 +2191,7 @@ impl RuntimeTurnInputSource {
     pub(super) fn item_detail(&self, prompt: &str) -> Option<String> {
         match self {
             Self::ExternalUser
+            | Self::ContinuedFromCheckpoint
             | Self::WatchEvent(_)
             | Self::Review(_)
             | Self::ExtensionCommand { .. }
@@ -2217,6 +2263,9 @@ impl RuntimeTurnInputSource {
             })),
             Self::AsyncCompletionWake => Some(json!({
                 "input_provenance": "async_completion_wake",
+            })),
+            Self::ContinuedFromCheckpoint => Some(json!({
+                "input_provenance": "continued from checkpoint",
             })),
         }
     }
@@ -2297,6 +2346,8 @@ pub struct PendingApprovalRequest {
     /// for '…'"), with workspace-relative paths. Clients show it first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_kind: Option<codewhale_app_server_protocol::runtime::ApprovalKind>,
 }
 
 /// A session approval grant: "allow for this conversation" on one call.
@@ -3268,6 +3319,14 @@ pub(super) struct ActiveThreadState {
     pub(super) plugin_creator_enabled: bool,
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct PendingModelSwitch {
+    pub(super) model_provider: Option<String>,
+    pub(super) model_provider_id: Option<String>,
+    pub(super) model: String,
+    pub(super) from_model: String,
+}
+
 #[derive(Default)]
 pub(super) struct ActiveThreads {
     pub(super) engines: HashMap<String, ActiveThreadState>,
@@ -3278,6 +3337,7 @@ pub(super) struct ActiveThreads {
     /// thread itself is removed, which drops the manager and kills its jobs.
     pub(super) shell_managers: HashMap<String, SharedShellManager>,
     pub(super) external: HashMap<String, external_agent::ExternalThreadState>,
+    pub(super) pending_model_switches: HashMap<String, PendingModelSwitch>,
 }
 
 struct ExternalModelUpdateGuard {
@@ -3813,6 +3873,7 @@ pub struct RuntimeThreadManager {
     pub(super) _event_pump_owner: Arc<tokio_util::sync::DropGuard>,
     pub(super) active: Arc<Mutex<ActiveThreads>>,
     pub(super) event_emit: Arc<Mutex<()>>,
+    pub(super) mail_wake_sweep: Arc<Mutex<()>>,
     pub(super) projection_locks: Arc<parking_lot::Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     pub(super) event_tx: broadcast::Sender<RuntimeEventRecord>,
     pub(super) manager_cfg: RuntimeThreadManagerConfig,
@@ -4875,6 +4936,7 @@ impl RuntimeThreadManager {
             _event_pump_owner: Arc::new(event_pump_stop.drop_guard()),
             active: Arc::new(Mutex::new(ActiveThreads::default())),
             event_emit: Arc::new(Mutex::new(())),
+            mail_wake_sweep: Arc::new(Mutex::new(())),
             projection_locks: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             event_tx,
             manager_cfg,
@@ -4911,6 +4973,7 @@ impl RuntimeThreadManager {
             test_dynamic_tool_result_timeout_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         };
         manager.recover_interrupted_state()?;
+        manager.spawn_agent_mail_wake_sweeper();
         Ok(manager)
     }
 
@@ -5366,7 +5429,9 @@ impl RuntimeThreadManager {
             return (RunOrigin::Headless, false);
         }
         match input_source {
-            RuntimeTurnInputSource::ExternalUser | RuntimeTurnInputSource::Review(_) => {
+            RuntimeTurnInputSource::ExternalUser
+            | RuntimeTurnInputSource::ContinuedFromCheckpoint
+            | RuntimeTurnInputSource::Review(_) => {
                 if self.owner_surface_attached {
                     (RunOrigin::Interactive, true)
                 } else {
@@ -5424,6 +5489,78 @@ impl RuntimeThreadManager {
 
     pub(super) fn cancel_pending_approval(&self, approval_id: &str) {
         self.pending_approvals.lock().remove(approval_id);
+    }
+
+    pub fn check_approval_answer(
+        &self,
+        approval_id: &str,
+        decision: ExternalApprovalDecision,
+        responder: Option<ApprovalResponder>,
+    ) -> Result<Option<bool>> {
+        let pending = self.pending_approvals.lock();
+        let Some(entry) = pending.get(approval_id) else {
+            return Ok(None);
+        };
+        self.refuse_approval_answer(entry, responder)?;
+        match entry.proposed {
+            Some(previous) if previous != decision => Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "approval already has a different proposed answer",
+            )
+            .into()),
+            None if entry.sender.is_none() => Ok(None),
+            _ => Ok(Some(
+                entry.request.approval_kind
+                    == Some(codewhale_app_server_protocol::runtime::ApprovalKind::ThirdPartySearch),
+            )),
+        }
+    }
+
+    pub fn pending_approval_for_receipt(
+        &self,
+        thread_id: &str,
+        receipt_id: &str,
+    ) -> Option<(
+        String,
+        Option<codewhale_app_server_protocol::runtime::ApprovalKind>,
+    )> {
+        let consent = crate::tools::web::consent::consent_gated_call_id(receipt_id);
+        let call_id = consent.unwrap_or(receipt_id);
+        let kind =
+            consent.map(|_| codewhale_app_server_protocol::runtime::ApprovalKind::ThirdPartySearch);
+        self.pending_approvals
+            .lock()
+            .iter()
+            .find(|(_, entry)| {
+                entry.thread_id == thread_id
+                    && entry.request.approval_kind == kind
+                    && entry.request.tool_call_id.as_deref() == Some(call_id)
+            })
+            .map(|(id, entry)| (id.clone(), entry.request.approval_kind))
+    }
+
+    fn refuse_approval_answer(
+        &self,
+        entry: &PendingApprovalEntry,
+        responder: Option<ApprovalResponder>,
+    ) -> Result<()> {
+        if entry.owner_only
+            && !(self.owner_surface_attached
+                && responder.is_some_and(ApprovalResponder::is_owner_surface))
+        {
+            return Err(ApprovalOwnerRequired.into());
+        }
+        if matches!(
+            entry.standing_rules,
+            Some(permission_rules::StandingRuleState::Claimed)
+        ) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "approval is being answered with a standing rule",
+            )
+            .into());
+        }
+        Ok(())
     }
 
     pub(super) fn user_input_settlement(&self, thread_id: &str) -> RuntimeUserInputSettlement {
@@ -5751,22 +5888,7 @@ impl RuntimeThreadManager {
             {
                 return Err(ApprovalBindingMismatch.into());
             }
-            if entry.owner_only
-                && !(self.owner_surface_attached
-                    && responder.is_some_and(ApprovalResponder::is_owner_surface))
-            {
-                return Err(ApprovalOwnerRequired.into());
-            }
-            if matches!(
-                entry.standing_rules,
-                Some(permission_rules::StandingRuleState::Claimed)
-            ) {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    "approval is being answered with a standing rule",
-                )
-                .into());
-            }
+            self.refuse_approval_answer(entry, responder)?;
             if let Some(previous) = entry.proposed {
                 if previous != decision {
                     return Err(io::Error::new(
@@ -6141,6 +6263,7 @@ impl RuntimeThreadManager {
                 // the correlator is visible and still not deliverable.
                 tool_call_id: Some(label.to_string()),
                 summary: None,
+                approval_kind: None,
             },
             None,
             false,
@@ -6164,6 +6287,7 @@ impl RuntimeThreadManager {
                 intent_summary: None,
                 tool_call_id: Some(label.to_string()),
                 summary: None,
+                approval_kind: None,
             },
             None,
             true,
@@ -7437,7 +7561,44 @@ impl RuntimeThreadManager {
         Ok(true)
     }
 
-    pub(super) async fn deliver_next_wake_agent_mail(&self, thread_id: &str) -> Result<()> {
+    const AGENT_MAIL_WAKE_SWEEP_INTERVAL: std::time::Duration =
+        std::time::Duration::from_millis(150);
+
+    pub async fn continue_thread_from_checkpoint(
+        &self,
+        thread_id: &str,
+        request: StartTurnRequest,
+    ) -> Result<TurnRecord> {
+        self.ensure_accepting_execution()?;
+        let thread = self.get_thread(thread_id).await?;
+        if thread.archived {
+            return Err(CheckpointThreadRetiredError(format!(
+                "Worker thread '{thread_id}' is retired"
+            ))
+            .into());
+        }
+        let has_checkpoint = thread.latest_turn_id.is_some()
+            || thread.session_id.is_some()
+            || !self.store.list_turns_for_thread(thread_id)?.is_empty();
+        if !has_checkpoint {
+            return Err(CheckpointWorkerUnprovableError(format!(
+                "Worker thread '{thread_id}' has no provable checkpoint to continue from"
+            ))
+            .into());
+        }
+        let (turn, _) = self
+            .start_turn_with_source(
+                thread_id,
+                request,
+                RuntimeTurnInputSource::ContinuedFromCheckpoint,
+                None,
+                false,
+            )
+            .await?;
+        Ok(turn)
+    }
+
+    pub(super) async fn deliver_next_wake_agent_mail(&self, thread_id: &str) -> Result<bool> {
         self.ensure_accepting_execution()?;
         let next = self
             .list_agent_mail_for_thread(thread_id)
@@ -7454,9 +7615,131 @@ impl RuntimeThreadManager {
                                 .is_some_and(|failure| failure.retryable)))
             });
         if let Some(mail) = next {
-            let _ = Box::pin(self.deliver_agent_mail(thread_id, &mail.message_id)).await?;
+            let (envelope, turn) =
+                Box::pin(self.deliver_agent_mail(thread_id, &mail.message_id)).await?;
+            return Ok(turn.is_some()
+                || envelope.status == AgentMailStatus::Delivered
+                || envelope.status == AgentMailStatus::Failed);
         }
-        Ok(())
+        Ok(false)
+    }
+
+    pub async fn sweep_idle_agent_mail(&self) -> Result<usize> {
+        let _sweep = self.mail_wake_sweep.lock().await;
+        self.ensure_accepting_execution()?;
+        if self.is_acp_host() {
+            return Ok(0);
+        }
+        let store = self.store.clone();
+        let owner_id = self.store.owner_id.clone();
+        let thread_ids = tokio::task::spawn_blocking(move || {
+            store.mail_store.list_pending_wake_thread_ids(&owner_id)
+        })
+        .await
+        .context("Agent Mail wake sweep query panicked")??;
+        let mut swept = 0usize;
+        for thread_id in thread_ids {
+            if self.cancel_token.is_cancelled() || self.event_pump_stop.is_cancelled() {
+                break;
+            }
+            {
+                let active = self.active.lock().await;
+                let busy_engine = active
+                    .engines
+                    .get(&thread_id)
+                    .and_then(|state| state.active_turn.as_ref())
+                    .is_some();
+                let busy_external = active
+                    .external
+                    .get(&thread_id)
+                    .and_then(|state| state.active_turn.as_ref())
+                    .is_some();
+                if busy_engine || busy_external {
+                    continue;
+                }
+            }
+            let Ok(thread) = self.get_thread(&thread_id).await else {
+                continue;
+            };
+            if thread.archived {
+                continue;
+            }
+            match Box::pin(self.deliver_next_wake_agent_mail(&thread_id)).await {
+                Ok(true) => {
+                    swept = swept.saturating_add(1);
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        thread_id,
+                        %error,
+                        "Idle Agent Mail wake sweep failed for thread"
+                    );
+                }
+            }
+        }
+        Ok(swept)
+    }
+
+    pub(super) fn spawn_agent_mail_wake_sweeper(&self) {
+        if self.cancel_token.is_cancelled()
+            || self.event_pump_stop.is_cancelled()
+            || self.is_acp_host()
+        {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let weak = self.weak_wake_manager();
+        let store = self.store.clone();
+        let owner_id = self.store.owner_id.clone();
+        let cancel = self.cancel_token.clone();
+        let stop = self.event_pump_stop.clone();
+        handle.spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => break,
+                    _ = stop.cancelled() => break,
+                    _ = tokio::time::sleep(Self::AGENT_MAIL_WAKE_SWEEP_INTERVAL) => {}
+                }
+                if cancel.is_cancelled() || stop.is_cancelled() {
+                    break;
+                }
+                let probe_store = store.clone();
+                let probe_owner = owner_id.clone();
+                let pending = tokio::task::spawn_blocking(move || {
+                    probe_store
+                        .mail_store
+                        .list_pending_wake_thread_ids(&probe_owner)
+                })
+                .await;
+                let has_pending = match pending {
+                    Ok(Ok(ids)) => !ids.is_empty(),
+                    Ok(Err(error)) => {
+                        tracing::warn!(%error, "Agent Mail wake sweeper probe failed");
+                        false
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "Agent Mail wake sweeper probe panicked");
+                        false
+                    }
+                };
+                if !has_pending || cancel.is_cancelled() || stop.is_cancelled() {
+                    continue;
+                }
+                let Some(manager) = weak() else {
+                    break;
+                };
+                if manager.ensure_accepting_execution().is_err() || manager.is_acp_host() {
+                    break;
+                }
+                if let Err(error) = Box::pin(manager.sweep_idle_agent_mail()).await {
+                    tracing::warn!(%error, "Agent Mail wake sweeper pass failed");
+                }
+            }
+        });
     }
 
     pub(super) fn spawn_agent_mail_safe_boundary_delivery(&self, thread_id: String) {
@@ -7745,7 +8028,7 @@ impl RuntimeThreadManager {
         let config_admission = self.config_admission.clone();
         let engine_load = self.engine_load.clone();
         let shutdown_drain = self.shutdown_drain.clone();
-        let turn_accounting_origins = self.turn_accounting_origins.clone();
+        let weak_turn_accounting_origins = Arc::downgrade(&self.turn_accounting_origins);
         let engine_workers = self.engine_workers.clone();
         let subagent_manager = self.subagent_manager.clone();
         let turn_monitors = self.turn_monitors.clone();
@@ -7756,6 +8039,7 @@ impl RuntimeThreadManager {
         let weak_event_pump_owner = Arc::downgrade(&self._event_pump_owner);
         let weak_active = Arc::downgrade(&self.active);
         let event_emit = self.event_emit.clone();
+        let mail_wake_sweep = self.mail_wake_sweep.clone();
         let projection_locks = self.projection_locks.clone();
         let event_tx = self.event_tx.clone();
         let manager_cfg = self.manager_cfg.clone();
@@ -7797,6 +8081,7 @@ impl RuntimeThreadManager {
             let process_owner_lock = weak_process_owner_lock.upgrade()?;
             let event_pump_owner = weak_event_pump_owner.upgrade()?;
             let active = weak_active.upgrade()?;
+            let turn_accounting_origins = weak_turn_accounting_origins.upgrade()?;
             Some(RuntimeThreadManager {
                 host_profile,
                 owner_surface_attached,
@@ -7818,6 +8103,7 @@ impl RuntimeThreadManager {
                 _event_pump_owner: event_pump_owner,
                 active,
                 event_emit: event_emit.clone(),
+                mail_wake_sweep: mail_wake_sweep.clone(),
                 projection_locks: projection_locks.clone(),
                 event_tx: event_tx.clone(),
                 manager_cfg: manager_cfg.clone(),
@@ -7827,7 +8113,7 @@ impl RuntimeThreadManager {
                 task_execution_lease: task_execution_lease.clone(),
                 automations: automations.clone(),
                 pending_approvals: pending_approvals.clone(),
-                turn_accounting_origins: turn_accounting_origins.clone(),
+                turn_accounting_origins,
                 grants: grants.clone(),
                 auto_review_blocks: auto_review_blocks.clone(),
                 provider_health: provider_health.clone(),
@@ -9021,7 +9307,7 @@ impl RuntimeThreadManager {
         };
         let disallowed_tools = crate::task_manager::normalize_deny_rules(req.disallowed_tools);
         let mut thread = ThreadRecord {
-            origin,
+            origin: origin.or(req.origin),
             schema_version: super::required_thread_schema_version(
                 &disallowed_tools,
                 child_posture.is_some() || req.whale_id.is_some(),
@@ -9053,6 +9339,8 @@ impl RuntimeThreadManager {
             system_prompt: req.system_prompt,
             task_id: req.task_id,
             parent_thread_id,
+            parent_edge_kind: req.parent_edge_kind,
+            run_id: req.run_id,
             title: None,
             session_id: None,
             saved_session_checkpoint: None,
@@ -10399,11 +10687,51 @@ impl RuntimeThreadManager {
         }))
     }
 
+    pub fn load_thread_record(&self, thread_id: &str) -> Result<ThreadRecord> {
+        self.store.load_thread(thread_id)
+    }
+
+    pub fn load_turn_record(&self, turn_id: &str) -> Result<TurnRecord> {
+        self.store.load_turn(turn_id)
+    }
+
+    pub fn load_item_record(&self, item_id: &str) -> Result<TurnItemRecord> {
+        self.store.load_item(item_id)
+    }
+
     pub async fn get_thread(&self, id: &str) -> Result<ThreadRecord> {
         self.flush_recovery_receipts_for_thread(id).await?;
         self.store
             .load_thread(id)
             .with_context(|| format!("Thread not found: {id}"))
+    }
+
+    pub async fn thread_graph(
+        &self,
+        root_id: &str,
+        max_nodes: usize,
+    ) -> Result<Option<super::thread_graph::ThreadGraphResponse>> {
+        let threads = self
+            .list_threads(ThreadListFilter::IncludeArchived, None)
+            .await?;
+        let active = self.active.lock().await;
+        let graph = super::thread_graph::build_thread_graph(
+            root_id,
+            &threads,
+            |thread| {
+                if let Some(state) = active.engines.get(&thread.id)
+                    && state.active_turn.is_some()
+                {
+                    "running".to_string()
+                } else if thread.archived {
+                    "archived".to_string()
+                } else {
+                    "idle".to_string()
+                }
+            },
+            max_nodes,
+        );
+        Ok(graph)
     }
 
     // Unit fixtures without a runtime source use the ordinary default source.
@@ -10431,12 +10759,34 @@ impl RuntimeThreadManager {
             .await
     }
 
+    pub async fn update_fleet_worker_thread_model(
+        &self,
+        id: &str,
+        req: UpdateThreadRequest,
+    ) -> Result<ThreadRecord> {
+        let _config_admission = self.config_admission.read().await;
+        self.update_thread_under_history_guard_inner(id, req, None, None, true)
+            .await
+    }
+
     pub async fn update_thread_under_history_guard(
         &self,
         id: &str,
         req: UpdateThreadRequest,
         config_path: Option<&Path>,
         config_profile: Option<&str>,
+    ) -> Result<ThreadRecord> {
+        self.update_thread_under_history_guard_inner(id, req, config_path, config_profile, false)
+            .await
+    }
+
+    async fn update_thread_under_history_guard_inner(
+        &self,
+        id: &str,
+        req: UpdateThreadRequest,
+        config_path: Option<&Path>,
+        config_profile: Option<&str>,
+        enforce_worker_model_pool: bool,
     ) -> Result<ThreadRecord> {
         if req.archived.is_none()
             && req.allow_shell.is_none()
@@ -10588,7 +10938,7 @@ impl RuntimeThreadManager {
         if req.route_selection.is_some() && req.model_provider.is_none() {
             bail!("route_selection requires model_provider and an exact model");
         }
-        let provider_switch = {
+        let (provider_switch, bare_model_validated) = {
             let config = self.read_config().clone();
             match requested_provider_identity(
                 &config,
@@ -10617,17 +10967,54 @@ impl RuntimeThreadManager {
                     let route =
                         ready_provider_route(&config, &identity, requested_model.as_deref())
                             .await?;
+                    if enforce_worker_model_pool {
+                        let health = self.provider_readiness_handle().lock().clone();
+                        crate::worker_model_pool::require_worker_with_health(
+                            &config,
+                            &identity,
+                            &route.model,
+                            &health,
+                        )?;
+                    }
                     let model = match requested_model {
                         Some(model) if model.trim().eq_ignore_ascii_case("auto") => model,
                         _ => route.model.clone(),
                     };
-                    Some((
-                        identity.persisted_kind().to_string(),
-                        identity.persisted_id().map(str::to_string),
-                        model,
-                    ))
+                    (
+                        Some((
+                            identity.persisted_kind().to_string(),
+                            identity.persisted_id().map(str::to_string),
+                            model,
+                        )),
+                        None,
+                    )
                 }
-                None => None,
+                None => {
+                    if !has_executor && let Some(requested_model) = req.model.as_deref() {
+                        let current_thread = self.get_thread(id).await?;
+                        let identity =
+                            self.provider_identity_for_thread(&config, &current_thread)?;
+                        let route =
+                            ready_provider_route(&config, &identity, Some(requested_model)).await?;
+                        if enforce_worker_model_pool {
+                            let health = self.provider_readiness_handle().lock().clone();
+                            crate::worker_model_pool::require_worker_with_health(
+                                &config,
+                                &identity,
+                                &route.model,
+                                &health,
+                            )?;
+                        }
+                        let model = if requested_model.trim().eq_ignore_ascii_case("auto") {
+                            requested_model.to_string()
+                        } else {
+                            route.model.clone()
+                        };
+                        (None, Some(model))
+                    } else {
+                        (None, None)
+                    }
+                }
             }
         };
 
@@ -10687,6 +11074,7 @@ impl RuntimeThreadManager {
                         executor_model,
                         executor_thought_level,
                         provider_switch,
+                        bare_model_validated,
                         shell_policy_workspace,
                     )
                     .await
@@ -10701,11 +11089,13 @@ impl RuntimeThreadManager {
             executor_model,
             executor_thought_level,
             provider_switch,
+            bare_model_validated,
             shell_policy_workspace,
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn commit_thread_update(
         &self,
         id: &str,
@@ -10714,6 +11104,7 @@ impl RuntimeThreadManager {
         executor_model: Option<String>,
         executor_thought_level: Option<String>,
         provider_switch: Option<(String, Option<String>, String)>,
+        bare_model_validated: Option<String>,
         shell_policy_workspace: Option<PathBuf>,
     ) -> Result<ThreadRecord> {
         let configured_sandbox_mode = self.read_config().sandbox_mode.clone();
@@ -10776,7 +11167,15 @@ impl RuntimeThreadManager {
         } else {
             (None, None)
         };
-        let (thread, changes, evicted_engine, posture_engine, ended_grants, permission_receipt) = {
+        let (
+            thread,
+            changes,
+            evicted_engine,
+            posture_engine,
+            ended_grants,
+            permission_receipt,
+            model_receipt,
+        ) = {
             // Take the active guard first so a workspace mutation can check
             // and evict the cached engine atomically with the durable update.
             // Using the same order as start/compact avoids lock inversion.
@@ -10919,21 +11318,28 @@ impl RuntimeThreadManager {
                     changes.insert("agent_preset".to_string(), json!(selection.id));
                 }
             }
-            let requested_model = match provider_switch {
-                Some((model_provider, model_provider_id, model)) => {
-                    if thread.model_provider.as_deref() != Some(model_provider.as_str())
-                        || thread.model_provider_id != model_provider_id
-                    {
-                        changes.insert("model_provider".to_string(), json!(model_provider));
-                        changes.insert("model_provider_id".to_string(), json!(model_provider_id));
-                        thread.model_provider = Some(model_provider);
-                        thread.model_provider_id = model_provider_id;
-                    }
-                    Some(model)
-                }
-                None => req.model,
-            };
+            let has_active_turn = active
+                .engines
+                .get(id)
+                .and_then(|state| state.active_turn.as_ref())
+                .is_some();
+            let mut model_receipt: Option<(String, String)> = None;
             if updating_executor {
+                let requested_model = match provider_switch {
+                    Some((model_provider, model_provider_id, model)) => {
+                        if thread.model_provider.as_deref() != Some(model_provider.as_str())
+                            || thread.model_provider_id != model_provider_id
+                        {
+                            changes.insert("model_provider".to_string(), json!(model_provider));
+                            changes
+                                .insert("model_provider_id".to_string(), json!(model_provider_id));
+                            thread.model_provider = Some(model_provider);
+                            thread.model_provider_id = model_provider_id;
+                        }
+                        Some(model)
+                    }
+                    None => req.model,
+                };
                 if let Some(record) = thread.executor.as_mut() {
                     let mut record_changed = false;
                     let mut model_changed = false;
@@ -10944,8 +11350,10 @@ impl RuntimeThreadManager {
                             model_changed = true;
                         }
                         if thread.model != target_model {
+                            let previous_model = thread.model.clone();
                             thread.model = target_model.clone();
                             changes.insert("model".to_string(), json!(target_model));
+                            model_receipt = Some((previous_model, target_model));
                         }
                     }
                     if let Some(target_thought) = executor_thought_level {
@@ -10972,11 +11380,59 @@ impl RuntimeThreadManager {
                         );
                     }
                 }
-            } else if let Some(model) = requested_model
-                && thread.model != model
-            {
-                thread.model = model.clone();
-                changes.insert("model".to_string(), json!(model));
+                let _ = requested_model;
+            } else {
+                let target_switch = match provider_switch {
+                    Some((model_provider, model_provider_id, model)) => {
+                        Some((Some(model_provider), model_provider_id, model))
+                    }
+                    None => bare_model_validated.map(|model| {
+                        (
+                            thread.model_provider.clone(),
+                            thread.model_provider_id.clone(),
+                            model,
+                        )
+                    }),
+                };
+                if let Some((target_provider, target_provider_id, target_model)) = target_switch {
+                    let provider_differs = thread.model_provider != target_provider
+                        || thread.model_provider_id != target_provider_id;
+                    let model_differs = thread.model != target_model;
+                    if has_active_turn {
+                        if provider_differs || model_differs {
+                            active.pending_model_switches.insert(
+                                id.to_string(),
+                                PendingModelSwitch {
+                                    model_provider: target_provider,
+                                    model_provider_id: target_provider_id,
+                                    model: target_model,
+                                    from_model: thread.model.clone(),
+                                },
+                            );
+                        } else {
+                            active.pending_model_switches.remove(id);
+                        }
+                    } else {
+                        active.pending_model_switches.remove(id);
+                        let previous_model = thread.model.clone();
+                        if provider_differs {
+                            if let Some(ref provider) = target_provider {
+                                changes.insert("model_provider".to_string(), json!(provider));
+                            }
+                            changes
+                                .insert("model_provider_id".to_string(), json!(target_provider_id));
+                            thread.model_provider = target_provider;
+                            thread.model_provider_id = target_provider_id;
+                        }
+                        if model_differs {
+                            thread.model = target_model.clone();
+                            changes.insert("model".to_string(), json!(target_model));
+                        }
+                        if provider_differs || model_differs {
+                            model_receipt = Some((previous_model, thread.model.clone()));
+                        }
+                    }
+                }
             }
             if let Some(policy) = policy_patch {
                 let mode = policy.mode_setting().to_string();
@@ -11088,6 +11544,7 @@ impl RuntimeThreadManager {
                 posture_engine,
                 ended_grants,
                 permission_receipt,
+                model_receipt,
             )
         };
         drop(executor_load_guard);
@@ -11150,7 +11607,55 @@ impl RuntimeThreadManager {
             self.publish_permissions_changed(&thread, from, to).await?;
         }
 
+        if let Some((from, to)) = model_receipt {
+            self.publish_model_changed(&thread, &from, &to).await?;
+        }
+
         Ok(thread)
+    }
+
+    pub(super) async fn publish_model_changed(
+        &self,
+        thread: &ThreadRecord,
+        from: &str,
+        to: &str,
+    ) -> Result<()> {
+        let message = format!("Model changed: {from} -> {to}");
+        if let Some(turn_id) = thread.latest_turn_id.as_deref() {
+            let item = TurnItemRecord {
+                schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
+                id: runtime_record_id("item"),
+                turn_id: turn_id.to_string(),
+                kind: TurnItemKind::Status,
+                status: TurnItemLifecycleStatus::Completed,
+                summary: summarize_text(&message, SUMMARY_LIMIT),
+                detail: Some(message),
+                metadata: Some(json!({ "model_changed": { "from": from, "to": to } })),
+                artifact_refs: Vec::new(),
+                artifacts: Vec::new(),
+                started_at: Some(Utc::now()),
+                ended_at: Some(Utc::now()),
+            };
+            self.store.save_item(&item)?;
+            self.attach_item_to_turn(turn_id, &item.id)?;
+            self.emit_event(
+                &thread.id,
+                Some(turn_id),
+                Some(&item.id),
+                "item.completed",
+                json!({ "item": item }),
+            )
+            .await?;
+        }
+        self.emit_event(
+            &thread.id,
+            None,
+            None,
+            "thread.model_changed",
+            json!({ "from": from, "to": to, "source": "runtime_api" }),
+        )
+        .await?;
+        Ok(())
     }
 
     pub(super) async fn publish_permissions_changed(
@@ -12469,6 +12974,7 @@ impl RuntimeThreadManager {
         forked.last_read = None;
         forked.parent_thread_id = Some(source.id.clone());
         forked.origin = None;
+        forked.parent_edge_kind = Some(super::ThreadEdgeKind::Fork);
 
         let (source_turns, mut items_by_turn) = {
             let store = self.store.clone();
@@ -13138,6 +13644,7 @@ impl RuntimeThreadManager {
         forked.last_read = None;
         forked.parent_thread_id = Some(source.id.clone());
         forked.origin = None;
+        forked.parent_edge_kind = Some(super::ThreadEdgeKind::Fork);
 
         // The fork keeps only the prefix it was cut at, in a document of its
         // own — see `bind_fork_to_own_session`.
@@ -14186,6 +14693,7 @@ impl RuntimeThreadManager {
                     item_ids,
                     steer_count: 0,
                     agent_mail_message_id: None,
+                    input_source: None,
                     artifacts: Vec::new(),
                     workspace: None,
                     workspace_snapshots: Vec::new(),
@@ -16579,6 +17087,7 @@ source_usage_records: Default::default(),
             item_ids: Vec::new(),
             steer_count: 0,
             agent_mail_message_id: input_source.mail_message_id().map(str::to_string),
+            input_source: Some(input_source.turn_source_label().to_string()),
             artifacts: Vec::new(),
             workspace: None,
             workspace_snapshots: Vec::new(),
@@ -17299,6 +17808,7 @@ source_usage_records: Default::default(),
             item_ids: Vec::new(),
             steer_count: 0,
             agent_mail_message_id: None,
+            input_source: None,
             artifacts: Vec::new(),
             workspace: None,
             workspace_snapshots: Vec::new(),
@@ -17873,6 +18383,8 @@ source_usage_records: Default::default(),
                 search_api_key: cfg.search.as_ref().and_then(|s| s.api_key.clone()),
                 search_base_url: cfg.search.as_ref().and_then(|s| s.base_url.clone()),
                 search_native: cfg.search_native(),
+                search_third_party: cfg.search.as_ref().and_then(|search| search.third_party),
+                search_consent_implied: cfg.search_consent_implied(),
                 tools_always_load: if isolated_chat {
                     HashSet::new()
                 } else {
@@ -18057,6 +18569,42 @@ source_usage_records: Default::default(),
                     event = async { original.write().await.recv().await } => match event { Some(event) => event, None => break },
                     _ = stop.cancelled() => break,
                 };
+                if let EngineEvent::SubAgentFollowUp {
+                    owner_session_id,
+                    agent_id,
+                    outcome,
+                } = &event
+                    && owner_session_id == &thread_id
+                    && let Some(manager) = weak_wake_manager()
+                {
+                    let payload = match outcome {
+                        Ok(outcome) => json!({
+                            "agent_id": agent_id,
+                            "ok": true,
+                            "target_agent_id": outcome.target_agent_id,
+                            "delivered": outcome.delivered,
+                            "resumed": outcome.resumed,
+                            "note": outcome.note,
+                        }),
+                        Err(error) => json!({
+                            "agent_id": agent_id,
+                            "ok": false,
+                            "error": error,
+                        }),
+                    };
+                    if let Err(error) = manager
+                        .append_and_broadcast_event(
+                            &thread_id,
+                            None,
+                            None,
+                            "subagent.follow_up",
+                            payload,
+                        )
+                        .await
+                    {
+                        tracing::warn!(thread_id, %error, "Failed to broadcast subagent.follow_up");
+                    }
+                }
                 if allow_reactive_wake
                     && !stop.is_cancelled()
                     && !pump_cancel.is_cancelled()
@@ -18144,6 +18692,42 @@ source_usage_records: Default::default(),
                         } else {
                             false
                         };
+                    if let EngineEvent::SubAgentFollowUp {
+                        owner_session_id,
+                        agent_id,
+                        outcome,
+                    } = &event
+                        && owner_session_id == &thread_id
+                        && let Some(manager) = weak_wake_manager()
+                    {
+                        let payload = match outcome {
+                            Ok(outcome) => json!({
+                                "agent_id": agent_id,
+                                "ok": true,
+                                "target_agent_id": outcome.target_agent_id,
+                                "delivered": outcome.delivered,
+                                "resumed": outcome.resumed,
+                                "note": outcome.note,
+                            }),
+                            Err(error) => json!({
+                                "agent_id": agent_id,
+                                "ok": false,
+                                "error": error,
+                            }),
+                        };
+                        if let Err(error) = manager
+                            .append_and_broadcast_event(
+                                &thread_id,
+                                None,
+                                None,
+                                "subagent.follow_up",
+                                payload,
+                            )
+                            .await
+                        {
+                            tracing::warn!(thread_id, %error, "Failed to broadcast subagent.follow_up");
+                        }
+                    }
                     if allow_reactive_wake
                         && !stop.is_cancelled()
                         && !pump_cancel.is_cancelled()
@@ -18261,7 +18845,10 @@ source_usage_records: Default::default(),
         engine
     }
 
-    pub async fn attach_subagent_manager(&self, manager: SharedSubAgentManager) -> Result<()> {
+    pub async fn attach_subagent_manager(
+        self: &Arc<Self>,
+        manager: SharedSubAgentManager,
+    ) -> Result<()> {
         let _loading = self.engine_load.lock().await;
         let mut selected = self.subagent_manager.lock().await;
         if let Some(current) = selected.as_ref() {
@@ -18274,6 +18861,12 @@ source_usage_records: Default::default(),
                 self.active.lock().await.engines.is_empty(),
                 "Runtime engines started before worker authority admission"
             );
+            manager
+                .write()
+                .await
+                .set_thread_host(Arc::new(RuntimeThreadSubagentHost {
+                    manager: Arc::downgrade(self),
+                }));
             *selected = Some(manager);
         }
         Ok(())
@@ -19337,6 +19930,7 @@ source_usage_records: Default::default(),
                         | EngineEvent::AgentProgress { .. }
                         | EngineEvent::AgentComplete { .. }
                         | EngineEvent::SubAgentMailbox { .. }
+                        | EngineEvent::SubAgentFollowUp { .. }
                 )
             {
                 continue;
@@ -20248,7 +20842,7 @@ source_usage_records: Default::default(),
                     id,
                     tool_name,
                     description,
-                    input,
+                    mut input,
                     approval_key,
                     approval_grouping_key,
                     intent_summary,
@@ -20281,6 +20875,18 @@ source_usage_records: Default::default(),
                         .load_thread(&thread_id)
                         .ok()
                         .map(|thread| thread.workspace);
+                    let approval_kind =
+                        crate::tools::web::consent::is_consent_approval_key(&approval_key)
+                            .then_some(
+                            codewhale_app_server_protocol::runtime::ApprovalKind::ThirdPartySearch,
+                        );
+                    if approval_kind.is_none() {
+                        crate::tools::web::consent::strip_consent_marker(&mut input);
+                    }
+                    let tool_call_id = approval_kind
+                        .and_then(|_| crate::tools::web::consent::consent_gated_call_id(&id))
+                        .unwrap_or(&id)
+                        .to_string();
                     let summary = crate::tools::approval_summary::approval_summary(
                         &tool_name,
                         &input,
@@ -20294,8 +20900,9 @@ source_usage_records: Default::default(),
                         input: Some(input.clone()),
                         description: description.clone(),
                         intent_summary: intent_summary.clone(),
-                        tool_call_id: Some(id.clone()),
+                        tool_call_id: Some(tool_call_id.clone()),
                         summary: Some(summary.clone()),
+                        approval_kind,
                     };
 
                     use crate::core::authority::{
@@ -20440,16 +21047,33 @@ source_usage_records: Default::default(),
                         (approval_id, Some(receiver))
                     };
                     drop(active);
-                    if publish_request && let Err(error) = self.emit_event(&thread_id, Some(&turn_id), None,
-                        "approval.required", json!({
-                            "id": approval_id, "approval_id": approval_id, "tool_call_id": id,
-                            "tool_name": tool_name, "input": input, "summary": summary,
-                            "description": description, "intent_summary": intent_summary,
-                            "standing_rule_candidates": summary_workspace.as_deref().map(|workspace| {
+                    let mut payload = json!({
+                        "id": approval_id, "approval_id": approval_id, "tool_call_id": tool_call_id,
+                        "tool_name": tool_name, "input": input, "summary": summary,
+                        "description": description, "intent_summary": intent_summary,
+                        "standing_rule_candidates": summary_workspace.as_deref()
+                            .filter(|_| approval_kind.is_none())
+                            .map(|workspace| {
                                 permission_rules::standing_rule_candidates(Some(&id), &tool_name, &input, &description, workspace)
                             }).unwrap_or_default(),
-                        })).await {
-                        let _ = publication.acknowledge(Err(format!("Runtime approval request append failed: {error}")));
+                    });
+                    if let Some(kind) = approval_kind {
+                        payload["approval_kind"] = json!(kind);
+                    }
+                    if publish_request
+                        && let Err(error) = self
+                            .emit_event(
+                                &thread_id,
+                                Some(&turn_id),
+                                None,
+                                "approval.required",
+                                payload,
+                            )
+                            .await
+                    {
+                        let _ = publication.acknowledge(Err(format!(
+                            "Runtime approval request append failed: {error}"
+                        )));
                         self.cancel_pending_approval(&approval_id);
                         return Err(error);
                     }
@@ -20578,7 +21202,7 @@ source_usage_records: Default::default(),
                             Some(ExternalApprovalDecision::Allow { remember: true })
                         );
                     let mut payload = json!({
-                        "approval_id": approval_id, "tool_call_id": id,
+                        "approval_id": approval_id, "tool_call_id": tool_call_id,
                         "decision": if allowed { "allow" } else { "deny" },
                         "remember": remember, "grant_id": grant_id,
                         "native_outcome": outcome, "decided_by": decided_by,
@@ -20615,7 +21239,7 @@ source_usage_records: Default::default(),
                     let projection = projection_lock.lock().await;
                     if *outcome == crate::approval_log::ApprovalOutcome::Timeout
                         && let Err(error) = self.emit_event(&thread_id, Some(&turn_id), None,
-                            "approval.timeout", json!({"approval_id": approval_id, "tool_call_id": id, "timeout_secs": publication.timeout_seconds()})).await {
+                            "approval.timeout", json!({"approval_id": approval_id, "tool_call_id": tool_call_id, "timeout_secs": publication.timeout_seconds()})).await {
                             let _ = publication.acknowledge(Err(format!("Runtime approval timeout append failed: {error}")));
                             return Err(error);
                         }
@@ -21466,7 +22090,7 @@ source_usage_records: Default::default(),
             self.spawn_turn_workspace_settlement(thread_id.clone(), turn_id.clone(), pair);
         }
 
-        {
+        let pending_model_switch = {
             let mut active = self.active.lock().await;
             if let Some(state) = active.engines.get_mut(&thread_id)
                 && state
@@ -21477,6 +22101,58 @@ source_usage_records: Default::default(),
                 state.active_turn = None;
             }
             touch_lru(&mut active.lru, &thread_id);
+            active.pending_model_switches.remove(&thread_id)
+        };
+        if let Some(pending) = pending_model_switch {
+            let (updated_thread, changes, changed) = {
+                let _thread_mutation = self.store.thread_mutation.lock();
+                let mut thread = self.store.load_thread(&thread_id)?;
+                let mut changes = serde_json::Map::new();
+                let provider_differs = thread.model_provider != pending.model_provider
+                    || thread.model_provider_id != pending.model_provider_id;
+                let model_differs = thread.model != pending.model;
+                if provider_differs {
+                    if let Some(ref provider) = pending.model_provider {
+                        changes.insert("model_provider".to_string(), json!(provider));
+                    }
+                    changes.insert(
+                        "model_provider_id".to_string(),
+                        json!(pending.model_provider_id),
+                    );
+                    thread.model_provider = pending.model_provider;
+                    thread.model_provider_id = pending.model_provider_id;
+                }
+                if model_differs {
+                    thread.model = pending.model.clone();
+                    changes.insert("model".to_string(), json!(pending.model));
+                }
+                if !changes.is_empty() {
+                    thread.updated_at = Utc::now();
+                    self.store.save_thread(&thread)?;
+                }
+                (thread, changes, provider_differs || model_differs)
+            };
+            if !changes.is_empty() {
+                self.emit_event(
+                    &updated_thread.id,
+                    None,
+                    None,
+                    "thread.updated",
+                    json!({
+                        "thread": updated_thread.clone(),
+                        "changes": Value::Object(changes),
+                    }),
+                )
+                .await?;
+            }
+            if changed {
+                self.publish_model_changed(
+                    &updated_thread,
+                    &pending.from_model,
+                    &updated_thread.model,
+                )
+                .await?;
+            }
         }
         self.turn_settled.notify_waiters();
 
@@ -22453,6 +23129,60 @@ pub(super) fn runtime_policy_with_overrides(
         None => Some(inherited.permission_wire()),
     };
     RuntimePolicyProjection::from_request(requested_mode, requested_permission, auto_approve)
+}
+
+struct RuntimeThreadSubagentHost {
+    manager: std::sync::Weak<RuntimeThreadManager>,
+}
+
+impl crate::tools::subagent::SubAgentThreadHost for RuntimeThreadSubagentHost {
+    fn ensure_subagent_thread(
+        &self,
+        reg: crate::tools::subagent::SubAgentThreadRegistration,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send>> {
+        let manager = self.manager.upgrade();
+        Box::pin(async move {
+            let manager = manager.context("RuntimeThreadManager was dropped")?;
+            let thread_id = crate::fleet::manager::FleetManager::reserved_subagent_thread_id(
+                &reg.workspace,
+                &reg.agent_id,
+            );
+            if let Ok(existing) = manager.load_thread_record(&thread_id)
+                && !existing.archived
+            {
+                return Ok(existing.id);
+            }
+            let parent_thread_id = reg
+                .parent_thread_id
+                .filter(|parent| manager.load_thread_record(parent).is_ok());
+            let model = reg
+                .model
+                .filter(|model| !model.trim().is_empty() && !model.eq_ignore_ascii_case("auto"));
+            let thread = manager
+                .create_thread_with_reserved_id(
+                    CreateThreadRequest {
+                        operation_key: Some(format!("subagent-{thread_id}")),
+                        workspace: Some(reg.workspace),
+                        mode: Some("agent".to_string()),
+                        allow_shell: Some(reg.allow_shell),
+                        auto_approve: Some(true),
+                        parent_thread_id,
+                        parent_edge_kind: Some(super::ThreadEdgeKind::Spawned),
+                        origin: Some(ThreadOrigin::Subagent),
+                        task_id: Some(reg.agent_id),
+                        model,
+                        allowed_tools: reg.allowed_tools,
+                        disallowed_tools: reg.disallowed_tools,
+                        ..Default::default()
+                    },
+                    None,
+                    None,
+                    Some(thread_id),
+                )
+                .await?;
+            Ok(thread.id)
+        })
+    }
 }
 
 /// Compatibility parser retained for focused Runtime tests.

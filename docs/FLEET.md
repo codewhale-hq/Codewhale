@@ -4,8 +4,10 @@
 
 Agent fleet is the local-first roster and member-selection layer for durable
 multi-worker runs. It does not execute or authorize work. After fleet resolves
-who should participate, the delegated coordinator launches a headless
-`codewhale exec` run and the Runtime tracks it durably. See
+who should participate, local native (`this_computer`) workers run in-process on
+their own Runtime thread (`NativeFleetExecutor`), while SSH, Tailscale, and
+external ACP/CLI workers launch a headless `codewhale exec` run and the Runtime
+tracks them durably. See
 [AGENT_RUNTIME.md](AGENT_RUNTIME.md) for how sub-agents, `exec`, and
 fleet-backed workers converge on one runtime. In product language, a user may
 still "open a sub-agent"; in architecture language, durable nested work uses a
@@ -771,13 +773,21 @@ GET  /v1/fleet/runs
 GET  /v1/fleet/runs/{run_id}
 GET  /v1/fleet/runs/{run_id}/workers
 GET  /v1/fleet/workers/{worker_id}
+PATCH /v1/fleet/workers/{worker_id}
 POST /v1/fleet/workers/{worker_id}/interrupt
 POST /v1/fleet/workers/{worker_id}/restart
+POST /v1/fleet/workers/{worker_id}/revive
 POST /v1/fleet/runs/{run_id}/stop
 ```
 
 Action endpoints call the same manager controls as the CLI and record their
-decisions in the fleet ledger.
+decisions in the fleet ledger. For native local workers running on Runtime
+threads (`fleet_worker_thread_executor`), `POST /v1/fleet/workers/{worker_id}/revive`
+resumes from the worker's saved checkpoint while keeping the same `worker_id`
+and `runtime_thread_id` (refusing retired or unprovable workers with `409`),
+and `PATCH /v1/fleet/workers/{worker_id}` (`fleet_worker_model_hotswitch`)
+hot-switches `model_provider` / `model` after validating `WorkerModelPool`
+and route preflight, deferring mid-turn switches to the next turn boundary.
 
 ## Manager-Agent Runbook
 

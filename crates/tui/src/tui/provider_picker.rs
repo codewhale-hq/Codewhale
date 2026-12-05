@@ -2068,6 +2068,7 @@ fn protocol_label(protocol: RequestProtocol) -> &'static str {
         WireFormat::ChatCompletions => "chat",
         WireFormat::Responses => "responses",
         WireFormat::AnthropicMessages => "anthropic",
+        WireFormat::GenerateContent => "gemini",
     }
 }
 

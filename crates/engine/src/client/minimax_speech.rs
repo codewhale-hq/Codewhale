@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
+use unicode_width::UnicodeWidthChar;
 
 use super::wire::{ERROR_BODY_MAX_BYTES, bounded_error_text, read_bounded_response_bytes};
 use super::{CodewhaleClient, SpeechSynthesisRequest, SpeechSynthesisResponse};
@@ -23,7 +24,8 @@ const DEFAULT_SAMPLE_RATE: f64 = 32_000.0;
 const PCM_BYTES_PER_SAMPLE: f64 = 2.0;
 const DEFAULT_MP3_BITS_PER_SECOND: f64 = 128_000.0;
 const HEX_DIGITS_PER_BYTE: f64 = 2.0;
-const SLOWEST_SPOKEN_TEXT_BYTES_PER_SECOND: f64 = 10.0;
+const SLOWEST_SPOKEN_TEXT_UNITS_PER_SECOND: f64 = 10.0;
+const WIDE_CHARACTER_UNITS: usize = 3;
 
 fn response_bytes_per_audio_second(format: &str) -> f64 {
     let audio_bytes = if format == "mp3" {
@@ -34,12 +36,24 @@ fn response_bytes_per_audio_second(format: &str) -> f64 {
     audio_bytes * HEX_DIGITS_PER_BYTE
 }
 
+fn spoken_units(text: &str) -> usize {
+    text.chars()
+        .map(|c| {
+            if c.width().unwrap_or(0) >= 2 {
+                WIDE_CHARACTER_UNITS
+            } else {
+                1
+            }
+        })
+        .sum()
+}
+
 fn longest_audio_seconds(text: &str) -> f64 {
     let mut pause_seconds = 0.0;
-    let mut spoken_bytes = 0;
+    let mut spoken = 0;
     let mut rest = text;
     while let Some(start) = rest.find("<#") {
-        spoken_bytes += start;
+        spoken += spoken_units(&rest[..start]);
         rest = &rest[start + 2..];
         if let Some((pause, after)) = rest.split_once("#>")
             && let Ok(pause) = pause.trim().parse::<f64>()
@@ -47,10 +61,10 @@ fn longest_audio_seconds(text: &str) -> f64 {
             pause_seconds += pause.max(0.0);
             rest = after;
         } else {
-            spoken_bytes += 2;
+            spoken += 2;
         }
     }
-    pause_seconds + (spoken_bytes + rest.len()) as f64 / SLOWEST_SPOKEN_TEXT_BYTES_PER_SECOND
+    pause_seconds + (spoken + spoken_units(rest)) as f64 / SLOWEST_SPOKEN_TEXT_UNITS_PER_SECOND
 }
 
 fn fits_response_limit(text: &str, format: &str) -> bool {
@@ -280,6 +294,9 @@ mod tests {
         assert!(fits_response_limit(&"a".repeat(9_999), "wav"));
         assert!(fits_response_limit(&"\u{8a9e}".repeat(9_999), "mp3"));
         assert!(!fits_response_limit(&"\u{8a9e}".repeat(3_600), "wav"));
+        assert!(fits_response_limit(&"\u{0436}".repeat(9_000), "wav"));
+        assert!(fits_response_limit(&"\u{0915}".repeat(9_000), "wav"));
+        assert!(!fits_response_limit(&"\u{0436}".repeat(10_500), "wav"));
         assert!(fits_response_limit("Hello <#0.5#> world", "wav"));
         assert!(!fits_response_limit(&"<#99.99#>".repeat(11), "wav"));
         assert!(fits_response_limit(&"<#99.99#>".repeat(11), "mp3"));

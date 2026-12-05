@@ -431,6 +431,10 @@ pub struct ThreadRecord {
     pub task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_edge_kind: Option<ThreadEdgeKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
     /// User-set title for the thread. When `None`, consumers fall back to a
     /// derived title (typically the latest turn's input summary). Added in
     /// v0.8.10 (#562); old runtime records simply have no `title` and behave
@@ -459,6 +463,20 @@ pub struct ThreadRecord {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ThreadOrigin {
     Automation,
+    Conversation,
+    Fork,
+    FleetCoordinator,
+    FleetWorker,
+    Subagent,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadEdgeKind {
+    Fork,
+    Spawned,
+    Coordinates,
+    ResumedFrom,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1213,6 +1231,8 @@ pub struct TurnRecord {
     /// turn queue; ordinary external-user turns leave it unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_mail_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_source: Option<String>,
     /// What this turn produced, merged from its items' refs and, once
     /// settled, the workspace snapshot delta. Empty until the turn ends.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1312,6 +1332,7 @@ impl TurnRecord {
                     && self.mode.is_none()
                     && self.steer_count == 0
                     && self.agent_mail_message_id.is_none()
+                    && self.input_source.is_none()
                     && self.artifacts.is_empty()
                     && self.workspace.is_none()
                     && self.workspace_snapshots.is_empty()
@@ -7057,6 +7078,7 @@ fn remove_file_if_exists(path: &Path) -> Result<()> {
 mod agent_mail_store;
 pub mod job_operations;
 pub mod manager;
+pub mod thread_graph;
 mod turn_artifacts;
 pub use turn_artifacts::{
     FileChangeKind, TurnArtifactKind, TurnArtifactRef, TurnWorkspaceArtifacts, TurnWorkspaceReason,

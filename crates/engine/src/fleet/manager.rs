@@ -15,9 +15,9 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::executor::{
-    FleetExecutor, FleetExecutorAttempt, FleetPreparedTaskOutcome, FleetWorkerReportedRoute,
-    FleetWorkerTerminalEvent, authority_envelope_for_worker,
-    build_worker_exec_command_with_admitted_route,
+    FleetExecutor, FleetExecutorAttempt, FleetPreparedTaskOutcome, FleetWorkerLaunchRequest,
+    FleetWorkerLauncher, FleetWorkerReportedRoute, FleetWorkerTerminalEvent,
+    authority_envelope_for_worker, build_worker_exec_command_for_runtime,
 };
 use super::host::FleetHostErrorKind;
 use super::ledger::{
@@ -629,6 +629,31 @@ impl FleetManager {
         )
     }
 
+    pub fn reserved_worker_thread_id(
+        workspace: &Path,
+        run_id: &FleetRunId,
+        worker_id: &str,
+    ) -> String {
+        let binding = format!(
+            "fleet-worker\u{1f}{}\u{1f}{}\u{1f}{}",
+            workspace.display(),
+            run_id.0,
+            worker_id
+        );
+        format!(
+            "thr_{}",
+            codewhale_runtime::hashing::sha256_hex(binding.as_bytes())
+        )
+    }
+
+    pub fn reserved_subagent_thread_id(workspace: &Path, agent_id: &str) -> String {
+        let binding = format!("subagent\u{1f}{}\u{1f}{}", workspace.display(), agent_id);
+        format!(
+            "thr_{}",
+            codewhale_runtime::hashing::sha256_hex(binding.as_bytes())
+        )
+    }
+
     fn persist_queued_run(
         &self,
         mut doc: FleetTaskSpecDocument,
@@ -1147,11 +1172,31 @@ impl FleetManager {
         &self,
         run_id: &FleetRunId,
         max_workers: usize,
-        mut executor: FleetExecutor,
+        executor: FleetExecutor,
         codewhale_binary: &str,
         model: Option<&str>,
         tick_interval: Duration,
     ) -> Result<(FleetStatusSnapshot, FleetExecutor)> {
+        self.run_to_completion_with_launcher(
+            run_id,
+            max_workers,
+            executor,
+            codewhale_binary,
+            model,
+            tick_interval,
+        )
+        .await
+    }
+
+    pub async fn run_to_completion_with_launcher<E: FleetWorkerLauncher + Send + 'static>(
+        &self,
+        run_id: &FleetRunId,
+        max_workers: usize,
+        mut executor: E,
+        codewhale_binary: &str,
+        model: Option<&str>,
+        tick_interval: Duration,
+    ) -> Result<(FleetStatusSnapshot, E)> {
         let max_workers = max_workers.clamp(1, 128);
         let manager_lock_path = self.manager_lock_path(run_id);
         // Directory creation and the lock-file open are blocking filesystem
@@ -1247,7 +1292,9 @@ impl FleetManager {
                             executor.refresh_tailnet_inventory();
                         }
                     }
-                    let execution_error = manager.drive_executor_tick(&run_id, &mut executor, &codewhale_binary, model.as_deref()).err();
+                    let execution_error = manager
+                        .drive_launcher_tick(&run_id, &mut executor, &codewhale_binary, model.as_deref())
+                        .err();
                     if let Some(error) = execution_error.or(scheduling_error) {
                         if executor.worker_ids().is_empty() {
                             return Err(error).with_context(|| format!("scheduling Fleet run {} after draining owned workers", run_id.0));
@@ -1275,6 +1322,16 @@ impl FleetManager {
         &self,
         run_id: &FleetRunId,
         executor: &mut FleetExecutor,
+        codewhale_binary: &str,
+        model: Option<&str>,
+    ) -> Result<FleetExecutorTickReport> {
+        self.drive_launcher_tick(run_id, executor, codewhale_binary, model)
+    }
+
+    pub fn drive_launcher_tick<E: FleetWorkerLauncher + ?Sized>(
+        &self,
+        run_id: &FleetRunId,
+        executor: &mut E,
         codewhale_binary: &str,
         model: Option<&str>,
     ) -> Result<FleetExecutorTickReport> {
@@ -1554,6 +1611,28 @@ impl FleetManager {
             bail!("worker {worker_id} no longer has that running Fleet task");
         }
         self.refresh_run_status(&task.entry.run_id)?;
+        self.inspect_worker(worker_id)
+    }
+
+    pub fn revive_native_worker(&self, worker_id: &str) -> Result<FleetWorkerInspection> {
+        let state = self.ledger.rebuild_state()?;
+        if state.workers.get(worker_id) == Some(&FleetWorkerStatus::Retired) {
+            bail!("Fleet worker '{worker_id}' is retired and cannot be revived");
+        }
+        let Some(task) = active_task_for_worker(&state, worker_id)
+            .or_else(|| latest_task_for_worker(&state, worker_id))
+        else {
+            bail!("Fleet worker '{worker_id}' has no Fleet task to revive");
+        };
+        let now = timestamp();
+        if !self.ledger.revive_worker_lease(
+            &task.entry.run_id,
+            &task.entry.task_id,
+            worker_id,
+            &now,
+        )? {
+            bail!("Fleet worker '{worker_id}' cannot be revived in ledger");
+        }
         self.inspect_worker(worker_id)
     }
 
@@ -1958,10 +2037,10 @@ impl FleetManager {
         Ok(started)
     }
 
-    fn start_leased_workers(
+    fn start_leased_workers<E: FleetWorkerLauncher + ?Sized>(
         &self,
         run_id: &FleetRunId,
-        executor: &mut FleetExecutor,
+        executor: &mut E,
         codewhale_binary: &str,
         model: Option<&str>,
     ) -> Result<usize> {
@@ -2060,35 +2139,31 @@ impl FleetManager {
                     }
                     None => expected_launch_spec,
                 };
-                let admitted = if let Some(config) = self.route_config.as_ref() {
-                    let health = self.route_health.lock().clone();
-                    worker_runtime::require_worker_pool_for_task(
-                        &task_spec,
-                        roster.members(),
-                        model.or(self.session_model()),
-                        config,
-                        &health,
-                    )?
-                } else {
-                    None
-                };
-                let command = build_worker_exec_command_with_admitted_route(
-                    codewhale_binary,
+                let health = self.route_health.lock().clone();
+                let runtime = worker_runtime::resolve_fleet_worker_runtime(
                     &task_spec,
-                    &launch_spec,
-                    &self.exec_config,
+                    &worker_spec,
+                    launch_spec,
+                    cwd.clone(),
                     model,
+                    self.session_model(),
                     roster.members(),
-                    admitted.as_ref(),
+                    self.route_config.as_ref(),
+                    &health,
                 )?;
-                Ok((cwd, command, launch_spec))
+                let command = build_worker_exec_command_for_runtime(
+                    codewhale_binary,
+                    &runtime,
+                    &self.exec_config,
+                );
+                Ok((cwd, command, runtime))
             })();
             let attempt = FleetExecutorAttempt {
                 run_id: task.entry.run_id.clone(),
                 task_id: task.entry.task_id.clone(),
                 attempt: task.entry.attempts,
             };
-            let (cwd, command, launch_spec) = match preparation {
+            let (cwd, command, runtime) = match preparation {
                 Ok(prepared) => prepared,
                 Err(err) => {
                     drop(coordination_guard);
@@ -2114,19 +2189,24 @@ impl FleetManager {
                 }
             };
             if let Some(guard) = coordination_guard.as_mut() {
-                guard.activate_registered_worker_attempt(&launch_spec)?;
+                guard.activate_registered_worker_attempt(&runtime.launch_spec)?;
             }
             drop(coordination_guard);
-            match executor.start_worker_attempt_on_host(
+            match executor.launch_worker(FleetWorkerLaunchRequest {
                 worker_id,
-                &worker_spec.host,
+                host: &worker_spec.host,
+                runtime: &runtime,
                 command,
-                Some(cwd),
+                cwd: Some(cwd),
                 attempt,
-            ) {
-                Ok(handle) => {
-                    let artifacts = std::iter::once(self.host_log_artifact(&handle.log_path))
-                        .chain(handle.transport_receipt);
+            }) {
+                Ok(receipt) => {
+                    let artifacts = receipt
+                        .log_path
+                        .as_deref()
+                        .map(|path| self.host_log_artifact(path))
+                        .into_iter()
+                        .chain(receipt.transport_receipt);
                     let mut still_leased = true;
                     for artifact in artifacts {
                         if self

@@ -105,6 +105,8 @@ pub struct RuntimeCapabilities {
     pub session_provider_keys: bool,
     pub threads: bool,
     #[serde(default)]
+    pub thread_graph: bool,
+    #[serde(default)]
     pub thread_create_idempotency: bool,
     #[serde(default)]
     pub exact_route_thread_create: bool,
@@ -112,6 +114,8 @@ pub struct RuntimeCapabilities {
     pub thread_idle_precondition: bool,
     #[serde(default)]
     pub thread_patch_undo_turn_id: bool,
+    #[serde(default)]
+    pub thread_model_hotswitch: bool,
     #[serde(default)]
     pub thread_scoped_reads: bool,
     /// Git stage, unstage, discard, commit, push and branch accept
@@ -201,6 +205,8 @@ pub struct RuntimeCapabilities {
     pub fleet_event_stream: bool,
     #[serde(default)]
     pub fleet_local_target: bool,
+    #[serde(default)]
+    pub fleet_worker_thread_executor: bool,
     /// `GET/PUT/DELETE /v1/threads/{id}/goal` and the `complete`/`block`
     /// lifecycle actions are available.
     #[serde(default)]
@@ -253,6 +259,19 @@ pub struct RuntimeCapabilities {
     /// threads.
     #[serde(default)]
     pub approval_grants_list: bool,
+    #[serde(default)]
+    pub search_consent: bool,
+    #[serde(default)]
+    pub worker_wake_and_revive: bool,
+    #[serde(default)]
+    pub fleet_worker_model_hotswitch: bool,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalKind {
+    ThirdPartySearch,
 }
 
 /// Experimental opt-in flags advertised by `GET /v1/runtime/info`.
@@ -557,10 +576,12 @@ mod tests {
             account_model_owner: false,
             session_provider_keys: false,
             threads: true,
+            thread_graph: true,
             thread_create_idempotency: true,
             exact_route_thread_create: true,
             thread_idle_precondition: true,
             thread_patch_undo_turn_id: true,
+            thread_model_hotswitch: true,
             thread_scoped_reads: true,
             thread_scoped_git_writes: true,
             thread_scoped_file_writes: true,
@@ -595,6 +616,7 @@ mod tests {
             fleet_event_replay: true,
             fleet_event_stream: true,
             fleet_local_target: true,
+            fleet_worker_thread_executor: true,
             thread_goals: true,
             memory: true,
             mcp_server_management: false,
@@ -606,6 +628,9 @@ mod tests {
             permission_rules: true,
             approval_remember_workspace: true,
             approval_grants_list: true,
+            search_consent: true,
+            worker_wake_and_revive: true,
+            fleet_worker_model_hotswitch: true,
         };
         let value = serde_json::to_value(&caps).unwrap();
         let obj = value.as_object().unwrap();

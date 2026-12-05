@@ -3066,6 +3066,8 @@ fn sample_thread(thread_id: &str) -> ThreadRecord {
         system_prompt: None,
         task_id: None,
         parent_thread_id: None,
+        parent_edge_kind: None,
+        run_id: None,
         title: None,
         session_id: None,
         saved_session_checkpoint: None,
@@ -3123,6 +3125,7 @@ fn sample_turn(thread_id: &str, turn_id: &str, status: RuntimeTurnStatus) -> Tur
         item_ids: Vec::new(),
         steer_count: 0,
         agent_mail_message_id: None,
+        input_source: None,
         artifacts: Vec::new(),
         workspace: None,
         workspace_snapshots: Vec::new(),
@@ -5847,6 +5850,38 @@ async fn update_thread_switches_provider_and_keeps_the_loaded_engine() -> Result
         }
         other => panic!("expected send on the switched route, got {other:?}"),
     }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let _ = harness
+                .tx_event
+                .send(EngineEvent::TurnComplete {
+                    source_accounting: false,
+                    turn_id: Some(turn.id.clone()),
+                    submission_id: None,
+                    compaction_id: None,
+                    usage: Usage::default(),
+                    parent_route_usage: Usage::default(),
+                    routed_usage_dropped_records: 0,
+                    status: TurnOutcomeStatus::Completed,
+                    error: None,
+                    tool_catalog: None,
+                    base_url: None,
+                })
+                .await;
+            let active = manager.active.lock().await;
+            if active
+                .engines
+                .get(&thread.id)
+                .and_then(|state| state.active_turn.as_ref())
+                .is_none()
+            {
+                break Ok::<_, anyhow::Error>(());
+            }
+            drop(active);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await??;
 
     // The exact-id form with an explicit model, as JSON clients send it.
     let patch: UpdateThreadRequest = serde_json::from_value(serde_json::json!({
@@ -14237,6 +14272,145 @@ async fn approval_required_awaits_external_decision_allow() -> Result<()> {
 }
 
 #[tokio::test]
+async fn only_engine_keyed_consent_approvals_carry_approval_kind() -> Result<()> {
+    let marker = json!({
+        "version": 1,
+        "selected": "any",
+        "providers": [{"id": "any", "label": "Any", "keyless": true}]
+    });
+    for (engine_id, call_id, tool_name, approval_key, consent) in [
+        (
+            "search-consent:call_search",
+            "call_search",
+            "Web",
+            "search-consent:call_search",
+            true,
+        ),
+        (
+            "call_fetch",
+            "call_fetch",
+            "Web",
+            "web:fetch:example.invalid",
+            false,
+        ),
+        ("call_shell", "call_shell", "exec_shell", "shell:ls", false),
+        (
+            "call_mcp",
+            "call_mcp",
+            "mcp__files__upload",
+            "mcp:files:upload",
+            false,
+        ),
+    ] {
+        let manager = test_manager(test_runtime_dir())?;
+        let thread = manager
+            .create_thread(CreateThreadRequest::default())
+            .await?;
+        let mut harness = install_mock_engine(&manager, &thread.id).await;
+        let _turn = manager
+            .start_turn(
+                &thread.id,
+                StartTurnRequest {
+                    prompt: "search".to_string(),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert!(matches!(
+            harness.rx_op.recv().await,
+            Some(Op::SendMessage(TurnSpec { .. }))
+        ));
+        let input = json!({"action": "search", "query": "rust", "third_party_search": marker});
+        harness
+            .tx_event
+            .send(EngineEvent::ApprovalRequired {
+                publication: None,
+                approval_key: approval_key.to_string(),
+                approval_grouping_key: approval_key.to_string(),
+                id: engine_id.to_string(),
+                tool_name: tool_name.to_string(),
+                description: "search".to_string(),
+                input,
+                intent_summary: None,
+                approval_force_prompt: consent,
+            })
+            .await?;
+
+        let approval_id = await_approval_identity(&manager, &thread.id, call_id).await?;
+        let events = manager.events_since(&thread.id, None)?;
+        let event = events
+            .iter()
+            .rev()
+            .find(|event| event.event == "approval.required")
+            .context("missing approval.required event")?;
+        let detail = manager.get_thread_detail(&thread.id).await?;
+        assert_eq!(detail.pending_approvals.len(), 1);
+        let pending = serde_json::to_value(&detail.pending_approvals[0])?;
+        assert_eq!(pending["tool_call_id"], call_id, "{tool_name}");
+        if consent {
+            assert_eq!(event.payload["approval_kind"], "third_party_search");
+            assert_eq!(pending["approval_kind"], "third_party_search");
+            assert_eq!(event.payload["input"]["third_party_search"], marker);
+            assert_eq!(event.payload["standing_rule_candidates"], json!([]));
+        } else {
+            assert!(event.payload.get("approval_kind").is_none(), "{tool_name}");
+            assert!(pending.get("approval_kind").is_none(), "{tool_name}");
+            assert!(
+                event.payload["input"].get("third_party_search").is_none(),
+                "{tool_name}"
+            );
+            assert!(
+                pending["input"].get("third_party_search").is_none(),
+                "{tool_name}"
+            );
+        }
+        assert_eq!(
+            manager.check_approval_answer(
+                &approval_id,
+                ExternalApprovalDecision::Allow { remember: false },
+                None,
+            )?,
+            Some(consent),
+            "{tool_name}"
+        );
+
+        assert!(
+            manager
+                .deliver_approval_from(
+                    &approval_id,
+                    None,
+                    ExternalApprovalDecision::Deny { remember: false },
+                    Some(ApprovalResponder::Desktop),
+                )
+                .await?
+        );
+        assert_eq!(
+            harness.recv_approval_event().await,
+            Some(MockApprovalEvent::Denied {
+                id: engine_id.to_string(),
+            })
+        );
+        harness
+            .tx_event
+            .send(EngineEvent::TurnComplete {
+                source_accounting: false,
+                turn_id: None,
+                submission_id: None,
+                compaction_id: None,
+                usage: Usage::default(),
+                parent_route_usage: Usage::default(),
+                routed_usage_dropped_records: 0,
+                status: TurnOutcomeStatus::Completed,
+                error: None,
+                tool_catalog: None,
+                base_url: None,
+            })
+            .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn external_approval_is_never_acknowledged_when_its_decision_append_fails() -> Result<()> {
     let manager = test_manager(test_runtime_dir())?;
     let thread = manager
@@ -20594,6 +20768,8 @@ fn opening_manager_recovers_stale_queued_and_in_progress_work() -> Result<()> {
         system_prompt: None,
         task_id: None,
         parent_thread_id: None,
+        parent_edge_kind: None,
+        run_id: None,
         title: None,
         session_id: None,
         saved_session_checkpoint: None,
@@ -20695,6 +20871,7 @@ fn opening_manager_recovers_stale_queued_and_in_progress_work() -> Result<()> {
         item_ids: vec![completed_item.id.clone(), in_progress_item.id.clone()],
         steer_count: 0,
         agent_mail_message_id: None,
+        input_source: None,
         artifacts: Vec::new(),
         workspace: None,
         workspace_snapshots: Vec::new(),
@@ -20744,6 +20921,7 @@ fn opening_manager_recovers_stale_queued_and_in_progress_work() -> Result<()> {
         item_ids: vec![queued_item.id.clone()],
         steer_count: 0,
         agent_mail_message_id: None,
+        input_source: None,
         artifacts: Vec::new(),
         workspace: None,
         workspace_snapshots: Vec::new(),
@@ -20951,6 +21129,7 @@ fn seed_turns_with_user_messages(
             item_ids: vec![user_item_id, asst_item_id],
             steer_count: 0,
             agent_mail_message_id: None,
+            input_source: None,
             artifacts: Vec::new(),
             workspace: None,
             workspace_snapshots: Vec::new(),
@@ -21799,6 +21978,7 @@ fn restart_rebuild_restores_tool_call_identity_from_persisted_items() -> Result<
         item_ids: vec![user_item.id.clone(), call_item.id.clone()],
         steer_count: 0,
         agent_mail_message_id: None,
+        input_source: None,
         artifacts: Vec::new(),
         workspace: None,
         workspace_snapshots: Vec::new(),
@@ -22095,6 +22275,7 @@ fn restart_rebuild_keeps_in_flight_tool_call_identity() -> Result<()> {
         item_ids: vec![call_item.id.clone()],
         steer_count: 0,
         agent_mail_message_id: None,
+        input_source: None,
         artifacts: Vec::new(),
         workspace: None,
         workspace_snapshots: Vec::new(),
@@ -22206,6 +22387,7 @@ fn restart_rebuild_skips_steers_the_engine_never_delivered() -> Result<()> {
         item_ids: vec![delivered.id.clone(), dropped.id.clone(), pending.id.clone()],
         steer_count: 0,
         agent_mail_message_id: None,
+        input_source: None,
         artifacts: Vec::new(),
         workspace: None,
         workspace_snapshots: Vec::new(),
@@ -22318,6 +22500,7 @@ fn restart_rebuild_skips_legacy_tool_items_without_identity() -> Result<()> {
         item_ids: vec![user_item.id.clone(), legacy_tool_item.id.clone()],
         steer_count: 0,
         agent_mail_message_id: None,
+        input_source: None,
         artifacts: Vec::new(),
         workspace: None,
         workspace_snapshots: Vec::new(),
@@ -29657,4 +29840,652 @@ fn sanitize_agent_mail_text_bounds_oversized_tokens_and_redacts_case_insensitive
     assert!(!agent_mail_looks_like_raw_transcript(
         "Finished the bounded handoff cleanly."
     ));
+}
+
+#[tokio::test]
+async fn agent_mail_wake_sweeper_wakes_idle_thread_and_reads_never_wake() -> Result<()> {
+    use std::time::Instant as StdInstant;
+
+    let dir = test_runtime_dir();
+    let workspace = dir.join("ws-idle");
+    fs::create_dir_all(&workspace)?;
+    let manager = test_manager(dir)?;
+    let task_a = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(workspace.clone()),
+            task_id: Some("task_a".into()),
+            ..Default::default()
+        })
+        .await?;
+    let task_b = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(workspace),
+            task_id: Some("task_b".into()),
+            ..Default::default()
+        })
+        .await?;
+    let _harness_b = install_mock_engine(&manager, &task_b.id).await;
+
+    assert!(
+        manager
+            .list_agent_mail_for_thread(&task_b.id)
+            .await?
+            .is_empty()
+    );
+    assert!(manager.store.list_turns_for_thread(&task_b.id)?.is_empty());
+
+    manager
+        .queue_agent_mail(agent_mail_request(
+            "mail_idle_wake_1",
+            &task_a.id,
+            &task_b.id,
+            "task_a",
+            "Wake idle worker B for follow-up.",
+            AgentMailDeliveryMode::WakeAtSafeBoundary,
+        ))
+        .await?;
+
+    let deadline = StdInstant::now() + Duration::from_secs(5);
+    let delivered = loop {
+        let inbox = manager.list_agent_mail_for_thread(&task_b.id).await?;
+        if let Some(mail) = inbox
+            .iter()
+            .find(|mail| mail.message_id.as_str() == "mail_idle_wake_1")
+            && mail.status == AgentMailStatus::Delivered
+        {
+            break mail.clone();
+        }
+        if StdInstant::now() > deadline {
+            anyhow::bail!("idle wake sweeper did not deliver mail within 5s");
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    };
+    assert!(delivered.delivery_turn_id.is_some());
+    assert_eq!(manager.store.list_turns_for_thread(&task_b.id)?.len(), 1);
+
+    let _ = manager.list_agent_mail_for_thread(&task_b.id).await?;
+    let _ = manager
+        .mark_agent_mail_read(&task_b.id, &delivered.message_id)
+        .await?;
+    assert_eq!(manager.store.list_turns_for_thread(&task_b.id)?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_mail_wake_sweeper_skips_busy_thread_and_delivers_after_settle() -> Result<()> {
+    use std::time::Instant as StdInstant;
+
+    let dir = test_runtime_dir();
+    let workspace = dir.join("ws-busy");
+    fs::create_dir_all(&workspace)?;
+    let manager = test_manager(dir)?;
+    let task_a = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(workspace.clone()),
+            task_id: Some("task_a".into()),
+            ..Default::default()
+        })
+        .await?;
+    let task_b = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(workspace),
+            task_id: Some("task_b".into()),
+            ..Default::default()
+        })
+        .await?;
+    let harness_b = install_mock_engine(&manager, &task_b.id).await;
+
+    let active_turn = manager
+        .start_turn(
+            &task_b.id,
+            StartTurnRequest {
+                prompt: "busy work".into(),
+                ..Default::default()
+            },
+        )
+        .await?;
+
+    manager
+        .queue_agent_mail(agent_mail_request(
+            "mail_busy_wake_1",
+            &task_a.id,
+            &task_b.id,
+            "task_a",
+            "Wait until busy turn settles.",
+            AgentMailDeliveryMode::WakeAtSafeBoundary,
+        ))
+        .await?;
+
+    assert_eq!(manager.sweep_idle_agent_mail().await?, 0);
+    let queued = manager.list_agent_mail_for_thread(&task_b.id).await?;
+    assert_eq!(queued[0].status, AgentMailStatus::Queued);
+    assert_eq!(manager.store.list_turns_for_thread(&task_b.id)?.len(), 1);
+
+    harness_b
+        .tx_event
+        .send(EngineEvent::MessageComplete { index: 0 })
+        .await?;
+    harness_b
+        .tx_event
+        .send(EngineEvent::TurnComplete {
+            source_accounting: false,
+            turn_id: None,
+            submission_id: None,
+            compaction_id: None,
+            usage: Usage::default(),
+            parent_route_usage: Usage::default(),
+            routed_usage_dropped_records: 0,
+            status: TurnOutcomeStatus::Completed,
+            error: None,
+            tool_catalog: None,
+            base_url: None,
+        })
+        .await?;
+    wait_for_terminal_turn(&manager, &active_turn.id).await?;
+
+    let deadline = StdInstant::now() + Duration::from_secs(5);
+    loop {
+        let turns = manager.store.list_turns_for_thread(&task_b.id)?;
+        let mail_turns = turns
+            .iter()
+            .filter(|turn| turn.agent_mail_message_id.as_deref() == Some("mail_busy_wake_1"))
+            .count();
+        if mail_turns == 1 {
+            break;
+        }
+        if StdInstant::now() > deadline {
+            anyhow::bail!("settled thread did not receive wake mail turn");
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_mail_wake_sweeper_retries_retryable_failure_and_stops_at_attempt_cap() -> Result<()>
+{
+    let dir = test_runtime_dir();
+    let workspace = dir.join("ws-retry");
+    fs::create_dir_all(&workspace)?;
+    let manager = test_manager(dir)?;
+    let task_a = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(workspace.clone()),
+            task_id: Some("task_a".into()),
+            ..Default::default()
+        })
+        .await?;
+    let task_b = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(workspace),
+            task_id: Some("task_b".into()),
+            ..Default::default()
+        })
+        .await?;
+    let _harness_b = install_mock_engine(&manager, &task_b.id).await;
+
+    let msg_id = AgentMailMessageId::parse("mail_retry_wake_1")?;
+    manager
+        .queue_agent_mail(agent_mail_request(
+            msg_id.as_str(),
+            &task_a.id,
+            &task_b.id,
+            "task_a",
+            "Retryable failure then succeed.",
+            AgentMailDeliveryMode::QueueOnly,
+        ))
+        .await?;
+    {
+        let _mail_mutation = manager.store.mail_mutation.lock();
+        let mut envelope = manager.store.load_agent_mail(&msg_id)?;
+        envelope.delivery_mode = AgentMailDeliveryMode::WakeAtSafeBoundary;
+        envelope.trigger_turn = true;
+        envelope.status = AgentMailStatus::Failed;
+        envelope.attempt_count = 1;
+        envelope.failure = Some(codewhale_protocol::agent_mail::AgentMailFailureReceipt {
+            code: codewhale_protocol::agent_mail::AgentMailFailureCode::DestinationUnavailable,
+            message: "transient".into(),
+            retryable: true,
+            failed_at: Utc::now(),
+        });
+        manager.store.save_agent_mail(&envelope)?;
+    }
+    let swept = manager.sweep_idle_agent_mail().await?;
+    assert!(swept >= 1);
+    let inbox = manager.list_agent_mail_for_thread(&task_b.id).await?;
+    let delivered = inbox
+        .iter()
+        .find(|mail| mail.message_id == msg_id)
+        .expect("retried mail present");
+    assert_eq!(
+        delivered.status,
+        AgentMailStatus::Delivered,
+        "failure={:?}",
+        delivered.failure
+    );
+    assert!(delivered.delivery_turn_id.is_some());
+
+    let task_c = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(manager.get_thread(&task_a.id).await?.workspace.clone()),
+            task_id: Some("task_c".into()),
+            ..Default::default()
+        })
+        .await?;
+    let cap_id = AgentMailMessageId::parse("mail_cap_wake_1")?;
+    manager
+        .queue_agent_mail(agent_mail_request(
+            cap_id.as_str(),
+            &task_a.id,
+            &task_c.id,
+            "task_a",
+            "Capped delivery.",
+            AgentMailDeliveryMode::WakeAtSafeBoundary,
+        ))
+        .await?;
+    {
+        let _mail_mutation = manager.store.mail_mutation.lock();
+        let mut envelope = manager.store.load_agent_mail(&cap_id)?;
+        envelope.status = AgentMailStatus::Failed;
+        envelope.attempt_count = MAX_AGENT_MAIL_DELIVERY_ATTEMPTS;
+        envelope.failure = Some(codewhale_protocol::agent_mail::AgentMailFailureReceipt {
+            code: codewhale_protocol::agent_mail::AgentMailFailureCode::DestinationUnavailable,
+            message: "transient".into(),
+            retryable: true,
+            failed_at: Utc::now(),
+        });
+        manager.store.save_agent_mail(&envelope)?;
+    }
+    let _ = manager.sweep_idle_agent_mail().await?;
+    let capped = manager.store.load_agent_mail(&cap_id)?;
+    assert_eq!(capped.status, AgentMailStatus::Failed);
+    assert_eq!(
+        capped.failure.as_ref().map(|f| (f.code, f.retryable)),
+        Some((
+            codewhale_protocol::agent_mail::AgentMailFailureCode::AttemptLimit,
+            false
+        ))
+    );
+    assert_eq!(manager.sweep_idle_agent_mail().await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn continue_thread_from_checkpoint_keeps_identity_records_source_and_refuses_retired_or_unprovable()
+-> Result<()> {
+    let dir = test_runtime_dir();
+    let workspace = dir.join("ws-checkpoint");
+    fs::create_dir_all(&workspace)?;
+    let manager = test_manager(dir)?;
+    let thread = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(workspace),
+            ..Default::default()
+        })
+        .await?;
+    let _harness = install_mock_engine(&manager, &thread.id).await;
+
+    let unprovable = manager
+        .continue_thread_from_checkpoint(
+            &thread.id,
+            StartTurnRequest {
+                prompt: "revive before any checkpoint".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("thread without prior turn or session must refuse");
+    assert!(unprovable.is::<CheckpointWorkerUnprovableError>());
+
+    let first_turn = manager
+        .start_turn(
+            &thread.id,
+            StartTurnRequest {
+                prompt: "initial checkpoint turn".into(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(first_turn.input_summary, "initial checkpoint turn");
+    let _harness2 = install_mock_engine(&manager, &thread.id).await;
+    {
+        let mut active = manager.active.lock().await;
+        if let Some(state) = active.engines.get_mut(&thread.id) {
+            state.active_turn = None;
+        }
+    }
+
+    let revived_turn = manager
+        .continue_thread_from_checkpoint(
+            &thread.id,
+            StartTurnRequest {
+                prompt: "continue from checkpoint".into(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(revived_turn.thread_id, thread.id);
+    assert_eq!(
+        revived_turn.input_source.as_deref(),
+        Some("continued from checkpoint")
+    );
+
+    manager
+        .update_thread(
+            &thread.id,
+            UpdateThreadRequest {
+                archived: Some(true),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let retired = manager
+        .continue_thread_from_checkpoint(
+            &thread.id,
+            StartTurnRequest {
+                prompt: "revive archived".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("archived thread must refuse as retired");
+    assert!(retired.is::<CheckpointThreadRetiredError>());
+    Ok(())
+}
+
+async fn collect_replay_events(
+    manager: &RuntimeThreadManager,
+    thread_id: &str,
+) -> Result<Vec<RuntimeEventRecord>> {
+    let mut replay = manager.replay_events(thread_id, None, None).await?;
+    let mut events = Vec::new();
+    while let Some(batch) = replay.batches.recv().await {
+        events.extend(batch.map_err(anyhow::Error::msg)?);
+    }
+    Ok(events)
+}
+
+#[tokio::test]
+async fn update_thread_bare_model_preflights_before_save_and_emits_model_changed() -> Result<()> {
+    let mut config = two_custom_route_config();
+    config.provider = Some("ollama".to_string());
+    if let Some(providers) = config.providers.as_mut() {
+        providers.ollama = codewhale_runtime::config::ProviderConfig {
+            kind: Some("ollama".to_string()),
+            base_url: Some("http://127.0.0.1:9/v1".to_string()),
+            ..Default::default()
+        };
+    }
+    let manager = RuntimeThreadManager::open(
+        config.clone(),
+        PathBuf::from("."),
+        test_manager_config(test_runtime_dir()),
+    )?;
+    let ollama_thread = manager
+        .create_thread(CreateThreadRequest {
+            model_provider: Some("ollama".to_string()),
+            model: Some("local-default".to_string()),
+            ..Default::default()
+        })
+        .await?;
+    let err = manager
+        .update_thread(
+            &ollama_thread.id,
+            UpdateThreadRequest {
+                model: Some("auto".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("unresolved local ollama auto route must be refused before saving");
+    assert!(!err.to_string().is_empty());
+    assert_eq!(
+        manager.get_thread(&ollama_thread.id).await?.model,
+        "local-default"
+    );
+
+    let thread = manager
+        .create_thread(CreateThreadRequest {
+            model_provider: Some("custom-a".to_string()),
+            ..Default::default()
+        })
+        .await?;
+    assert_eq!(thread.model, "model-a");
+    let updated = manager
+        .update_thread(
+            &thread.id,
+            UpdateThreadRequest {
+                model: Some("model-a-large".to_string()),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(updated.model, "model-a-large");
+    let events = collect_replay_events(&manager, &thread.id).await?;
+    let changed = events
+        .iter()
+        .find(|event| event.event == "thread.model_changed")
+        .expect("thread.model_changed event emitted");
+    assert_eq!(changed.payload["from"], "model-a");
+    assert_eq!(changed.payload["to"], "model-a-large");
+    Ok(())
+}
+
+#[tokio::test]
+async fn update_thread_defers_mid_turn_model_switch_to_next_turn_boundary() -> Result<()> {
+    let mut config = two_custom_route_config();
+    if let Some(providers) = config.providers.as_mut()
+        && let Some(custom_b) = providers.custom.get_mut("custom-b")
+    {
+        custom_b.context_window = Some(65_536);
+    }
+    let manager = RuntimeThreadManager::open(
+        config,
+        PathBuf::from("."),
+        test_manager_config(test_runtime_dir()),
+    )?;
+    let thread = manager
+        .create_thread(CreateThreadRequest {
+            model_provider: Some("custom-a".to_string()),
+            ..Default::default()
+        })
+        .await?;
+    let mut harness = install_mock_engine(&manager, &thread.id).await;
+    let turn1 = manager
+        .start_turn(
+            &thread.id,
+            StartTurnRequest {
+                prompt: "turn one".to_string(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let _ = harness.rx_op.recv().await;
+
+    let deferred = manager
+        .update_thread(
+            &thread.id,
+            UpdateThreadRequest {
+                model_provider: Some("custom-b".to_string()),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(deferred.model, "model-a");
+    assert_eq!(deferred.model_provider_id.as_deref(), Some("custom-a"));
+    let pre_events = collect_replay_events(&manager, &thread.id).await?;
+    assert!(
+        !pre_events
+            .iter()
+            .any(|event| event.event == "thread.model_changed")
+    );
+
+    harness
+        .tx_event
+        .send(EngineEvent::TurnComplete {
+            source_accounting: false,
+            turn_id: Some(turn1.id.clone()),
+            submission_id: None,
+            compaction_id: None,
+            usage: Usage::default(),
+            parent_route_usage: Usage::default(),
+            routed_usage_dropped_records: 0,
+            status: TurnOutcomeStatus::Completed,
+            error: None,
+            tool_catalog: None,
+            base_url: None,
+        })
+        .await?;
+
+    let (settled, post_events) = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let current = manager.get_thread(&thread.id).await?;
+            let events = collect_replay_events(&manager, &thread.id).await?;
+            if current.model == "model-b"
+                && events.iter().any(|ev| ev.event == "thread.model_changed")
+            {
+                break Ok::<_, anyhow::Error>((current, events));
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await??;
+    assert_eq!(settled.model_provider_id.as_deref(), Some("custom-b"));
+    assert_eq!(settled.model, "model-b");
+
+    let changed = post_events
+        .iter()
+        .find(|event| event.event == "thread.model_changed")
+        .expect("thread.model_changed emitted at turn boundary");
+    assert_eq!(changed.payload["from"], "model-a");
+    assert_eq!(changed.payload["to"], "model-b");
+    assert!(post_events.iter().any(|event| {
+        event.event == "item.completed"
+            && event.payload["item"]["kind"] == "status"
+            && event.payload["item"]["metadata"]["model_changed"]["to"] == "model-b"
+    }));
+
+    let turn2 = manager
+        .start_turn(
+            &thread.id,
+            StartTurnRequest {
+                prompt: "turn two".to_string(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(turn2.effective_provider_id.as_deref(), Some("custom-b"));
+    assert_eq!(turn2.effective_model.as_deref(), Some("model-b"));
+    match harness.rx_op.recv().await {
+        Some(Op::SendMessage(TurnSpec {
+            route, compaction, ..
+        })) => {
+            assert_eq!(route.identity.key.as_str(), "custom-b");
+            assert_eq!(route.model, "model-b");
+            assert_eq!(compaction.effective_context_window, Some(65_536));
+        }
+        other => panic!("expected send on custom-b after boundary, got {other:?}"),
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn update_fleet_worker_thread_model_enforces_worker_pool_before_save() -> Result<()> {
+    let _home = crate::test_support::SealedHome::new();
+    let mut config = two_custom_route_config();
+    let identity_b = config
+        .resolve_provider_pin_identity("custom-b")
+        .map_err(anyhow::Error::msg)?;
+    let (binding_b, _) = crate::provider_catalog_live::inventory_scope(&config, &identity_b)
+        .map_err(anyhow::Error::msg)?;
+    let base_b = config.base_url_for_route(&identity_b);
+    let fingerprint_b = codewhale_config::catalog::base_url_fingerprint(&base_b);
+    let ticket_b = crate::provider_catalog_live::begin_refresh_for_identity(
+        identity_b.provider,
+        identity_b.key.as_str(),
+        &base_b,
+    );
+    let _ = crate::provider_catalog_live::record_success_if_current(
+        &ticket_b,
+        codewhale_config::catalog::ProviderCatalogDelta {
+            provider: identity_b.key.to_string(),
+            base_url_fingerprint: fingerprint_b,
+            fetched_at: codewhale_config::catalog::now_unix(),
+            offerings: vec![codewhale_config::catalog::CatalogOffering {
+                provider: identity_b.key.to_string(),
+                wire_model_id: "allowed-b".to_string(),
+                endpoint_key: "chat".to_string(),
+                tool_call: Some(true),
+                model_type: Some("chat".to_string()),
+                ..Default::default()
+            }],
+        },
+    );
+    crate::worker_model_pool::update(
+        &config,
+        &identity_b,
+        crate::worker_model_pool::SetWorkerPool {
+            mode: crate::worker_model_pool::WorkerPoolMode::Selected,
+            models: std::collections::BTreeSet::from(["allowed-b".to_string()]),
+            expected_revision: 0,
+            binding_id: binding_b,
+        },
+        &Default::default(),
+    )?;
+
+    if let Some(providers) = config.providers.as_mut()
+        && let Some(custom_b) = providers.custom.get_mut("custom-b")
+    {
+        custom_b.model = Some("model-b".to_string());
+    }
+
+    let manager = RuntimeThreadManager::open(
+        config,
+        PathBuf::from("."),
+        test_manager_config(test_runtime_dir()),
+    )?;
+    let worker_thread = manager
+        .create_thread(CreateThreadRequest {
+            model_provider: Some("custom-a".to_string()),
+            ..Default::default()
+        })
+        .await?;
+    assert_eq!(worker_thread.model, "model-a");
+
+    let disallowed = manager
+        .update_fleet_worker_thread_model(
+            &worker_thread.id,
+            UpdateThreadRequest {
+                model_provider: Some("custom-b".to_string()),
+                model: Some("model-b".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("disallowed pool model must be refused before saving");
+    assert!(disallowed.to_string().contains("worker pool"));
+    let persisted = manager.get_thread(&worker_thread.id).await?;
+    assert_eq!(persisted.model_provider_id.as_deref(), Some("custom-a"));
+    assert_eq!(persisted.model, "model-a");
+
+    let allowed = manager
+        .update_fleet_worker_thread_model(
+            &worker_thread.id,
+            UpdateThreadRequest {
+                model_provider: Some("custom-b".to_string()),
+                model: Some("allowed-b".to_string()),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(allowed.id, worker_thread.id);
+    assert_eq!(allowed.model_provider_id.as_deref(), Some("custom-b"));
+    assert_eq!(allowed.model, "allowed-b");
+    let events = manager.events_since(&worker_thread.id, None);
+    assert!(events.into_iter().flatten().any(|ev| {
+        ev.event == "thread.model_changed"
+            && ev.payload["from"] == "model-a"
+            && ev.payload["to"] == "allowed-b"
+    }));
+    Ok(())
 }

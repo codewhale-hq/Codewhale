@@ -393,7 +393,8 @@ fn native_tool_support_for_payload(mode: RequestPayloadMode) -> SupportState {
     match mode {
         RequestPayloadMode::ChatCompletions
         | RequestPayloadMode::Responses
-        | RequestPayloadMode::AnthropicMessages => SupportState::Supported,
+        | RequestPayloadMode::AnthropicMessages
+        | RequestPayloadMode::GenerateContent => SupportState::Supported,
     }
 }
 

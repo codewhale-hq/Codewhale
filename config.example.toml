@@ -866,9 +866,8 @@ base_url = "https://api.deepseek.com/beta"
 
 # OpenCode Zen (https://opencode.ai/docs/zen/)
 # Model-aware gateway: GPT/Muse Spark use Responses, Claude/Qwen use Anthropic
-# Messages, and DeepSeek/MiniMax/GLM/Kimi/Grok/free models use Chat Completions.
-# Gemini uses a Google-specific protocol that Codewhale does not implement and
-# therefore fails closed instead of being sent with the wrong request shape.
+# Messages, Gemini uses native Generate Content, and DeepSeek/MiniMax/GLM/Kimi/Grok/free
+# models use Chat Completions.
 # Env vars: OPENCODE_ZEN_API_KEY (preferred), OPENCODE_API_KEY,
 # OPENCODE_ZEN_BASE_URL, OPENCODE_ZEN_MODEL
 [providers.opencode_zen]
@@ -924,13 +923,13 @@ base_url = "https://api.deepseek.com/beta"
 # model = "mistral-code-latest"            # or mistral-medium-latest, mistral-small-latest, mistral-large-latest
 
 # Google Gemini — Google AI Studio (https://aistudio.google.com/apikey)
-# OpenAI-compatible Chat Completions route on the official Gemini endpoint;
-# this is the supported Gemini path (see docs/PROVIDERS.md).
+# Native Gemini Generate Content route (`:streamGenerateContent?alt=sse`) on
+# the official Generative Language endpoint (see docs/PROVIDERS.md).
 # Provider aliases: google, gemini, google-gemini, ai-studio
 # Env var aliases: GEMINI_API_KEY, GOOGLE_API_KEY, GEMINI_BASE_URL, GOOGLE_BASE_URL
 [providers.google]
 # api_key = "YOUR_GEMINI_API_KEY"
-# base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
+# base_url = "https://generativelanguage.googleapis.com/v1beta"
 # model = "gemini-3.1-pro-preview"
 
 # ─────────────────────────────────────────────────────────────────────────────────

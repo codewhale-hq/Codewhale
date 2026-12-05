@@ -129,6 +129,16 @@ docs = "docs/TOOL_SURFACE.md"
 owner = "crates/engine/src/tools/web_search.rs"
 
 [[feature]]
+id = "web-search-consent"
+name = "Third-party web search consent"
+summary = "Asks once before a search goes to a third-party search service; [search] third_party = ask, on or off."
+status = "stable"
+surfaces = { tui = "stable", api = "stable" }
+since = "unreleased"
+docs = "docs/CONFIGURATION.md#web-search-provider"
+owner = "crates/engine/src/tools/web/consent.rs"
+
+[[feature]]
 id = "apply-patch"
 name = "apply_patch"
 summary = "Edits files with structured patches the user can review and undo."
@@ -1043,7 +1053,7 @@ owner = "crates/engine/src/tools/context_archive.rs"
 [[feature]]
 id = "usage-statistics"
 name = "Usage statistics"
-summary = "Read-only native usage subtotals, per-model cache use and execution diagnostics; missing coverage stays explicit."
+summary = "Read-only native usage subtotals, per-model cache, Fleet role usage and diagnostics; missing coverage stays explicit."
 status = "experimental"
 surfaces = { tui = "partial" }
 since = "0.10.3"

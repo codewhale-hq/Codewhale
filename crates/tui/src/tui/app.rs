@@ -1096,6 +1096,7 @@ pub struct ViewportState {
     /// Last left-click trace over the composer, for double/triple-click
     /// word/line selection (crossterm does not decode click counts).
     pub composer_click_trace: Option<crate::tui::mouse_ui::ComposerClickTrace>,
+    pub transcript_click_trace: Option<crate::tui::mouse_ui::ComposerClickTrace>,
     /// Painted band occupied by the active approval or question sheet. Stored
     /// so wheel routing can prefer the prompt over side surfaces underneath it.
     pub last_prompt_area: Option<Rect>,
@@ -1163,6 +1164,7 @@ impl Default for ViewportState {
             last_composer_area: None,
             interaction_targets: crate::tui::tideline::InteractionRegistry::default(),
             composer_click_trace: None,
+            transcript_click_trace: None,
             last_prompt_area: None,
             last_workbar_area: None,
             last_infoline_hitboxes: Vec::new(),

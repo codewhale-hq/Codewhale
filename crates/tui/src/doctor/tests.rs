@@ -165,6 +165,7 @@ async fn search_probe_counts_any_http_response_as_transport_only() {
             base_url: Some(server.uri()),
             api_key: None,
             native: None,
+            third_party: None,
         });
         let mut __cw_config_init_1_value: codewhale_runtime::config::Config = Default::default();
         __cw_config_init_1_value.search = __cw_config_init_1_0;
@@ -222,6 +223,7 @@ async fn search_probe_does_not_follow_redirects() {
             base_url: Some(server.uri()),
             api_key: None,
             native: None,
+            third_party: None,
         });
         let mut __cw_config_init_2_value: codewhale_runtime::config::Config = Default::default();
         __cw_config_init_2_value.search = __cw_config_init_2_0;
@@ -251,6 +253,7 @@ async fn search_probe_respects_network_policy_without_contacting_the_authority()
             base_url: Some("https://search.example/private?token=secret".to_string()),
             api_key: None,
             native: None,
+            third_party: None,
         });
         let __cw_config_init_3_1 = Some(codewhale_config::NetworkPolicyToml {
             default: "allow".to_string(),

@@ -3081,7 +3081,7 @@
       "kind": "Google",
       "id": "google",
       "label": "Google Gemini",
-      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta",
       "default_model": "gemini-3.1-pro-preview",
       "env_vars": [
         "GOOGLE_API_KEY",
@@ -3097,12 +3097,12 @@
         "ai-studio",
         "aistudio"
       ],
-      "wire_policy": "chat_completions",
+      "wire_policy": "generate_content",
       "credential_help": {
         "acquisition": "api_key",
         "credential_url": "https://aistudio.google.com/apikey",
-        "docs_url": "https://ai.google.dev/gemini-api/docs/openai",
-        "guidance": "Create a Google AI Studio API key. Codewhale uses the official Gemini OpenAI-compatible endpoint and never reads Google OAuth files."
+        "docs_url": "https://ai.google.dev/gemini-api/docs",
+        "guidance": "Create a Google AI Studio API key. Codewhale uses the native Gemini Generate Content API and never reads Google OAuth files."
       },
       "selectable": true,
       "retired": false,

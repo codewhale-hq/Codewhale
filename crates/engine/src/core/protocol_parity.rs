@@ -1267,6 +1267,18 @@ pub fn op_to_protocol(op: &Op) -> wire_op::Op {
                 output_tokens: limits.output_tokens,
             }),
         },
+        Op::SetRoute { route, mode } => {
+            let route_limits = crate::route_budget::known_route_limits(route.candidate.limits());
+            wire_op::Op::SetModel {
+                model: route.model.clone(),
+                mode: app_mode_str(*mode).to_string(),
+                route_limits: route_limits.map(|limits| wire_op::RouteLimits {
+                    context_tokens: limits.context_tokens,
+                    input_tokens: limits.input_tokens,
+                    output_tokens: limits.output_tokens,
+                }),
+            }
+        }
         Op::SetCompaction { config } => wire_op::Op::SetCompaction {
             config: compaction_to_wire(config),
         },

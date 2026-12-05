@@ -139,6 +139,7 @@ fn wire_label(policy: WirePolicy) -> String {
         WirePolicy::Fixed(WireFormat::ChatCompletions) => "chat-completions".to_string(),
         WirePolicy::Fixed(WireFormat::Responses) => "responses".to_string(),
         WirePolicy::Fixed(WireFormat::AnthropicMessages) => "anthropic-messages".to_string(),
+        WirePolicy::Fixed(WireFormat::GenerateContent) => "generate-content".to_string(),
         WirePolicy::ModelAware => "model-aware".to_string(),
     }
 }

@@ -44,6 +44,58 @@ export const sessionsAdapter: DshAdapter = {
   },
 }
 
+export function createBundledSystemPromptView(host: AdapterHost, ctx: any): Record<string, unknown> {
+  return {
+    getSectionOrder() {
+      return 117
+    },
+    section(definition: unknown) {
+      if (definition === null || typeof definition !== 'object' || Array.isArray(definition)) {
+        throw new RpcError(ErrorCode.InvalidParams, 'expected a system prompt section object')
+      }
+      const { name, text } = definition as { name?: unknown; text?: unknown }
+      if (typeof name !== 'string' || name.length === 0) {
+        throw new RpcError(ErrorCode.InvalidParams, 'system prompt section name must be a non-empty string')
+      }
+      const rawText = typeof text === 'function' ? text({ agent: undefined }) : text
+      if (typeof rawText !== 'string' || rawText.trim().length === 0) {
+        throw new RpcError(ErrorCode.InvalidParams, 'system prompt section text must be a non-empty string')
+      }
+      const baseId = name
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '_')
+        .replace(/^[^a-z]+/, 's_')
+        .slice(0, 56) || 'section'
+      const register = host.registerPromptSection
+      if (!register) throw new RpcError(ErrorCode.NotAvailable, 'prompt section registration is unavailable')
+      const disposers: Array<() => void> = []
+      const bytes = Buffer.byteLength(rawText, 'utf8')
+      if (bytes <= 4096) {
+        disposers.push(register(ctx, { id: baseId, text: rawText }))
+      } else {
+        const lines = rawText.split('\n')
+        let chunk = ''
+        let part = 1
+        for (const line of lines) {
+          const candidate = chunk.length === 0 ? line : `${chunk}\n${line}`
+          if (Buffer.byteLength(candidate, 'utf8') > 4096 && chunk.length > 0) {
+            disposers.push(register(ctx, { id: `${baseId}_${part++}`, text: chunk }))
+            chunk = line
+          } else {
+            chunk = candidate
+          }
+        }
+        if (chunk.length > 0) {
+          disposers.push(register(ctx, { id: `${baseId}_${part}`, text: chunk }))
+        }
+      }
+      return () => {
+        for (const dispose of disposers) dispose()
+      }
+    },
+  }
+}
+
 export const systemPromptAdapter: DshAdapter = {
   service: 'systemPrompt',
   define() {

@@ -579,6 +579,38 @@ impl Default for WorkerRuntimeProfile {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkerWriteScope {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writable_roots: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writable_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coordination_contracts: Vec<String>,
+}
+
+impl WorkerWriteScope {
+    #[must_use]
+    pub fn read_only() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn is_read_only(&self) -> bool {
+        self.writable_roots.is_empty()
+            && self.writable_files.is_empty()
+            && self.coordination_contracts.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkerPoolAdmission {
+    pub provider_id: String,
+    pub wire_model_id: String,
+    pub pool_mode: String,
+    pub pool_revision: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChildActivationIdentity {
     pub owner_session_id: String,

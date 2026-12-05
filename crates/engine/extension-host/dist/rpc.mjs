@@ -40,6 +40,7 @@ var METHODS = [
   { name: "subagent/start", direction: "host_to_core", request: true, params: "SubagentStartParams", tiers: ["plugin", "builtin"] },
   { name: "subagent/result", direction: "host_to_core", request: true, params: "SubagentHandleParams", tiers: ["plugin", "builtin"] },
   { name: "subagent/dispose", direction: "host_to_core", request: true, params: "SubagentHandleParams", tiers: ["plugin", "builtin"] },
+  { name: "subagent/prompt", direction: "host_to_core", request: true, params: "SubagentPromptParams", tiers: ["plugin", "builtin"] },
   { name: "dsh/broker", direction: "host_to_core", request: true, params: "DshBrokerParams", tiers: ["plugin", "builtin"] },
   { name: "proc/launch", direction: "host_to_core", request: true, params: "ProcLaunchParams", tiers: ["builtin"] },
   { name: "proc/read", direction: "host_to_core", request: true, params: "ProcSessionParams", tiers: ["builtin"] },
@@ -59,7 +60,7 @@ var SHAPES = {
   ActivateParams: {
     strict: false,
     required: { owner: { ref: "OwnerRef" }, plugin_name: "string", entry: { ref: "EntryRef" } },
-    optional: { scope: { ref: "EntryRef" }, config: "json", data_dir: "string" }
+    optional: { scope: { ref: "EntryRef" }, config: "json", data_dir: "string", bundled_first_party: "boolean" }
   },
   CancelParams: {
     strict: true,
@@ -254,6 +255,11 @@ var SHAPES = {
   SubagentHandleParams: {
     strict: true,
     required: { owner: { ref: "OwnerRef" }, ticket: "string", child_id: "string" },
+    optional: {}
+  },
+  SubagentPromptParams: {
+    strict: true,
+    required: { owner: { ref: "OwnerRef" }, ticket: "string", child_id: "string", prompt: "string", mode: "string" },
     optional: {}
   },
   SubagentStartParams: {

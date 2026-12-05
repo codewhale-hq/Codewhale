@@ -1,58 +1,5 @@
 [
   {
-    "name": "bash",
-    "description": "Execute a shell command in the workspace (optional cwd) and return stdout and stderr (last 400 lines or 16KB; the full output is saved as an artifact). Optional timeout is foreground seconds (default 30 seconds); a command still running then moves to the background by itself — never killed for time — returning output so far, last-output age, build phase, and a task_id. Set background=true for >5s or parallel jobs, and description for a short UI label. Call task_shell_wait with that task_id to read more or wait; do not sleep-poll with bash. Before a final answer, collect every still-relevant background task (wait only when genuinely blocked) and cancel any that no longer matter. In Ask, after a sandbox denial, retry the exact command once with sandbox_permissions (the narrowest wider mode that suffices) and a one-sentence justification; the approval prompt asks the user.",
-    "input_schema": {
-      "additionalProperties": false,
-      "properties": {
-        "background": {
-          "description": "Run immediately in the background and return a task_id (good for >5s or parallel jobs; incompatible with read_only=true). Call task_shell_wait to wait or cancel.",
-          "type": "boolean"
-        },
-        "command": {
-          "description": "The command to execute. Actual execution shell: `/bin/bash`. Use Bash syntax: pipelines, redirections, $(command), and && / || are supported. Quote paths and variable expansions, such as \"$path\"; use single quotes for literal text. For literal multiline input, use a quoted heredoc delimiter (<<'EOF') with its closing delimiter on a separate line. Use only installed programs; do not assume GNU-specific flags on macOS/BSD. Example: printf '%s\\n' 'sample'.",
-          "type": "string"
-        },
-        "cwd": {
-          "description": "Optional workspace-relative working directory.",
-          "type": "string"
-        },
-        "description": {
-          "description": "Optional few-word summary shown to the user beside the command.",
-          "type": "string"
-        },
-        "justification": {
-          "description": "Required with sandbox_permissions: one sentence explaining why this exact command needs wider access.",
-          "type": "string"
-        },
-        "read_only": {
-          "description": "Set true to run analysis code (including Python/SQLite) or a network fetch (curl) with mandatory native filesystem read-only isolation. Outbound network is on only in Full Access when the session sandbox, the network policy and your network grant allow it. Available during peer writes. Refused when native enforcement is unavailable; no background, stdin, external backend, or sandbox escalation.",
-          "type": "boolean"
-        },
-        "sandbox_permissions": {
-          "description": "The wider sandbox mode this exact command needs. Use only as a one-shot retry after a sandbox denial; requires justification and user approval in Ask.",
-          "enum": [
-            "workspace-write",
-            "danger-full-access"
-          ],
-          "type": "string"
-        },
-        "timeout": {
-          "description": "Optional seconds to wait in the foreground (default 30 seconds). A command still running then is not killed: it moves to the background by itself and you get its output so far, how long ago it last printed, its build phase, and a task_id. Call task_shell_wait directly with that task_id to read more or wait for it; do not sleep-poll with bash.",
-          "type": "number"
-        }
-      },
-      "required": [
-        "command"
-      ],
-      "type": "object"
-    },
-    "allowed_callers": [
-      "direct"
-    ],
-    "defer_loading": false
-  },
-  {
     "name": "create_goal",
     "description": "Start the session's persistent goal for an objective needing more than one turn or verified completion, even if the user did not say \"goal\". Not for questions or one-shot edits. Work continues across turns until verified complete, blocked, or stopped. This call records the goal; prose records nothing. Keep the full objective. No confirmation needed (the user sees a receipt and can /goal pause or clear). Only one unfinished goal at a time.",
     "input_schema": {

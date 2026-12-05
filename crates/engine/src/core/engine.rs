@@ -496,6 +496,8 @@ pub struct EngineConfig {
     /// `Config::search_native`: `None` lets provider-native search lead on
     /// routes that offer it; `Some(false)` keeps the chosen provider first.
     pub search_native: Option<bool>,
+    pub search_third_party: Option<codewhale_runtime::config::SearchThirdParty>,
+    pub search_consent_implied: bool,
     /// Per-step DeepSeek API timeout for sub-agent `create_message` requests.
     /// Resolved from `[subagents] api_timeout_secs` (clamped to 1..=3600)
     /// once at engine construction, then threaded onto every
@@ -669,6 +671,8 @@ impl Default for EngineConfig {
             search_api_key: None,
             search_base_url: None,
             search_native: None,
+            search_third_party: None,
+            search_consent_implied: true,
             subagent_api_timeout: Duration::from_secs(
                 codewhale_runtime::config::DEFAULT_SUBAGENT_API_TIMEOUT_SECS,
             ),
@@ -1044,6 +1048,9 @@ pub fn project_history_for_restore(
 
 pub struct Engine {
     rlm_host: Option<rlm_host::RlmHostState>,
+    third_party_search: crate::tools::web::consent::ThirdPartySearchPermit,
+    search_third_party_unsaved: Option<codewhale_runtime::config::SearchThirdParty>,
+    search_consent_held: std::sync::atomic::AtomicBool,
     host_profile: EngineHostProfile,
     owner_surface_attached: bool,
     turn_run_origin: RunOrigin,
@@ -2874,6 +2881,9 @@ impl Engine {
         };
         let engine = Engine {
             rlm_host,
+            third_party_search: crate::tools::web::consent::ThirdPartySearchPermit::default(),
+            search_third_party_unsaved: None,
+            search_consent_held: std::sync::atomic::AtomicBool::new(false),
             config,
             api_config: api_config.clone(),
             instruction_settings,
@@ -3668,10 +3678,15 @@ impl Engine {
         // Prompt composition is mode-agnostic. Keep the hash-guarded refresh
         // because embedders may still derive custom prompt bytes from session
         // context; bundled prompts remain byte-identical across modes.
+        let plan_visibility_changed =
+            (self.current_mode == AppMode::Plan) != (authority.mode == AppMode::Plan);
         let mode_changed = self.current_mode != authority.mode;
         self.current_mode = authority.mode;
         if mode_changed {
             self.refresh_system_prompt_with_reason("mode");
+        }
+        if plan_visibility_changed && self.session.pending_prefix_change_reason.is_none() {
+            self.session.pending_prefix_change_reason = Some("mode".to_string());
         }
         self.session.allow_shell = authority.allow_shell;
         self.config.allow_shell = authority.allow_shell;
@@ -4804,6 +4819,34 @@ impl Engine {
                                     .await;
                             }
                         }
+                        Op::SetRoute { route, mode: _ } => {
+                            let previous_model = self.session.model.clone();
+                            let previous_identity = self.api_provider_identity.clone();
+                            if let Err(err) =
+                                self.install_resolved_runtime_route_async(*route).await
+                            {
+                                let _ = self
+                                    .send_event(Event::status(format!(
+                                        "Failed to switch route: {err}"
+                                    )))
+                                    .await;
+                            } else {
+                                self.session.auto_model =
+                                    self.session.model.trim().eq_ignore_ascii_case("auto");
+                                self.refresh_system_prompt_with_reason("model");
+                                self.emit_session_updated().await;
+                                if previous_model != self.session.model
+                                    || previous_identity != self.api_provider_identity
+                                {
+                                    let _ = self
+                                        .send_event(Event::status(format!(
+                                            "Model set to: {}",
+                                            self.session.model
+                                        )))
+                                        .await;
+                                }
+                            }
+                        }
                         Op::SetCompaction { config } => {
                             // Hosts resend the compaction config on every route,
                             // model or session sync, and those syncs move the
@@ -5350,6 +5393,15 @@ impl Engine {
                             // A provider picked in-session is a pin; only an
                             // explicit `[search] native = true` still leads.
                             self.config.search_native.get_or_insert(false);
+                            self.config.search_consent_implied = true;
+                            if self.third_party_search.chosen().is_some() {
+                                self.third_party_search.choose(Some(
+                                    crate::tools::web::consent::ChosenSearch {
+                                        provider,
+                                        native_off: self.config.search_native == Some(false),
+                                    },
+                                ));
+                            }
                         }
                         Op::Shutdown => {
                             break;
@@ -8942,6 +8994,13 @@ impl Engine {
             ),
         );
         context.turn_deadline = self.nested_work_deadline();
+        context.third_party_search = self.refreshed_third_party_search();
+        if self.child_host.is_none() {
+            context.search_provider = self.config.search_provider;
+            if self.config.search_native == Some(false) {
+                context.provider_native_search = None;
+            }
+        }
         Some(context)
     }
 
@@ -9063,6 +9122,7 @@ impl Engine {
                     None
                 };
             context.acp_host = self.is_acp_turn().then_some(authority.mode);
+            context.third_party_search = self.refreshed_third_party_search();
             context.refresh_live_posture();
             return context;
         }
@@ -9161,6 +9221,7 @@ impl Engine {
         ctx.search_provider = self.config.search_provider;
         ctx.search_api_key = self.config.search_api_key.clone();
         ctx.search_base_url = self.config.search_base_url.clone();
+        ctx.third_party_search = self.refreshed_third_party_search();
         ctx.route_capabilities = route.capabilities;
         if route.capabilities.server_side_web_search.is_supported()
             && self.config.search_native != Some(false)
@@ -12938,6 +12999,7 @@ mod approval;
 mod approval_publication;
 mod compaction;
 mod context;
+mod search_consent;
 pub(crate) use context::offers_retrieval;
 pub mod handle;
 pub use handle::AutoReviewRetryApprovalError;

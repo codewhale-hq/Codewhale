@@ -1479,7 +1479,8 @@ pub fn registry_host_request<E: HostEvents + ?Sized>(
         }),
         HostRequest::SubagentStart(_)
         | HostRequest::SubagentResult(_)
-        | HostRequest::SubagentDispose(_) => Err(RpcErrorWire {
+        | HostRequest::SubagentDispose(_)
+        | HostRequest::SubagentPrompt(_) => Err(RpcErrorWire {
             code: error_code::NOT_AVAILABLE,
             message: "subagent requests are not served here".to_string(),
             data: None,

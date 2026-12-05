@@ -303,9 +303,18 @@ pub(crate) fn require_worker_with_health(
     wire_model: &str,
     health: &ProviderReadinessSnapshot,
 ) -> Result<()> {
+    admit_worker_with_health(config, identity, wire_model, health).map(|_| ())
+}
+
+pub(crate) fn admit_worker_with_health(
+    config: &Config,
+    identity: &ProviderIdentity,
+    wire_model: &str,
+    health: &ProviderReadinessSnapshot,
+) -> Result<Option<WorkerPoolView>> {
     let files = PoolFiles::for_connection(config, identity)?;
     let Some(stored) = files.read()? else {
-        return Ok(());
+        return Ok(None);
     };
     let verified_chat = stored.verified_chat_models.contains(wire_model);
     let pool = files.view(config, identity, stored);
@@ -336,7 +345,7 @@ pub(crate) fn require_worker_with_health(
             && inventory.is_current(config, identity),
         "This worker route lacks current chat and tool evidence"
     );
-    Ok(())
+    Ok(Some(pool))
 }
 
 #[cfg(test)]

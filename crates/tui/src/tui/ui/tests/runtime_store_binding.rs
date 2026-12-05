@@ -1379,6 +1379,8 @@ fn fixture_thread(
         task_id: None,
         title: None,
         parent_thread_id: None,
+        parent_edge_kind: None,
+        run_id: None,
         last_read: None,
         session_id: None,
         saved_session_checkpoint: None,

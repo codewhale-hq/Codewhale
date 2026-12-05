@@ -2340,6 +2340,24 @@ impl CodewhaleClient {
         body_retry_after: Option<Duration>,
     ) -> LlmError {
         let route = self.admitted_identity.key.as_str();
+        if self.wire_format == WireFormat::GenerateContent {
+            let mapped = gemini::map_gemini_error(status, body);
+            if matches!(mapped, LlmError::AuthenticationError(_)) && !matches!(status, 401 | 403) {
+                return mapped;
+            }
+            if matches!(
+                mapped,
+                LlmError::RateLimited { .. } | LlmError::QuotaExhausted(_)
+            ) && status != 429
+            {
+                return LlmError::from_http_response_with_retry_hints(
+                    429,
+                    body,
+                    retry_after,
+                    body_retry_after,
+                );
+            }
+        }
         let error = match status {
             401 | 403 => LlmError::from_http_response_with_auth_context(
                 status,
@@ -2894,6 +2912,7 @@ fn build_default_headers(
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     let api_key = api_key.trim();
     let uses_anthropic_messages = wire_format == WireFormat::AnthropicMessages;
+    let uses_generate_content = wire_format == WireFormat::GenerateContent;
     if uses_anthropic_messages {
         // #3014: most Messages API routes authenticate with `x-api-key`.
         // OpenModel also supports Bearer auth for Messages, and its `/models`
@@ -2924,6 +2943,15 @@ fn build_default_headers(
         )
     {
         Some(HeaderName::from_static("x-api-key"))
+    } else if !api_key.is_empty()
+        && uses_generate_content
+        && !listing_on_custom_host
+        && !matches!(
+            api_provider,
+            ProviderKind::OpencodeGo | ProviderKind::OpencodeZen | ProviderKind::Codewhale
+        )
+    {
+        Some(HeaderName::from_static("x-goog-api-key"))
     } else if !api_key.is_empty()
         && api_provider == ProviderKind::XiaomiMimo
         && (xiaomi_mimo_base_url_uses_token_plan(base_url)
@@ -3118,6 +3146,9 @@ fn provider_wire_format_for_config(
         }
         if wire_config_prefers_responses(wire) {
             return WireFormat::Responses;
+        }
+        if codewhale_config::provider::wire_dialect_prefers_generate_content(wire) {
+            return WireFormat::GenerateContent;
         }
     }
 
@@ -3800,6 +3831,29 @@ impl CodewhaleClient {
                 )
                 .with_omitted_tool_names(omitted_tool_names))
             }
+            WireFormat::GenerateContent => {
+                let wire_model = declared_wire_model
+                    .clone()
+                    .unwrap_or_else(|| request.model.clone());
+                let body = gemini::build_generate_content_body(&request);
+                let url = gemini::gemini_generate_content_url(&self.base_url, &wire_model);
+                let shape = if self.api_provider == ProviderKind::OpencodeZen {
+                    RouteShape::OpencodeZen
+                } else if self.api_provider == ProviderKind::Custom {
+                    RouteShape::CustomCompatible
+                } else {
+                    RouteShape::Standard
+                };
+                Ok(PreparedOutboundRequest::new(
+                    dialect,
+                    self.endpoint_identity(url, shape),
+                    wire_model,
+                    body,
+                    requested_effort,
+                    None,
+                    entrypoint,
+                ))
+            }
         }
         .map(|prepared| prepared.with_responses_profile_id(self.responses_profile_id))
     }
@@ -4289,6 +4343,7 @@ impl CodewhaleClient {
             let response = match prepared.dialect {
                 WireDialect::OpenAiResponses => self.handle_responses_message(&prepared).await?,
                 WireDialect::AnthropicMessages => self.handle_anthropic_message(&prepared).await?,
+                WireDialect::GenerateContent => self.handle_gemini_message(&prepared).await?,
                 WireDialect::ChatCompletions => unreachable!(),
             };
             let usage = (response.usage != Usage::default()).then_some(response.usage.clone());
@@ -5845,6 +5900,7 @@ impl CodewhaleClient {
         match prepared.dialect {
             WireDialect::OpenAiResponses => self.handle_responses_message(prepared).await,
             WireDialect::AnthropicMessages => self.handle_anthropic_message(prepared).await,
+            WireDialect::GenerateContent => self.handle_gemini_message(prepared).await,
             WireDialect::ChatCompletions => self.create_message_chat(prepared, cacheable).await,
         }
     }
@@ -5857,6 +5913,7 @@ impl CodewhaleClient {
         match prepared.dialect {
             WireDialect::OpenAiResponses => self.handle_responses_stream(prepared).await,
             WireDialect::AnthropicMessages => self.handle_anthropic_stream(prepared).await,
+            WireDialect::GenerateContent => self.handle_gemini_stream(prepared).await,
             WireDialect::ChatCompletions => self.handle_chat_completion_stream(prepared).await,
         }
     }
@@ -8472,6 +8529,7 @@ mod chat;
 mod claude_org;
 mod deepseek_effort;
 mod deepseek_tools;
+pub mod gemini;
 pub(crate) mod minimax_speech;
 pub(crate) mod opencode_catalog;
 pub use deepseek_tools::{

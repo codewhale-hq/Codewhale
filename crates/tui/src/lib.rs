@@ -9385,6 +9385,7 @@ fn doctor_wire_protocol(provider: codewhale_config::ProviderKind) -> &'static st
         Some(codewhale_config::provider::WireFormat::ChatCompletions) => "chat_completions",
         Some(codewhale_config::provider::WireFormat::Responses) => "responses",
         Some(codewhale_config::provider::WireFormat::AnthropicMessages) => "anthropic_messages",
+        Some(codewhale_config::provider::WireFormat::GenerateContent) => "generate_content",
         None => "model_aware",
     }
 }
@@ -19572,6 +19573,7 @@ mod doctor_endpoint_tests {
                 base_url: None,
                 api_key: None,
                 native: None,
+                third_party: None,
             });
             let mut __cw_config_init_30_value: Config = Default::default();
             __cw_config_init_30_value.search = __cw_config_init_30_0;
@@ -19624,6 +19626,7 @@ mod doctor_endpoint_tests {
                 base_url: None,
                 api_key: None,
                 native: None,
+                third_party: None,
             });
             let mut __cw_config_init_31_value: Config = Default::default();
             __cw_config_init_31_value.search = __cw_config_init_31_0;
@@ -19676,6 +19679,7 @@ mod doctor_endpoint_tests {
                 base_url: None,
                 api_key: Some(api_key.to_string()),
                 native: None,
+                third_party: None,
             });
             let mut __cw_config_init_32_value: Config = Default::default();
             __cw_config_init_32_value.search = __cw_config_init_32_0;
@@ -19717,6 +19721,7 @@ mod doctor_endpoint_tests {
                 base_url: None,
                 api_key: None,
                 native: None,
+                third_party: None,
             });
             let mut __cw_config_init_33_value: Config = Default::default();
             __cw_config_init_33_value.search = __cw_config_init_33_0;

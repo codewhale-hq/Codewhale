@@ -37,6 +37,7 @@ registration index.
 | GET | `/v1/agent-runs` |
 | GET | `/v1/agent-runs/{run_id}` |
 | POST | `/v1/agent-runs/{run_id}/cancel` |
+| POST | `/v1/agent-runs/{run_id}/followup` |
 | GET | `/v1/agents/external` |
 | GET | `/v1/agents/external/{id}/options` |
 | GET | `/v1/agents/external/quota` |
@@ -121,9 +122,10 @@ registration index.
 | POST | `/v1/fleet/runs/{run_id}/start` |
 | POST | `/v1/fleet/runs/{run_id}/stop` |
 | GET | `/v1/fleet/runs/{run_id}/workers` |
-| GET | `/v1/fleet/workers/{worker_id}` |
+| GET / PATCH | `/v1/fleet/workers/{worker_id}` |
 | POST | `/v1/fleet/workers/{worker_id}/interrupt` |
 | POST | `/v1/fleet/workers/{worker_id}/restart` |
+| POST | `/v1/fleet/workers/{worker_id}/revive` |
 | POST | `/v1/fleet/workers/{worker_id}/stop` |
 | GET | `/v1/git` |
 | POST | `/v1/git/branch` |
@@ -222,6 +224,7 @@ registration index.
 | DELETE / GET / PUT | `/v1/threads/{id}/goal` |
 | POST | `/v1/threads/{id}/goal/block` |
 | POST | `/v1/threads/{id}/goal/complete` |
+| GET | `/v1/threads/{id}/graph` |
 | GET | `/v1/threads/{id}/history` |
 | GET | `/v1/threads/{id}/job-operations` |
 | GET | `/v1/threads/{id}/job-operations/{operation_key}` |
@@ -291,4 +294,4 @@ registration index.
 | GET / POST | `/v1/worktrees` |
 | POST | `/v1/worktrees/remove` |
 
-The source contains 271 distinct literal paths in this table.
+The source contains 274 distinct literal paths in this table.

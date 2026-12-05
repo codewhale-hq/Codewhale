@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tempfile::{Builder as TempDirBuilder, tempdir};
 
 mod launch_receipt;
+mod peek_activity;
 mod roster_routes;
 mod route_replacement;
 
@@ -7019,7 +7020,7 @@ fn agent_tool_schema_rejects_empty_input_across_provider_forms() {
 }
 
 #[tokio::test]
-async fn agent_message_queues_and_followup_delivers_as_user_provenance() {
+async fn agent_message_delivers_to_running_child_next_step_as_user_provenance() {
     let tmp = tempdir().expect("tempdir");
     let mut inner = SubAgentManager::new(tmp.path().to_path_buf(), 2);
     let (agent_id, mut input_rx) =
@@ -7033,19 +7034,23 @@ async fn agent_message_queues_and_followup_delivers_as_user_provenance() {
             json!({
                 "action": "message",
                 "agent_id": agent_id,
-                "message": "first queued note"
+                "message": "first steer note"
             }),
             &context,
         )
         .await
-        .expect("queue parent message");
-    let queued: Value = serde_json::from_str(&queued.content).expect("queued receipt JSON");
-    assert_eq!(queued["queued"], json!(true));
+        .expect("deliver parent message");
+    let queued: Value = serde_json::from_str(&queued.content).expect("message receipt JSON");
+    assert_eq!(queued["delivered"], json!("next_step"));
+    assert_eq!(queued["queued"], json!(false));
     assert_eq!(queued["woke"], json!(false));
-    assert!(matches!(
-        input_rx.try_recv(),
-        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-    ));
+    assert_eq!(queued["queue_depth"], json!(0));
+    let steer = input_rx
+        .try_recv()
+        .expect("message reaches the live channel");
+    assert!(!steer.interrupt, "message steers without interrupting");
+    assert_eq!(manager.read().await.queued_mail_depth(&agent_id), None);
+    let mut pending_inputs = VecDeque::from([steer]);
 
     let followed_up = tool
         .execute(
@@ -7063,10 +7068,7 @@ async fn agent_message_queues_and_followup_delivers_as_user_provenance() {
     assert_eq!(followed_up["woke"], json!(true));
     assert_eq!(followed_up["queue_depth"], json!(0));
 
-    let mut pending_inputs = VecDeque::from([
-        input_rx.try_recv().expect("queued note delivered"),
-        input_rx.try_recv().expect("followup note delivered"),
-    ]);
+    pending_inputs.push_back(input_rx.try_recv().expect("followup note delivered"));
     let mut messages = Vec::new();
     append_subagent_inputs_as_user_messages(&mut messages, &mut pending_inputs);
     assert_eq!(messages.len(), 2);
@@ -7079,7 +7081,25 @@ async fn agent_message_queues_and_followup_delivers_as_user_provenance() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(delivered, vec!["first queued note", "wake with this steer"]);
+    assert_eq!(delivered, vec!["first steer note", "wake with this steer"]);
+
+    drop(input_rx);
+    let closed = tool
+        .execute(
+            json!({
+                "action": "message",
+                "agent_id": agent_id,
+                "message": "held for later"
+            }),
+            &context,
+        )
+        .await
+        .expect("closed channel still queues");
+    let closed: Value = serde_json::from_str(&closed.content).expect("queued receipt JSON");
+    assert_eq!(closed["queued"], json!(true));
+    assert!(closed.get("delivered").is_none(), "{closed}");
+    assert_eq!(closed["queue_depth"], json!(1));
+    assert_eq!(manager.read().await.queued_mail_depth(&agent_id), Some(1));
 
     {
         let mut manager = manager.write().await;
@@ -16969,14 +16989,16 @@ fn active_session_owns_every_roster_and_control_resolution() {
         "a child must not cancel a sibling even within the same session"
     );
 
-    manager
+    let receipt = manager
         .queue_running_parent_message_for_session(
             "session-a",
             &agent_a,
             "same-session message".to_string(),
         )
         .expect("same-session message");
-    assert_eq!(manager.queued_mail_depth(&agent_a), Some(1));
+    assert!(receipt.woke);
+    assert_eq!(receipt.queue_depth, 0);
+    assert_eq!(manager.queued_mail_depth(&agent_a), None);
     manager
         .cancel_agent_for_session("session-a", &agent_a)
         .expect("same-session cancel");

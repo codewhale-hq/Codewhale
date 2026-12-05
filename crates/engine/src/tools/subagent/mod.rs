@@ -1031,6 +1031,8 @@ pub struct AgentWorkerRecord {
     pub owner_session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_origin_turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_thread_id: Option<String>,
     #[serde(default = "default_subagent_actor_kind")]
     pub actor_kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1161,6 +1163,7 @@ impl AgentWorkerRecord {
             spec,
             owner_session_id,
             runtime_origin_turn_id: None,
+            runtime_thread_id: None,
             actor_kind: default_subagent_actor_kind(),
             follow_up,
             takeover,
@@ -4136,6 +4139,7 @@ pub struct SubAgentManager {
     state_root: PathBuf,
     state_path: Option<PathBuf>,
     state_unreachable_warned: bool,
+    thread_host: Option<Arc<dyn SubAgentThreadHost>>,
     /// Configured default per-child model-turn budget (`[subagents]
     /// default_max_steps`, #5324). `None` keeps the unbounded Fleet default;
     /// an explicit spawn `max_steps` still wins. Zero means unbounded.
@@ -4186,7 +4190,8 @@ pub struct SubAgentManager {
     /// write-locked `cleanup` on a bounded cadence, so a UI refresh storm during
     /// a sub-agent fanout no longer contends for the write lock on every request.
     last_cleanup_at: Option<Instant>,
-    /// Parent mail queued by `agents/message` without waking the child.
+    /// Parent mail waiting for a live input channel (`agents/message` to a
+    /// child whose channel is closed, or `agents/followup` mail not yet sent).
     /// `agents/followup` drains into `input_tx` when a live wake is possible.
     queued_mail: HashMap<String, VecDeque<QueuedParentMessage>>,
     /// Follow-ups handed to a running child's live input channel that the
@@ -4520,6 +4525,20 @@ async fn announce_child_approval_wait_ended(
 }
 
 impl SubAgentManager {
+    pub fn set_thread_host(&mut self, host: Arc<dyn SubAgentThreadHost>) {
+        self.thread_host = Some(host);
+    }
+
+    pub fn thread_host(&self) -> Option<Arc<dyn SubAgentThreadHost>> {
+        self.thread_host.clone()
+    }
+
+    pub fn set_worker_runtime_thread_id(&mut self, agent_id: &str, thread_id: String) {
+        if let Some(record) = self.worker_records.get_mut(agent_id) {
+            record.runtime_thread_id = Some(thread_id);
+        }
+    }
+
     /// Register a prompt raised for a child's held call. Returns the approval
     /// id to publish and the receiver the child awaits.
     pub fn register_child_approval(
@@ -4777,6 +4796,7 @@ impl SubAgentManager {
             state_root,
             state_path: None,
             state_unreachable_warned: false,
+            thread_host: None,
             max_steps: None,
             wall_time: None,
             max_agents,
@@ -8820,7 +8840,7 @@ impl SubAgentManager {
         }
     }
 
-    /// Queue parent mail without waking the child (`agents/message`).
+    /// Queue parent mail for a child; callers decide whether to deliver it.
     pub fn queue_parent_message(
         &mut self,
         agent_ref: &str,
@@ -8869,7 +8889,9 @@ impl SubAgentManager {
         })
     }
 
-    /// Queue-only message entrypoint for live children. Terminal records are
+    /// Message entrypoint for live children (`agents/message`). A running
+    /// child with a live input channel receives the note as a steer at its
+    /// next step boundary; otherwise it stays queued. Terminal records are
     /// immutable receipts, not mailboxes, so the message surface fails closed
     /// instead of acknowledging undeliverable work.
     pub fn queue_running_parent_message(
@@ -8889,7 +8911,15 @@ impl SubAgentManager {
                 subagent_status_name(&status)
             ));
         }
-        self.queue_parent_message(&agent_id, text, false)
+        let live = self
+            .agents
+            .get(&agent_id)
+            .is_some_and(|agent| agent.input_tx.is_some());
+        let mut receipt = self.queue_parent_message(&agent_id, text.clone(), live)?;
+        if live {
+            self.deliver_queued_mail_to_running_child(&agent_id, &text, &mut receipt);
+        }
+        Ok(receipt)
     }
 
     pub fn queue_running_parent_message_for_session(
@@ -8900,6 +8930,78 @@ impl SubAgentManager {
     ) -> Result<ParentMailReceipt> {
         let agent_id = self.resolve_agent_ref_for_session(active_session_id, agent_ref)?;
         self.queue_running_parent_message(&agent_id, text)
+    }
+
+    fn deliver_queued_mail_to_running_child(
+        &mut self,
+        agent_id: &str,
+        text: &str,
+        receipt: &mut ParentMailReceipt,
+    ) {
+        let agent_id = agent_id.to_string();
+        let pending = self.queued_mail.remove(&agent_id).unwrap_or_default();
+        let input_tx = self
+            .agents
+            .get(&agent_id)
+            .and_then(|agent| agent.input_tx.clone());
+        let mut pending = pending.into_iter();
+        let mut undelivered = VecDeque::new();
+        let mut delivered = 0_usize;
+        if let Some(tx) = input_tx {
+            let counter = Arc::clone(self.pending_follow_ups.entry(agent_id.clone()).or_default());
+            while let Some(mail) = pending.next() {
+                counter.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                if tx
+                    .send(SubAgentInput {
+                        text: mail.text.clone(),
+                        interrupt: false,
+                        pending: Some(Arc::clone(&counter)),
+                    })
+                    .is_ok()
+                {
+                    delivered = delivered.saturating_add(1);
+                } else {
+                    counter.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                    undelivered.push_back(mail);
+                    undelivered.extend(pending);
+                    break;
+                }
+            }
+        }
+        if !undelivered.is_empty() {
+            self.queued_mail.insert(agent_id.clone(), undelivered);
+        }
+        receipt.woke = delivered > 0;
+        receipt.queue_depth = self
+            .queued_mail
+            .get(&agent_id)
+            .map(VecDeque::len)
+            .unwrap_or(0);
+        receipt.continuation_handle = None;
+        receipt.note = if receipt.woke && receipt.queue_depth == 0 {
+            self.woken_agents.insert(agent_id.clone(), true);
+            "queued and delivered to running child".to_string()
+        } else if receipt.woke {
+            self.woken_agents.insert(agent_id.clone(), true);
+            format!(
+                "partially delivered to running child; {} message(s) remain queued after the live input channel closed",
+                receipt.queue_depth
+            )
+        } else {
+            "queued; running child's live input channel is closed".to_string()
+        };
+        if receipt.woke
+            && let Some(record) = self.worker_records.get_mut(&agent_id)
+        {
+            record.follow_up.latest_delivery = Some(AgentRunFollowUpDelivery {
+                delivered: true,
+                timestamp_ms: epoch_millis_now(),
+                message_preview: Some(truncate_preview(text, 120)),
+                reason: None,
+                interrupt: false,
+                continued_from_checkpoint: false,
+            });
+        }
     }
 
     /// Queue mail and attempt a live wake (`agents/followup`).
@@ -8936,70 +9038,7 @@ impl SubAgentManager {
 
         match status {
             SubAgentStatus::Running if has_input_tx => {
-                let pending = self.queued_mail.remove(&agent_id).unwrap_or_default();
-                let input_tx = self
-                    .agents
-                    .get(&agent_id)
-                    .and_then(|agent| agent.input_tx.clone());
-                let mut pending = pending.into_iter();
-                let mut undelivered = VecDeque::new();
-                let mut delivered = 0_usize;
-                if let Some(tx) = input_tx {
-                    let counter =
-                        Arc::clone(self.pending_follow_ups.entry(agent_id.clone()).or_default());
-                    while let Some(mail) = pending.next() {
-                        counter.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                        if tx
-                            .send(SubAgentInput {
-                                text: mail.text.clone(),
-                                interrupt: false,
-                                pending: Some(Arc::clone(&counter)),
-                            })
-                            .is_ok()
-                        {
-                            delivered = delivered.saturating_add(1);
-                        } else {
-                            counter.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
-                            undelivered.push_back(mail);
-                            undelivered.extend(pending);
-                            break;
-                        }
-                    }
-                }
-                if !undelivered.is_empty() {
-                    self.queued_mail.insert(agent_id.clone(), undelivered);
-                }
-                receipt.woke = delivered > 0;
-                receipt.queue_depth = self
-                    .queued_mail
-                    .get(&agent_id)
-                    .map(VecDeque::len)
-                    .unwrap_or(0);
-                receipt.continuation_handle = None;
-                receipt.note = if receipt.woke && receipt.queue_depth == 0 {
-                    self.woken_agents.insert(agent_id.clone(), true);
-                    "queued and delivered to running child".to_string()
-                } else if receipt.woke {
-                    self.woken_agents.insert(agent_id.clone(), true);
-                    format!(
-                        "partially delivered to running child; {} message(s) remain queued after the live input channel closed",
-                        receipt.queue_depth
-                    )
-                } else {
-                    "queued; running child's live input channel is closed".to_string()
-                };
-                if receipt.woke
-                    && let Some(record) = self.worker_records.get_mut(&agent_id)
-                {
-                    record.follow_up.latest_delivery = Some(AgentRunFollowUpDelivery {
-                        delivered: true,
-                        timestamp_ms: epoch_millis_now(),
-                        message_preview: Some(truncate_preview(&text, 120)),
-                        reason: None,
-                        interrupt: false,
-                        continued_from_checkpoint: false,
-                    });
-                }
+                self.deliver_queued_mail_to_running_child(&agent_id, &text, &mut receipt);
             }
             SubAgentStatus::Running => {
                 receipt.woke = false;
@@ -9820,7 +9859,7 @@ impl SubAgentManager {
     /// Test helper exposing the receiving side so delivery and provenance can
     /// be verified rather than inferred from a still-present sender handle.
     #[cfg(any(test, feature = "test-support"))]
-    fn insert_test_running_agent_with_input(
+    pub fn insert_test_running_agent_with_input(
         &mut self,
         name: &str,
         workspace: &Path,
@@ -13412,6 +13451,25 @@ pub fn load_subagent_transcript_display_artifact(
     load_subagent_transcript_projection(state_root, agent_id, true)
 }
 
+fn load_subagent_transcript_activity(
+    state_root: &Path,
+    agent_id: &str,
+) -> std::result::Result<Vec<Message>, String> {
+    load_subagent_transcript_projection(state_root, agent_id, false)
+        .map(|view| view.messages)
+        .map_err(|error| {
+            let missing = error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound);
+            if missing {
+                "transcript_missing: no live transcript has been written for this agent yet"
+                    .to_string()
+            } else {
+                format!("transcript_unreadable: {error}")
+            }
+        })
+}
+
 fn load_subagent_transcript_projection(
     state_root: &Path,
     agent_id: &str,
@@ -15735,7 +15793,7 @@ impl ToolSpec for AgentTool {
                 "action": {
                     "type": "string",
                     "enum": ["start", "roster", "status", "peek", "message", "followup", "interrupt", "wait", "claim", "release", "cancel"],
-                    "description": "start launches a worker and returns immediately. Healthy workers continue after an ordinary parent response. roster lists roles with their resolved routes and capability/cost evidence. status/peek inspect running or retained workers. message queues a note without waking a running child. followup delivers notes to a running child or continues an interrupted child from its checkpoint; use the returned agent_id for subsequent waits/messages. Retrying followup on the original interrupted id reuses its successor. Bulk targets return individual continuation mappings and errors. interrupt stops the current turn while preserving the child checkpoint. wait only observes; see until. claim widens your own enforced write scope (see write_roots). release clears write claims whose owner is no longer running; pass agent_id to clear one, omit it to sweep. cancel permanently cancels a running child."
+                    "description": "start launches a worker and returns immediately. Healthy workers continue after an ordinary parent response. roster lists roles with their resolved routes and capability/cost evidence. status/peek inspect running or retained workers; peek with agent_id also returns recent_activity (the child's last 12 tool calls with input/result previews, oldest dropped first under the byte budget), last_assistant_text, and work_summary (tool_calls_total, tool_counts, edit_calls, last_activity_at), or recent_activity_unavailable with the reason. message delivers a note to a running child at its next step boundary without interrupting it (queued when the child has no live input channel). followup delivers notes to a running child or continues an interrupted child from its checkpoint; use the returned agent_id for subsequent waits/messages. Retrying followup on the original interrupted id reuses its successor. Bulk targets return individual continuation mappings and errors. interrupt stops the current turn while preserving the child checkpoint. wait only observes; see until. claim widens your own enforced write scope (see write_roots). release clears write claims whose owner is no longer running; pass agent_id to clear one, omit it to sweep. cancel permanently cancels a running child."
                 },
                 "until": {
                     "type": "string",
@@ -16394,6 +16452,8 @@ async fn inspect_agent_from_input(
         .await
         .map_err(|error| ToolError::execution_failed(error.to_string()))?;
         let mut manager = manager.write().await;
+        let state_root = manager.state_root.clone();
+        let mut peek_activity_target = None;
         let (mut payload, peek_snapshot) = if let Some(agent_ref) = agent_ref.as_ref() {
             let source = manager
                 .resolve_agent_ref_for_session(&context.state_namespace, agent_ref)
@@ -16405,6 +16465,13 @@ async fn inspect_agent_from_input(
             let mut row = lifecycle::compact_row(&manager, agent);
             if peek {
                 lifecycle::attach_peek_recent_events(&mut row, manager.worker_records.get(&target));
+                peek_activity_target = Some((
+                    target.clone(),
+                    manager
+                        .worker_records
+                        .get(&target)
+                        .map(|record| record.updated_at_ms),
+                ));
             }
             let snapshot = peek.then(|| manager.snapshot_for_listing(agent));
             row["addressed_agent_id"] = json!(source);
@@ -16463,6 +16530,14 @@ async fn inspect_agent_from_input(
             for id in evicted {
                 store.evict_session(&format!("agent:{id}"));
             }
+        }
+        if let Some((target, last_activity_ms)) = peek_activity_target {
+            let transcript = tokio::task::spawn_blocking(move || {
+                load_subagent_transcript_activity(&state_root, &target)
+            })
+            .await
+            .unwrap_or_else(|error| Err(format!("transcript_unreadable: {error}")));
+            lifecycle::attach_peek_recent_activity(&mut payload, transcript, last_activity_ms);
         }
         if let Some(snapshot) = peek_snapshot {
             let handle = ensure_subagent_transcript_handle(context, &snapshot, false).await;
@@ -17362,6 +17437,7 @@ async fn spawn_subagent_from_input(
         reserved_agent_id,
     };
     let spawn_owner = manager.clone();
+    let manager_for_thread = manager.clone();
     let result = codewhale_runtime::runtime_control::owner_work(move || {
         let mut pending_worktree = pending_worktree;
         if let Some((lease_key, display_path)) = resident_lease.as_ref() {
@@ -17424,8 +17500,52 @@ async fn spawn_subagent_from_input(
         Err(error) => ToolError::execution_failed(format!("Failed to spawn sub-agent: {error}")),
     })?;
 
+    let thread_host = manager_for_thread.read().await.thread_host();
+    if let Some(host) = thread_host {
+        let reg = SubAgentThreadRegistration {
+            agent_id: result.agent_id.clone(),
+            parent_thread_id: (!runtime.context.state_namespace.is_empty())
+                .then(|| runtime.context.state_namespace.clone()),
+            workspace: result
+                .workspace
+                .clone()
+                .unwrap_or_else(|| runtime.context.workspace.clone()),
+            model: (!result.model.is_empty()).then(|| result.model.clone()),
+            allow_shell: runtime.worker_profile.shell.allows_shell(),
+            allowed_tools: match &runtime.worker_profile.tools {
+                ToolScope::Inherit => None,
+                ToolScope::Explicit(tools) => Some(tools.clone()),
+            },
+            disallowed_tools: runtime.worker_profile.denied_tools.clone(),
+        };
+        if let Ok(thread_id) = host.ensure_subagent_thread(reg).await {
+            manager_for_thread
+                .write()
+                .await
+                .set_worker_runtime_thread_id(&result.agent_id, thread_id);
+        }
+    }
+
     codewhale_telemetry::session_counters().bump(codewhale_telemetry::Counter::SubagentSpawn);
     Ok((result, spawn_metadata))
+}
+
+#[derive(Debug, Clone)]
+pub struct SubAgentThreadRegistration {
+    pub agent_id: String,
+    pub parent_thread_id: Option<String>,
+    pub workspace: PathBuf,
+    pub model: Option<String>,
+    pub allow_shell: bool,
+    pub allowed_tools: Option<Vec<String>>,
+    pub disallowed_tools: Vec<String>,
+}
+
+pub trait SubAgentThreadHost: Send + Sync {
+    fn ensure_subagent_thread(
+        &self,
+        reg: SubAgentThreadRegistration,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send>>;
 }
 
 /// Run synchronous spawn preparation (file reads, git) on the blocking pool.

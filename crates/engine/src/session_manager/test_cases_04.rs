@@ -639,6 +639,8 @@
             system_prompt: None,
             task_id: None,
             parent_thread_id: None,
+            parent_edge_kind: None,
+            run_id: None,
             title: None,
             session_id: Some(session_id.to_string()),
             saved_session_checkpoint: None,

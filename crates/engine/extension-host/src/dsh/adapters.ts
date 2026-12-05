@@ -24,6 +24,7 @@ export interface AdapterHost {
   liveInvocation(ctx: unknown): ToolInvocation | undefined
   brokerTicket(ctx: unknown, service: DshService): { invocation: ToolInvocation, ticket: string }
   broker(ctx: unknown, service: DshService, method: string, input: unknown, signal?: AbortSignal): Promise<unknown>
+  registerPromptSection?(ctx: unknown, section: { id: string, text: string }): () => void
   log(level: 'info' | 'warn' | 'error', message: string, owner?: OwnerRecord): void
 }
 

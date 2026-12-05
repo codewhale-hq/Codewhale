@@ -445,6 +445,11 @@ pub enum Op {
         route_limits: Option<codewhale_config::route::RouteLimits>,
     },
 
+    SetRoute {
+        route: Box<ResolvedRuntimeRoute>,
+        mode: AppMode,
+    },
+
     /// Update auto-compaction settings
     SetCompaction {
         config: CompactionConfig,
