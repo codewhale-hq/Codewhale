@@ -204,6 +204,13 @@ fn active_modal_theme() -> Option<palette::UiTheme> {
     ACTIVE_MODAL_THEME.with(Cell::get).theme
 }
 
+fn active_modal_selection_style() -> Style {
+    active_modal_theme().as_ref().map_or_else(
+        menu_style::selected_row_style,
+        menu_style::theme_selected_row_style,
+    )
+}
+
 pub(crate) fn active_modal_surface_bg() -> Color {
     active_modal_theme()
         .filter(|theme| theme.composer_bg != Color::Reset)
@@ -490,28 +497,39 @@ pub(crate) fn render_panel_scroll_rail(
     let rail_x = area.right().saturating_sub(1);
     let rail_height = usize::from(area.height);
     let visible = visible_rows.max(1).min(total_rows);
-    let thumb_height = ((rail_height * visible).div_ceil(total_rows)).clamp(1, rail_height);
+    let thumb_height = (rail_height.saturating_mul(visible).div_ceil(total_rows))
+        .clamp(1, rail_height.saturating_sub(1).max(1));
     let max_offset = total_rows.saturating_sub(visible);
     let travel = rail_height.saturating_sub(thumb_height);
     let thumb_top = travel
         .saturating_mul(offset.min(max_offset))
         .checked_div(max_offset)
         .unwrap_or(0);
-    let thumb_color = if focused {
-        palette::TEXT_MUTED
-    } else {
-        palette::TEXT_DIM
-    };
+    let theme = active_modal_theme().unwrap_or(palette::UI_THEME);
+    let thumb_color = palette::enforce_contrast(
+        if focused {
+            theme.status_working
+        } else {
+            theme.text_body
+        },
+        theme.composer_bg,
+        palette::SECONDARY_CHROME_CONTRAST,
+    );
     let ascii = crate::tui::color_compat::ascii_safe_enabled();
-    let (thumb_sym, track_sym) = if ascii { ("#", "|") } else { ("█", "│") };
-    let track_color = active_modal_border_color();
+    let (thumb_sym, track_sym) = if ascii { ("#", "|") } else { ("┃", "│") };
+    let thumb_style = Style::default()
+        .fg(thumb_color)
+        .add_modifier(Modifier::BOLD);
+    let track_style = Style::default()
+        .fg(theme.border)
+        .remove_modifier(Modifier::BOLD);
     for local_y in 0..area.height {
         let y = area.y.saturating_add(local_y);
         let local = usize::from(local_y);
         let is_thumb = local >= thumb_top && local < thumb_top + thumb_height;
         buf[(rail_x, y)]
             .set_symbol(if is_thumb { thumb_sym } else { track_sym })
-            .set_style(Style::default().fg(if is_thumb { thumb_color } else { track_color }));
+            .set_style(if is_thumb { thumb_style } else { track_style });
     }
     Rect {
         width: area.width.saturating_sub(1),
@@ -647,7 +665,7 @@ impl ActionHint {
             ),
             Span::styled(
                 self.label.clone().into_owned(),
-                Style::default().fg(active_modal_theme().map_or(palette::TEXT_PRIMARY, |theme| theme.text_body)),
+                Style::default().fg(active_modal_theme().unwrap_or(palette::UI_THEME).text_body),
             ),
         ]
     }
@@ -679,7 +697,10 @@ pub(crate) fn action_footer_lines(hints: &[ActionHint], width: u16) -> Vec<Line<
             current_width = 0;
         }
         if !current.is_empty() {
-            current.push(Span::styled(sep, Style::default().fg(palette::TEXT_DIM)));
+            current.push(Span::styled(
+                sep,
+                Style::default().fg(active_modal_theme().unwrap_or(palette::UI_THEME).text_dim),
+            ));
             current_width += gap;
         }
         current.extend(hint.spans());
@@ -5098,6 +5119,9 @@ impl ModalView for ConfigView {
     }
 
     fn render(&self, area: Rect, buf: &mut Buffer) {
+        let ink = active_modal_theme().unwrap_or(palette::UI_THEME);
+        let selected_style = active_modal_selection_style();
+        let hover_style = menu_style::hovered_row_style().bg(ink.elevated_bg);
         use ratatui::{
             style::Style,
             text::{Line, Span},
@@ -5118,7 +5142,7 @@ impl ModalView for ConfigView {
             area,
             buf,
             SurfaceFrame::new(self.tr(MessageId::ConfigModalTitle))
-                .right_pill(right_pill, Style::default().fg(palette::TEXT_MUTED)),
+                .right_pill(right_pill, Style::default().fg(ink.text_muted)),
         );
         self.last_input_anchor.set(None);
         let mut choice_rail = None;
@@ -5165,12 +5189,12 @@ impl ModalView for ConfigView {
             };
             lines.push(Line::from(vec![Span::styled(
                 edit_title,
-                Style::default().fg(palette::WHALE_ACTION).bold(),
+                Style::default().fg(ink.accent_primary).bold(),
             )]));
             if spacious {
                 lines.push(Line::from(""));
             }
-            let muted = Style::default().fg(palette::TEXT_MUTED);
+            let muted = Style::default().fg(ink.text_muted);
             let scope_spans = vec![
                 Span::styled(self.tr(MessageId::ConfigEditScopeLabel), muted),
                 Span::raw(edit.scope.label(self.locale)),
@@ -5194,7 +5218,7 @@ impl ModalView for ConfigView {
             if let Some(choices) = edit.choices.as_ref() {
                 lines.push(Line::from(Span::styled(
                     self.tr(MessageId::ConfigEditChooseLabel),
-                    Style::default().fg(palette::TEXT_MUTED),
+                    Style::default().fg(ink.text_muted),
                 )));
 
                 // Large catalogs (providers and themes) remain bounded by the
@@ -5255,13 +5279,11 @@ impl ModalView for ConfigView {
                         truncate_view_text(&label, label_width)
                     ));
                     line.style = if selected {
-                        menu_style::selected_row_style()
+                        selected_style
                     } else if self.hovered_choice == Some(choice_idx) {
-                        Style::default()
-                            .fg(palette::TEXT_PRIMARY)
-                            .patch(codewhale_tui_kit::menu_style::hovered_row_style())
+                        Style::default().fg(ink.text_body).patch(hover_style)
                     } else {
-                        Style::default().fg(palette::TEXT_PRIMARY)
+                        Style::default().fg(ink.text_body)
                     };
                     lines.push(line);
                 }
@@ -5276,7 +5298,7 @@ impl ModalView for ConfigView {
                             selected_detail.as_ref(),
                             usize::from(inner.width),
                         ),
-                        Style::default().fg(palette::TEXT_MUTED),
+                        Style::default().fg(ink.text_muted),
                     )));
                 }
             } else {
@@ -5290,7 +5312,7 @@ impl ModalView for ConfigView {
                     lines.push(Line::from(vec![
                         Span::styled(
                             self.tr(MessageId::ConfigEditHintLabel),
-                            Style::default().fg(palette::TEXT_MUTED),
+                            Style::default().fg(ink.text_muted),
                         ),
                         Span::raw(hint),
                     ]));
@@ -5305,18 +5327,14 @@ impl ModalView for ConfigView {
         // Footer wraps inside the body so its hints can never run off the modal
         // edge (#3732); the editor renders into the area above it, and the
         // Apply / Cancel controls own the last body row.
-        let content = render_modal_text_footer(
-            inner,
-            buf,
-            &footer,
-            Style::default().fg(palette::TEXT_MUTED),
-        );
+        let content =
+            render_modal_text_footer(inner, buf, &footer, Style::default().fg(ink.text_muted));
         let body = Rect {
             height: content.height.saturating_sub(1),
             ..content
         };
         Paragraph::new(lines)
-            .style(Style::default().fg(palette::TEXT_PRIMARY))
+            .style(Style::default().fg(ink.text_body))
             .scroll((0, 0))
             .render(body, buf);
         if let (Some(edit), Some(row)) = (self.editing.as_ref(), value_line_row)
@@ -5359,6 +5377,9 @@ impl ModalView for ConfigView {
 impl ConfigView {
     /// Paint `[ Apply ]  [ Cancel ]` and record their exact hitboxes.
     fn render_editor_controls(&self, row: Rect, buf: &mut Buffer) {
+        let ink = active_modal_theme().unwrap_or(palette::UI_THEME);
+        let selected_style = active_modal_selection_style();
+        let hover_style = menu_style::hovered_row_style().bg(ink.elevated_bg);
         use codewhale_tui_kit::ui_text::text_display_width;
 
         let mut controls = Vec::new();
@@ -5370,9 +5391,9 @@ impl ConfigView {
                 // The filled Apply control answers hover with an underline:
                 // a bg tint would erase its button fill.
                 if self.hovered_editor == Some(EditorControl::Apply) {
-                    menu_style::selected_row_style().add_modifier(Modifier::UNDERLINED)
+                    selected_style.add_modifier(Modifier::UNDERLINED)
                 } else {
-                    menu_style::selected_row_style()
+                    selected_style
                 },
             ),
             (
@@ -5380,12 +5401,12 @@ impl ConfigView {
                 MessageId::ConfigEditorCancel,
                 if self.hovered_editor == Some(EditorControl::Cancel) {
                     Style::default()
-                        .fg(palette::TEXT_PRIMARY)
+                        .fg(ink.text_body)
                         .add_modifier(Modifier::BOLD)
-                        .patch(codewhale_tui_kit::menu_style::hovered_row_style())
+                        .patch(hover_style)
                 } else {
                     Style::default()
-                        .fg(palette::TEXT_PRIMARY)
+                        .fg(ink.text_body)
                         .add_modifier(Modifier::BOLD)
                 },
             ),
@@ -5606,6 +5627,8 @@ pub(crate) fn render_settings_category_strip(
     hovered_nav: Option<NavStep>,
     match_counts: Option<&[(ConfigCategory, usize)]>,
 ) -> CategoryStripHitboxes {
+    let ink = active_modal_theme().unwrap_or(palette::UI_THEME);
+    let hover_style = menu_style::hovered_row_style().bg(ink.elevated_bg);
     use codewhale_tui_kit::ui_text::{text_display_width, truncate_line_to_width};
 
     let mut hitboxes = CategoryStripHitboxes::default();
@@ -5654,7 +5677,7 @@ pub(crate) fn render_settings_category_strip(
             ),
         ] {
             let marker_style = if hovered_nav == Some(step) {
-                style.marker.patch(menu_style::hovered_row_style())
+                style.marker.patch(hover_style)
             } else {
                 style.marker
             };
@@ -5694,9 +5717,7 @@ pub(crate) fn render_settings_category_strip(
     let mut x = area.x;
     if start > 0 {
         let prev_style = if hovered_nav == Some(NavStep::Previous) {
-            style
-                .marker
-                .patch(codewhale_tui_kit::menu_style::hovered_row_style())
+            style.marker.patch(hover_style)
         } else {
             style.marker
         };
@@ -5726,12 +5747,10 @@ pub(crate) fn render_settings_category_strip(
         let chip_style = if category == selected {
             style.selected
         } else if hovered == Some(category) {
-            style
-                .normal
-                .patch(codewhale_tui_kit::menu_style::hovered_row_style())
+            style.normal.patch(hover_style)
         } else if zero_matches {
             Style::default()
-                .fg(palette::TEXT_DIM)
+                .fg(ink.text_dim)
                 .add_modifier(Modifier::DIM)
         } else {
             style.normal
@@ -5751,9 +5770,7 @@ pub(crate) fn render_settings_category_strip(
     if end < labels.len() {
         let marker_x = right.saturating_sub(2);
         let next_style = if hovered_nav == Some(NavStep::Next) {
-            style
-                .marker
-                .patch(codewhale_tui_kit::menu_style::hovered_row_style())
+            style.marker.patch(hover_style)
         } else {
             style.marker
         };
@@ -5988,12 +6005,13 @@ impl ConfigView {
     }
 
     fn setting_detail_lines(&self, row: &ConfigRow, width: usize) -> Vec<Line<'static>> {
+        let ink = active_modal_theme().unwrap_or(palette::UI_THEME);
         use codewhale_tui_kit::ui_text::semantic_truncate;
 
         let label = config_label_for_key_for_locale(self.locale, &row.key);
         let kind = self.editor_kind(row);
-        let muted = Style::default().fg(palette::TEXT_MUTED);
-        let primary = Style::default().fg(palette::TEXT_PRIMARY);
+        let muted = Style::default().fg(ink.text_muted);
+        let primary = Style::default().fg(ink.text_body);
         let label_width = [
             MessageId::ConfigFactCurrent,
             MessageId::ConfigFactSaved,
@@ -6025,7 +6043,7 @@ impl ConfigView {
         let mut lines = vec![
             Line::from(Span::styled(
                 semantic_truncate(&label, width),
-                Style::default().fg(palette::WHALE_ACTION).bold(),
+                Style::default().fg(ink.accent_primary).bold(),
             )),
             Line::from(Span::styled(description.into_owned(), primary)),
             Line::from(""),
@@ -6095,7 +6113,7 @@ impl ConfigView {
                 if row.editable && self.row_is_modified(row) {
                     lines.push(Line::from(Span::styled(
                         "Ctrl+R reset to default",
-                        Style::default().fg(palette::TEXT_HINT),
+                        Style::default().fg(ink.text_hint),
                     )));
                 }
             }
@@ -6123,7 +6141,7 @@ impl ConfigView {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             self.activation_copy(row),
-            Style::default().fg(palette::TEXT_MUTED),
+            Style::default().fg(ink.text_muted),
         )));
         lines
     }
@@ -6174,10 +6192,11 @@ impl ConfigView {
     }
 
     fn render_setting_detail(&self, area: Rect, buf: &mut Buffer) {
+        let ink = active_modal_theme().unwrap_or(palette::UI_THEME);
         let Some(row) = self.selected_row_index().and_then(|idx| self.rows.get(idx)) else {
             Paragraph::new(Line::from(Span::styled(
                 self.tr(MessageId::ConfigNoSettings).into_owned(),
-                Style::default().fg(palette::TEXT_MUTED),
+                Style::default().fg(ink.text_muted),
             )))
             .wrap(Wrap { trim: false })
             .render(area, buf);
@@ -6189,6 +6208,7 @@ impl ConfigView {
     }
 
     fn render_group_column(&self, area: Rect, buf: &mut Buffer) {
+        let ink = active_modal_theme().unwrap_or(palette::UI_THEME);
         let selected_group = self
             .selected_row_index()
             .and_then(|idx| self.rows.get(idx))
@@ -6201,7 +6221,7 @@ impl ConfigView {
                     .fg(active_modal_accent_color())
                     .add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(palette::TEXT_MUTED)
+                Style::default().fg(ink.text_muted)
             };
             lines.push(Line::from(vec![
                 Span::styled(
@@ -6238,6 +6258,7 @@ impl ConfigView {
     /// the theme row selects, the chips are the mode and permission rows, and
     /// the depth line is this session's own context reading.
     fn render_footer_preview(&self, area: Rect, buf: &mut Buffer) {
+        let ink = active_modal_theme().unwrap_or(palette::UI_THEME);
         let label = self.tr(MessageId::ConfigPreviewLabel);
         let label_width = u16::try_from(UnicodeWidthStr::width(label.as_ref())).unwrap_or(0);
         if area.width <= label_width {
@@ -6245,7 +6266,7 @@ impl ConfigView {
         }
         Paragraph::new(Line::from(Span::styled(
             label.into_owned(),
-            Style::default().fg(palette::TEXT_HINT),
+            Style::default().fg(ink.text_hint),
         )))
         .render(Rect { height: 1, ..area }, buf);
 
@@ -6291,6 +6312,9 @@ impl ConfigView {
     }
 
     fn render_settings_shell(&self, inner: Rect, buf: &mut Buffer) {
+        let ink = active_modal_theme().unwrap_or(palette::UI_THEME);
+        let selected_style = active_modal_selection_style();
+        let hover_style = menu_style::hovered_row_style().bg(ink.elevated_bg);
         *self.last_choice_hitboxes.borrow_mut() = Vec::new();
         *self.last_editor_controls.borrow_mut() = Vec::new();
         *self.last_nav_controls.borrow_mut() = Vec::new();
@@ -6418,15 +6442,15 @@ impl ConfigView {
             Line::from(vec![
                 Span::styled(
                     self.tr(MessageId::ConfigSearchLabel),
-                    Style::default().fg(palette::TEXT_MUTED),
+                    Style::default().fg(ink.text_muted),
                 ),
                 Span::styled(
                     self.tr(MessageId::ConfigSearchPlaceholder).into_owned(),
-                    Style::default().fg(palette::TEXT_DIM),
+                    Style::default().fg(ink.text_dim),
                 ),
                 Span::styled(
                     format!("  ({match_count}/{})", self.rows.len()),
-                    Style::default().fg(palette::TEXT_DIM),
+                    Style::default().fg(ink.text_dim),
                 ),
             ])
         } else {
@@ -6440,14 +6464,14 @@ impl ConfigView {
                 Span::styled(
                     self.filter.clone(),
                     Style::default()
-                        .fg(palette::TEXT_PRIMARY)
+                        .fg(ink.text_body)
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
                     format!("  ({match_count}/{})", self.rows.len()),
-                    Style::default().fg(palette::TEXT_MUTED),
+                    Style::default().fg(ink.text_muted),
                 ),
-                Span::styled("  Esc clear", Style::default().fg(palette::TEXT_HINT)),
+                Span::styled("  Esc clear", Style::default().fg(ink.text_hint)),
             ])
         };
         *self.last_rail_hitboxes.borrow_mut() = Vec::new();
@@ -6457,9 +6481,9 @@ impl ConfigView {
                 ..header
             };
             let strip_style = CategoryNavStyle {
-                selected: menu_style::selected_row_style(),
-                normal: Style::default().fg(palette::TEXT_MUTED),
-                marker: Style::default().fg(palette::TEXT_HINT),
+                selected: selected_style,
+                normal: Style::default().fg(ink.text_muted),
+                marker: Style::default().fg(ink.text_hint),
                 ascii_safe,
             };
             let active_categories = self.active_categories();
@@ -6520,8 +6544,7 @@ impl ConfigView {
             Self::render_pane_divider(body, buf, column.right());
         }
 
-        let list =
-            render_panel_scroll_rail(panes.list, buf, items.len(), start, list_line_budget, true);
+        let list = render_panel_scroll_rail(panes.list, buf, items.len(), start, end - start, true);
         let (key_column_width, value_column_width, scope_column_width) =
             self.table_column_widths(usize::from(list.width));
         let mut lines: Vec<Line> = Vec::new();
@@ -6535,7 +6558,7 @@ impl ConfigView {
                     }
                     lines.push(Line::from(Span::styled(
                         format!("  {}", section.label(self.locale)),
-                        Style::default().fg(palette::TEXT_MUTED).bold(),
+                        Style::default().fg(ink.text_muted).bold(),
                     )));
                 }
                 ConfigListItem::Row(idx) => {
@@ -6556,23 +6579,23 @@ impl ConfigView {
                     let selected = *idx == self.selected;
                     let hovered = !selected && self.hovered_row == Some(*idx);
                     if selected {
-                        buf.set_style(row_rect, menu_style::selected_row_bg_style());
+                        buf.set_style(row_rect, Style::default().bg(ink.selection_bg));
                     } else if hovered {
-                        buf.set_style(row_rect, menu_style::hovered_row_style());
+                        buf.set_style(row_rect, hover_style);
                     }
                     let style = if selected {
-                        menu_style::selected_row_style()
+                        selected_style
                     } else if hovered {
-                        menu_style::hovered_row_style().fg(if row.editable {
-                            palette::TEXT_PRIMARY
+                        hover_style.fg(if row.editable {
+                            ink.text_body
                         } else {
-                            palette::TEXT_MUTED
+                            ink.text_muted
                         })
                     } else if row.editable {
-                        Style::default().fg(palette::TEXT_PRIMARY)
+                        Style::default().fg(ink.text_body)
                     } else {
                         Style::default()
-                            .fg(palette::TEXT_MUTED)
+                            .fg(ink.text_muted)
                             .add_modifier(Modifier::DIM)
                     };
                     let label = config_label_for_key_for_locale(self.locale, &row.key);
@@ -6608,45 +6631,37 @@ impl ConfigView {
                     };
                     let rail = codewhale_tui_kit::glyphs::selection_marker(selected);
                     let rail_style = if selected {
-                        menu_style::selected_row_style_with_fg(accent)
+                        selected_style.fg(accent)
                     } else if hovered {
-                        menu_style::hovered_row_style().fg(palette::TEXT_DIM)
+                        hover_style.fg(ink.text_dim)
                     } else {
-                        Style::default().fg(palette::TEXT_DIM)
+                        Style::default().fg(ink.text_dim)
                     };
                     let mut spans = vec![
                         Span::styled(format!("{rail} "), rail_style),
                         Span::styled(format!("{key}  "), style),
                     ];
                     if let Some(is_on) = on {
-                        let dot_fg = if is_on {
-                            palette::STATUS_SUCCESS
-                        } else {
-                            palette::TEXT_DIM
-                        };
+                        let dot_fg = if is_on { ink.success } else { ink.text_dim };
                         let dot_style = if selected {
                             if is_on {
-                                menu_style::selected_row_style_with_fg(palette::STATUS_SUCCESS)
+                                selected_style.fg(ink.success)
                             } else {
-                                menu_style::selected_row_bg_style().fg(palette::SELECTION_TEXT)
+                                selected_style
                             }
                         } else if hovered {
-                            menu_style::hovered_row_style().fg(dot_fg)
+                            hover_style.fg(dot_fg)
                         } else {
                             Style::default().fg(dot_fg)
                         };
                         let pill_style = if selected {
                             style
                         } else if hovered {
-                            menu_style::hovered_row_style().fg(if is_on {
-                                palette::STATUS_SUCCESS
-                            } else {
-                                palette::TEXT_MUTED
-                            })
+                            hover_style.fg(if is_on { ink.success } else { ink.text_muted })
                         } else if is_on {
-                            Style::default().fg(palette::STATUS_SUCCESS).bold()
+                            Style::default().fg(ink.success).bold()
                         } else {
-                            Style::default().fg(palette::TEXT_MUTED)
+                            Style::default().fg(ink.text_muted)
                         };
                         let fitted_text =
                             fit_config_column(&display_value, value_width.saturating_sub(2));
@@ -6655,9 +6670,9 @@ impl ConfigView {
                         spans.push(Span::styled(
                             "     ",
                             if selected {
-                                menu_style::selected_row_bg_style()
+                                Style::default().bg(ink.selection_bg)
                             } else if hovered {
-                                menu_style::hovered_row_style()
+                                hover_style
                             } else {
                                 Style::default()
                             },
@@ -6667,28 +6682,28 @@ impl ConfigView {
                         let value_style = if selected {
                             style
                         } else if hovered {
-                            menu_style::hovered_row_style().fg(palette::TEXT_PRIMARY)
+                            hover_style.fg(ink.text_body)
                         } else if kind == SettingKind::Choice
                             && row.editable
                             && !display_value.starts_with('(')
                         {
                             Style::default().fg(accent)
                         } else if row.editable {
-                            Style::default().fg(palette::TEXT_PRIMARY)
+                            Style::default().fg(ink.text_body)
                         } else {
                             Style::default()
-                                .fg(palette::TEXT_MUTED)
+                                .fg(ink.text_muted)
                                 .add_modifier(Modifier::DIM)
                         };
                         let affordance_style = if selected {
                             style
                         } else if hovered {
-                            menu_style::hovered_row_style().fg(accent)
+                            hover_style.fg(accent)
                         } else if row.editable {
-                            Style::default().fg(palette::TEXT_MUTED)
+                            Style::default().fg(ink.text_muted)
                         } else {
                             Style::default()
-                                .fg(palette::TEXT_DIM)
+                                .fg(ink.text_dim)
                                 .add_modifier(Modifier::DIM)
                         };
                         spans.push(Span::styled(format!("{value}  "), value_style));
@@ -6697,20 +6712,20 @@ impl ConfigView {
                     spans.push(Span::styled(
                         badge,
                         if selected {
-                            menu_style::selected_row_bg_style().fg(palette::SELECTION_TEXT)
+                            selected_style
                         } else if hovered {
-                            menu_style::hovered_row_style().fg(palette::TEXT_HINT)
+                            hover_style.fg(ink.text_hint)
                         } else {
                             Style::default()
-                                .fg(palette::TEXT_HINT)
+                                .fg(ink.text_hint)
                                 .add_modifier(Modifier::DIM)
                         },
                     ));
                     let mut line = Line::from(spans);
                     if selected {
-                        line.style = menu_style::selected_row_bg_style();
+                        line.style = Style::default().bg(ink.selection_bg);
                     } else if hovered {
-                        line.style = menu_style::hovered_row_style();
+                        line.style = hover_style;
                     }
                     lines.push(line);
                 }
@@ -6721,7 +6736,7 @@ impl ConfigView {
             if self.filter.is_empty() {
                 lines.push(Line::from(Span::styled(
                     self.tr(MessageId::ConfigNoSettings).to_string(),
-                    Style::default().fg(palette::TEXT_MUTED),
+                    Style::default().fg(ink.text_muted),
                 )));
             } else {
                 lines.push(Line::from(""));
@@ -6731,7 +6746,7 @@ impl ConfigView {
                         self.tr(MessageId::ConfigNoMatchesPrefix),
                         self.filter
                     ),
-                    Style::default().fg(palette::TEXT_PRIMARY).bold(),
+                    Style::default().fg(ink.text_body).bold(),
                 )));
                 lines.push(Line::from(vec![
                     Span::styled("  ", Style::default()),
@@ -6739,12 +6754,12 @@ impl ConfigView {
                         "[Esc]",
                         Style::default().fg(active_modal_accent_color()).bold(),
                     ),
-                    Span::styled(" Clear search", Style::default().fg(palette::TEXT_MUTED)),
+                    Span::styled(" Clear search", Style::default().fg(ink.text_muted)),
                 ]));
             }
         }
         Paragraph::new(lines)
-            .style(Style::default().fg(palette::TEXT_PRIMARY))
+            .style(Style::default().fg(ink.text_body))
             .render(list, buf);
 
         if let Some(detail) = panes.detail {
@@ -6785,7 +6800,7 @@ impl ConfigView {
                     &bottom_text,
                     usize::from(inner.width),
                 ),
-                Style::default().fg(palette::TEXT_MUTED),
+                Style::default().fg(ink.text_muted),
             ))];
             Paragraph::new(band).render(
                 Rect {
@@ -6809,7 +6824,7 @@ impl ConfigView {
                         &self.setting_detail_summary(row),
                         usize::from(inner.width).saturating_mul(usize::from(folded.height)),
                     ),
-                    Style::default().fg(palette::TEXT_HINT),
+                    Style::default().fg(ink.text_hint),
                 )))
                 .wrap(Wrap { trim: true })
                 .render(folded, buf);
@@ -9986,6 +10001,86 @@ base_url = "https://api.xiaomimimo.com/v1"
         );
         assert_eq!(saved_value, "cny");
         assert_eq!(display_value, "cny");
+    }
+
+    #[test]
+    fn settings_rail_uses_the_room_theme_and_reaches_both_ends() {
+        let area = Rect::new(3, 2, 7, 6);
+        let mut buf = Buffer::empty(area);
+        let theme = palette::UiTheme {
+            status_working: Color::Rgb(255, 255, 255),
+            composer_bg: Color::Rgb(255, 255, 255),
+            ..palette::LIGHT_UI_THEME
+        };
+        let _scope = super::ModalThemeScope::enter(Some(theme));
+        let thumb = |symbol: &str| matches!(symbol, "┃" | "#");
+        let track = |symbol: &str| matches!(symbol, "│" | "|");
+        assert_eq!(
+            super::render_panel_scroll_rail(area, &mut buf, 6, 0, 6, true),
+            area
+        );
+        assert!(buf.content().iter().all(|cell| cell.symbol() == " "));
+        for (offset, first, last) in [(0, true, false), (usize::MAX, false, true)] {
+            let inner = super::render_panel_scroll_rail(area, &mut buf, 7, offset, 6, true);
+            assert_eq!(inner.right() + 1, area.right());
+            let x = inner.right();
+            assert_eq!(thumb(buf[(x, area.y)].symbol()), first);
+            assert_eq!(thumb(buf[(x, area.bottom() - 1)].symbol()), last);
+            for y in area.top()..area.bottom() {
+                let cell = &buf[(x, y)];
+                if thumb(cell.symbol()) {
+                    assert!(palette::meets_contrast(
+                        cell.fg,
+                        theme.composer_bg,
+                        palette::SECONDARY_CHROME_CONTRAST
+                    ));
+                    assert!(cell.modifier.contains(ratatui::style::Modifier::BOLD));
+                } else {
+                    assert!(track(cell.symbol()));
+                    assert_eq!(cell.fg, theme.border);
+                    assert!(!cell.modifier.contains(ratatui::style::Modifier::BOLD));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn settings_rows_and_choices_follow_the_active_theme() {
+        let _guard = ConfigSettingsEnvGuard::new("");
+        let theme = palette::LIGHT_UI_THEME;
+        let _scope = super::ModalThemeScope::enter(Some(theme));
+        let mut view = ConfigView::new_for_app(&create_test_app());
+        view.focus_key("theme");
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+        let selected = view
+            .last_row_hitboxes
+            .borrow()
+            .iter()
+            .find(|(_, idx)| *idx == view.selected)
+            .unwrap()
+            .0;
+        let reads_selection = |buf: &Buffer, rect: Rect| {
+            (rect.left()..rect.right()).any(|x| {
+                let cell = &buf[(x, rect.y)];
+                !cell.symbol().trim().is_empty()
+                    && cell.fg == theme.text_body
+                    && cell.bg == theme.selection_bg
+            })
+        };
+        assert!(reads_selection(&buf, selected));
+        view.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        view.render(area, &mut buf);
+        let choice = view.editing.as_ref().unwrap().selected_choice;
+        let selected = view
+            .last_choice_hitboxes
+            .borrow()
+            .iter()
+            .find(|(_, idx)| *idx == choice)
+            .unwrap()
+            .0;
+        assert!(reads_selection(&buf, selected));
     }
 
     /// The panel's contract, cell-exact: tabs across the top, the groups

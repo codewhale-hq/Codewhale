@@ -1,8 +1,8 @@
 ╭ Settings ──────── Appearance · 22/70 ╮
 │‹ Appearance  1/6                    ›│
 │ Search: type to filter  (22/70)      │
-│  Display                            █│
-│▸ Theme  terminal               ‹ ›  █│
+│  Display                            ┃│
+│▸ Theme  terminal               ‹ ›  ┃│
 │  Language  auto                ‹ ›  ││
 │  Background  (default)         ✎    ││
 │  Whale view  ○ Off                  ││

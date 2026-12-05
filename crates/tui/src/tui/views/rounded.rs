@@ -309,13 +309,8 @@ pub(crate) fn render_hairline(area: Rect, buf: &mut Buffer, border_color: Color,
 }
 
 pub(crate) fn render_rounded_footer(inner: Rect, buf: &mut Buffer, hints: &[ActionHint]) -> Rect {
-    render_rounded_footer_themed(
-        inner,
-        buf,
-        hints,
-        palette::COMPOSER_BG,
-        palette::BORDER_COLOR,
-    )
+    let theme = super::active_modal_theme().unwrap_or(palette::UI_THEME);
+    render_rounded_footer_themed(inner, buf, hints, theme.composer_bg, theme.border)
 }
 
 pub(crate) fn render_rounded_footer_themed(

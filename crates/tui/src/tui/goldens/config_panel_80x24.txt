@@ -3,12 +3,12 @@
  │  Appearance   Models & providers   Work   Tools & MCP   Trust   Advanced   │ 
  │  Search: type to filter  (22/70)                                           │ 
  │ ────────────────────────────────────────────────────────────────────────── │ 
- │   Display                                                                █ │ 
- │ ▸ Theme                              terminal               ‹ ›  changed █ │ 
- │   Language                           auto                   ‹ ›          █ │ 
- │   Background                         (default)              ✎            █ │ 
- │   Whale view                         ○ Off                               █ │ 
- │   Whale name                                                ✎            █ │ 
+ │   Display                                                                ┃ │ 
+ │ ▸ Theme                              terminal               ‹ ›  changed ┃ │ 
+ │   Language                           auto                   ‹ ›          ┃ │ 
+ │   Background                         (default)              ✎            ┃ │ 
+ │   Whale view                         ○ Off                               ┃ │ 
+ │   Whale name                                                ✎            ┃ │ 
  │   Whale colour                                              ✎            │ │ 
  │   Quiet transcript                   ● On                                │ │ 
  │   Model reasoning in chat            ● On                                │ │ 

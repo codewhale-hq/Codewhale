@@ -3,29 +3,29 @@
  │  Appearance   Models & providers   Work   Tools & MCP   Trust   Advanced                                           │ 
  │  Search: type to filter  (22/70)                                                                                   │ 
  │ ────────────────────────────────────────────────────────────────────────────────────────────────────────────────── │ 
- │ ▸ Display         │  Display                                              █│Theme                                  │ 
- │   Motion          │▸ Theme                              terminal     ‹ ›  █│Color palette used for the terminal    │ 
- │                   │  Language                           auto         ‹ ›  █│interface.                             │ 
- │                   │  Background                         (default)    ✎    █│                                       │ 
- │                   │  Whale view                         ○ Off             █│current   terminal                     │ 
- │                   │  Whale name                                      ✎    █│default   underwater                   │ 
- │                   │  Whale colour                                    ✎    █│options   system · terminal ·…         │ 
- │                   │  Quiet transcript                   ● On              █│source    settings.toml                │ 
- │                   │  Model reasoning in chat            ● On              █│scope     UI only · no model impact    │ 
- │                   │  Expand reasoning by default        ○ Off             █│apply     applies on save              │ 
- │                   │  Reasoning preview lines            2            ✎    █│Ctrl+R reset to default                │ 
- │                   │  Thinking background highlight      ● On              █│                                       │ 
- │                   │  Expand command groups in help      ○ Off             █│Enter or click again: opens choices    │ 
- │                   │  Contextual tips                    ● On              █│                                       │ 
- │                   │  Pin last prompt while scrolling    ● On              █│                                       │ 
- │                   │  Tool detail level                  ○ Off             █│                                       │ 
- │                   │  Inline file changes                Full diff    ‹ ›  █│                                       │ 
- │                   │  Output pacing                      auto         ‹ ›  █│                                       │ 
- │                   │  Cost currency                      usd          ‹ ›  █│                                       │ 
- │                   │  Transcript spacing                 spacious     ‹ ›  █│                                       │ 
- │                   │  Tool cards                         compact      ‹ ›  █│                                       │ 
- │                   │                                                       █│                                       │ 
- │                   │  Motion                                               █│                                       │ 
+ │ ▸ Display         │  Display                                              ┃│Theme                                  │ 
+ │   Motion          │▸ Theme                              terminal     ‹ ›  ┃│Color palette used for the terminal    │ 
+ │                   │  Language                           auto         ‹ ›  ┃│interface.                             │ 
+ │                   │  Background                         (default)    ✎    ┃│                                       │ 
+ │                   │  Whale view                         ○ Off             ┃│current   terminal                     │ 
+ │                   │  Whale name                                      ✎    ┃│default   underwater                   │ 
+ │                   │  Whale colour                                    ✎    ┃│options   system · terminal ·…         │ 
+ │                   │  Quiet transcript                   ● On              ┃│source    settings.toml                │ 
+ │                   │  Model reasoning in chat            ● On              ┃│scope     UI only · no model impact    │ 
+ │                   │  Expand reasoning by default        ○ Off             ┃│apply     applies on save              │ 
+ │                   │  Reasoning preview lines            2            ✎    ┃│Ctrl+R reset to default                │ 
+ │                   │  Thinking background highlight      ● On              ┃│                                       │ 
+ │                   │  Expand command groups in help      ○ Off             ┃│Enter or click again: opens choices    │ 
+ │                   │  Contextual tips                    ● On              ┃│                                       │ 
+ │                   │  Pin last prompt while scrolling    ● On              ┃│                                       │ 
+ │                   │  Tool detail level                  ○ Off             ┃│                                       │ 
+ │                   │  Inline file changes                Full diff    ‹ ›  ┃│                                       │ 
+ │                   │  Output pacing                      auto         ‹ ›  ┃│                                       │ 
+ │                   │  Cost currency                      usd          ‹ ›  ┃│                                       │ 
+ │                   │  Transcript spacing                 spacious     ‹ ›  ┃│                                       │ 
+ │                   │  Tool cards                         compact      ‹ ›  ┃│                                       │ 
+ │                   │                                                       ┃│                                       │ 
+ │                   │  Motion                                               ││                                       │ 
  │ Preview:  ● Accept Edits                                                                                           │ 
  │ ↑↓ move · Enter edits · Tab switch · Esc close                                                                     │ 
  ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ 
