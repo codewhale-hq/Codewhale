@@ -4891,35 +4891,27 @@ impl Engine {
                                 Duration::from_secs(api_timeout_secs);
                             self.config.subagent_heartbeat_timeout =
                                 Duration::from_secs(heartbeat_timeout_secs);
-                            let launch_gate_applied =
-                                if let Some(limits) = self.subagent_execution_limits.as_mut() {
-                                    limits.update(
-                                        self.config.max_subagents,
-                                        self.config.max_admitted_subagents,
-                                        self.config.subagent_heartbeat_timeout,
-                                        self.config.launch_concurrency,
-                                    );
-                                    true
-                                } else {
-                                    let mut manager = self.subagent_manager.write().await;
-                                    manager.update_runtime_limits(
-                                        self.config.max_subagents,
-                                        self.config.max_admitted_subagents,
-                                        self.config.subagent_heartbeat_timeout,
-                                        self.config.launch_concurrency,
-                                    )
-                                };
-                            let launch_note = if launch_gate_applied {
-                                ""
+                            if let Some(limits) = self.subagent_execution_limits.as_mut() {
+                                limits.update(
+                                    self.config.max_subagents,
+                                    self.config.max_admitted_subagents,
+                                    self.config.subagent_heartbeat_timeout,
+                                    self.config.launch_concurrency,
+                                );
                             } else {
-                                "; launch_concurrency takes full effect after active sub-agents finish or the session restarts"
-                            };
+                                let mut manager = self.subagent_manager.write().await;
+                                manager.update_runtime_limits(
+                                    self.config.max_subagents,
+                                    self.config.max_admitted_subagents,
+                                    self.config.subagent_heartbeat_timeout,
+                                    self.config.launch_concurrency,
+                                );
+                            }
                             let _ = self.send_event(Event::status(format!(
-                                "Sub-agent runtime updated: enabled={enabled}, max_subagents={}, launch_concurrency={}, max_depth={}{}",
+                                "Sub-agent runtime updated: enabled={enabled}, max_subagents={}, launch_concurrency={}, max_depth={}",
                                 self.config.max_subagents,
                                 self.config.launch_concurrency,
                                 self.config.max_spawn_depth,
-                                launch_note
                             )))
                             .await;
                         }

@@ -1474,6 +1474,10 @@ impl ChildJob {
         self.response_received
             .store(true, std::sync::atomic::Ordering::Release);
     }
+    /// Report a settled sub-agent LLM response to the fleet's rate-limit
+    /// governor. Successes are fleet-wide: every successful provider
+    /// response advances the additive-increase streak, regardless of which
+    /// child produced it.
     pub fn response_settled(&self, success: bool) {
         if success && let Some(governor) = self.authority.runtime.governor.as_ref() {
             governor.record_success(Instant::now());

@@ -4165,13 +4165,12 @@ pub struct SubAgentManager {
     /// descendants bypass the gate so a permit-holding parent waiting on
     /// its own children cannot deadlock the tree.
     ///
-    /// The gate is a [`governor::DynamicGate`] rather than a
-    /// `tokio::sync::Semaphore` so the rate-limit governor can shrink its
-    /// capacity at runtime (even below the number of active children)
-    /// without replacing the `Arc` — a semaphore swap silently fails while
-    /// any child still holds a permit, which is why
-    /// `update_runtime_limits` previously only applied launch-concurrency
-    /// changes to an idle fleet.
+    /// The gate is a [`governor::DynamicGate`]: a permit-accounting layer
+    /// over a `tokio::sync::Semaphore`, so the rate-limit governor can
+    /// shrink its capacity at runtime (even below the number of active
+    /// children) without replacing the `Arc` — `Semaphore::forget_permits`
+    /// drops free slots while children already holding permits keep running
+    /// to completion.
     launch_gate: Arc<governor::DynamicGate>,
     /// Rate-limit aware scheduler feeding `launch_gate` (swarm-mode
     /// adaptive throttling). Sub-agent LLM attempts report 429s and
@@ -6118,14 +6117,14 @@ impl SubAgentManager {
     /// [`governor::DynamicGate`], so the new launch concurrency applies to
     /// the live capacity immediately — children already holding permits keep
     /// running, and no admission above the new capacity is granted until the
-    /// active count drains. Always returns `true`.
+    /// outstanding count drains.
     pub fn update_runtime_limits(
         &mut self,
         max_agents: usize,
         max_admitted_agents: usize,
         running_heartbeat_timeout: Duration,
         launch_concurrency: usize,
-    ) -> bool {
+    ) {
         self.max_agents = max_agents.clamp(1, codewhale_runtime::config::MAX_SUBAGENTS);
         self.max_admitted_agents = max_admitted_agents.clamp(
             self.max_agents,
@@ -6140,7 +6139,6 @@ impl SubAgentManager {
         // Routed through the governor so a rate-limit pause (gate capacity 0)
         // is not silently lifted by a runtime limit change.
         self.governor.set_max_capacity(launch_concurrency);
-        true
     }
 
     pub(crate) fn owns_store_record(&self, id: &str) -> bool {
@@ -19380,9 +19378,9 @@ async fn acquire_queued_launch_permit(
         LAUNCH_RECOVERY_PROBE_PERIOD_WITHOUT_GOVERNOR
     });
     // Hold the acquire future across select iterations. Re-creating it on
-    // every probe tick would leave one stale queue entry per tick per queued
-    // child inside the gate (purged only by the next grant wave), which adds
-    // up over a long pause with a full swarm queue.
+    // every probe tick would dequeue the child from the gate's FIFO wait
+    // queue and re-enqueue it at the back, so a long pause would keep
+    // reshuffling admission order on every probe tick.
     let mut acquire_permit = std::pin::pin!(gate.acquire());
     loop {
         tokio::select! {
