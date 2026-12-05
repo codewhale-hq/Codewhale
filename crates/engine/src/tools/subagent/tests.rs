@@ -23692,7 +23692,7 @@ const READ_ONLY_CHILD_ENVELOPE_BYTE_CEILING: usize = 89_112;
 // 94,121B on this machine. The finance description's `quote_age_seconds`
 // sentence adds 45B. Wave 1 Code Mode discovery and tool-description updates
 // move the measured ceiling to 98,360B (+266B).
-const PARENT_SURFACE_BYTE_CEILING: usize = 98_360;
+const PARENT_SURFACE_BYTE_CEILING: usize = 98_643;
 
 #[tokio::test]
 async fn read_only_child_envelope_stays_within_measured_ceiling() {

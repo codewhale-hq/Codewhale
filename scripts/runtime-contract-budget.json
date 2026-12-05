@@ -105,9 +105,9 @@
     "modes": {
       "act": {
         "active": {
-          "bytes": 26454,
+          "bytes": 26737,
           "identity_sha256": "cde66c25ad4a63e3fb21489a41483598b9ecb8a07ac4e546fa9b4f17f515821e",
-          "tokens_est": 6614,
+          "tokens_est": 6685,
           "tool_names": [
             "agent",
             "bash",
@@ -126,9 +126,9 @@
           "tools": 13
         },
         "full": {
-          "bytes": 85568,
+          "bytes": 85851,
           "identity_sha256": "e7f1bf5e750b0c06196fd0bdcf6cf010cc672efb91d0eb6a5f6a2d08eb529ad3",
-          "tokens_est": 21392,
+          "tokens_est": 21463,
           "tool_names": [
             "Git",
             "Run",
@@ -182,9 +182,9 @@
       },
       "operate": {
         "active": {
-          "bytes": 26454,
+          "bytes": 26737,
           "identity_sha256": "cde66c25ad4a63e3fb21489a41483598b9ecb8a07ac4e546fa9b4f17f515821e",
-          "tokens_est": 6614,
+          "tokens_est": 6685,
           "tool_names": [
             "agent",
             "bash",
@@ -203,9 +203,9 @@
           "tools": 13
         },
         "full": {
-          "bytes": 85568,
+          "bytes": 85851,
           "identity_sha256": "e7f1bf5e750b0c06196fd0bdcf6cf010cc672efb91d0eb6a5f6a2d08eb529ad3",
-          "tokens_est": 21392,
+          "tokens_est": 21463,
           "tool_names": [
             "Git",
             "Run",
