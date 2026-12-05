@@ -253,7 +253,7 @@ fn successful_cached_execution_updates_lru_without_granting_uncached_names() {
             definition
         })
         .collect::<Vec<_>>();
-    let mut cache = ToolActivationCache::default();
+    let mut cache = ToolActivationCache::default().with_eviction(true);
     let first = (0..max)
         .map(|index| format!("deferred-{index}"))
         .collect::<Vec<_>>();
@@ -291,7 +291,7 @@ fn search_admissions_are_pinned_against_a_later_search_in_the_same_turn() {
         catalog.push(definition);
     }
     let mut active = initial_active_tools(&catalog);
-    let mut cache = ToolActivationCache::default();
+    let mut cache = ToolActivationCache::default().with_eviction(true);
     cache.activate(&catalog, &stale);
     for name in &stale {
         cache.record_use(name);

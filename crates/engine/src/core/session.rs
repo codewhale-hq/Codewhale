@@ -26,14 +26,16 @@ use codewhale_runtime::working_set::WorkingSet;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 
-/// Number of deferred schemas a conversation keeps in its active toolbox
-/// before another admission evicts one. Tools used in the current or previous
-/// turn are never evicted, so they can hold the toolbox above this bound, and
-/// MCP tools are evicted before first-party tools. The eager catalog head is
-/// not counted here.
+/// Soft target for deferred schemas a conversation keeps in its active toolbox.
+/// Eviction is disabled by default so the active tool prefix stays append-only
+/// for provider prompt caches up to twice this target; callers that opt into
+/// eviction via `with_eviction(true)` evict MCP tools before first-party tools
+/// while never evicting tools used in the current or previous turn. The eager
+/// catalog head is not counted here.
 pub const TOOL_ACTIVATION_CACHE_MAX_NAMES: usize = 16;
-/// Added provider-wire schema bytes, under the same soft eviction rule
-/// as the name bound. Unknown adapter measurements remain unknown.
+/// Soft target for added provider-wire schema bytes, under the same append-only
+/// default and opt-in eviction rule as the name bound. Unknown adapter
+/// measurements remain unknown.
 pub const TOOL_ACTIVATION_CACHE_MAX_SCHEMA_BYTES: usize = 32 * 1024;
 const TOOL_ACTIVATION_CACHE_CEILING_FACTOR: usize = 2;
 
@@ -51,6 +53,7 @@ pub struct ToolActivationCache {
     uses: u64,
     current_turn_floor: u64,
     previous_turn_floor: u64,
+    eviction_enabled: bool,
 }
 
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
@@ -73,13 +76,27 @@ pub type ToolActivationMeasurer<'a> =
     dyn FnMut(&[String]) -> Result<ToolActivationMeasurement, crate::tools::spec::ToolError> + 'a;
 
 impl ToolActivationCache {
+    #[must_use]
+    pub fn with_eviction(mut self, enabled: bool) -> Self {
+        self.eviction_enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub fn eviction_enabled(&self) -> bool {
+        self.eviction_enabled
+    }
+
     /// Forget every deferred tool activated by the current conversation.
     ///
     /// `Op::SyncSession` calls this before installing another conversation's
     /// identity, history, and workspace. The cache is intentionally
     /// process-local, but it must still be conversation-local.
     pub fn clear(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            eviction_enabled: self.eviction_enabled,
+            ..Self::default()
+        };
     }
 
     pub fn begin_turn(&mut self) {
@@ -100,9 +117,11 @@ impl ToolActivationCache {
     }
 
     fn pinned(&self, name: &str) -> bool {
-        self.last_use
-            .get(name)
-            .is_some_and(|used| *used > self.previous_turn_floor)
+        !self.eviction_enabled
+            || self
+                .last_use
+                .get(name)
+                .is_some_and(|used| *used > self.previous_turn_floor)
     }
 
     fn catalog_tool<'a>(
@@ -234,14 +253,15 @@ impl ToolActivationCache {
     }
 
     /// Admit requested deferred tools in search-result priority order. An
-    /// oversized schema is rejected. Room comes from MCP tools before
+    /// oversized schema is rejected. By default eviction is disabled so
+    /// previously admitted tools remain pinned (append-only) to preserve
+    /// provider prompt caches up to twice the soft targets. When eviction is
+    /// opted in via `with_eviction(true)`, room comes from MCP tools before
     /// first-party tools, and within each group from entries never used
     /// (oldest admission first), then from the least recently used; tools
-    /// used in the current or previous turn are never evicted. When they
-    /// leave no room, matches are admitted over the soft targets, up to twice
-    /// those targets with the pinned entries counted. A match past that
-    /// ceiling, or past the soft targets of its own batch, is held; the best
-    /// match is always admitted. The batch is stored best-match-last.
+    /// used in the current or previous turn are never evicted. A match past
+    /// the 2x ceiling, or past the soft targets of its own batch, is held;
+    /// the best match is always admitted. The batch is stored best-match-last.
     pub fn activate_measured(
         &mut self,
         catalog: &[codewhale_models::Tool],
@@ -826,7 +846,7 @@ mod tests {
             .iter()
             .map(|tool| tool.name.clone())
             .collect::<Vec<_>>();
-        let mut cache = ToolActivationCache::default();
+        let mut cache = ToolActivationCache::default().with_eviction(true);
         cache.activate(&catalog, &first_batch);
         // The initial batch puts its lowest-ranked match at the LRU front.
         // A later touch must protect it from the following batch's eviction.
@@ -847,7 +867,7 @@ mod tests {
         let max = TOOL_ACTIVATION_CACHE_MAX_NAMES;
         let mut catalog = vec![deferred_tool("Web", 8), deferred_tool("lsp", 8)];
         catalog.extend((0..max).map(|index| deferred_tool(&format!("mcp_github_{index}"), 8)));
-        let mut cache = ToolActivationCache::default();
+        let mut cache = ToolActivationCache::default().with_eviction(true);
         cache.activate(&catalog, &["Web".to_string(), "lsp".to_string()]);
         cache.begin_turn();
         cache.begin_turn();
@@ -877,7 +897,7 @@ mod tests {
             .iter()
             .map(|tool| tool.name.clone())
             .collect::<Vec<_>>();
-        let mut cache = ToolActivationCache::default();
+        let mut cache = ToolActivationCache::default().with_eviction(true);
         cache.activate(&catalog, &names[..max]);
         cache.begin_turn();
         cache.begin_turn();
@@ -939,7 +959,7 @@ mod tests {
             deferred_tool("cached_big", big),
             deferred_tool("new_big", big),
         ];
-        let mut cache = ToolActivationCache::default();
+        let mut cache = ToolActivationCache::default().with_eviction(true);
         cache.activate(&catalog, &["cached_big".to_string()]);
         cache.begin_turn();
         cache.begin_turn();
@@ -1035,5 +1055,51 @@ mod tests {
         let best = cache.activate(&catalog, &names[2 * max..]);
         assert_eq!(best.admitted, names[2 * max..=2 * max]);
         assert_eq!(best.held, names[2 * max + 1..]);
+    }
+
+    #[test]
+    fn default_cache_preserves_admitted_tools_without_eviction_up_to_ceiling() {
+        let max = TOOL_ACTIVATION_CACHE_MAX_NAMES;
+        let names = (0..2 * max + 2)
+            .map(|index| format!("mcp_demo_{index}"))
+            .collect::<Vec<_>>();
+        let catalog = names
+            .iter()
+            .map(|name| deferred_tool(name, 8))
+            .collect::<Vec<_>>();
+        let mut cache = ToolActivationCache::default();
+        assert!(!cache.eviction_enabled());
+
+        let first = cache.activate(&catalog, &names[..max]);
+        assert_eq!(first.admitted, names[..max]);
+        assert!(first.evicted.is_empty());
+
+        cache.begin_turn();
+        cache.begin_turn();
+
+        let second = cache.activate(&catalog, &names[max..2 * max]);
+        assert_eq!(second.admitted, names[max..2 * max]);
+        assert!(second.evicted.is_empty());
+        assert!(second.held.is_empty());
+        assert!(second.exceeds_soft_target);
+        assert_eq!(cache.names().count(), 2 * max);
+
+        let third = cache.activate(&catalog, &names[2 * max..]);
+        assert!(third.evicted.is_empty());
+        assert_eq!(third.admitted, names[2 * max..=2 * max]);
+        assert_eq!(third.held, names[2 * max + 1..]);
+        assert_eq!(cache.names().count(), 2 * max + 1);
+
+        let mut narrowed = catalog.clone();
+        narrowed[0].defer_loading = Some(false);
+        let removed = cache.revalidate(&narrowed);
+        assert_eq!(removed, vec![names[0].clone()]);
+
+        let mut opt_in = ToolActivationCache::default().with_eviction(true);
+        assert!(opt_in.eviction_enabled());
+        opt_in.activate(&catalog, &names[..2]);
+        opt_in.clear();
+        assert_eq!(opt_in.names().count(), 0);
+        assert!(opt_in.eviction_enabled());
     }
 }
