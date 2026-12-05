@@ -784,26 +784,14 @@ pub(super) fn plan_tool_execution_batches(
     batches
 }
 
+/// Parallel-safety gate for MCP tool names, on [`crate::mcp::MCP_READ_HELPER_TOOLS`].
 pub(super) fn mcp_tool_is_parallel_safe(name: &str) -> bool {
-    matches!(
-        name,
-        "list_mcp_resources"
-            | "list_mcp_resource_templates"
-            | "mcp_read_resource"
-            | "read_mcp_resource"
-            | "mcp_get_prompt"
-    )
+    crate::mcp::is_mcp_read_helper(name)
 }
 
+/// Dispatch-path read-only classification, on [`crate::mcp::MCP_READ_HELPER_TOOLS`].
 pub(super) fn mcp_tool_is_read_only(name: &str) -> bool {
-    matches!(
-        name,
-        "list_mcp_resources"
-            | "list_mcp_resource_templates"
-            | "mcp_read_resource"
-            | "read_mcp_resource"
-            | "mcp_get_prompt"
-    )
+    crate::mcp::is_mcp_read_helper(name)
 }
 
 pub(super) fn mcp_tool_approval_description(name: &str, input: &serde_json::Value) -> String {
@@ -979,5 +967,50 @@ mod schema_json_container_tests {
 
         assert_eq!(normalize_schema_json_containers(&mut input, &schema), 0);
         assert_eq!(input, before);
+    }
+}
+
+#[cfg(test)]
+mod mcp_read_helper_classification_tests {
+    use super::{mcp_tool_is_parallel_safe, mcp_tool_is_read_only};
+
+    /// All three classification paths must agree on every shared read-helper name.
+    #[test]
+    fn mcp_read_helper_paths_agree_on_every_shared_name() {
+        for name in crate::mcp::MCP_READ_HELPER_TOOLS {
+            let registry = crate::tools::registry::is_mcp_read_helper(name);
+            let dispatch_read_only = mcp_tool_is_read_only(name);
+            let dispatch_parallel_safe = mcp_tool_is_parallel_safe(name);
+            assert_eq!(
+                registry, dispatch_read_only,
+                "{name}: registry and dispatch read-only classification must agree"
+            );
+            assert_eq!(
+                dispatch_read_only, dispatch_parallel_safe,
+                "{name}: dispatch read-only and parallel-safe classification must agree"
+            );
+            assert!(
+                registry,
+                "{name} is in MCP_READ_HELPER_TOOLS, so every path must classify it as a read helper"
+            );
+        }
+    }
+
+    /// A write-shaped name stays off every read-helper path.
+    #[test]
+    fn mcp_write_shaped_name_is_not_a_read_helper_on_any_path() {
+        let name = "mcp_server_write_file";
+        assert!(
+            !crate::tools::registry::is_mcp_read_helper(name),
+            "{name} must not classify as a read helper in the registry"
+        );
+        assert!(
+            !mcp_tool_is_read_only(name),
+            "{name} must not classify read-only in dispatch"
+        );
+        assert!(
+            !mcp_tool_is_parallel_safe(name),
+            "{name} must not be parallel-safe in dispatch"
+        );
     }
 }
