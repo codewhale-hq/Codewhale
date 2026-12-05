@@ -3132,6 +3132,13 @@ impl ConfigView {
                 facts: ConfigRowFacts::saved_setting(),
             },
             ConfigRow {
+                key: "chrome_density".to_string(),
+                value: settings.chrome_density.as_str().to_owned(),
+                editable: true,
+                scope: ConfigScope::Saved,
+                facts: ConfigRowFacts::saved_setting().effective(app.chrome_density.as_str().to_owned()),
+            },
+            ConfigRow {
                 key: "composer_density".to_string(),
                 value: settings.composer_density.clone(),
                 editable: true,

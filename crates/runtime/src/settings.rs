@@ -230,6 +230,23 @@ fn fold_tui_prefs(
     Some(receipt)
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChromeDensity {
+    #[default]
+    Comfortable,
+    Quiet,
+}
+
+impl ChromeDensity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Comfortable => "comfortable",
+            Self::Quiet => "quiet",
+        }
+    }
+}
+
 /// User settings with defaults
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PinnedModel {
@@ -364,6 +381,7 @@ pub struct Settings {
     pub theme: String,
     /// Optional main TUI background color as a 6-digit hex RGB value.
     pub background_color: Option<String>,
+    pub chrome_density: ChromeDensity,
     /// Composer layout density: compact, comfortable, spacious
     pub composer_density: String,
     /// Show a border around the composer input area
@@ -672,6 +690,7 @@ impl Default for Settings {
             locale: "auto".to_string(),
             theme: DEFAULT_TUI_THEME.to_string(),
             background_color: None,
+            chrome_density: ChromeDensity::default(),
             composer_density: "comfortable".to_string(),
             composer_border: true,
             composer_multiline_mode: false,
@@ -1208,7 +1227,7 @@ impl Settings {
     /// The persisted field name behind a canonical schema key. Two schema
     /// keys predate their persisted names and cannot be renamed without a
     /// settings.toml migration.
-    fn persisted_field_name(canonical: &str) -> &str {
+    pub(crate) fn persisted_field_name(canonical: &str) -> &str {
         match canonical {
             "tool_collapse" => "tool_collapse_mode",
             "max_history" => "max_input_history",
@@ -1606,6 +1625,7 @@ impl Settings {
             "locale" | "language" => "locale",
             "theme" | "ui_theme" => "theme",
             "background_color" | "background" | "bg" => "background_color",
+            "chrome_density" => "chrome_density",
             "composer_density" | "composer" => "composer_density",
             "composer_border" | "border" => "composer_border",
             "composer_multiline_mode" | "multiline_mode" | "multiline" => "composer_multiline_mode",
@@ -1846,6 +1866,13 @@ impl Settings {
             }
             "background_color" | "background" | "bg" => {
                 self.background_color = normalize_background_color_setting(value)?;
+            }
+            "chrome_density" => {
+                self.chrome_density = match value.trim().to_ascii_lowercase().as_str() {
+                    "comfortable" => ChromeDensity::Comfortable,
+                    "quiet" => ChromeDensity::Quiet,
+                    _ => anyhow::bail!("Expected chrome_density to be comfortable or quiet"),
+                };
             }
             "composer_density" | "composer" => {
                 let normalized = normalize_composer_density(value);
@@ -2207,6 +2234,11 @@ impl Settings {
                 .as_deref()
                 .unwrap_or("(default)")
                 .to_string(),
+            label_width: 20,
+        });
+        rows.push(codewhale_command_contract::config::CommandSettingsRow {
+            label: "chrome_density:".to_string(),
+            value: self.chrome_density.as_str().to_owned(),
             label_width: 20,
         });
         rows.push(codewhale_command_contract::config::CommandSettingsRow {

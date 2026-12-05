@@ -173,6 +173,14 @@ Codewhale 有多个指令层级（instruction surfaces）。它们刻意保持�
 
 范围刻意很窄：只有字节稳定的**基础提示段**可被覆盖。模式增量、审批策略、工具分类、上下文管理和压缩中继仍由 Codewhale 的运行时组装拥有，所以覆盖**无法移除安全相关指引**(沙箱、审批)——它只替换任务/语气框架。要定制普通的个人行为，优先用 `/constitution`；要定制按仓库行为，优先用上面的 `AGENTS.md` + `.codewhale/constitution.json`。
 
+### 终端底栏密度
+
+在设置的工作页中选择“底栏密度”。默认的“舒适”显示已选择的状态项。“简洁”保留模型和上下文控件，隐藏空闲的工作区与性能指标，并在空间足够时显示所选的费用和实时性能数据。活动栏、输入框和记录间距各有独立设置。可执行 `codewhale config set chrome_density quiet` 保存偏好。
+
+### settings.toml 编辑器补全
+
+执行 `codewhale config schema > settings.schema.json` 生成编辑器架构。在启用 Taplo 的编辑器中，将 `#:schema ./settings.schema.json` 加到同目录下 `settings.toml` 的首行。架构提供可编辑偏好的磁盘字段名、类型、默认值和可选值。升级 Codewhale 后请重新生成。配置文件存在语法错误时也可生成架构。
+
 ## 配置在哪里读取(Where It Looks)
 
 默认配置路径：

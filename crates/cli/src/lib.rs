@@ -1975,6 +1975,8 @@ struct ConfigArgs {
 
 #[derive(Debug, Subcommand)]
 enum ConfigCommand {
+    #[command(about = "Print the JSON Schema for editable settings.toml preferences")]
+    Schema,
     Get {
         key: String,
         #[arg(long)]
@@ -2457,6 +2459,14 @@ fn run() -> Result<()> {
         return runtime.block_on(codewhale_app_server::native_runtime::run_attach_only(
             args.describe_target,
         ));
+    }
+    if matches!(
+        cli.command,
+        Some(Commands::Config(ConfigArgs {
+            command: ConfigCommand::Schema
+        }))
+    ) {
+        return print_settings_schema();
     }
     if matches!(cli.command, Some(Commands::DocsManifest)) {
         return docs_manifest::print();
@@ -5741,6 +5751,12 @@ fn require_config_profile(path: &Path, profile: &str) -> Result<()> {
     bail!("Profile not found (name not shown). Available profiles: {available}")
 }
 
+fn print_settings_schema() -> Result<()> {
+    let schema = codewhale_runtime::config_keys::settings_editor_schema();
+    println!("{}", serde_json::to_string_pretty(&schema)?);
+    Ok(())
+}
+
 fn run_config_command(
     store: &mut ConfigStore,
     command: ConfigCommand,
@@ -5773,6 +5789,7 @@ fn run_config_command(
         );
     }
     match command {
+        ConfigCommand::Schema => print_settings_schema(),
         ConfigCommand::Get { key, json } => {
             if json {
                 let entry = build_config_get_json(store, &key, per_run_overrides)?;

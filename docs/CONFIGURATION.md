@@ -47,6 +47,14 @@ did-you-mean. Keys read by any runtime reader are not reported. The warnings do
 not fail the check, and a clean result does not validate every runtime setting's
 value (#6083, #6563).
 
+### Terminal footer density
+
+In Settings → Work, choose **Footer density**. The default, Comfortable, uses your selected status items. Quiet keeps the model and context controls available, hides idle workspace and performance readings, and shows selected cost and live timing readings when space permits. The activity row, composer spacing and transcript spacing keep their own controls. To save this preference from the command line, use `codewhale config set chrome_density quiet`.
+
+### Editor completion for settings.toml
+
+Generate an editor schema with `codewhale config schema > settings.schema.json`. In a Taplo-enabled editor, put `#:schema ./settings.schema.json` at the top of the adjacent `settings.toml`. The schema describes editable preferences using their on-disk spellings, types, defaults and declared choices. Regenerate it after upgrading Codewhale. Generating the schema works even when a configuration file contains a syntax error.
+
 ## Usage and execution statistics
 
 `codewhale stats` is an alias of `codewhale metrics`; both use the same local,

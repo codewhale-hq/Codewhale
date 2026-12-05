@@ -235,6 +235,48 @@ pub fn settings_toml_keys() -> impl Iterator<Item = &'static str> {
         .filter(|key| Settings::canonical_key(key) == Some(*key))
 }
 
+pub fn settings_editor_schema() -> serde_json::Value {
+    use codewhale_config::settings_schema::{SettingKind, setting};
+    use serde_json::{Map, Value, json};
+
+    let defaults = serde_json::to_value(Settings::default()).expect("serializable settings");
+    let mut properties = Map::new();
+    for key in settings_toml_keys() {
+        let def = setting(key).expect("declared setting");
+        let field = Settings::persisted_field_name(key);
+        let stored = defaults.get(field).filter(|value| !value.is_null());
+        let kind = match stored {
+            Some(Value::Array(_)) => "array",
+            Some(Value::Object(_)) => "object",
+            Some(Value::Bool(_)) => "boolean",
+            Some(Value::Number(value)) if value.is_i64() || value.is_u64() => "integer",
+            Some(Value::Number(_)) => "number",
+            Some(Value::String(_)) => "string",
+            _ => match def.kind {
+                SettingKind::Bool(_) => "boolean",
+                SettingKind::Int => "integer",
+                SettingKind::Float => "number",
+                SettingKind::Enum(_) | SettingKind::String => "string",
+            },
+        };
+        let mut property = json!({"type": kind});
+        if kind == "string" && matches!(def.kind, SettingKind::Enum(_)) {
+            property["enum"] = json!(def.values().unwrap_or_default());
+        }
+        if let Some(default) = stored {
+            property["default"] = default.clone();
+        }
+        properties.insert(field.to_owned(), property);
+    }
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Codewhale settings.toml",
+        "type": "object",
+        "properties": properties,
+        "additionalProperties": true,
+    })
+}
+
 /// The TOML value `codewhale config set` stores for a config.toml root key
 /// whose reader needs more than `ConfigToml::set_value`'s string fallthrough,
 /// or `Ok(None)` when that fallthrough is already right.
@@ -336,6 +378,31 @@ pub fn unread_config_keys<'a>(root_keys: impl IntoIterator<Item = &'a str>) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_schema_covers_editable_persisted_keys_and_declared_values() {
+        let schema = settings_editor_schema();
+        let properties = schema["properties"].as_object().unwrap();
+        let expected: std::collections::BTreeSet<_> = settings_toml_keys()
+            .map(Settings::persisted_field_name)
+            .collect();
+        assert_eq!(
+            properties
+                .keys()
+                .map(String::as_str)
+                .collect::<std::collections::BTreeSet<_>>(),
+            expected
+        );
+        assert_eq!(
+            properties["chrome_density"]["enum"],
+            serde_json::json!(["comfortable", "quiet"])
+        );
+        assert_eq!(properties["chrome_density"]["default"], "comfortable");
+        assert_eq!(properties["low_motion"]["type"], "boolean");
+        assert_eq!(properties["max_input_history"]["type"], "integer");
+        assert!(!properties.contains_key("max_history"));
+        assert!(!properties.contains_key("provider"));
+    }
 
     #[test]
     fn config_key_home_routes_by_reader() {

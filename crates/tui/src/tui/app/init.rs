@@ -956,6 +956,7 @@ impl App {
                 codewhale_engine::route_billing::BillingPresentation::Unknown,
                 |identity| codewhale_engine::route_billing::for_route(config, identity),
             ),
+            chrome_density: settings.chrome_density,
             composer_density,
             composer_border,
             composer_multiline_mode,

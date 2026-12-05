@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Choose Quiet or Comfortable footer density in terminal Settings. Generate completion and validation for editable settings.toml preferences with `codewhale config schema`.
+
 - Terminal settings, model and provider pickers now carry the Underwater chat’s directional light into the reading surface. Selection, theme swatches and input controls retain their own colors.
 
 - The Engine ships six starter skill bodies. Optional guides are maintained in the marketplace. The upgrade still recognizes earlier bundled copies by digest and preserves edited guides.

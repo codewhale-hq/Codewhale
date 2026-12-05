@@ -83,7 +83,19 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
     use codewhale_runtime::config::StatusItem;
     let mut segments = Vec::new();
     let tier = crate::tui::underwater::ShellTier::for_chrome_width(width);
-    let shows = |item: StatusItem| app.status_items.contains(&item);
+    let quiet = app.chrome_density == codewhale_runtime::settings::ChromeDensity::Quiet;
+    let shows = |item: StatusItem| {
+        app.status_items.contains(&item)
+            && (!quiet
+                || match item {
+                    StatusItem::Model | StatusItem::ContextPercent => true,
+                    StatusItem::Cost => width >= 72,
+                    StatusItem::Ttft | StatusItem::OutputRate | StatusItem::SessionMetrics => {
+                        width >= 90 && app.turn_started_at.is_some()
+                    }
+                    _ => false,
+                })
+    };
     let pct = info_context_percent(app);
     let context_label = app.tr(MessageId::InfoLineContext);
 
@@ -235,7 +247,8 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
     // off-peak is painted beside the cost, so the operator can see which tier
     // the next turn buys without opening /cost. Gated on the cost item, whose
     // owner asked for price readings by name.
-    if shows(StatusItem::Cost)
+    if !quiet
+        && shows(StatusItem::Cost)
         && let Some(tier) = billing_tier_label(app, chrono::Utc::now())
     {
         segments.push(InfoSegment::new(
@@ -455,7 +468,12 @@ fn render_info_row(
     // The metrics line no longer pins `/help` forever (founder, 2026-09-08).
     // The route still appears until its binding has been used, then retires
     // with the other footer hints so the row stays quiet once help is learned.
-    let help_hint = if crate::tui::footer_hints::retired(
+    let help_hint = if app.chrome_density == codewhale_runtime::settings::ChromeDensity::Quiet {
+        format!(
+            "/ {}",
+            app.tr(codewhale_localization::MessageId::CommandPaletteTitle)
+        )
+    } else if crate::tui::footer_hints::retired(
         &app.footer_hint_uses,
         crate::tui::footer_hints::HELP_ROUTE,
     ) {
@@ -3539,6 +3557,35 @@ mod tests {
             assert!(row.contains("24 avg tok/s"), "{width}: {row}");
             assert!(!row.contains("/help"), "{width}: {row}");
         }
+    }
+
+    #[test]
+    fn quiet_footer_keeps_route_and_context_at_forty_columns() {
+        let mut app = app_with_context_percent(85);
+        app.chrome_density = codewhale_runtime::settings::ChromeDensity::Quiet;
+        app.status_items = vec![
+            StatusItem::Model,
+            StatusItem::ContextPercent,
+            StatusItem::Workspace,
+            StatusItem::Ttft,
+        ];
+        app.session_metrics
+            .record_model_call(120, 4_800, Some(1_000), Some(5_000));
+        let ids = |app: &App, width| {
+            super::info_segments(app, width)
+                .into_iter()
+                .map(|s| s.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(&app, 40),
+            [InfoSegmentId::Model, InfoSegmentId::Context]
+        );
+        assert!(!ids(&app, 120).contains(&InfoSegmentId::Ttft));
+        app.turn_started_at = Some(std::time::Instant::now());
+        assert!(ids(&app, 120).contains(&InfoSegmentId::Ttft));
+        app.chrome_density = codewhale_runtime::settings::ChromeDensity::Comfortable;
+        assert!(ids(&app, 120).contains(&InfoSegmentId::Workspace));
     }
 
     #[test]

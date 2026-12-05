@@ -389,6 +389,7 @@ pub(crate) fn show_single_setting(app: &App, key: &str) -> ConfigReply {
             }
             .to_string(),
         ),
+        "chrome_density" => Some(app.chrome_density.as_str().to_owned()),
         "composer_density" | "composer" => Some(density_display(app.composer_density).to_string()),
         "composer_border" | "border" => {
             Some(if app.composer_border { "true" } else { "false" }.to_string())
@@ -2777,6 +2778,10 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
                 "keep_footer" => app.mini_window.keep_footer = value,
                 _ => unreachable!("mini_window field matched above"),
             }
+            app.needs_redraw = true;
+        }
+        "chrome_density" => {
+            app.chrome_density = settings.chrome_density;
             app.needs_redraw = true;
         }
         "composer_density" | "composer" => {

@@ -2061,6 +2061,7 @@ pub struct App {
     /// Route payment truth. Model pricing alone cannot distinguish metered
     /// API calls from OAuth or token-plan quota.
     pub billing_presentation: codewhale_engine::route_billing::BillingPresentation,
+    pub chrome_density: codewhale_runtime::settings::ChromeDensity,
     pub composer_density: ComposerDensity,
     pub composer_border: bool,
     pub composer_multiline_mode: bool,
