@@ -71,7 +71,8 @@ use output::new_shared_raw_output;
 use output::{
     BoundedOutputAccumulator, BoundedOutputSnapshot, PersistedShellArtifact, RAW_STREAM_MAX_BYTES,
     RAW_STREAM_SETTLED_TAIL_BYTES, RawOutputBuffer, SessionArtifactSpec, SharedRawOutput,
-    persist_shell_output_artifact, tail_from_buffer, tail_text, take_delta_from_buffer,
+    ShellStreamDecoder, decode_shell_bytes, persist_shell_output_artifact, tail_from_buffer,
+    tail_from_bytes, tail_text, take_delta_from_buffer,
 };
 
 const READONLY_ENV_MARKER: &str = "CODEWHALE_INTERNAL_READONLY_ARGV";
@@ -542,17 +543,35 @@ const MAX_FINISHED_SHELL_RECORDS: usize = 128;
 /// finish inside the same window.
 const MAX_FINISHED_SHELL_BYTES: usize = 8 * 1024 * 1024;
 
-fn bounded_completion_tail(buffer: &SharedRawOutput, max_bytes: usize) -> (usize, String) {
-    let (total, candidate) = tail_from_buffer(buffer, max_bytes);
+fn bounded_completion_tail(bytes: &[u8], max_bytes: usize, last: bool) -> String {
+    let candidate = tail_from_bytes(bytes, max_bytes, last);
     if candidate.len() <= max_bytes {
-        return (total, candidate);
+        return candidate;
     }
     let content_budget = max_bytes.saturating_sub(3);
     let mut start = candidate.len().saturating_sub(content_budget);
     while start < candidate.len() && !candidate.is_char_boundary(start) {
         start += 1;
     }
-    (total, format!("...{}", &candidate[start..]))
+    format!("...{}", &candidate[start..])
+}
+
+/// One stream's view at the completion cutoff: the event tail, the stream
+/// length, and the exact evidence bytes plus their declared omission. All of
+/// it is derived from a single snapshot, so the completion event and the
+/// durable evidence can never describe different output.
+struct ShellCompletionStreamCutoff {
+    tail: String,
+    len: usize,
+    bytes: Vec<u8>,
+    omitted: usize,
+}
+
+/// The output cutoff shared by the completion event and its evidence; both
+/// are derived through [`BackgroundShell::completion_evidence_with_hook`].
+struct ShellCompletionCutoff {
+    stdout: ShellCompletionStreamCutoff,
+    stderr: ShellCompletionStreamCutoff,
 }
 
 /// Optional owner attribution for background shell work.
@@ -1139,8 +1158,10 @@ impl StdinWriter {
 fn spawn_reader_thread<R: Read + Send + 'static>(
     mut reader: R,
     buffer: SharedRawOutput,
-) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
+) -> (std::thread::JoinHandle<()>, Arc<AtomicBool>) {
+    let completed = Arc::new(AtomicBool::new(false));
+    let thread_completed = Arc::clone(&completed);
+    let handle = std::thread::spawn(move || {
         let mut chunk = [0u8; 4096];
         loop {
             match reader.read(&mut chunk) {
@@ -1170,7 +1191,11 @@ fn spawn_reader_thread<R: Read + Send + 'static>(
                 }
             }
         }
-    })
+        // Release pairs with snapshot/delta Acquire loads so all buffer writes
+        // are visible before a decoder flushes an incomplete final sequence.
+        thread_completed.store(true, Ordering::Release);
+    });
+    (handle, completed)
 }
 
 fn spawn_bounded_reader_thread<R: Read + Send + 'static>(
@@ -1178,54 +1203,66 @@ fn spawn_bounded_reader_thread<R: Read + Send + 'static>(
     output: Arc<Mutex<BoundedOutputAccumulator>>,
     raw: SharedRawOutput,
     witness: Option<super::skill::script::LaunchWitness>,
-) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
-        let prefix = match witness
-            .map(|witness| witness.consume_prefix(&mut reader))
-            .transpose()
-        {
-            Ok(prefix) => prefix.unwrap_or_default(),
-            Err(error) => {
-                output
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .record_error(&error);
-                return;
-            }
-        };
-        let mut reader = io::Cursor::new(prefix).chain(reader);
-        let mut chunk = [0u8; 4096];
-        loop {
-            match reader.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if !raw
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .append(&chunk[..n])
-                    {
-                        return;
-                    }
-                    let mut guard = output.lock().unwrap_or_else(|error| error.into_inner());
-                    if let Err(error) = guard.append(&chunk[..n]) {
-                        guard.record_error(&error);
-                        return;
-                    }
-                }
+) -> (std::thread::JoinHandle<()>, Arc<AtomicBool>) {
+    let completed = Arc::new(AtomicBool::new(false));
+    let thread_completed = Arc::clone(&completed);
+    let handle = std::thread::spawn(move || {
+        // Every early exit of this closure (witness prefix error or read-loop
+        // error) is a `return`, so the completion flag below is stored exactly
+        // once for every exit.
+        let drain_to_eof = || {
+            let prefix = match witness
+                .map(|witness| witness.consume_prefix(&mut reader))
+                .transpose()
+            {
+                Ok(prefix) => prefix.unwrap_or_default(),
                 Err(error) => {
                     output
                         .lock()
-                        .unwrap_or_else(|poison| poison.into_inner())
+                        .unwrap_or_else(|e| e.into_inner())
                         .record_error(&error);
                     return;
                 }
+            };
+            let mut reader = io::Cursor::new(prefix).chain(reader);
+            let mut chunk = [0u8; 4096];
+            loop {
+                match reader.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if !raw
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .append(&chunk[..n])
+                        {
+                            return;
+                        }
+                        let mut guard = output.lock().unwrap_or_else(|error| error.into_inner());
+                        if let Err(error) = guard.append(&chunk[..n]) {
+                            guard.record_error(&error);
+                            return;
+                        }
+                    }
+                    Err(error) => {
+                        output
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .record_error(&error);
+                        return;
+                    }
+                }
             }
-        }
-        let mut guard = output.lock().unwrap_or_else(|error| error.into_inner());
-        if let Err(error) = guard.finish() {
-            guard.record_error(&error);
-        }
-    })
+            let mut guard = output.lock().unwrap_or_else(|error| error.into_inner());
+            if let Err(error) = guard.finish() {
+                guard.record_error(&error);
+            }
+        };
+        drain_to_eof();
+        // Release pairs with snapshot/delta Acquire loads so all buffer writes
+        // are visible before a decoder flushes an incomplete final sequence.
+        thread_completed.store(true, Ordering::Release);
+    });
+    (handle, completed)
 }
 
 #[cfg(unix)]
@@ -1317,6 +1354,45 @@ fn spawn_sync_reader_thread<R: Read + Send + 'static>(
 fn recv_sync_reader_output(rx: &std::sync::mpsc::Receiver<Vec<u8>>) -> Vec<u8> {
     rx.recv_timeout(SYNC_READER_DRAIN_TIMEOUT)
         .unwrap_or_default()
+}
+
+/// One consistent read of a raw output stream: its retained bytes, how many
+/// leading bytes the memory bound discarded, and whether the reader has left
+/// its read loop (so a decoder may flush an incomplete trailing sequence).
+fn snapshot_stream_bytes(
+    buffer: &SharedRawOutput,
+    reader_completed: &Arc<AtomicBool>,
+) -> (Vec<u8>, usize, bool) {
+    // Load completion before copying. If it is true, Acquire observes every
+    // preceding reader write; if it is false, this snapshot must stay
+    // non-final even when EOF races with the subsequent buffer copy.
+    let last = reader_completed.load(Ordering::Acquire);
+    let guard = buffer.lock().unwrap_or_else(|e| e.into_inner());
+    let bytes = guard.retained().to_vec();
+    let omitted = guard.dropped();
+    (bytes, omitted, last)
+}
+
+/// Test seam: [`snapshot_stream_bytes`] with a hook that runs after the
+/// completion load and before the buffer copy, proving that a snapshot taken
+/// mid-flight stays non-final even when output races in behind it. Only the
+/// in-crate tests drive it, so unlike the `test-support` seams it is gated
+/// `#[cfg(test)]` and compiled out of every non-test build.
+#[cfg(test)]
+fn snapshot_stream_bytes_with_hook(
+    buffer: &SharedRawOutput,
+    reader_completed: &Arc<AtomicBool>,
+    after_completion_load: impl FnOnce(),
+) -> (Vec<u8>, usize, bool) {
+    // Load completion before copying: if it is true, Acquire observes every
+    // preceding reader write; if it is false, the snapshot must stay
+    // non-final even when EOF races with the subsequent buffer copy.
+    let last = reader_completed.load(Ordering::Acquire);
+    after_completion_load();
+    let guard = buffer.lock().unwrap_or_else(|e| e.into_inner());
+    let bytes = guard.retained().to_vec();
+    let omitted = guard.dropped();
+    (bytes, omitted, last)
 }
 
 #[cfg(unix)]
@@ -1440,6 +1516,11 @@ pub struct BackgroundShell {
     scratch: Option<codewhale_sandbox::ScratchDir>,
     stdout_cursor: usize,
     stderr_cursor: usize,
+    /// Per-stream decode state: buffers an incomplete trailing UTF-8 sequence
+    /// between polls so a character split across two reads is never rendered
+    /// as a replacement character.
+    stdout_decoder: ShellStreamDecoder,
+    stderr_decoder: ShellStreamDecoder,
     completion_reported: bool,
     stdin: Option<StdinWriter>,
     /// Retain the existing PTY owner for resize; never create another session.
@@ -1455,6 +1536,10 @@ pub struct BackgroundShell {
     parent_death_watch: Option<std::io::PipeWriter>,
     stdout_thread: Option<std::thread::JoinHandle<()>>,
     stderr_thread: Option<std::thread::JoinHandle<()>>,
+    /// Set by each reader thread when it leaves its read loop. Until then a
+    /// trailing partial character must stay buffered, not flushed.
+    stdout_reader_completed: Arc<AtomicBool>,
+    stderr_reader_completed: Option<Arc<AtomicBool>>,
     work_lifecycle: Option<ShellWorkLifecycle>,
     lifecycle_seq: u64,
     last_lifecycle_status: Option<ShellStatus>,
@@ -1814,56 +1899,38 @@ impl BackgroundShell {
         Err(anyhow!("stdin is not available for task {}", self.id))
     }
 
+    fn stdout_reader_completed(&self) -> bool {
+        self.stdout_reader_completed.load(Ordering::Acquire)
+    }
+
+    fn stderr_reader_completed(&self) -> bool {
+        self.stderr_reader_completed
+            .as_ref()
+            .is_none_or(|completed| completed.load(Ordering::Acquire))
+    }
+
     fn full_output(&self) -> (String, String, usize, usize) {
         if let Some(snapshot) = self.bounded_output_snapshot(false).ok().flatten() {
             return (snapshot.content, String::new(), snapshot.total_bytes, 0);
         }
-        let (stdout_bytes, stderr_bytes, stdout_omitted, stderr_omitted) =
-            self.retained_output_bytes_with_omissions();
+        let (stdout_bytes, stdout_omitted, stdout_last) =
+            snapshot_stream_bytes(&self.stdout_buffer, &self.stdout_reader_completed);
+        let (stderr_bytes, stderr_omitted, stderr_last) = self
+            .stderr_buffer
+            .as_ref()
+            .zip(self.stderr_reader_completed.as_ref())
+            .map(|(buffer, completed)| snapshot_stream_bytes(buffer, completed))
+            .unwrap_or_else(|| (Vec::new(), 0, true));
         // Report what the stream produced, not what is still held.
         let stdout_len = stdout_bytes.len().saturating_add(stdout_omitted);
         let stderr_len = stderr_bytes.len().saturating_add(stderr_omitted);
 
         (
-            String::from_utf8_lossy(&stdout_bytes).to_string(),
-            String::from_utf8_lossy(&stderr_bytes).to_string(),
+            decode_shell_bytes(&stdout_bytes, stdout_last),
+            decode_shell_bytes(&stderr_bytes, stderr_last),
             stdout_len,
             stderr_len,
         )
-    }
-
-    /// Retained bytes for both streams plus how many leading bytes the memory
-    /// bound discarded. Callers that publish these bytes as evidence must
-    /// declare the omission rather than presenting a clipped stream as exact.
-    fn retained_output_bytes_with_omissions(&self) -> (Vec<u8>, Vec<u8>, usize, usize) {
-        if let Some(output) = self.bounded_output.as_ref()
-            && let Some((bytes, omitted)) = output
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .retained_raw_bytes()
-        {
-            return (bytes, Vec::new(), omitted, 0);
-        }
-        if let Some(snapshot) = self.bounded_output_snapshot(false).ok().flatten() {
-            let omitted = snapshot.total_bytes.saturating_sub(snapshot.retained_bytes);
-            return (snapshot.content.into_bytes(), Vec::new(), omitted, 0);
-        }
-        let (stdout_bytes, stdout_omitted) = self
-            .stdout_buffer
-            .lock()
-            .map(|data| (data.retained().to_vec(), data.dropped()))
-            .unwrap_or_default();
-        let (stderr_bytes, stderr_omitted) = self
-            .stderr_buffer
-            .as_ref()
-            .and_then(|buffer| {
-                buffer
-                    .lock()
-                    .ok()
-                    .map(|data| (data.retained().to_vec(), data.dropped()))
-            })
-            .unwrap_or_default();
-        (stdout_bytes, stderr_bytes, stdout_omitted, stderr_omitted)
     }
 
     fn take_delta(
@@ -1912,18 +1979,25 @@ impl BackgroundShell {
                 persisted_artifact,
             );
         }
-        let previous_stdout = self.stdout_cursor;
-        let previous_stderr = self.stderr_cursor;
-        let (stdout_delta, stdout_total) =
-            take_delta_from_buffer(&self.stdout_buffer, &mut self.stdout_cursor);
-        let (stderr_delta, stderr_total) = if let Some(buffer) = self.stderr_buffer.as_ref() {
-            take_delta_from_buffer(buffer, &mut self.stderr_cursor)
-        } else {
-            (Vec::new(), 0)
-        };
-
-        let stdout_delta_len = self.stdout_cursor.saturating_sub(previous_stdout);
-        let stderr_delta_len = self.stderr_cursor.saturating_sub(previous_stderr);
+        let stdout_last = self.stdout_reader_completed();
+        let stderr_last = self.stderr_reader_completed();
+        let (stdout_delta, stdout_delta_len, stdout_total) = take_delta_from_buffer(
+            &self.stdout_buffer,
+            &mut self.stdout_cursor,
+            &mut self.stdout_decoder,
+            stdout_last,
+        );
+        let (stderr_delta, stderr_delta_len, stderr_total) =
+            if let Some(buffer) = self.stderr_buffer.as_ref() {
+                take_delta_from_buffer(
+                    buffer,
+                    &mut self.stderr_cursor,
+                    &mut self.stderr_decoder,
+                    stderr_last,
+                )
+            } else {
+                (String::new(), 0, 0)
+            };
 
         if stdout_delta_len > 0 || stderr_delta_len > 0 {
             self.last_output_at = Instant::now();
@@ -1931,8 +2005,8 @@ impl BackgroundShell {
         }
 
         (
-            String::from_utf8_lossy(&stdout_delta).to_string(),
-            String::from_utf8_lossy(&stderr_delta).to_string(),
+            stdout_delta,
+            stderr_delta,
             stdout_delta_len,
             stderr_delta_len,
             stdout_total,
@@ -2152,12 +2226,12 @@ impl BackgroundShell {
             if let Some(snapshot) = self.bounded_output_snapshot(false).ok().flatten() {
                 (snapshot.total_bytes, tail_text(&snapshot.content, 1_200))
             } else {
-                tail_from_buffer(&self.stdout_buffer, 1200)
+                tail_from_buffer(&self.stdout_buffer, 1200, self.stdout_reader_completed())
             };
         let (stderr_len, stderr_tail) = self
             .stderr_buffer
             .as_ref()
-            .map(|buf| tail_from_buffer(buf, 1200))
+            .map(|buf| tail_from_buffer(buf, 1200, self.stderr_reader_completed()))
             .unwrap_or((0, String::new()));
         let elapsed_since_output_ms = (self.status == ShellStatus::Running)
             .then(|| u64::try_from(self.last_output_at.elapsed().as_millis()).unwrap_or(u64::MAX));
@@ -2199,22 +2273,64 @@ impl BackgroundShell {
         }
     }
 
-    fn completion_event(&self) -> ShellCompletionEvent {
-        let snapshot = self.job_snapshot();
-        let (stdout_len, stdout_tail) =
-            if let Some(output) = self.bounded_output_snapshot(false).ok().flatten() {
-                (
-                    output.total_bytes,
-                    tail_text(&output.content, SHELL_COMPLETION_TAIL_BYTES),
-                )
-            } else {
-                bounded_completion_tail(&self.stdout_buffer, SHELL_COMPLETION_TAIL_BYTES)
-            };
-        let (stderr_len, stderr_tail) = self
+    /// One snapshot of both output streams at a single cutoff, feeding both
+    /// the completion event and its evidence.
+    fn completion_cutoff(&self) -> ShellCompletionCutoff {
+        let stdout = self.stdout_completion_cutoff();
+        let (stderr_bytes, stderr_omitted, stderr_last) = self
             .stderr_buffer
             .as_ref()
-            .map(|buffer| bounded_completion_tail(buffer, SHELL_COMPLETION_TAIL_BYTES))
-            .unwrap_or((0, String::new()));
+            .zip(self.stderr_reader_completed.as_ref())
+            .map(|(buffer, completed)| snapshot_stream_bytes(buffer, completed))
+            .unwrap_or_else(|| (Vec::new(), 0, true));
+        let stderr = ShellCompletionStreamCutoff {
+            tail: bounded_completion_tail(&stderr_bytes, SHELL_COMPLETION_TAIL_BYTES, stderr_last),
+            len: stderr_bytes.len().saturating_add(stderr_omitted),
+            bytes: stderr_bytes,
+            omitted: stderr_omitted,
+        };
+        ShellCompletionCutoff { stdout, stderr }
+    }
+
+    /// Snapshot stdout once for both the event tail and the evidence bytes.
+    ///
+    /// Jobs streaming through the bounded accumulator take the spill-file
+    /// tail and the decoded snapshot under one lock so they cannot disagree;
+    /// when the snapshot itself errors the raw stream is the single source
+    /// for everything.
+    fn stdout_completion_cutoff(&self) -> ShellCompletionStreamCutoff {
+        if let Some(output) = self.bounded_output.as_ref() {
+            let mut guard = output.lock().unwrap_or_else(|error| error.into_inner());
+            let spill = guard.retained_raw_bytes();
+            let snapshot = guard.snapshot(false).ok();
+            drop(guard);
+            if let Some(snapshot) = snapshot {
+                let (bytes, omitted) = spill.unwrap_or_else(|| {
+                    (
+                        snapshot.content.clone().into_bytes(),
+                        snapshot.total_bytes.saturating_sub(snapshot.retained_bytes),
+                    )
+                });
+                return ShellCompletionStreamCutoff {
+                    tail: tail_text(&snapshot.content, SHELL_COMPLETION_TAIL_BYTES),
+                    len: snapshot.total_bytes,
+                    bytes,
+                    omitted,
+                };
+            }
+        }
+        let (stdout_bytes, stdout_omitted, stdout_last) =
+            snapshot_stream_bytes(&self.stdout_buffer, &self.stdout_reader_completed);
+        ShellCompletionStreamCutoff {
+            tail: bounded_completion_tail(&stdout_bytes, SHELL_COMPLETION_TAIL_BYTES, stdout_last),
+            len: stdout_bytes.len().saturating_add(stdout_omitted),
+            bytes: stdout_bytes,
+            omitted: stdout_omitted,
+        }
+    }
+
+    fn completion_event_from_cutoff(&self, cutoff: &ShellCompletionCutoff) -> ShellCompletionEvent {
+        let snapshot = self.job_snapshot();
         ShellCompletionEvent {
             task_id: snapshot.id,
             command: snapshot.command,
@@ -2224,10 +2340,10 @@ impl BackgroundShell {
             producer_reported: snapshot.producer_reported,
             exit_code: snapshot.exit_code,
             duration_ms: snapshot.elapsed_ms,
-            stdout_tail,
-            stderr_tail,
-            stdout_len,
-            stderr_len,
+            stdout_tail: cutoff.stdout.tail.clone(),
+            stderr_tail: cutoff.stderr.tail.clone(),
+            stdout_len: cutoff.stdout.len,
+            stderr_len: cutoff.stderr.len,
             evidence_ref: None,
             linked_task_id: snapshot.linked_task_id,
             owner_agent_id: snapshot.owner_agent_id,
@@ -2239,7 +2355,33 @@ impl BackgroundShell {
     }
 
     fn completion_evidence(&self) -> ShellCompletionEvidence {
-        let mut event = self.completion_event();
+        let cutoff = self.completion_cutoff();
+        self.completion_evidence_from_cutoff(cutoff)
+    }
+
+    /// Test seam: [`Self::completion_evidence`] with a hook that runs after
+    /// the output cutoff and before the event assembly, so tests can prove
+    /// that output arriving afterwards cannot leak into either view. Only
+    /// the in-crate tests drive it, so unlike the `test-support` seams it is
+    /// gated `#[cfg(test)]` and compiled out of every non-test build.
+    #[cfg(test)]
+    fn completion_evidence_with_hook(
+        &self,
+        after_cutoff: impl FnOnce(),
+    ) -> ShellCompletionEvidence {
+        let cutoff = self.completion_cutoff();
+        after_cutoff();
+        self.completion_evidence_from_cutoff(cutoff)
+    }
+
+    /// Assemble the evidence from a cutoff already taken: everything below is
+    /// derived from that one snapshot, so output arriving now lands in the
+    /// next delta instead of splitting the event from the published bytes.
+    fn completion_evidence_from_cutoff(
+        &self,
+        cutoff: ShellCompletionCutoff,
+    ) -> ShellCompletionEvidence {
+        let mut event = self.completion_event_from_cutoff(&cutoff);
         let persisted_artifact = self.bounded_output.as_ref().and_then(|output| {
             output
                 .lock()
@@ -2255,14 +2397,12 @@ impl BackgroundShell {
         if let Some(artifact) = persisted_artifact.as_ref() {
             event.evidence_ref = Some(artifact.artifact_id.clone());
         }
-        let (stdout, stderr, stdout_omitted, stderr_omitted) =
-            self.retained_output_bytes_with_omissions();
         ShellCompletionEvidence {
             event,
-            stdout,
-            stderr,
-            stdout_omitted,
-            stderr_omitted,
+            stdout: cutoff.stdout.bytes,
+            stderr: cutoff.stderr.bytes,
+            stdout_omitted: cutoff.stdout.omitted,
+            stderr_omitted: cutoff.stderr.omitted,
             persisted_artifact,
         }
     }
@@ -2534,6 +2674,8 @@ impl ShellManager {
                 scratch: None,
                 stdout_cursor: 0,
                 stderr_cursor: 0,
+                stdout_decoder: ShellStreamDecoder::default(),
+                stderr_decoder: ShellStreamDecoder::default(),
                 completion_reported: false,
                 stdin: None,
                 #[cfg(not(target_env = "ohos"))]
@@ -2546,6 +2688,8 @@ impl ShellManager {
                 parent_death_watch: None,
                 stdout_thread: None,
                 stderr_thread: None,
+                stdout_reader_completed: Arc::new(AtomicBool::new(false)),
+                stderr_reader_completed: None,
                 work_lifecycle: None,
                 lifecycle_seq: 0,
                 last_lifecycle_status: None,
@@ -3165,8 +3309,10 @@ impl ShellManager {
         let exit_code = status.and_then(|status| status.code);
         let stdout = recv_sync_reader_output(&stdout_rx);
         let stderr = recv_sync_reader_output(&stderr_rx);
-        let (stdout, stdout_meta) = truncate_with_meta(&String::from_utf8_lossy(&stdout));
-        let stderr = String::from_utf8_lossy(&stderr);
+        // The sync lane's streams are fully collected before this point, so
+        // end-of-stream decoding is the honest rendering of any invalid bytes.
+        let (stdout, stdout_meta) = truncate_with_meta(&decode_shell_bytes(&stdout, true));
+        let stderr = decode_shell_bytes(&stderr, true);
         let sandbox_denied = completed
             && SandboxManager::was_denied(
                 sandbox_type,
@@ -3388,7 +3534,14 @@ impl ShellManager {
 
         #[cfg(not(target_env = "ohos"))]
         let mut pty_master = None;
-        let (child, stdin, stdout_thread, stderr_thread) = if tty {
+        let (
+            child,
+            stdin,
+            stdout_thread,
+            stderr_thread,
+            stdout_reader_completed,
+            stderr_reader_completed,
+        ) = if tty {
             #[cfg(target_env = "ohos")]
             unreachable!("OHOS TTY mode returns before PTY setup");
 
@@ -3425,13 +3578,16 @@ impl ShellManager {
                         return Err(err).context("Failed to take PTY writer");
                     }
                 };
-                let stdout_thread = Some(spawn_reader_thread(reader, Arc::clone(&stdout_buffer)));
+                let (stdout_thread, stdout_reader_completed) =
+                    spawn_reader_thread(reader, Arc::clone(&stdout_buffer));
                 pty_master = Some(pair.master);
 
                 (
                     ShellChild::Pty(child),
                     Some(StdinWriter::Pty(writer)),
-                    stdout_thread,
+                    Some(stdout_thread),
+                    None,
+                    stdout_reader_completed,
                     None,
                 )
             }
@@ -3457,7 +3613,14 @@ impl ShellManager {
             let child = exec_env.spawn_background(cmd).with_context(|| {
                 format!("Failed to spawn persistent service: {original_command}")
             })?;
-            (ShellChild::Process(child), None, None, None)
+            (
+                ShellChild::Process(child),
+                None,
+                None,
+                None,
+                Arc::new(AtomicBool::new(false)),
+                None,
+            )
         } else {
             let mut cmd = Command::new(program);
             codewhale_util::utils::suppress_console_window(&mut cmd);
@@ -3502,17 +3665,15 @@ impl ShellManager {
 
             let stdin_handle = child.stdin.take().map(StdinWriter::Pipe);
 
-            let (stdout_thread, stderr_thread) =
+            let (stdout_thread, stderr_thread, stdout_reader_completed, stderr_reader_completed) =
                 if let (Some(reader), Some(output)) = (combined_reader, bounded_output.as_ref()) {
-                    (
-                        Some(spawn_bounded_reader_thread(
-                            reader,
-                            Arc::clone(output),
-                            Arc::clone(&stdout_buffer),
-                            skill_witness,
-                        )),
-                        None,
-                    )
+                    let (thread, completed) = spawn_bounded_reader_thread(
+                        reader,
+                        Arc::clone(output),
+                        Arc::clone(&stdout_buffer),
+                        skill_witness,
+                    );
+                    (Some(thread), None, completed, None)
                 } else {
                     let stdout_handle = child.stdout.take().ok_or_else(|| {
                         #[cfg(windows)]
@@ -3528,14 +3689,18 @@ impl ShellManager {
                         terminate_unregistered_process(&mut child);
                         anyhow!("Failed to capture stderr")
                     })?;
+                    let (stdout_thread, stdout_completed) =
+                        spawn_reader_thread(stdout_handle, Arc::clone(&stdout_buffer));
+                    let (stderr_thread, stderr_completed) = stderr_buffer
+                        .as_ref()
+                        .map(|buffer| spawn_reader_thread(stderr_handle, Arc::clone(buffer)))
+                        .map(|(thread, completed)| (Some(thread), Some(completed)))
+                        .unwrap_or((None, None));
                     (
-                        Some(spawn_reader_thread(
-                            stdout_handle,
-                            Arc::clone(&stdout_buffer),
-                        )),
-                        stderr_buffer
-                            .as_ref()
-                            .map(|buffer| spawn_reader_thread(stderr_handle, Arc::clone(buffer))),
+                        Some(stdout_thread),
+                        stderr_thread,
+                        stdout_completed,
+                        stderr_completed,
                     )
                 };
 
@@ -3544,6 +3709,8 @@ impl ShellManager {
                 stdin_handle,
                 stdout_thread,
                 stderr_thread,
+                stdout_reader_completed,
+                stderr_reader_completed,
             )
         };
 
@@ -3580,6 +3747,8 @@ impl ShellManager {
             scratch: exec_env.scratch.take(),
             stdout_cursor: 0,
             stderr_cursor: 0,
+            stdout_decoder: ShellStreamDecoder::default(),
+            stderr_decoder: ShellStreamDecoder::default(),
             completion_reported: false,
             stdin,
             #[cfg(not(target_env = "ohos"))]
@@ -3592,6 +3761,8 @@ impl ShellManager {
             parent_death_watch,
             stdout_thread,
             stderr_thread,
+            stdout_reader_completed,
+            stderr_reader_completed,
             work_lifecycle,
             lifecycle_seq: 0,
             last_lifecycle_status: None,
