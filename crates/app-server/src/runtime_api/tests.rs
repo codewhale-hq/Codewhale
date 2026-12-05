@@ -19164,6 +19164,11 @@ async fn fleet_native_worker_runs_in_process_thread_with_membership_mail_interru
         .await?;
     assert_eq!(reverse["run_ids"], json!([run_id]));
     let worker_thread = threads.get_thread(&worker_thread_id).await?;
+    assert!(fleet_thread_is_addressable(
+        &worker_thread_id,
+        &worker_thread
+    ));
+    assert!(!fleet_thread_is_addressable(&coord_id, &worker_thread));
     assert_eq!(
         worker_thread.parent_thread_id.as_deref(),
         Some(coord_id.as_str())

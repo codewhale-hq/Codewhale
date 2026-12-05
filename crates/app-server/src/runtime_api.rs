@@ -5989,7 +5989,9 @@ async fn list_thread_fleet_runs(
         let mut runs: Vec<_> = ledger
             .runs
             .values()
-            .filter(|run| fleet_run_has_thread(&state, run, &ledger, sessions.as_ref(), &thread))
+            .filter(|run| {
+                fleet_run_has_thread(&state, run, &ledger, sessions.as_ref(), &id, &thread)
+            })
             .map(|run| run.id.0.as_str())
             .collect();
         runs.sort_unstable();
@@ -6144,7 +6146,7 @@ async fn post_mission_mail(
                 .runtime_threads
                 .read_thread_record(id)
                 .map_err(map_thread_err)?;
-            if !fleet_run_has_thread(&state, run, &ledger, sessions.as_ref(), &thread) {
+            if !fleet_run_has_thread(&state, run, &ledger, sessions.as_ref(), id, &thread) {
                 return Err(ApiError::forbidden(
                     "Agent Mail address is outside this Fleet run",
                 ));
@@ -6168,14 +6170,19 @@ fn inspect_fleet_state(state: &RuntimeApiState) -> Result<FleetLedgerState, ApiE
         .map_err(|error| ApiError::internal(error.to_string()))
 }
 
+fn fleet_thread_is_addressable(requested_id: &str, thread: &ThreadRecord) -> bool {
+    !thread.archived && thread.id == requested_id
+}
+
 fn fleet_run_has_thread(
     state: &RuntimeApiState,
     run: &FleetRun,
     ledger: &FleetLedgerState,
     sessions: Option<&codewhale_engine::session_manager::SessionManager>,
+    requested_id: &str,
     thread: &ThreadRecord,
 ) -> bool {
-    if thread.archived {
+    if !fleet_thread_is_addressable(requested_id, thread) {
         return false;
     }
     if run.coordinator_thread_id.as_deref() == Some(thread.id.as_str())
