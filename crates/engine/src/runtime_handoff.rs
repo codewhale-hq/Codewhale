@@ -719,7 +719,10 @@ pub fn skills_context_runtime_message(block: Option<&str>) -> Message {
             let escaped = escape_mcp_guidance(text)
                 .replace("</system-reminder", "&lt;/system-reminder")
                 .replace("<system-reminder", "&lt;system-reminder");
-            format!("<system-reminder>\n{escaped}\n</system-reminder>")
+            format!(
+                "<system-reminder>\nThis skills context replaces any skills context recorded earlier in this session; \
+                 preload bodies and the installed-skill list follow only this snapshot.\n{escaped}\n</system-reminder>"
+            )
         }
         None => SKILLS_CONTEXT_WITHDRAWN.to_string(),
     };
