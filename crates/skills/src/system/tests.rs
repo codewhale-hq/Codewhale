@@ -274,6 +274,10 @@ fn shipped_body_hashes_cover_superseded_generations_and_reject_current_bodies() 
     }
     for (name, digest) in [
         (
+            "fleet-manager",
+            "fa4369c7192553e986bb68644c7163a60e39fc6e530d4746d43830f2d369930a",
+        ),
+        (
             "forget",
             "12ffaf4afc0aefb7a024d0b8dcf673fbf79cb5489a5872329e5eaf2b5cf0f5ad",
         ),

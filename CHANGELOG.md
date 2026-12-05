@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Upgrades now recognize 27 retired skill packs shipped by older Windows installers and preserve locally edited copies.
+- Upgrades now recognize 27 retired skill packs shipped by older Windows installers and the `fleet-manager` guide shipped in 0.10.4. Locally edited copies stay in place.
 - Windows release checks now recognize the Universal CRT math functions used by the terminal interface.
 
 - Oversized session recovery now explains when the extracted `session.json` fits the TUI’s 256 MiB file limit. Its export and trim commands also accept IDs beginning with a dash. Thanks [@laozidabo](https://github.com/laozidabo) ([#7665](https://github.com/codewhale-hq/CodeWhale/issues/7665)).
