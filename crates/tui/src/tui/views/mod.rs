@@ -276,7 +276,7 @@ impl<'a> SurfaceFrame<'a> {
 }
 
 fn surface_colors(theme_override: Option<palette::UiTheme>) -> (Color, Color, Color, Color, Color) {
-    if let Some(theme) = theme_override.or_else(active_modal_theme) {
+    if let Some(theme) = theme_override {
         let backdrop = theme.surface_bg;
         let fill = if theme.composer_bg != Color::Reset {
             theme.composer_bg
