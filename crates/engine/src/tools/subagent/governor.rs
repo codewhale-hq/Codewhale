@@ -16,11 +16,11 @@
 //!
 //! 2. [`RateLimitGovernor`] — a sliding-window observer fed by the sub-agent
 //!    LLM call path. Every rate-limited attempt and every successful attempt
-//!    is reported; when the recent failure rate crosses a threshold the
-//!    governor shrinks the gate (multiplicative decrease), and under a
-//!    sustained burst it pauses new admissions entirely. Sustained success
-//!    recovers capacity additively (AIMD), which converges without the
-//!    oscillation a symmetric controller would show.
+//!    is reported; when recent rate-limit events cross an absolute count
+//!    threshold the governor shrinks the gate (multiplicative decrease), and
+//!    under a sustained burst it pauses new admissions entirely. Sustained
+//!    success recovers capacity additively (AIMD), which converges without
+//!    the oscillation a symmetric controller would show.
 //!
 //! Retries themselves stay in the LLM call path (see
 //! the canonical Engine model-step dispatch): the governor never
@@ -42,11 +42,6 @@ const RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
 /// Rate-limit events inside [`RATE_LIMIT_WINDOW`] at which the governor
 /// starts shrinking launch concurrency (AIMD multiplicative decrease).
 const THROTTLE_EVENT_THRESHOLD: usize = 2;
-
-/// Recent rate-limit *ratio* (limited attempts / attempts) at which the
-/// governor also shrinks launch concurrency, even below the absolute count
-/// threshold. With very few in-flight calls, two 429s may be 100% of traffic.
-const THROTTLE_RATIO_THRESHOLD: f64 = 0.3;
 
 /// Rate-limit events inside the window at which the governor pauses new
 /// admissions entirely (gate capacity 0). Held permits are unaffected.
@@ -267,7 +262,7 @@ struct GovernorState {
     /// Timestamps of rate-limited attempts inside the window.
     limited: VecDeque<Instant>,
     /// Timestamps of all reported attempts inside the window (successes and
-    /// rate limits) — the denominator of the recent rate-limit ratio.
+    /// rate limits), surfaced in snapshots and throttle diagnostics.
     attempts: VecDeque<Instant>,
     consecutive_successes: u32,
     paused: bool,
@@ -335,7 +330,7 @@ impl RateLimitGovernor {
     }
 
     /// Report that a sub-agent LLM attempt is starting. Contributes to the
-    /// recent-attempt denominator for the ratio heuristic.
+    /// recent-attempt count surfaced in snapshots and throttle diagnostics.
     pub fn record_attempt(&self, now: Instant) {
         let mut state = self.state.lock().expect("rate limit governor poisoned");
         Self::prune(&mut state, now);
@@ -403,10 +398,9 @@ impl RateLimitGovernor {
         let mut state = self.state.lock().expect("rate limit governor poisoned");
         Self::prune(&mut state, now);
         state.limited.push_back(now);
-        // The denominator (`attempts`) already contains this attempt — the
-        // call path reports `record_attempt` before every LLM call, retries
-        // included. Pushing again would double-count failures and skew the
-        // ratio.
+        // This attempt is already counted in `attempts` — the call path
+        // reports `record_attempt` before every LLM call, retries included.
+        // Pushing it again would double-count the failure.
         state.consecutive_successes = 0;
 
         if state.paused {
@@ -414,8 +408,6 @@ impl RateLimitGovernor {
         }
 
         let events = state.limited.len();
-        let attempts = state.attempts.len().max(1);
-        let ratio = f64::from(events as u32) / f64::from(attempts as u32);
 
         if events >= PAUSE_EVENT_THRESHOLD {
             state.paused = true;
@@ -425,20 +417,17 @@ impl RateLimitGovernor {
             tracing::warn!(
                 target: "subagent",
                 window_events = events,
-                window_attempts = attempts,
+                window_attempts = state.attempts.len(),
                 "rate-limit governor paused new sub-agent launches (sustained provider 429s); \
                  queued children wait for the window to drain"
             );
             return;
         }
 
-        // The ratio heuristic only fires once the window has real volume
-        // (>= 2 observed attempts): with a single attempt every 429 is 100%
-        // and would shrink the gate on the first blip, fighting the absolute
-        // count threshold that is meant to own small-fleet behavior.
-        if events >= THROTTLE_EVENT_THRESHOLD
-            || (state.attempts.len() >= 2 && ratio > THROTTLE_RATIO_THRESHOLD)
-        {
+        // Shrink strictly on absolute event counts: a single 429 blip — even
+        // a 100% failure ratio in a small fleet — must not halve launch
+        // capacity at the first sign of trouble.
+        if events >= THROTTLE_EVENT_THRESHOLD {
             let current = self.gate.capacity();
             if current > 1 {
                 let capacity = (current / 2).max(1);
@@ -446,7 +435,6 @@ impl RateLimitGovernor {
                 tracing::warn!(
                     target: "subagent",
                     window_events = events,
-                    window_ratio = format!("{ratio:.2}"),
                     previous_capacity = current,
                     launch_capacity = capacity,
                     "rate-limit governor multiplicatively decreased launch capacity"
@@ -580,19 +568,31 @@ mod tests {
         assert!(paused.starts_with("launches paused"), "{paused}");
     }
 
+    /// A single 429 must not shrink the gate even at a high recent-failure
+    /// ratio in a tiny fleet; the second event crosses the count threshold.
     #[test]
-    fn ratio_threshold_triggers_decrease_even_with_few_events() {
+    fn single_rate_limit_blip_does_not_shrink_gate() {
         let (governor, _gate) = RateLimitGovernor::new(8);
         let t0 = Instant::now();
-        // One success then one 429: the absolute event count is below the
-        // threshold, but the 50% limit ratio must still shrink the gate.
+        // One success then one 429: 2 attempts in the window (50% ratio),
+        // but only ONE limit event — below the absolute shrink threshold.
         governor.record_attempt(t0);
         governor.record_success(t0);
         governor.record_attempt(t0 + ms(1));
         governor.record_rate_limited(t0 + ms(1));
-        assert!(
-            governor.snapshot(t0 + ms(2)).launch_capacity < 8,
-            "50% limit ratio should trigger a decrease"
+        assert_eq!(
+            governor.snapshot(t0 + ms(2)).launch_capacity,
+            8,
+            "a single rate-limit blip must not shrink the gate"
+        );
+
+        // The second 429 event crosses THROTTLE_EVENT_THRESHOLD: halve.
+        governor.record_attempt(t0 + ms(3));
+        governor.record_rate_limited(t0 + ms(3));
+        assert_eq!(
+            governor.snapshot(t0 + ms(4)).launch_capacity,
+            4,
+            "the second limit event must halve the gate"
         );
     }
 
