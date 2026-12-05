@@ -434,8 +434,9 @@ Release preparation lands directly on canonical `main` in verified slices. The s
 `scripts/release/ensure-release-on-main.sh` for tag pushes and manual dispatches,
 and fails branch-only release sources before assets are published.
 
-1. Write the CHANGELOG entry, then run
-   `./scripts/release/prepare-release.sh X.Y.Z` — it bumps every
+1. Run `./scripts/release/prepare-release.sh X.Y.Z`, then write the release
+   summary under the new heading — it folds the pending `changes/*.md`
+   fragments into `## [X.Y.Z]` (`scripts/release/compile-changelog.py`), bumps every
    version-bearing file (workspace + crate pins + npm wrapper + Runtime SDK +
    VS Code extension/lock + public source-candidate
    facts + README install tags), refreshes the Cargo/npm locks and generated

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Fail when someone whose work landed in this release is not credited.
 
-The three credit surfaces -- docs/CONTRIBUTORS.md, the CHANGELOG's Contributors
-block, and web/lib/release-credits.ts -- were cross-checked only against
+The three credit surfaces -- docs/CONTRIBUTORS.md, the CHANGELOG (or a pending
+changes/*.md fragment), and web/lib/release-credits.ts -- were cross-checked only against
 `requiredCandidateCredits` in docs/public-surface-facts.json, which is itself
 hand-maintained. That gate proves the three files agree with each other; it
 never asks whether the list is complete, so a contributor nobody remembered to
@@ -138,7 +138,9 @@ def main() -> int:
 
     surfaces = {
         "docs/CONTRIBUTORS.md": (ROOT / "docs/CONTRIBUTORS.md").read_text(),
-        "CHANGELOG.md": (ROOT / "CHANGELOG.md").read_text(),
+        "CHANGELOG.md or changes/": (ROOT / "CHANGELOG.md").read_text() + "".join(
+            path.read_text() for path in sorted((ROOT / "changes").glob("*.md")) if path.name != "README.md"
+        ),
         "web/lib/release-credits.ts": (ROOT / "web/lib/release-credits.ts").read_text(),
     }
 
@@ -236,8 +238,8 @@ def main() -> int:
         print("\nUncredited work landed in this release:\n")
         print("\n".join(missing))
         print(
-            "\nAdd each to docs/CONTRIBUTORS.md (canonical), the CHANGELOG's\n"
-            "Contributors block, and web/lib/release-credits.ts. Integrated work\n"
+            "\nAdd each to docs/CONTRIBUTORS.md (canonical), a changes/*.md fragment's\n"
+            "credit line (or the CHANGELOG's Contributors block), and web/lib/release-credits.ts. Integrated work\n"
             "is still their work -- see AGENTS.md 'Landing other people's work'."
         )
         return 1

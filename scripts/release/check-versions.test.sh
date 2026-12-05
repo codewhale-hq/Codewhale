@@ -221,4 +221,17 @@ set -e
 grep -Fq "personal @gmail.com address" <<<"${gmail_err}"
 printf 'Security: hunter@shannonlabs.dev\n' >"${root}/.github/SECURITY.md"
 
+mkdir -p "${root}/changes"
+printf '# Fragments\n' >"${root}/changes/README.md"
+PATH="${root}/bin:${PATH}" "${root}/scripts/release/check-versions.sh" --require-dated-release >/dev/null
+printf -- '---\nsection: Fixed\n---\nLate fix.\n' >"${root}/changes/late-fix.md"
+set +e
+fragment_err="$(PATH="${root}/bin:${PATH}" "${root}/scripts/release/check-versions.sh" --require-dated-release 2>&1)"
+fragment_rc=$?
+set -e
+[[ "${fragment_rc}" -ne 0 ]]
+grep -Fq "pending changelog fragments to be folded" <<<"${fragment_err}"
+PATH="${root}/bin:${PATH}" "${root}/scripts/release/check-versions.sh" >/dev/null
+rm -f "${root}/changes/late-fix.md"
+
 echo "check-versions tests passed"
