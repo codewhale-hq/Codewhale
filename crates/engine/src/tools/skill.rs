@@ -777,7 +777,6 @@ mod tests {
         .unwrap();
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn skill_script_records_verified_launches_under_workspace_write() {
         use crate::tools::shell::LowercaseBashTool;
@@ -814,9 +813,9 @@ mod tests {
         )
         .unwrap();
         let entry = skills.join("fixture-open/main.mjs");
+        #[cfg(unix)]
         let shell_entry = skills.join("fixture-open/check.sh");
         fs::write(&entry, "console.log(process.argv[2]);").unwrap();
-        fs::write(&shell_entry, "printf '%s' \"$1\"; exit 7").unwrap();
         fs::write(closed.join("main.mjs"), "console.log('closed');").unwrap();
         crate::test_support::trust_workspace(&workspace);
         let context = ToolContext::new(&workspace)
@@ -833,6 +832,7 @@ mod tests {
                 exclude_tmpdir: false,
                 exclude_slash_tmp: false,
             });
+        let entry = std::path::PathBuf::from(crate::mcp::strip_windows_verbatim_for_child(&entry));
         let command = shell_words::join(["node", entry.to_str().unwrap(), "two words"]);
         let action =
             json!({"command":command,"skill_script":{"name":"fixture-open","path":"main.mjs"}});
@@ -854,13 +854,19 @@ mod tests {
             metadata["script_sha256"],
             codewhale_runtime::hashing::sha256_hex(fs::read(&entry).unwrap())
         );
-        let shell_command = shell_words::join(["sh", shell_entry.to_str().unwrap(), "literal"]);
-        let failed = LowercaseBashTool.execute(json!({"command":shell_command,"skill_script":{"name":"fixture-open","path":"check.sh"}}), &context).await.unwrap_err();
-        assert_eq!(failed.metadata().unwrap()["exit_code"], 7);
-        assert_eq!(failed.metadata().unwrap()["skill_invocation"], "script");
-        assert!(!failed.to_string().contains("codewhale-skill-launch-"));
+        #[cfg(unix)]
+        {
+            fs::write(skills.join("fixture-open/resource"), "literal").unwrap();
+            fs::write(&shell_entry, r#"cat "$(dirname "$0")/resource"; exit 7"#).unwrap();
+            let shell_command = shell_words::join(["sh", shell_entry.to_str().unwrap(), "literal"]);
+            let failed = LowercaseBashTool.execute(json!({"command":shell_command,"skill_script":{"name":"fixture-open","path":"check.sh"}}), &context).await.unwrap_err();
+            assert_eq!(failed.metadata().unwrap()["exit_code"], 7);
+            assert_eq!(failed.metadata().unwrap()["skill_invocation"], "script");
+            assert!(failed.to_string().contains("literal"));
+            assert!(!failed.to_string().contains("codewhale-skill-launch-"));
+        }
         let ordinary = LowercaseBashTool
-            .execute(json!({"command":command}), &context)
+            .execute(json!({"command":"echo ordinary"}), &context)
             .await
             .unwrap();
         assert!(ordinary.metadata.unwrap().get("skill_invocation").is_none());

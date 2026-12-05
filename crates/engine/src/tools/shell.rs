@@ -6237,7 +6237,7 @@ async fn execute_foreground_via_background(
     // foreground call pay that full quantum before completion was noticed.
     // Start fine-grained and back off to the 100ms cap for long-running work.
     let mut poll_tick_ms: u64 = FOREGROUND_POLL_INITIAL_MS;
-    let launch_deadline = Instant::now() + Duration::from_secs(30);
+    let launch_deadline = deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(30));
     loop {
         let launch_pending = script_launch.is_some_and(|script| !script.witness.observed());
         if context
@@ -7700,7 +7700,18 @@ impl ToolSpec for BashTool {
                     "skill_script requires a local foreground bash action with full shell permission",
                 ));
             }
-            extra_env.insert("NODE_OPTIONS".to_string(), String::new());
+            for key in [
+                "NODE_OPTIONS",
+                "NODE_DEBUG",
+                "NODE_DEBUG_NATIVE",
+                "BASH_ENV",
+                "ENV",
+                "LD_PRELOAD",
+                "LD_AUDIT",
+                "DYLD_INSERT_LIBRARIES",
+            ] {
+                extra_env.insert(key.to_string(), String::new());
+            }
             Some(
                 super::skill::script::ScriptLaunch::prepare(
                     request.clone(),

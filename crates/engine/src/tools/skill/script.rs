@@ -1,10 +1,11 @@
 use std::io::{self, Read};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, PathBuf};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
 
+use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -136,6 +137,11 @@ impl ScriptLaunch {
                 "skill_script requires node for .mjs or bash/sh for .sh",
             ));
         }
+        if !cfg!(unix) && interpreter != "node" {
+            return Err(ToolError::not_available(
+                "verified shell script launches require Unix file descriptors",
+            ));
+        }
         let expected_command = shell_words::join(
             [interpreter, path_text]
                 .into_iter()
@@ -169,18 +175,23 @@ impl ScriptLaunch {
             crate::tools::shell::resolve_readonly_program(interpreter, &context.workspace)
                 .map_err(|e| ToolError::not_available(e.to_string()))?;
         let marker = format!("codewhale-skill-launch-{}", uuid::Uuid::new_v4().simple());
-        let settings = json!({"sha256":digest, "marker":marker, "maxBytes":SOURCE_LIMIT});
-        let mut args = vec![
-            "--input-type=module".into(),
-            "--eval".into(),
-            include_str!("script-entry.mjs").into(),
-            "--".into(),
-            interpreter.into(),
-            runtime
-                .to_str()
-                .ok_or_else(|| ToolError::not_available("interpreter path must be UTF-8"))?
-                .into(),
-        ];
+        let settings = json!({"sha256":digest, "marker":marker, "maxBytes":SOURCE_LIMIT, "runtime":interpreter, "executable":runtime});
+        let entry = include_str!("script-entry.mjs");
+        let mut args = if interpreter == "node" {
+            let encoded = base64::engine::general_purpose::STANDARD.encode(entry);
+            vec![
+                "--preserve-symlinks-main".into(),
+                "--import".into(),
+                format!("data:text/javascript;base64,{encoded}"),
+            ]
+        } else {
+            vec![
+                "--input-type=module".into(),
+                "--eval".into(),
+                entry.into(),
+                "--".into(),
+            ]
+        };
         args.extend(argv.into_iter().skip(1));
         Ok(Self {
             program: executable
