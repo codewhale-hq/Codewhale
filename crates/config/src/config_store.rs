@@ -224,6 +224,15 @@ impl ConfigStore {
         let raw = self.original_body()?;
         let doc = toml_edit::Document::parse(raw).ok()?;
         let canonical = provider.provider().provider_config_key();
+        let supplied_by_root = self.legacy_root_migration().notes.iter().any(|note| {
+            matches!(note, legacy_root::LegacyRootNote::Moved { scope: None, field: moved, to } if *moved == field && to.strip_prefix("providers.") == Some(canonical))
+        });
+        if supplied_by_root {
+            return field
+                .root_keys()
+                .iter()
+                .find_map(|name| doc.as_table().key(name)?.span().map(|span| span.start));
+        }
         if let Some(providers) = doc
             .get("providers")
             .and_then(toml_edit::Item::as_table_like)
@@ -241,12 +250,7 @@ impl ConfigStore {
                 }
             }
         }
-        let supplied_by_root = self.legacy_root_migration().notes.iter().any(|note| {
-            matches!(note, legacy_root::LegacyRootNote::Moved { scope: None, field: moved, to } if *moved == field && to.strip_prefix("providers.") == Some(canonical))
-        });
-        supplied_by_root
-            .then(|| doc.as_table().key(field.key())?.span().map(|s| s.start))
-            .flatten()
+        None
     }
 
     pub fn load(path: Option<PathBuf>) -> Result<Self> {

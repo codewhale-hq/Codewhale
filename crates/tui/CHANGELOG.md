@@ -34,7 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Configuration and settings errors now point to the offending file, line and column with a masked excerpt. `codewhale config doctor` checks the selected settings file and keeps invalid endpoint values private, including under provider table aliases.
+- Configuration and settings errors now point to the offending file, line and column with a masked excerpt. `codewhale config doctor` checks the selected settings file and keeps invalid endpoint values private, including under provider table aliases and legacy root keys.
 
 - Upgrades now recognize 27 retired skill packs shipped by older Windows installers and the `fleet-manager` guide shipped in 0.10.4. Locally edited copies stay in place.
 - Windows release checks now recognize the Universal CRT math functions used by the terminal interface.
