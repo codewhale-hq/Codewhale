@@ -3835,7 +3835,12 @@ impl CodewhaleClient {
                 let wire_model = declared_wire_model
                     .clone()
                     .unwrap_or_else(|| request.model.clone());
-                let body = gemini::build_generate_content_body(&request);
+                let (body, omitted) = gemini::generate_content_wire_body(&request);
+                if let Some(name) = request.tool_choice.as_ref().and_then(codewhale_models::tool_projection::forced_tool_name)
+                    && omitted.contains(&wire::to_api_tool_name(name))
+                {
+                    anyhow::bail!("cannot force an omitted tool because its type is incompatible with this route");
+                }
                 let url = gemini::gemini_generate_content_url(&self.base_url, &wire_model);
                 let shape = if self.api_provider == ProviderKind::OpencodeZen {
                     RouteShape::OpencodeZen
@@ -3852,7 +3857,7 @@ impl CodewhaleClient {
                     requested_effort,
                     None,
                     entrypoint,
-                ))
+                ).with_omitted_tool_names(omitted))
             }
         }
         .map(|prepared| prepared.with_responses_profile_id(self.responses_profile_id))

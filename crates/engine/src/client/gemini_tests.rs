@@ -226,6 +226,43 @@ fn gemini_body_declares_tools_with_rejected_schema_keys_stripped() {
     );
 }
 
+#[tokio::test]
+async fn gemini_preparation_reports_unrepresentable_tools_and_refuses_forced_omissions() {
+    let config = google_test_config("http://127.0.0.1:1/v1beta", "gemini-4-argon");
+    let client = CodewhaleClient::new(&config).expect("google client");
+    let mut req = request(vec![text(Role::User, "show available tools")]);
+    req.tools = Some(
+        serde_json::from_value(json!([
+            {"name":"reader", "description":"read", "input_schema":{"type":"object"}},
+            {"type":"web_search", "name":"web-search", "description":"search", "input_schema":{}}
+        ]))
+        .expect("tool fixtures"),
+    );
+    for stream in [false, true] {
+        let prepared = client
+            .prepare_outbound_request(req.clone(), stream)
+            .expect("prepared");
+        assert_eq!(prepared.tool_wire_measurement().tool_count, 1);
+        assert_eq!(
+            prepared.tool_wire_measurement().omitted_tool_names,
+            [to_api_tool_name("web-search")]
+        );
+        assert_eq!(
+            prepared.body["tools"][0]["functionDeclarations"][0]["name"],
+            "reader"
+        );
+        let mut forced = req.clone();
+        forced.tool_choice = Some(json!({"type":"tool","name":"web-search"}));
+        assert!(
+            client
+                .prepare_outbound_request(forced, stream)
+                .unwrap_err()
+                .to_string()
+                .contains("cannot force an omitted tool")
+        );
+    }
+}
+
 #[test]
 fn gemini_body_replays_tool_call_thought_signature() {
     let body = build_generate_content_body(&tool_loop_request());

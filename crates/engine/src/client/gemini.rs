@@ -19,6 +19,10 @@ use crate::llm_client::{LlmError, StreamEventBox};
 const GEMINI_REJECTED_SCHEMA_KEYS: &[&str] = &["$schema", "additionalProperties"];
 
 pub fn build_generate_content_body(request: &MessageRequest) -> Value {
+    generate_content_wire_body(request).0
+}
+
+pub(super) fn generate_content_wire_body(request: &MessageRequest) -> (Value, Vec<String>) {
     let mut body = Map::new();
 
     if let Some(system) = system_instruction(request.system.as_ref()) {
@@ -27,7 +31,7 @@ pub fn build_generate_content_body(request: &MessageRequest) -> Value {
 
     body.insert("contents".into(), Value::Array(contents(request)));
 
-    let declarations = function_declarations(request);
+    let (declarations, omitted) = function_declarations(request);
     if !declarations.is_empty() {
         body.insert(
             "tools".into(),
@@ -52,7 +56,7 @@ pub fn build_generate_content_body(request: &MessageRequest) -> Value {
         body.insert("generationConfig".into(), Value::Object(generation));
     }
 
-    Value::Object(body)
+    (Value::Object(body), omitted)
 }
 
 fn system_instruction(system: Option<&SystemPrompt>) -> Option<Value> {
@@ -185,17 +189,21 @@ fn image_part(url: &str) -> Value {
     json!({ "text": format!("[unsupported image reference: {url}]") })
 }
 
-fn function_declarations(request: &MessageRequest) -> Vec<Value> {
-    request
+fn function_declarations(request: &MessageRequest) -> (Vec<Value>, Vec<String>) {
+    let mut omitted = Vec::new();
+    let declarations = request
         .tools
         .iter()
         .flatten()
-        .filter(|tool| {
-            tool.tool_type
+        .filter_map(|tool| {
+            if tool
+                .tool_type
                 .as_deref()
-                .is_none_or(|kind| kind == "function")
-        })
-        .map(|tool| {
+                .is_some_and(|kind| kind != "function")
+            {
+                omitted.push(to_api_tool_name(&tool.name));
+                return None;
+            }
             let mut parameters = tool.input_schema.clone();
             strip_rejected_schema_keys(&mut parameters);
             let mut declaration = json!({
@@ -208,9 +216,10 @@ fn function_declarations(request: &MessageRequest) -> Vec<Value> {
             {
                 declaration["parameters"] = parameters;
             }
-            declaration
+            Some(declaration)
         })
-        .collect()
+        .collect();
+    (declarations, omitted)
 }
 
 fn strip_rejected_schema_keys(schema: &mut Value) {
