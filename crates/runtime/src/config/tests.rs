@@ -229,7 +229,22 @@ fn assert_config_error_is_opaque(source: &str, leaked: &[&str]) -> String {
         assert!(!diagnostic.contains(needle), "{diagnostic}");
     }
     assert!(!diagnostic.contains('\u{1b}'), "{diagnostic}");
-    assert!(!diagnostic.contains('\n'), "{diagnostic}");
+    let mut lines = diagnostic.lines();
+    lines.next().expect("diagnostic header");
+    if let Some(mask) = lines.next() {
+        assert!(
+            mask.strip_prefix("  | ")
+                .is_some_and(|text| text.chars().all(|c| matches!(c, '*' | '.'))),
+            "{diagnostic}"
+        );
+        assert!(
+            lines
+                .next()
+                .is_some_and(|line| line.starts_with("  | ") && line.trim_end().ends_with('^')),
+            "{diagnostic}"
+        );
+        assert!(lines.next().is_none(), "{diagnostic}");
+    }
     assert!(diagnostic.len() < 300, "{diagnostic}");
     assert!(
         diagnostic.contains("file contents were omitted"),

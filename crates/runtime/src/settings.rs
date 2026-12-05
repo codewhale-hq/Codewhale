@@ -945,6 +945,17 @@ impl Settings {
         )
     }
 
+    pub fn diagnostic_for_config(config: &Path) -> Result<Option<String>> {
+        let (primary, legacy_home, legacy_config_dir) = settings_path_candidates_for_config(config);
+        let settings = Self::load_persisted_from_candidates_with_migration(
+            primary,
+            legacy_home,
+            legacy_config_dir,
+            false,
+        )?;
+        Ok(settings.load_error)
+    }
+
     fn load_persisted_from_candidates(
         primary: Option<PathBuf>,
         legacy_home: Option<PathBuf>,
@@ -1013,14 +1024,15 @@ impl Settings {
             let mut s: Settings = match toml::from_str(&content) {
                 Ok(s) => s,
                 Err(e) => {
-                    tracing::warn!(
-                        "Failed to parse {} (using defaults): {e:#}",
-                        read_path.display()
+                    let path = codewhale_config::quote_os_path(&read_path);
+                    let location = e.span().map_or_else(
+                        || "position unknown".to_owned(),
+                        |span| codewhale_config::masked_toml_location(&content, span.start),
                     );
-                    // Keep the app running on defaults, but carry the failure
-                    // so a settings surface never labels them as saved.
+                    let diagnostic = format!("{path}: invalid settings at {location}");
+                    tracing::warn!("{diagnostic} (using defaults)");
                     Self {
-                        load_error: Some(format!("{}: {e}", read_path.display())),
+                        load_error: Some(diagnostic),
                         ..Self::default()
                     }
                 }

@@ -10693,12 +10693,12 @@ fn format_config_parse_error(
     retry_as_config: bool,
 ) -> anyhow::Error {
     let Ok(raw_table) = toml::from_str::<toml::Table>(contents) else {
-        let located = codewhale_config::toml_error_location(Some(contents), err);
-        let position = located
-            .split_once(", in `")
-            .map_or(located.as_str(), |(position, _)| position);
+        let location = err.span().map_or_else(
+            || "position unknown".to_owned(),
+            |span| codewhale_config::masked_toml_location(contents, span.start),
+        );
         return anyhow::anyhow!(
-            "{prefix}: TOML syntax error ({position}); file contents were omitted"
+            "{prefix}: TOML syntax error; file contents were omitted; {location}"
         );
     };
 
@@ -10719,35 +10719,67 @@ fn format_config_parse_error(
 
     let key_path = raw_toml_key_path(&effective_err).filter(|path| is_safe_setting_path(path));
 
+    let field = extract_unknown_field(effective_err.message());
+    let mut path: Vec<_> = key_path
+        .as_deref()
+        .into_iter()
+        .flat_map(|p| p.split('.'))
+        .collect();
+    if let Some(field) = field
+        && path.last().copied() != Some(field)
+    {
+        path.push(field);
+    }
+    let offset = codewhale_config::toml_field_offset(contents, &path).or_else(|| {
+        let rewritten = retry_as_config
+            && matches!(
+                codewhale_config::legacy_root::canonicalize_text(contents),
+                Ok((Cow::Owned(_), _))
+            );
+        (!rewritten)
+            .then(|| effective_err.span())
+            .flatten()
+            .map(|span| span.start)
+    });
+    let suffix = offset.map_or_else(
+        || "file contents were omitted".to_owned(),
+        |offset| {
+            format!(
+                "file contents were omitted; {}",
+                codewhale_config::masked_toml_location(contents, offset)
+            )
+        },
+    );
+
     if let Some(field) = extract_unknown_field(effective_err.message())
         && is_safe_setting_segment(field)
         && table_has_key(&table, field)
     {
         return match key_path {
-            Some(path) => anyhow::anyhow!(
-                "{prefix}: unknown setting \"{field}\" in [{path}]; file contents were omitted"
-            ),
-            None if raw_toml_key_path(&effective_err).is_none() => {
-                anyhow::anyhow!("{prefix}: unknown setting \"{field}\"; file contents were omitted")
+            Some(path) => {
+                anyhow::anyhow!("{prefix}: unknown setting \"{field}\" in [{path}]; {suffix}")
             }
-            None => anyhow::anyhow!("{prefix}; file contents were omitted"),
+            None if raw_toml_key_path(&effective_err).is_none() => {
+                anyhow::anyhow!("{prefix}: unknown setting \"{field}\"; {suffix}")
+            }
+            None => anyhow::anyhow!("{prefix}; {suffix}"),
         };
     }
 
     if effective_err.message().starts_with("unknown field `") {
         return match key_path {
             Some(path) => {
-                anyhow::anyhow!("{prefix}: unknown setting in [{path}]; file contents were omitted")
+                anyhow::anyhow!("{prefix}: unknown setting in [{path}]; {suffix}")
             }
-            None => anyhow::anyhow!("{prefix}: unknown setting; file contents were omitted"),
+            None => anyhow::anyhow!("{prefix}: unknown setting; {suffix}"),
         };
     }
 
     if let Some(path) = key_path {
-        return anyhow::anyhow!("{prefix}: invalid value for {path}; file contents were omitted");
+        return anyhow::anyhow!("{prefix}: invalid value for {path}; {suffix}");
     }
 
-    anyhow::anyhow!("{prefix}; file contents were omitted")
+    anyhow::anyhow!("{prefix}; {suffix}")
 }
 
 /// Build a one-line warning when top-level-only keys are nested under a section

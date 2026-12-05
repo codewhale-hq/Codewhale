@@ -108,6 +108,46 @@ pub fn toml_error_location(source: Option<&str>, err: &toml::de::Error) -> Strin
     }
 }
 
+#[must_use]
+pub fn masked_toml_location(source: &str, offset: usize) -> String {
+    let mut offset = offset.min(source.len());
+    while !source.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    let before = &source[..offset];
+    let line = before.bytes().filter(|byte| *byte == b'\n').count() + 1;
+    let left = before
+        .rsplit('\n')
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .count();
+    let rest = source[offset..]
+        .split(['\n', '\r'])
+        .next()
+        .unwrap_or_default();
+    let display_left = left.min(32);
+    let right = rest.chars().take(33).count();
+    let clipped = if left > display_left { "..." } else { "" };
+    let mask = "*".repeat(display_left + right);
+    let pad = " ".repeat(clipped.len() + display_left);
+    format!(
+        "line {line}, column {}\n  | {clipped}{mask}\n  | {pad}^",
+        left + 1
+    )
+}
+
+#[must_use]
+pub fn toml_field_offset(source: &str, path: &[&str]) -> Option<usize> {
+    let doc = toml_edit::Document::parse(source).ok()?;
+    let (field, parents) = path.split_last()?;
+    let mut table: &dyn toml_edit::TableLike = doc.as_table();
+    for parent in parents {
+        table = table.get(parent)?.as_table_like()?;
+    }
+    table.key(field)?.span().map(|span| span.start)
+}
+
 /// [`toml_error_location`] for an error from [`parse_config_toml_with_receipt`].
 /// A file with legacy top-level keys is parsed from a rewritten copy whose
 /// offsets name nothing the user wrote, so only the key path is reported.
@@ -116,7 +156,27 @@ pub(crate) fn config_toml_error_location(raw: &str, err: &toml::de::Error) -> St
         legacy_root::canonicalize_text(raw),
         Ok((std::borrow::Cow::Owned(_), _))
     );
-    toml_error_location((!rewritten).then_some(raw), err)
+    let location = toml_error_location((!rewritten).then_some(raw), err);
+    let key = toml_error_location(None, err);
+    let offset = if rewritten {
+        key.strip_prefix("in `")
+            .and_then(|key| key.strip_suffix('`'))
+            .and_then(|path| toml_field_offset(raw, &path.split('.').collect::<Vec<_>>()))
+    } else {
+        err.span().map(|span| span.start)
+    };
+    match offset {
+        Some(offset) => {
+            let masked = masked_toml_location(raw, offset);
+            if rewritten {
+                format!("{location}, {masked}")
+            } else {
+                let excerpt = masked.split_once('\n').map_or("", |(_, excerpt)| excerpt);
+                format!("{location}\n{excerpt}")
+            }
+        }
+        None => location,
+    }
 }
 
 /// Parse any `config.toml`-shaped document into [`ConfigToml`], moving legacy

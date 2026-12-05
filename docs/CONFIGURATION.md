@@ -40,6 +40,8 @@ timeout in the file as:
 user_input_timeout_seconds = 0
 ```
 
+The doctor also checks the settings file selected for this config scope. Invalid TOML and typed settings show the selected file, line, column and a caret in a masked excerpt. Each asterisk represents one source character. Diagnostics omit file values and invalid endpoint URLs.
+
 `codewhale config doctor` checks credential presence and endpoint shape, and
 warns about each config.toml root key that nothing reads: a settings.toml key
 left in config.toml is named as misplaced, and any other unread key gets a

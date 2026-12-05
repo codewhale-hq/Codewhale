@@ -6624,11 +6624,19 @@ fn run_config_doctor(store: &ConfigStore) -> Result<()> {
     let mut errors: Vec<String> = Vec::new();
     if let Some(raw) = store.original_body()
         && let Err(error) = codewhale_runtime::config::parse_config_base_diagnosed(
-            "config.toml failed runtime validation",
+            &format!(
+                "{} failed runtime validation",
+                codewhale_config::quote_os_path(store.path())
+            ),
             raw,
         )
     {
         errors.push(format!("{error:#}"));
+    }
+    if let Some(diagnostic) =
+        codewhale_runtime::settings::Settings::diagnostic_for_config(store.path())?
+    {
+        errors.push(diagnostic);
     }
     let unread = codewhale_runtime::config_keys::unread_config_keys(
         store.config.extras.keys().map(String::as_str),
@@ -6644,26 +6652,47 @@ fn run_config_doctor(store: &ConfigStore) -> Result<()> {
         println!("{line}");
     }
 
-    let mut secrets: Vec<(String, Option<String>)> = Vec::new();
-    let mut endpoints: Vec<(String, Option<String>)> = Vec::new();
     for provider in ProviderKind::ALL {
         let table = store.config.providers.for_provider(provider);
-        secrets.push((format!("{provider:?}.api_key"), table.api_key.clone()));
-        endpoints.push((format!("{provider:?}.base_url"), table.base_url.clone()));
-    }
-    for (name, secret) in secrets {
-        if secret
-            .as_deref()
-            .is_some_and(|value| value.trim().is_empty())
-        {
-            errors.push(format!("`{name}` is set but empty"));
-        }
-    }
-    for (name, endpoint) in endpoints {
-        if let Some(url) = endpoint.as_deref() {
-            let url_for_check = url.to_ascii_lowercase();
-            if !url_for_check.starts_with("http://") && !url_for_check.starts_with("https://") {
-                errors.push(format!("`{name}` is not an http(s) URL: {url}"));
+        for (key, reason) in [
+            (
+                "api_key",
+                table
+                    .api_key
+                    .as_deref()
+                    .filter(|value| value.trim().is_empty())
+                    .map(|_| "is set but empty"),
+            ),
+            (
+                "base_url",
+                table
+                    .base_url
+                    .as_deref()
+                    .filter(|url| {
+                        let lower = url.to_ascii_lowercase();
+                        !lower.starts_with("http://") && !lower.starts_with("https://")
+                    })
+                    .map(|_| "is not an http(s) URL"),
+            ),
+        ] {
+            if let Some(reason) = reason {
+                let mut message = format!(
+                    "`{provider:?}.{key}` {reason} in {}",
+                    codewhale_config::quote_os_path(store.path())
+                );
+                if let Some(raw) = store.original_body()
+                    && let Some(offset) = codewhale_config::toml_field_offset(
+                        raw,
+                        &["providers", provider.as_str(), key],
+                    )
+                    .or_else(|| codewhale_config::toml_field_offset(raw, &[key]))
+                {
+                    message.push_str(&format!(
+                        ", {}",
+                        codewhale_config::masked_toml_location(raw, offset)
+                    ));
+                }
+                errors.push(message);
             }
         }
     }
@@ -8753,6 +8782,33 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&project_path).unwrap(),
             "verbosity = \"normal\"\n"
+        );
+    }
+
+    #[test]
+    fn doctor_locates_settings_for_selected_config_and_masks_values() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join("example.toml");
+        let selected = temp.path().join("example.toml.settings.toml");
+        std::fs::write(temp.path().join("settings.toml"), "theme = 'light'").unwrap();
+        std::fs::write(&selected, "# editor\ncalm_mode = 'opaque-canary'\n").unwrap();
+        write_config_fixture(
+            &config,
+            "[providers.deepseek]\nbase_url = 'bad://private-endpoint-secret'\n",
+        );
+        let store = ConfigStore::load(Some(config.clone())).unwrap();
+        let error = run_config_doctor(&store).unwrap_err().to_string();
+        assert!(
+            error.contains(selected.to_str().unwrap()) && error.contains(config.to_str().unwrap()),
+            "{error}"
+        );
+        assert!(
+            error.contains("line 2, column") && error.matches('^').count() == 2,
+            "{error}"
+        );
+        assert!(
+            !error.contains("opaque-canary") && !error.contains("private-endpoint-secret"),
+            "{error}"
         );
     }
 

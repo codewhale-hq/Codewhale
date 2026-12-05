@@ -3819,7 +3819,10 @@ base_url = "https://acme.example/v1"
         .map(|(path, reason)| (path.to_path_buf(), reason.to_string()))
         .expect("unknown provider must report why the config was rejected");
     assert!(path.ends_with(CONFIG_FILE_NAME), "{path:?}");
-    assert!(reason.contains("acme_zen_gateway"), "{reason}");
+    assert!(
+        reason.contains("built-in provider") && reason.contains("line 1, column 1"),
+        "{reason}"
+    );
 }
 
 #[test]
@@ -4413,6 +4416,36 @@ fn toml_errors_name_line_and_column_but_never_the_value() {
     );
     assert!(!error.contains(canary), "{error}");
     assert!(error.contains("line 2, column"), "{error}");
+}
+
+#[test]
+fn masked_diagnostic_names_the_selected_project_layer_and_uses_character_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    let canonical = dir.path().join(CODEWHALE_APP_DIR).join(CONFIG_FILE_NAME);
+    let fallback = dir.path().join(LEGACY_APP_DIR).join(CONFIG_FILE_NAME);
+    for path in [&canonical, &fallback] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+    }
+    fs::write(&fallback, "model = 'valid-fallback'\n").unwrap();
+    fs::write(
+        &canonical,
+        "model = 'never print this'\ntelemetry = 'opaque-canary'\n",
+    )
+    .unwrap();
+    let outcome = load_project_config_outcome(dir.path());
+    let (path, reason) = outcome.invalid().unwrap();
+    assert_eq!(path, canonical);
+    assert!(
+        reason.contains("line 2, column 13") && reason.contains('^'),
+        "{reason}"
+    );
+    assert!(!reason.contains("opaque-canary") && !reason.contains("never print"));
+    let source = "one\n台á\tfoo";
+    let offset = source.find("foo").unwrap();
+    assert_eq!(
+        crate::masked_toml_location(source, offset),
+        "line 2, column 4\n  | ******\n  |    ^"
+    );
 }
 
 #[test]

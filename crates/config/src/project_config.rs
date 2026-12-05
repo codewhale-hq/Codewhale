@@ -199,18 +199,13 @@ pub fn load_project_config_outcome(workspace: &Path) -> ProjectConfigOutcome {
                         "Failed to parse project config {}; file contents were omitted",
                         quote_os_path(&path)
                     );
-                    return ProjectConfigOutcome::Invalid {
-                        path,
-                        reason: match raw_provider {
-                            // A key pasted into `provider =` must not be
-                            // echoed; an ordinary typo stays readable.
-                            Some(name) => format!(
-                                "unknown provider '{}'",
-                                codewhale_sanitize::redact::redact_secrets(&name)
-                            ),
-                            None => "unknown provider".to_string(),
-                        },
-                    };
+                    let mut reason =
+                        "unknown provider; project config requires a built-in provider".to_owned();
+                    if let Some(offset) = crate::toml_field_offset(&raw, &["provider"]) {
+                        reason
+                            .push_str(&format!(", {}", crate::masked_toml_location(&raw, offset)));
+                    }
+                    return ProjectConfigOutcome::Invalid { path, reason };
                 }
                 return ProjectConfigOutcome::Loaded(Box::new(config));
             }
