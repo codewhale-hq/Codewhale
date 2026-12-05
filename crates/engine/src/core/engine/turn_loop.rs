@@ -2252,7 +2252,12 @@ impl Engine {
             }
 
             let requested_tool_name = tool_name.clone();
-            let tool_def = resolve_tool_definition(&mut tool_name, tool_catalog, tool_registry);
+            let tool_def = resolve_tool_definition(
+                &mut tool_name,
+                tool_catalog,
+                tool_registry,
+                matches!(self.api_provider, codewhale_config::ProviderKind::Moonshot),
+            );
             if requested_tool_name != tool_name {
                 tool.name = tool_name.clone();
             }
@@ -8455,18 +8460,70 @@ fn command_denies_tool(disallowed_tools: Option<&[String]>, tool_name: &str) -> 
     codewhale_execpolicy::tool_rules::tool_denied(disallowed_tools, tool_name)
 }
 
+/// The registry spelling a Moonshot minted wire name recovers to, or `None`
+/// when the name is not a minted `_<digit>` spelling.
+///
+/// The Moonshot request path prefixes a digit-led registry name with `_` as
+/// a defensive mint (kept inside the strict leading-character convention
+/// common across OpenAI-compatible serving stacks), and the response decoder
+/// deliberately leaves that prefix in place — a bare underscore strip would
+/// corrupt genuinely underscore-led names, so the recovery is Moonshot-gated:
+/// only the Moonshot request path mints `_<digit>` spellings, and the same
+/// shape arriving from any other provider can only be a hallucinated name,
+/// which must fail dispatch rather than resolve onto a digit-led registry
+/// tool it never saw advertised.
+fn moonshot_digit_led_wire_recovery_name(tool_name: &str) -> Option<&str> {
+    let unprefixed = tool_name.strip_prefix('_')?;
+    unprefixed
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_digit)
+        .then_some(unprefixed)
+}
+
 fn resolve_tool_definition<'a>(
     tool_name: &mut String,
     tool_catalog: &'a [Tool],
     tool_registry: Option<&crate::tools::ToolRegistry>,
+    moonshot_wire: bool,
 ) -> Option<&'a Tool> {
     let mut tool_def = tool_catalog
         .iter()
         .find(|def| def.name.as_str() == tool_name.as_str());
 
+    // Moonshot digit-led wire recovery. Exact catalog match wins first: when
+    // the catalog genuinely contains both `3d_render` and `_3d_render`, the
+    // request path never mints (the colliding digit-led tool is dropped from
+    // the wire), so an exact `_3d_render` here is the genuine underscore
+    // tool. The recovery runs BEFORE the fuzzy alias chain below: a `_<digit>`
+    // spelling is this request's own minted identity, so it must restore to
+    // the exact unprefixed name rather than alias onto a case-variant or
+    // suffix-variant sibling through the resolver's equivalence chain.
+    if moonshot_wire
+        && tool_def.is_none()
+        && let Some(unprefixed) = moonshot_digit_led_wire_recovery_name(tool_name)
+    {
+        if let Some(def) = tool_catalog
+            .iter()
+            .find(|def| def.name.as_str() == unprefixed)
+        {
+            tool_def = Some(def);
+            *tool_name = unprefixed.to_owned();
+        } else if tool_registry.is_some_and(|registry| registry.get(unprefixed).is_some()) {
+            // Registry-only executable spec (for example a deferred MCP tool
+            // outside the model-facing catalog): rename so the fail-closed
+            // registry-spec gate and every policy gate below see the real
+            // executable name.
+            *tool_name = unprefixed.to_owned();
+        }
+    }
+
     // Resolve hallucinated tool names before policy gates run. Hidden legacy
     // handlers keep their executable name, while policy uses the canonical
-    // model-facing family definition.
+    // model-facing family definition. Minted `_<digit>` spellings only reach
+    // this alias chain when the unprefixed name exists nowhere — the mint's
+    // own tool is gone — so treating the spelling as a hallucinated alias is
+    // the same semantics every other unrecognized name gets.
     if tool_def.is_none()
         && let Some(registry) = tool_registry
         && let Some(canonical) = registry.resolve(tool_name.as_str())
@@ -10158,12 +10215,93 @@ mod tests {
         let catalog = registry.to_api_tools();
         let mut tool_name = "read_file".to_string();
 
-        let tool_def = resolve_tool_definition(&mut tool_name, &catalog, Some(&registry));
+        let tool_def = resolve_tool_definition(&mut tool_name, &catalog, Some(&registry), false);
 
         assert!(tool_def.is_some());
         assert_eq!(tool_name, "read_file");
         let allowed = vec!["read_file".to_string()];
         assert!(command_allows_tool(Some(&allowed), &tool_name));
+    }
+
+    fn named_catalog_tool(name: &str) -> codewhale_models::Tool {
+        codewhale_models::Tool {
+            tool_type: None,
+            name: name.to_string(),
+            description: "d".to_string(),
+            input_schema: serde_json::json!({"type": "object"}),
+            allowed_callers: None,
+            defer_loading: None,
+            input_examples: None,
+            strict: None,
+            cache_control: None,
+        }
+    }
+
+    #[test]
+    fn moonshot_wire_recovers_a_minted_digit_led_tool_name_to_its_registry_tool() {
+        // The Moonshot request path mints digit-led registry names to the
+        // defensive `_<digit>` spelling, and the response decoder leaves
+        // that prefix in place. Dispatch must resolve the minted spelling
+        // back to the original tool, or every model call to a digit-led
+        // tool fails dispatch after the model followed the advertised name.
+        let catalog = vec![named_catalog_tool("3d_render")];
+        let mut tool_name = "_3d_render".to_string();
+
+        let tool_def = resolve_tool_definition(&mut tool_name, &catalog, None, true);
+
+        assert!(tool_def.is_some());
+        assert_eq!(tool_name, "3d_render");
+    }
+
+    #[test]
+    fn non_moonshot_routes_do_not_recover_digit_led_prefixes() {
+        // Only the Moonshot request path mints `_<digit>` spellings, so the
+        // same shape on any other route is a hallucinated name and must fail
+        // dispatch instead of resolving onto a digit-led catalog tool the
+        // model never saw advertised under that spelling.
+        let catalog = vec![named_catalog_tool("3d_render")];
+        let mut tool_name = "_3d_render".to_string();
+
+        let tool_def = resolve_tool_definition(&mut tool_name, &catalog, None, false);
+
+        assert!(tool_def.is_none());
+        assert_eq!(
+            tool_name, "_3d_render",
+            "the received spelling must stay untouched off the Moonshot wire"
+        );
+    }
+
+    #[test]
+    fn moonshot_exact_underscore_tool_wins_over_the_mint_recovery() {
+        // Registry keys `3d_render` and `_3d_render` can coexist; the request
+        // path then drops the digit-led tool instead of minting, so an exact
+        // `_3d_render` on the wire is the genuine underscore tool and the
+        // recovery must not rename it.
+        let catalog = vec![
+            named_catalog_tool("3d_render"),
+            named_catalog_tool("_3d_render"),
+        ];
+        let mut tool_name = "_3d_render".to_string();
+
+        let tool_def = resolve_tool_definition(&mut tool_name, &catalog, None, true);
+
+        assert_eq!(tool_def.map(|def| def.name.as_str()), Some("_3d_render"));
+        assert_eq!(tool_name, "_3d_render");
+    }
+
+    #[test]
+    fn moonshot_wire_recovery_keeps_genuinely_underscore_names_without_digit_led_tools() {
+        // A catalog with no digit-led tool at all: `_9lives` is just an
+        // underscore-led name and must stay itself — the recovery is scoped
+        // to minted spellings whose unprefixed name actually exists, never a
+        // blind strip.
+        let catalog = vec![named_catalog_tool("_9lives")];
+        let mut tool_name = "_9lives".to_string();
+
+        let tool_def = resolve_tool_definition(&mut tool_name, &catalog, None, true);
+
+        assert_eq!(tool_def.map(|def| def.name.as_str()), Some("_9lives"));
+        assert_eq!(tool_name, "_9lives");
     }
 
     #[test]
@@ -10177,7 +10315,7 @@ mod tests {
 
         for legacy in ["read_file", "write_file", "edit_file"] {
             let mut name = legacy.to_string();
-            assert!(resolve_tool_definition(&mut name, &catalog, Some(&registry)).is_some());
+            assert!(resolve_tool_definition(&mut name, &catalog, Some(&registry), false).is_some());
             assert_eq!(name, legacy);
         }
     }
@@ -10195,7 +10333,7 @@ mod tests {
         let catalog = registry.to_api_tools();
 
         let mut name = "File".to_string();
-        assert!(resolve_tool_definition(&mut name, &catalog, Some(&registry)).is_none());
+        assert!(resolve_tool_definition(&mut name, &catalog, Some(&registry), false).is_none());
         assert!(
             registry
                 .execute_full(
@@ -10225,7 +10363,7 @@ mod tests {
 
         assert!(!registry.contains("Bash"));
         let mut name = "Bash".to_string();
-        assert!(resolve_tool_definition(&mut name, &catalog, Some(&registry)).is_some());
+        assert!(resolve_tool_definition(&mut name, &catalog, Some(&registry), false).is_some());
         assert_eq!(name, "bash");
         let command = if cfg!(windows) {
             "echo legacy-bash"
