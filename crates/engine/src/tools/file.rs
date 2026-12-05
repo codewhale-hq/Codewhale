@@ -1221,6 +1221,33 @@ fn primitive_image_mime(bytes: &[u8]) -> Option<&'static str> {
     })
 }
 
+/// A leading UTF-16 byte-order mark: `read` decodes UTF-8 only, so such a
+/// file would come back as mojibake even when the text that follows happens
+/// to avoid NULs (the UTF-32 BOMs carry NULs themselves and are caught by
+/// the NUL scan).
+fn contract_read_payload_starts_with_utf16_bom(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF])
+}
+
+/// A payload the contract reader must refuse rather than decode lossily.
+/// Any NUL anywhere marks a binary container (zip-based Office documents,
+/// OLE2, executables, images without a sniffable magic) or UTF-16 text,
+/// whose ASCII range carries a NUL per code unit. The scan covers the
+/// complete payload, mirroring the web extractor's `reject_binary_nul` —
+/// neither a BOM nor a late byte may bypass the guard — because this path
+/// already holds the whole file in memory and the lossy decode touches
+/// every byte anyway, so a bounded window would only weaken the check. The
+/// guard remains a heuristic for everything else: a binary with no NUL and
+/// no UTF-16 BOM passes (most zips and executables carry a NUL early; a
+/// PDF's magic is ASCII and only its inner objects are binary, and it takes
+/// the extractor branch before this check runs). Known limit: BOM-less
+/// UTF-16 text (CJK code units encode NUL-free) slips past and decodes as
+/// CJK mojibake. Single stray high bytes are left to the lossy decode —
+/// Latin-1 text with `ÿ` is still text.
+fn contract_read_payload_is_binary(bytes: &[u8]) -> bool {
+    bytes.contains(&0)
+}
+
 #[derive(Debug)]
 struct ContractReadWindow {
     content: String,
@@ -2353,7 +2380,29 @@ impl ReadFileTool {
             ));
         }
 
-        let text: Cow<'_, str> = if has_pdf_extension(&file_path) || bytes.starts_with(b"%PDF") {
+        // The lossy decode below is tolerance for text with a stray invalid
+        // byte, not a license to shovel binary payloads into the model: a
+        // .pptx/.docx/.zip or an executable decoded this way fills the whole
+        // read budget with replacement characters and tells the model
+        // nothing. Refuse those up front and point at the surfaces that can
+        // actually consume the payload. The guidance stays platform-neutral:
+        // the `bash` tool is the one constant; the named archive commands
+        // are examples covering both platform families, not requirements.
+        let is_pdf = has_pdf_extension(&file_path) || bytes.starts_with(b"%PDF");
+        if !is_pdf && contract_read_payload_starts_with_utf16_bom(&bytes) {
+            return Err(ToolError::execution_failed(format!(
+                "{} starts with a UTF-16 byte-order mark; read returns UTF-8 text only, so the bytes would come back as mojibake. The payload is likely encoded text rather than binary: convert or export it as UTF-8 — with a shell, `bash` with `iconv -f utf-16 -t utf-8`; otherwise re-save it as UTF-8 from the application that produced it — and read the converted copy.",
+                file_path.display()
+            )));
+        }
+        if !is_pdf && contract_read_payload_is_binary(&bytes) {
+            return Err(ToolError::execution_failed(format!(
+                "{} is a binary file ({}); read returns UTF-8 text only. Use `read_media` for images. Inspect it with the `bash` tool instead: identify it, and for zip-based documents (.pptx/.docx/.xlsx/.zip) list or extract members with an archive tool (`unzip -l`/`unzip -p` on Unix, `Expand-Archive` on Windows); without a shell, ask the user to provide the extracted text instead of re-reading.",
+                file_path.display(),
+                crate::image_attach::human_bytes(bytes.len())
+            )));
+        }
+        let text: Cow<'_, str> = if is_pdf {
             Cow::Owned(
                 extract_pdf_bytes_result(&bytes, pages, pdf_command)
                     .await?
