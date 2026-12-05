@@ -5986,32 +5986,10 @@ async fn list_thread_fleet_runs(
             state.sessions_dir.clone(),
         )
         .map_err(|error| ApiError::internal(error.to_string()))?;
-        let session_id = thread.session_id.as_deref();
         let mut runs: Vec<_> = ledger
             .runs
             .values()
-            .filter(|run| {
-                !thread.archived
-                    && ((thread.workspace == state.workspace
-                        && run.coordinator_thread_id.as_deref() == Some(id.as_str()))
-                        || session_id.is_some_and(|session_id| {
-                            run.task_specs.iter().any(|task| {
-                                fleet_worker_receipt(run, &ledger, task)
-                                    .and_then(|receipt| receipt.saved_session_id.as_deref())
-                                    == Some(session_id)
-                                    && fleet_worker_session(
-                                        &state,
-                                        sessions.as_ref(),
-                                        task,
-                                        session_id,
-                                        true,
-                                    )
-                                    .and_then(|(_, holder)| holder)
-                                    .as_deref()
-                                        == Some(id.as_str())
-                            })
-                        }))
-            })
+            .filter(|run| fleet_run_has_thread(&state, run, &ledger, sessions.as_ref(), &thread))
             .map(|run| run.id.0.as_str())
             .collect();
         runs.sort_unstable();
@@ -6166,51 +6144,7 @@ async fn post_mission_mail(
                 .runtime_threads
                 .read_thread_record(id)
                 .map_err(map_thread_err)?;
-            let state_workspace_canon = state.workspace.canonicalize().ok();
-            let worker = || {
-                let is_native_worker_thread = (thread.workspace == state.workspace
-                    || state_workspace_canon
-                        .as_ref()
-                        .zip(thread.workspace.canonicalize().ok())
-                        .is_some_and(|(s, w)| w == *s || w.starts_with(s)))
-                    && (run.worker_specs.iter().any(|w| {
-                        FleetManager::reserved_worker_thread_id(&state.workspace, &run.id, &w.id)
-                            == id
-                    }) || ledger
-                        .tasks
-                        .values()
-                        .filter(|t| t.entry.run_id == run.id)
-                        .filter_map(|t| t.leased_to.as_deref())
-                        .any(|w_id| {
-                            FleetManager::reserved_worker_thread_id(&state.workspace, &run.id, w_id)
-                                == id
-                        }));
-                if is_native_worker_thread {
-                    return true;
-                }
-                thread.session_id.as_deref().is_some_and(|session_id| {
-                    run.task_specs.iter().any(|task| {
-                        fleet_worker_receipt(run, &ledger, task)
-                            .and_then(|receipt| receipt.saved_session_id.as_deref())
-                            == Some(session_id)
-                            && fleet_worker_session(
-                                &state,
-                                sessions.as_ref(),
-                                task,
-                                session_id,
-                                true,
-                            )
-                            .and_then(|(_, holder)| holder)
-                            .as_deref()
-                                == Some(id)
-                    })
-                })
-            };
-            if thread.archived
-                || !((run.coordinator_thread_id.as_deref() == Some(id)
-                    && thread.workspace == state.workspace)
-                    || worker())
-            {
+            if !fleet_run_has_thread(&state, run, &ledger, sessions.as_ref(), &thread) {
                 return Err(ApiError::forbidden(
                     "Agent Mail address is outside this Fleet run",
                 ));
@@ -6232,6 +6166,55 @@ async fn post_mission_mail(
 fn inspect_fleet_state(state: &RuntimeApiState) -> Result<FleetLedgerState, ApiError> {
     codewhale_engine::fleet::ledger::FleetLedger::inspect_existing_state(&state.workspace)
         .map_err(|error| ApiError::internal(error.to_string()))
+}
+
+fn fleet_run_has_thread(
+    state: &RuntimeApiState,
+    run: &FleetRun,
+    ledger: &FleetLedgerState,
+    sessions: Option<&codewhale_engine::session_manager::SessionManager>,
+    thread: &ThreadRecord,
+) -> bool {
+    if thread.archived {
+        return false;
+    }
+    if run.coordinator_thread_id.as_deref() == Some(thread.id.as_str())
+        && thread.workspace == state.workspace
+    {
+        return true;
+    }
+    let is_reserved = |worker: &str| {
+        FleetManager::reserved_worker_thread_id(&state.workspace, &run.id, worker) == thread.id
+    };
+    let task_prefix = format!("{}:", run.id.0);
+    let reserved_worker = run.worker_specs.iter().any(|spec| is_reserved(&spec.id))
+        || ledger
+            .tasks
+            .range(task_prefix.clone()..)
+            .take_while(|(key, _)| key.starts_with(&task_prefix))
+            .any(|(_, task)| {
+                task.entry.run_id == run.id && task.leased_to.as_deref().is_some_and(is_reserved)
+            });
+    if reserved_worker
+        && (thread.workspace == state.workspace
+            || workspace::canonical_workspace(&state.workspace)
+                .ok()
+                .zip(workspace::canonical_workspace(&thread.workspace).ok())
+                .is_some_and(|(root, workspace)| workspace.starts_with(root)))
+    {
+        return true;
+    }
+    thread.session_id.as_deref().is_some_and(|session_id| {
+        run.task_specs.iter().any(|task| {
+            fleet_worker_receipt(run, ledger, task)
+                .and_then(|receipt| receipt.saved_session_id.as_deref())
+                == Some(session_id)
+                && fleet_worker_session(state, sessions, task, session_id, true)
+                    .and_then(|(_, holder)| holder)
+                    .as_deref()
+                    == Some(thread.id.as_str())
+        })
+    })
 }
 
 fn fleet_worker_receipt<'a>(

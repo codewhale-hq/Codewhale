@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Native Gemini routes report tools they omit to request preview and deferred tool discovery. Requests that force an omitted tool now fail before dispatch.
 - The website build and VS Code extension packager now use minimatch 11.0.10, which fixes incorrect glob matches caused by shared matcher cache poisoning.
 
+- Opening a native Fleet worker thread now finds its mission before the worker produces a saved-session receipt (#7669).
 - Sending wake-at-safe-boundary Agent Mail over HTTP now always reports the turn it started. Before, the background wake sweeper could claim the same message first, and the sender got `delivering` with no turn. Reviving a Fleet worker right after its turn ends no longer fails with `409 Thread already has an active turn` while the finished turn is still releasing the thread. The browser Runtime client now also accepts `thread.model_changed` events.
 - Workflow journal appends now fsync all recorded entries (including non-snapshot terminal events) via the shared durable append path, and `read_review_receipt` enforces a 4 MiB read ceiling before loading a receipt file (#7461).
 - Timed-out MCP requests now send a bounded best-effort `notifications/cancelled` notification with the abandoned `requestId` before returning the timeout error, disconnecting the transport if the cancellation write itself stalls or fails (#6561).

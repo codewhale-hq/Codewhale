@@ -19155,6 +19155,14 @@ async fn fleet_native_worker_runs_in_process_thread_with_membership_mail_interru
         }
     };
     let worker_id = worker_id.context("worker_id")?;
+    let reverse: Value = client
+        .get(url(&format!("/v1/threads/{worker_thread_id}/fleet-runs")))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(reverse["run_ids"], json!([run_id]));
     let worker_thread = threads.get_thread(&worker_thread_id).await?;
     assert_eq!(
         worker_thread.parent_thread_id.as_deref(),
