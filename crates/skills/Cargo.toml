@@ -8,6 +8,7 @@ repository.workspace = true
 description = "Skill discovery, registry, mutation and bundled skills for Codewhale"
 exclude = [
   "src/**/tests.rs",
+  "tests/fixtures/legacy-documents.md",
   "src/catalog_matrix.rs",
   "assets/skills-catalog-matrix.json",
 ]
