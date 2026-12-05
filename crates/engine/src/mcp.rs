@@ -3065,13 +3065,14 @@ impl McpConnection {
                                 ),
                             }
                         });
-                        if tokio::time::timeout(
-                            cancel_timeout,
-                            self.send_decided(cancel_msg, None, cancel_timeout),
-                        )
-                        .await
-                        .is_err()
-                        {
+                        if !matches!(
+                            tokio::time::timeout(
+                                cancel_timeout,
+                                self.send_decided(cancel_msg, None, cancel_timeout),
+                            )
+                            .await,
+                            Ok(Ok(()))
+                        ) {
                             self.state = ConnectionState::Disconnected;
                         }
                     }

@@ -3339,6 +3339,8 @@ printf '%s' '{"jsonrpc":"2.0","id":"1","result":'
 : > "$2"
 IFS= read -r first
 printf '%s\n' "$first" >> "$1"
+IFS= read -r cancel
+printf '%s\n' "$cancel" >> "$1"
 IFS= read -r second
 printf '%s\n' "$second" >> "$1"
 printf '%s\n' 'null}' '{"jsonrpc":"2.0","id":"2","result":{"ok":true}}'
@@ -3384,9 +3386,12 @@ IFS= read -r keep_open
         .lines()
         .map(serde_json::from_str::<Value>)
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    assert_eq!(sent.len(), 2, "neither request may be replayed");
+    assert_eq!(sent.len(), 3, "neither request may be replayed");
     assert_eq!(sent[0]["id"], "1");
-    assert_eq!(sent[1]["id"], "2");
+    assert_eq!(sent[1]["method"], "notifications/cancelled");
+    assert!(sent[1].get("id").is_none());
+    assert_eq!(sent[1]["params"]["requestId"], "1");
+    assert_eq!(sent[2]["id"], "2");
     transport.lock().await.shutdown().await;
     Ok::<_, anyhow::Error>(())
 }
