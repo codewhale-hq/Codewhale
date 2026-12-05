@@ -7056,7 +7056,7 @@ impl SessionManager {
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidData,
                             format!(
-                                "session is {:.1} MiB and the full-history transport limit is {:.1} MiB; {compaction} would still hand over {:.1} MiB, counting the conversation once, so nothing was changed. Run `codewhale sessions export {session_id}` to preserve a full archive (then `/load` the extracted `session.json`), or `codewhale sessions trim {session_id} --apply` to archive the oldest entries and bring this session under the limit",
+                                "session is {:.1} MiB and the full-history transport limit is {:.1} MiB; {compaction} would still hand over {:.1} MiB, counting the conversation once, so nothing was changed. Run `codewhale sessions export -- {session_id}` to preserve a full archive. If the extracted `session.json` is at most 256 MiB, open it in the TUI with `/load <path-to-session.json>`. Alternatively, run `codewhale sessions trim --apply -- {session_id}` to archive the oldest entries and bring this session under the limit",
                                 mib(before),
                                 mib(limit as u64),
                                 mib(projected),
@@ -10593,11 +10593,11 @@ mod journal_bound_tests {
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         let msg = err.to_string();
         assert!(
-            msg.contains("codewhale sessions export linear-oversized"),
+            msg.contains("codewhale sessions export -- linear-oversized"),
             "{msg}"
         );
         assert!(
-            msg.contains("codewhale sessions trim linear-oversized --apply"),
+            msg.contains("codewhale sessions trim --apply -- linear-oversized"),
             "{msg}"
         );
         assert_eq!(fs::read(&path).unwrap(), before_bytes);

@@ -819,6 +819,46 @@ mod tests {
     }
 
     #[test]
+    fn oversized_linear_session_points_to_a_loadable_export() {
+        use crate::session_manager::SessionManager;
+
+        let dir = tempfile::tempdir().unwrap();
+        let manager = SessionManager::new(dir.path().join("sessions")).unwrap();
+        let mut session = fixture_session();
+        session.metadata.id = "-archive-test".to_string();
+        let id = &session.metadata.id;
+        let path = manager.save_session(&session).unwrap();
+        let original = fs::read(&path).unwrap();
+        let error = manager.load_session_snapshot_bounded(id, 128).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        let hint = error.to_string();
+        assert!(hint.contains(&format!("codewhale sessions export -- {id}")));
+        assert!(hint.contains("If the extracted `session.json` is at most 256 MiB"));
+        assert!(hint.contains("/load <path-to-session.json>"));
+
+        let output = dir.path().join("session.tar.xz");
+        let snapshot = manager.load_session_snapshot(id).unwrap();
+        write_session_archive(
+            &snapshot,
+            Some(manager.sessions_dir()),
+            &output,
+            SessionArchiveOptions::default(),
+        )
+        .unwrap();
+        let (_, bytes) = read_archive_members(&output)
+            .into_iter()
+            .find(|(name, _)| name == SESSION_RECORD_MEMBER)
+            .unwrap();
+        let extracted = dir.path().join(SESSION_RECORD_MEMBER);
+        fs::write(&extracted, &bytes).unwrap();
+        let restored = serde_json::from_slice(&bytes).unwrap();
+        let (loaded, _lease) = manager.attach_session_file(restored, &extracted).unwrap();
+        assert_eq!(loaded.messages, session.messages);
+        assert_eq!(loaded.system_prompt, session.system_prompt);
+        assert_eq!(fs::read(path).unwrap(), original);
+    }
+
+    #[test]
     fn session_archive_prefix_snapshot_keeps_unfinished_tool_call_and_journal() {
         use crate::session_manager::SessionManager;
         let mut session = fixture_session();
