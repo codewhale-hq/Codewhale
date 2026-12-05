@@ -5,7 +5,7 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::io::{BufRead, Write};
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use tracing::warn;
@@ -306,15 +306,7 @@ impl WorkflowRunJournal {
         if snapshot && self.ends_with_torn_line() {
             line.insert(0, '\n');
         }
-        if snapshot || !self.ledger_path.exists() {
-            return codewhale_util::fs_confined::append_durable(
-                &self.root,
-                &self.ledger_path,
-                line.as_bytes(),
-            );
-        }
-        codewhale_util::fs_confined::open_append(&self.root, &self.ledger_path)?
-            .write_all(line.as_bytes())
+        codewhale_util::fs_confined::append_durable(&self.root, &self.ledger_path, line.as_bytes())
     }
 
     fn ends_with_torn_line(&self) -> bool {
@@ -355,6 +347,7 @@ impl WorkflowRunJournal {
 mod tests {
     use super::super::{WORKFLOW_RUN_DISPATCH_FAILURES_MAX_RETAINED, WorkflowUiEventKind};
     use super::*;
+    use std::io::Write;
 
     /// #5582: a degraded run must never project as an ordinary success
     /// to owner-level consumers.

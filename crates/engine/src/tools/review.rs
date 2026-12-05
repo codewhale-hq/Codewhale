@@ -1243,9 +1243,23 @@ pub fn write_review_receipt(
     Ok(path)
 }
 
+const MAX_REVIEW_RECEIPT_BYTES: u64 = 4 * 1024 * 1024;
+
 pub fn read_review_receipt(path: &Path) -> anyhow::Result<ReviewReceipt> {
-    let raw = fs::read_to_string(path)?;
-    Ok(serde_json::from_str(&raw)?)
+    use std::io::Read as _;
+    let file = fs::File::open(path)?;
+    let mut raw = Vec::new();
+    file.take(MAX_REVIEW_RECEIPT_BYTES + 1)
+        .read_to_end(&mut raw)?;
+    if raw.len() as u64 > MAX_REVIEW_RECEIPT_BYTES {
+        anyhow::bail!(
+            "review receipt '{}' exceeds the {} byte limit",
+            path.display(),
+            MAX_REVIEW_RECEIPT_BYTES
+        );
+    }
+    let text = String::from_utf8(raw)?;
+    Ok(serde_json::from_str(&text)?)
 }
 
 pub fn latest_review_receipt_for_diff(
@@ -3757,6 +3771,19 @@ mod tests {
         assert_eq!(
             bounded_review_reasoning_effort(ReasoningEffort::Auto, 50, 65_536),
             ReasoningEffort::Low
+        );
+    }
+
+    #[test]
+    fn read_review_receipt_refuses_oversized_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("oversized.json");
+        let payload = vec![b' '; (MAX_REVIEW_RECEIPT_BYTES as usize) + 16];
+        fs::write(&path, payload).expect("write oversized receipt");
+        let error = read_review_receipt(&path).expect_err("oversized receipt must fail");
+        assert!(
+            error.to_string().contains("exceeds the"),
+            "unexpected error: {error}"
         );
     }
 }

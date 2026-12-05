@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Sending wake-at-safe-boundary Agent Mail over HTTP now always reports the turn it started. Before, the background wake sweeper could claim the same message first, and the sender got `delivering` with no turn. Reviving a Fleet worker right after its turn ends no longer fails with `409 Thread already has an active turn` while the finished turn is still releasing the thread. The browser Runtime client now also accepts `thread.model_changed` events.
+- Workflow journal appends now fsync all recorded entries (including non-snapshot terminal events) via the shared durable append path, and `read_review_receipt` enforces a 4 MiB read ceiling before loading a receipt file (#7461).
 
 ## [0.10.5] - 2026-11-30
 
