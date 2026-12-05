@@ -1842,20 +1842,45 @@ fn accepted_steer_index(
 /// that actually drains into a turn, where the engine's context-pressure gate
 /// sees it like any other send — instead of a display-only "rejected" string
 /// that nothing ever dispatches.
+///
+/// Acceptance is checked again here rather than trusting the last projection.
+/// A steer the engine committed at a step boundary is in the record, but the
+/// projection that would have settled it may not have run before the turn
+/// ended: the model was still streaming when the steer landed, so the copy the
+/// user saw sat in the "sending into turn" card while the transcript already
+/// held it. Re-queueing that copy dispatched the same instruction a second
+/// time on the next turn.
 pub(crate) fn settle_unaccepted_steers_at_turn_end(app: &mut App) {
     let preparing = !app.preparing_steers.is_empty();
     restore_preparing_steers(app);
     if app.inflight_steers.is_empty() {
         return;
     }
-    let deferred = std::mem::take(&mut app.inflight_steers);
+    let mut claimed: Vec<usize> = Vec::new();
+    let mut unaccepted = Vec::new();
+    for steer in std::mem::take(&mut app.inflight_steers) {
+        match accepted_steer_index(app, &steer, &claimed) {
+            Some(index) => {
+                claimed.push(index);
+                app.flush_active_cell();
+                let display = format!("+ {}", steer.message.display);
+                let history_cell = paint_user_turn_cell(app, &steer.message, display);
+                app.record_context_references(history_cell, index, steer.references);
+            }
+            None => unaccepted.push(steer),
+        }
+    }
+    if unaccepted.is_empty() {
+        app.needs_redraw = true;
+        return;
+    }
     if preparing {
-        for steer in deferred.into_iter().rev() {
+        for steer in unaccepted.into_iter().rev() {
             restore_queued_message(app, Some(0), false, steer.message);
         }
     } else {
         app.queued_messages
-            .extend(deferred.into_iter().map(|steer| steer.message));
+            .extend(unaccepted.into_iter().map(|steer| steer.message));
     }
     app.needs_redraw = true;
 }

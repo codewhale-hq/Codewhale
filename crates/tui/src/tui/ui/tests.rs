@@ -38961,3 +38961,48 @@ async fn provider_switch_keeps_running_engine_and_queues_set_route() {
         "expected Op::SetCompaction on the existing engine handle"
     );
 }
+
+/// A steer the engine recorded at a step boundary can still be sitting in
+/// `inflight_steers` when the turn ends: the projection that settles it runs
+/// on `SessionUpdated`, and the model was still streaming when the steer
+/// landed. Re-queueing that copy sent the same instruction again on the next
+/// turn, which is what a user sees as one steer answered twice.
+#[test]
+fn a_steer_the_record_already_holds_is_settled_at_turn_end_instead_of_requeued() {
+    let mut app = create_test_app();
+    app.is_loading = true;
+    app.set_api_messages(std::sync::Arc::new(vec![text_message(
+        "user",
+        "steer that landed",
+    )]));
+    app.inflight_steers
+        .push_back(crate::tui::app::InflightSteer {
+            message: QueuedMessage::new("steer that landed".to_string(), None),
+            content: "steer that landed".to_string(),
+            sent_after_index: 0,
+            references: Vec::new(),
+        });
+
+    super::dispatch::settle_unaccepted_steers_at_turn_end(&mut app);
+
+    assert!(
+        app.inflight_steers.is_empty(),
+        "the steer is settled, not left in flight"
+    );
+    assert!(
+        app.queued_messages.is_empty(),
+        "a steer the transcript already holds must not be queued again: {:?}",
+        app.queued_messages
+            .iter()
+            .map(|m| m.display.as_str())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        app.history
+            .iter()
+            .filter(|cell| matches!(cell, HistoryCell::User { .. }))
+            .count(),
+        1,
+        "the accepted steer paints exactly one transcript cell"
+    );
+}
