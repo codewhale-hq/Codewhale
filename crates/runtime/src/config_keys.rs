@@ -263,6 +263,33 @@ pub fn settings_editor_schema() -> serde_json::Value {
         if kind == "string" && matches!(def.kind, SettingKind::Enum(_)) {
             property["enum"] = json!(def.values().unwrap_or_default());
         }
+        use crate::settings::{
+            COMPACT_THRESHOLD_MAX, COMPACT_THRESHOLD_MIN, THINKING_PREVIEW_LINES_MAX,
+            WORK_SURFACE_SIDE_WIDTH_MAX, WORK_SURFACE_SIDE_WIDTH_MIN, WORK_SURFACE_TOP_HEIGHT_MAX,
+            WORK_SURFACE_TOP_HEIGHT_MIN,
+        };
+        let bounds = match field {
+            "work_surface_top_height" => Some((
+                json!(WORK_SURFACE_TOP_HEIGHT_MIN),
+                json!(WORK_SURFACE_TOP_HEIGHT_MAX),
+            )),
+            "work_surface_side_width" => Some((
+                json!(WORK_SURFACE_SIDE_WIDTH_MIN),
+                json!(WORK_SURFACE_SIDE_WIDTH_MAX),
+            )),
+            "auto_compact_threshold_percent" => {
+                Some((json!(COMPACT_THRESHOLD_MIN), json!(COMPACT_THRESHOLD_MAX)))
+            }
+            "thinking_preview_lines" => Some((json!(0), json!(THINKING_PREVIEW_LINES_MAX))),
+            "mention_menu_limit" | "mention_walk_depth" | "max_input_history" => {
+                Some((json!(0), json!(i64::MAX)))
+            }
+            _ => None,
+        };
+        if let Some((minimum, maximum)) = bounds {
+            property["minimum"] = minimum;
+            property["maximum"] = maximum;
+        }
         if let Some(default) = stored {
             property["default"] = default.clone();
         }
@@ -400,6 +427,10 @@ mod tests {
         assert_eq!(properties["chrome_density"]["default"], "comfortable");
         assert_eq!(properties["low_motion"]["type"], "boolean");
         assert_eq!(properties["max_input_history"]["type"], "integer");
+        assert_eq!(properties["max_input_history"]["minimum"], 0);
+        assert_eq!(properties["work_surface_top_height"]["minimum"], 5);
+        assert_eq!(properties["work_surface_side_width"]["maximum"], 80);
+        assert_eq!(properties["auto_compact_threshold_percent"]["maximum"], 100);
         assert!(!properties.contains_key("max_history"));
         assert!(!properties.contains_key("provider"));
     }
