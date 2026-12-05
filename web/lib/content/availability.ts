@@ -19,6 +19,7 @@ export interface ProductAvailabilityRow {
   detail: LocalizedText;
   detailReleased?: LocalizedText;
   detailReleasedLinux?: LocalizedText;
+  releaseNote?: LocalizedText;
   /** Locale-relative route with the full story, an absolute external URL, or null. */
   href: string | null;
   linkLabel: LocalizedText | null;
@@ -85,6 +86,10 @@ export const AVAILABILITY_ROWS: ProductAvailabilityRow[] = [
       en: "A desktop app on the same engine, for macOS and Linux. Run several sessions side by side, set what each may do from the Permissions menu, and review and commit changes in the side panel.",
       zh: "基于同一引擎的桌面应用，提供 macOS 和 Linux 版。可以并排运行多个会话，在 Permissions 菜单中设定每个会话无需询问即可做什么，并在侧边面板中审阅和提交修改。",
     },
+    releaseNote: {
+      en: "Windows x64: the 0.10.5 installer passed installation and update tests. The public download is pending code signing.",
+      zh: "Windows x64：0.10.5 版安装程序已通过安装和更新测试，完成代码签名后将开放下载。",
+    },
     href: null,
     linkLabel: null,
   },
@@ -129,11 +134,12 @@ export function describeRow(
   const capabilities = surfaceCapabilities(row.id, context);
   const linux = capabilities.download ? linuxDownloads(desktopRelease) : null;
   const released = linux && row.detailReleasedLinux ? row.detailReleasedLinux : row.detailReleased;
+  const detail = pickText(capabilities.download && released ? released : row.detail, locale);
   return {
     state,
     status: stateLabel(state, locale),
     tone: STATE_TONE[state],
-    detail: pickText(capabilities.download && released ? released : row.detail, locale),
+    detail: row.releaseNote ? `${detail} ${pickText(row.releaseNote, locale)}` : detail,
     link: capabilities.link && row.href !== null && row.linkLabel !== null,
     downloads: capabilities.download ? desktopDownloads(desktopRelease) : [],
     linux,
