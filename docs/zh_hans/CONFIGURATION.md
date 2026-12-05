@@ -1416,7 +1416,7 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 - `[skills.bundled].selected` / `disabled` / `explicit_only`（名称数组，默认 `[]`）：空选择列表启用整个安装包，非空列表限制安装和发现。禁用优先，并允许低优先级目录的同名副本生效。显式调用保留用户调用，移除模型索引及模型加载权限。别名沿用规范名称策略；仅影响全局自有目录中可识别的发行副本，不删除文件。配置档逐字段合并，显式空列表清空继承值。`doctor` 报告未知及忽略条目，`/skills inspect` 显示路径和原因。详见 [SKILLS.md](SKILLS.md#捆绑技能)。
 - `[skills].listing_max_description_chars`（整数，默认 `120`，范围 `1..=40000`）：用于每会话一次的 `<codewhale:runtime_event kind="skills_context">` 技能目录（以及 `/context` 和 `doctor --context-json` 预览）、`/skills inspect` 的描述长度提示，以及 `load_skill` 列表中的描述长度。`[skills]` 中的未知键会被拒绝。
 - `[skills].listing_budget_fraction`（有限数值，默认 `0.002`，大于 `0` 且不大于 `1`）：有界三层 `<codewhale:runtime_event kind="skills_context">` 技能列表占路由上下文窗口的比例，按每 token 四个字符估算，并限制在 `2400..=40000` 字符。已安装的技能（受信任的项目根、`~/.codewhale/skills`、带描述的已启用插件以及兼容根，但排除 `/.cursor/` 和 `/.claude/` 下的 Cursor/Claude 厂商默认技能）会在父会话开始时通过该历史消息呈现一次——保持静态系统提示缓存稳定并在 `/compact` 后自动重新注入——而子代理仍通过 [`load_skill`](SKILLS.md#配置项) 按需加载技能。配置档中的字段分别覆盖继承值。
-- `[skills].always_load`（技能名称数组，默认 `[]`）：在会话开始时将所列技能的完整正文预加载到会话的 `skills_context` 消息中（与 `[tools] always_load` 对应）。若所列技能缺失或被禁用会直接报错；预加载正文限制为单个技能 64 KiB、总计 128 KiB，超限时截断并给出警告。
+- `[skills].always_load`（技能名称数组，默认 `[]`）：在会话开始时将所列技能的完整正文预加载到会话的 `skills_context` 消息中（与 `[tools] always_load` 对应）。若技能不可用或不允许模型加载，会发出状态警告，回合继续。用户的同名覆盖版本遵循自身的调用策略。预加载正文限制为单个技能 64 KiB、总计 128 KiB，超限时截断并给出警告。
 - 技能可以在 `agents/openai.yaml` 中按名称声明工具及 MCP 依赖。用户显式提及时，可以在遵守当前回合工具限制的前提下启动已启用、已批准的延迟加载服务器。
 - `[skills].scan_codewhale_only`(bool，默认 `false`)：为 `true` 时，会话技能发现忽略跨工具根，如 `.claude/skills`、`.opencode/skills`、`.cursor/skills` 和 `~/.agents/skills`。Codewhale 仍扫描 `<workspace>/.codewhale/skills`、`~/.codewhale/skills` 和任何显式 `skills_dir` 覆盖。技能管理器仍可独立于这个运行时旋钮切换本地兼容审计扫描——见 [SKILLS.md](SKILLS.md)。
 

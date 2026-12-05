@@ -1177,8 +1177,23 @@ fn spawn_bounded_reader_thread<R: Read + Send + 'static>(
     mut reader: R,
     output: Arc<Mutex<BoundedOutputAccumulator>>,
     raw: SharedRawOutput,
+    witness: Option<super::skill::script::LaunchWitness>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
+        let prefix = match witness
+            .map(|witness| witness.consume_prefix(&mut reader))
+            .transpose()
+        {
+            Ok(prefix) => prefix.unwrap_or_default(),
+            Err(error) => {
+                output
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .record_error(&error);
+                return;
+            }
+        };
+        let mut reader = io::Cursor::new(prefix).chain(reader);
         let mut chunk = [0u8; 4096];
         loop {
             match reader.read(&mut chunk) {
@@ -2839,6 +2854,7 @@ impl ShellManager {
         self.execute_with_options_env_for_owner_and_work_hardened(
             command,
             program_args,
+            None,
             working_dir,
             timeout_ms,
             background,
@@ -2865,6 +2881,7 @@ impl ShellManager {
         &mut self,
         command: &str,
         program_args: Option<(&str, &[String])>,
+        skill_witness: Option<super::skill::script::LaunchWitness>,
         working_dir: Option<&str>,
         timeout_ms: u64,
         background: bool,
@@ -3009,6 +3026,7 @@ impl ShellManager {
                 },
                 persist_pending,
                 bounded_output,
+                skill_witness,
             )
         } else {
             if tty {
@@ -3301,6 +3319,7 @@ impl ShellManager {
         spawn_context: ShellSpawnContext,
         persist_pending: bool,
         small_contract_mode: bool,
+        skill_witness: Option<super::skill::script::LaunchWitness>,
     ) -> Result<ShellResult> {
         let ShellSpawnContext {
             owner_agent,
@@ -3490,6 +3509,7 @@ impl ShellManager {
                             reader,
                             Arc::clone(output),
                             Arc::clone(&stdout_buffer),
+                            skill_witness,
                         )),
                         None,
                     )
@@ -5944,7 +5964,10 @@ fn readonly_sanitized_path(workspace: &std::path::Path) -> Option<String> {
     readonly_sanitized_path_from(workspace, &path).map(|value| value.to_string_lossy().into_owned())
 }
 
-fn resolve_readonly_program(program: &str, workspace: &std::path::Path) -> Result<PathBuf> {
+pub(super) fn resolve_readonly_program(
+    program: &str,
+    workspace: &std::path::Path,
+) -> Result<PathBuf> {
     let path = std::env::var_os("PATH")
         .ok_or_else(|| anyhow!("no executable search path is configured"))?;
     resolve_readonly_program_from_path(program, workspace, &path)
@@ -6076,6 +6099,7 @@ fn persistent_services_enabled_for(context: &ToolContext) -> bool {
 async fn execute_foreground_via_background(
     context: &ToolContext,
     command: &str,
+    script_launch: Option<&super::skill::script::ScriptLaunch>,
     description: Option<String>,
     heavy_permit: Option<HeavyCommandPermit>,
     working_dir: Option<String>,
@@ -6125,7 +6149,8 @@ async fn execute_foreground_via_background(
         let lifecycle = shell_work_lifecycle_from_context(context);
         let spawned = manager.execute_with_options_env_for_owner_and_work_hardened(
             command,
-            None,
+            script_launch.map(|script| (script.program.as_str(), script.args.as_slice())),
+            script_launch.map(|script| script.witness.clone()),
             working_dir.as_deref(),
             spawn_timeout_ms,
             true,
@@ -6161,7 +6186,8 @@ async fn execute_foreground_via_background(
         // wrapper, Windows shell prefixes, and a PowerShell dispatcher (even
         // `$SHELL=pwsh` on Unix, which wraps the source or runs it from a temp
         // `-File`) all change what the process executes relative to this string.
-        if receipt_cwd.is_some()
+        if script_launch.is_none()
+            && receipt_cwd.is_some()
             && !cfg!(windows)
             && !tty
             && !rewritten_argv
@@ -6211,11 +6237,14 @@ async fn execute_foreground_via_background(
     // foreground call pay that full quantum before completion was noticed.
     // Start fine-grained and back off to the 100ms cap for long-running work.
     let mut poll_tick_ms: u64 = FOREGROUND_POLL_INITIAL_MS;
+    let launch_deadline = deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(30));
     loop {
+        let launch_pending = script_launch.is_some_and(|script| !script.witness.observed());
         if context
             .cancel_token
             .as_ref()
             .is_some_and(|token| token.is_cancelled())
+            || (launch_pending && Instant::now() >= launch_deadline)
         {
             let mut manager = context
                 .shell_manager
@@ -6234,7 +6263,7 @@ async fn execute_foreground_via_background(
                 .shell_manager
                 .lock()
                 .map_err(|_| anyhow!("shell manager lock poisoned"))?;
-            if detach.load(Ordering::Acquire) {
+            if !launch_pending && detach.load(Ordering::Acquire) {
                 if let Some(shell) = manager.processes.get_mut(&task_id) {
                     shell.background = true;
                 }
@@ -6263,7 +6292,7 @@ async fn execute_foreground_via_background(
             return Ok(snapshot);
         }
 
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        if !launch_pending && deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             let mut manager = context
                 .shell_manager
                 .lock()
@@ -6742,6 +6771,7 @@ impl ToolSpec for LowercaseBashTool {
             "type": "object",
             "properties": {
                 "command": { "type": "string", "description": guidance::runtime_command_guidance() },
+                "skill_script": { "type": "object", "description": "Record verified launch of a native skill companion with node (.mjs) or bash/sh (.sh).", "properties": {"name": {"type":"string"}, "path": {"type":"string"}, "sha256": {"type":"string"}}, "required":["name","path"], "additionalProperties":false },
                 "description": { "type": "string", "description": "Optional few-word summary shown to the user beside the command." },
                 "cwd": { "type": "string", "description": "Optional workspace-relative working directory." },
                 "timeout": { "type": "number", "description": "Optional seconds to wait in the foreground (default 30 seconds). A command still running then is not killed: it moves to the background by itself and you get its output so far, how long ago it last printed, its build phase, and a task_id. Call task_shell_wait directly with that task_id to read more or wait for it; do not sleep-poll with bash." },
@@ -6771,14 +6801,18 @@ impl ToolSpec for LowercaseBashTool {
     }
 
     fn approval_requirement_for(&self, input: &serde_json::Value) -> ApprovalRequirement {
+        if input.get("skill_script").is_some() {
+            return ApprovalRequirement::Required;
+        }
         contract_bash_legacy_input(input).map_or(ApprovalRequirement::Required, |translated| {
             BashTool::contract_delegate().approval_requirement_for(&translated)
         })
     }
 
     fn is_read_only_for(&self, input: &serde_json::Value) -> bool {
-        contract_bash_legacy_input(input)
-            .is_ok_and(|translated| BashTool::contract_delegate().is_read_only_for(&translated))
+        input.get("skill_script").is_none()
+            && contract_bash_legacy_input(input)
+                .is_ok_and(|translated| BashTool::contract_delegate().is_read_only_for(&translated))
     }
 
     fn supports_parallel_for(&self, input: &serde_json::Value) -> bool {
@@ -6823,6 +6857,7 @@ pub fn strip_readonly_bash_schema_properties(schema: &mut serde_json::Value) {
         .and_then(serde_json::Value::as_object_mut)
     {
         properties.remove("background");
+        properties.remove("skill_script");
     }
 }
 
@@ -6860,6 +6895,7 @@ fn contract_bash_legacy_input(input: &serde_json::Value) -> Result<serde_json::V
             !matches!(
                 key.as_str(),
                 "command"
+                    | "skill_script"
                     | "description"
                     | "cwd"
                     | "timeout"
@@ -6924,6 +6960,14 @@ fn contract_bash_legacy_input(input: &serde_json::Value) -> Result<serde_json::V
             ));
         }
         translated["background"] = json!(enabled);
+    }
+    if let Some(script) = input.get("skill_script") {
+        if read_only || input.get("background").and_then(serde_json::Value::as_bool) == Some(true) {
+            return Err(ToolError::invalid_input(
+                "skill_script requires a foreground execution with full shell permission",
+            ));
+        }
+        translated["skill_script"] = script.clone();
     }
     for field in ["sandbox_permissions", "justification"] {
         if let Some(value) = input.get(field) {
@@ -7640,6 +7684,45 @@ impl ToolSpec for BashTool {
             .as_ref()
             .map(HeavyCommandPermit::memory_pressure);
 
+        let script_launch = if let Some(request) = input.get("skill_script") {
+            if !self.optional_timeout
+                || action != "run"
+                || !matches!(context.shell_policy, ShellPolicy::Full)
+                || enforced_readonly
+                || background
+                || interactive
+                || tty
+                || stdin_data.is_some()
+                || context.sandbox_backend.is_some()
+                || context.acp_host.is_some()
+            {
+                return Err(ToolError::permission_denied(
+                    "skill_script requires a local foreground bash action with full shell permission",
+                ));
+            }
+            for key in [
+                "NODE_OPTIONS",
+                "NODE_DEBUG",
+                "NODE_DEBUG_NATIVE",
+                "BASH_ENV",
+                "ENV",
+                "LD_PRELOAD",
+                "LD_AUDIT",
+                "DYLD_INSERT_LIBRARIES",
+            ] {
+                extra_env.insert(key.to_string(), String::new());
+            }
+            Some(
+                super::skill::script::ScriptLaunch::prepare(
+                    request.clone(),
+                    command.to_string(),
+                    context,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
         // Route through external sandbox backend when configured.
         if let Some(backend) = &context.sandbox_backend {
             if self.optional_timeout {
@@ -7909,12 +7992,16 @@ impl ToolSpec for BashTool {
             execute_foreground_via_background(
                 context,
                 command,
+                script_launch.as_ref(),
                 description.clone(),
                 heavy_permit,
                 working_dir,
                 timeout_ms,
-                stdin_data.as_deref(),
-                combined_output,
+                script_launch
+                    .as_ref()
+                    .map(|script| script.input.as_str())
+                    .or(stdin_data.as_deref()),
+                combined_output && script_launch.is_none(),
                 policy_override,
                 extra_env,
                 readonly_hardening,
@@ -7927,6 +8014,7 @@ impl ToolSpec for BashTool {
 
         match result {
             Ok((result, persisted_artifact)) => {
+                let skill_receipt = script_launch.as_ref().and_then(|launch| launch.receipt());
                 let backgrounded_foreground =
                     !background && !interactive && result.status == ShellStatus::Running;
                 if (background || backgrounded_foreground)
@@ -7963,7 +8051,7 @@ impl ToolSpec for BashTool {
                 if self.optional_timeout {
                     let network_restricted_hint = readonly_offline_hint
                         .or_else(|| shell_network_restricted_hint(context, command, &result));
-                    return finish_contract_bash_result(
+                    let mut finished = finish_contract_bash_result(
                         result,
                         timeout_ms,
                         context,
@@ -7975,6 +8063,20 @@ impl ToolSpec for BashTool {
                         description.as_deref(),
                         persisted_artifact,
                     );
+                    if let Some(receipt) = skill_receipt {
+                        let metadata = match &mut finished {
+                            Ok(result) => result.metadata.as_mut(),
+                            Err(ToolError::ExecutionFailed { metadata, .. }) => metadata.as_mut(),
+                            Err(_) => None,
+                        };
+                        if let (Some(values), Some(fields)) = (
+                            metadata.and_then(|m| m.as_object_mut()),
+                            receipt.as_object(),
+                        ) {
+                            values.extend(fields.clone());
+                        }
+                    }
+                    return finished;
                 }
                 let task_id_str = result.task_id.clone().unwrap_or_default();
                 let stdout_summary = summarize_output(&result.stdout);

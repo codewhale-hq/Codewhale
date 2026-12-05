@@ -318,6 +318,7 @@ fn lowercase_bash_schema_is_small_contract() {
             "justification",
             "read_only",
             "sandbox_permissions",
+            "skill_script",
             "timeout"
         ]
         .into_iter()

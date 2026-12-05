@@ -63,7 +63,7 @@ The direct schemas deliberately stay small:
 | `write` | `path`, `content` | Create or replace a file. |
 | `edit` | `path`, `edits` | Apply one or more unambiguous text replacements against one original snapshot. |
 | `file_search` | `query`, optional `path`, `limit`, `extensions`, `exclude` | Find files by name, path fragment or glob and return bounded, ranked matches. Respects ignore files; `exclude` replaces default exclusions. |
-| `bash` | `command`, optional `timeout`, optional `description` | Run one cancellable foreground shell command and return a bounded tail. The optional description is display-only. |
+| `bash` | `command`, optional `timeout`, `description` or `skill_script` | Run one cancellable foreground shell command and return a bounded tail. The optional description is display-only. |
 | `agent` | delegated task and optional scope/context controls | Start or inspect focused child work. |
 | `grep_files` | `pattern`, optional search controls | Find matching content in workspace files. |
 | `todo_write` | complete replacement list of `{content, status}` items | Keep optional, agent-owned progress notes for genuinely multi-step work. |
@@ -363,6 +363,8 @@ Specialized native families such as `Git`, `Run`, and `Web` are not aliases for
 the lowercase core. They remain real, policy-filtered deferred tools, called
 from a program or loaded on demand (`tools.load`, `tool_search`, or a direct
 call by name).
+
+The `shell_tool` feature exposes `bash`. With `skill_script`, an approved local foreground command can record a companion script launch. See the [skills guide](SKILLS.md) for supported interpreters and path requirements.
 
 ## Long-running work
 

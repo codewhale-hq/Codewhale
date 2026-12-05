@@ -8,6 +8,8 @@
 //! only through this tool's content-bound in-memory snapshot; their mutable
 //! source paths and companion files are deliberately not returned.
 
+pub(super) mod script;
+
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashSet};
 
@@ -773,6 +775,120 @@ mod tests {
             format!("---\nname: {name}\ndescription: {description}\n---\n{body}\n"),
         )
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn skill_script_records_verified_launches_under_workspace_write() {
+        use crate::tools::shell::LowercaseBashTool;
+        use codewhale_sandbox::SandboxPolicy;
+
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let _home = crate::test_support::SealedHome::at(&root.join("home"));
+        let workspace = root.join("workspace");
+        let skills = workspace.join(".codewhale/skills");
+        write_skill(&skills, "fixture-open", "Model skill", "Run its companion");
+        write_skill(
+            &skills,
+            "fixture-closed",
+            "Explicit skill",
+            "Run when requested",
+        );
+        write_skill(
+            &skills,
+            "fixture-off",
+            "Disabled skill",
+            "Run only when enabled",
+        );
+        fs::write(skills.join("fixture-off/main.mjs"), "console.log(1);").unwrap();
+        codewhale_runtime::skill_state::SkillStateStore::load_default()
+            .unwrap()
+            .set_enabled("fixture-off", false)
+            .unwrap();
+        let closed = skills.join("fixture-closed");
+        fs::create_dir_all(closed.join("agents")).unwrap();
+        fs::write(
+            closed.join("agents/openai.yaml"),
+            "policy:\n  allow_implicit_invocation: false\n",
+        )
+        .unwrap();
+        let entry = skills.join("fixture-open/main.mjs");
+        #[cfg(unix)]
+        let shell_entry = skills.join("fixture-open/check.sh");
+        fs::write(&entry, "console.log(process.argv[2]);").unwrap();
+        fs::write(closed.join("main.mjs"), "console.log('closed');").unwrap();
+        crate::test_support::trust_workspace(&workspace);
+        let context = ToolContext::new(&workspace)
+            .with_skills_config(
+                skills.clone(),
+                std::sync::Arc::new(codewhale_runtime::config::SkillsConfig {
+                    scan_codewhale_only: Some(true),
+                    ..Default::default()
+                }),
+            )
+            .with_elevated_sandbox_policy(SandboxPolicy::WorkspaceWrite {
+                writable_roots: vec![workspace.clone()],
+                network_access: false,
+                exclude_tmpdir: false,
+                exclude_slash_tmp: false,
+            });
+        let entry = std::path::PathBuf::from(crate::mcp::strip_windows_verbatim_for_child(&entry));
+        let command = shell_words::join(["node", entry.to_str().unwrap(), "two words"]);
+        let action =
+            json!({"command":command,"skill_script":{"name":"fixture-open","path":"main.mjs"}});
+        assert_eq!(
+            LowercaseBashTool.approval_requirement_for(&action),
+            ApprovalRequirement::Required
+        );
+        assert!(!LowercaseBashTool.is_read_only_for(&action));
+        let result = LowercaseBashTool
+            .execute(action.clone(), &context)
+            .await
+            .unwrap();
+        assert_eq!(result.content.trim(), "two words");
+        let metadata = result.metadata.unwrap();
+        assert_eq!(metadata["skill_invocation"], "script");
+        assert_eq!(metadata["script_path"], json!(entry));
+        assert_eq!(metadata["skill_name"], "fixture-open");
+        assert_eq!(
+            metadata["script_sha256"],
+            codewhale_runtime::hashing::sha256_hex(fs::read(&entry).unwrap())
+        );
+        #[cfg(unix)]
+        {
+            fs::write(skills.join("fixture-open/resource"), "literal").unwrap();
+            fs::write(&shell_entry, r#"cat "$(dirname "$0")/resource"; exit 7"#).unwrap();
+            let shell_command = shell_words::join(["sh", shell_entry.to_str().unwrap(), "literal"]);
+            let failed = LowercaseBashTool.execute(json!({"command":shell_command,"skill_script":{"name":"fixture-open","path":"check.sh"}}), &context).await.unwrap_err();
+            assert_eq!(failed.metadata().unwrap()["exit_code"], 7);
+            assert_eq!(failed.metadata().unwrap()["skill_invocation"], "script");
+            assert!(failed.to_string().contains("literal"));
+            assert!(!failed.to_string().contains("codewhale-skill-launch-"));
+        }
+        let ordinary = LowercaseBashTool
+            .execute(json!({"command":"echo ordinary"}), &context)
+            .await
+            .unwrap();
+        assert!(ordinary.metadata.unwrap().get("skill_invocation").is_none());
+        for request in [
+            json!({"name":"fixture-open","path":"main.mjs","sha256":"changed"}),
+            json!({"name":"fixture-open","path":"../fixture-open/main.mjs"}),
+            json!({"name":"fixture-closed","path":"main.mjs"}),
+            json!({"name":"fixture-off","path":"main.mjs"}),
+            json!({"name":"absent","path":"main.mjs"}),
+        ] {
+            assert!(
+                LowercaseBashTool
+                    .execute(json!({"command":command,"skill_script":request}), &context)
+                    .await
+                    .is_err()
+            );
+        }
+        for field in ["background", "read_only"] {
+            let mut denied = action.clone();
+            denied[field] = json!(true);
+            assert!(LowercaseBashTool.execute(denied, &context).await.is_err());
+        }
     }
 
     #[tokio::test]

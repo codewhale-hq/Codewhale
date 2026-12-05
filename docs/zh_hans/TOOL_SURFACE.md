@@ -60,7 +60,7 @@ Plan 不向模型提供 shell 工具。`get_goal`、`update_goal` 和 `task_shel
 | `write` | `path`、`content` | 创建或替换文件。 |
 | `edit` | `path`、`edits` | 针对同一份原始快照应用一处或多处无歧义的文本替换。 |
 | `file_search` | `query`，以及可选的 `path`、`limit`、`extensions`、`exclude` | 按文件名、路径片段或 glob 查找文件，返回有界的排序结果。遵循忽略文件；`exclude` 会替换默认排除规则。 |
-| `bash` | `command`、可选的 `timeout` | 运行一条可取消的前台 shell 命令，并返回有界的尾部输出。 |
+| `bash` | `command`，可选的 `timeout`、`description` 或 `skill_script` | 运行一条可取消的前台 shell 命令，并返回有界的尾部输出。 |
 | `agent` | 被委派的任务以及可选的作用域/上下文控制项 | 启动或查看专注的子智能体任务。 |
 | `grep_files` | `pattern`、可选的搜索控制项 | 在工作区文件中查找匹配内容。 |
 | `todo_write` | `{content, status}` 条目的完整替换列表 | 为真正的多步工作保留可选的、由智能体自己维护的进度笔记。 |
@@ -265,6 +265,8 @@ SHA-256 摘要；更大的载荷保持不可用。提供商（provider）适配�
 经策略过滤的延迟工具，可在 `execute_tools` 程序中调用，或按需加载（`tools.load`、按名称直接调用，或在未预加载 `execute_tools` 的表面上使用 `tool_search`）。
 
 ## 长时间运行的工作
+
+`shell_tool` 功能提供 `bash` 工具。经批准的本地前台命令可以通过 `skill_script` 记录技能配套脚本的启动。支持的解释器和路径要求见[技能指南](SKILLS.md)。
 
 `bash` 只运行一条可取消的前台命令。它不携带 background、TTY、wait、interact
 或 cancel 动作字段。有状态的进程与终端控制保持在 shell schema 之外：

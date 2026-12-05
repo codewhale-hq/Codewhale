@@ -123,7 +123,7 @@ the inventory.
 
 ## System starter skills
 
-A fresh installation writes six skills under `$CODEWHALE_HOME/skills/.system/`. Use `skill-creator`, `skill-installer`, and `plugin-creator` to extend Codewhale, `help` to find a command, `forget` to manage memory, and `review` to review changes. Workflow, Office, consumer, and Cordis packs can be installed separately. User and trusted project skills with the same name take precedence.
+A fresh installation writes six skills under `$CODEWHALE_HOME/skills/.system/`. Use `skill-creator`, `skill-installer`, and `plugin-creator` to extend Codewhale, `help` to find a command, `forget` to manage memory, and `review` to review changes. Find optional workflow, Office, consumer, and Cordis packs in the [Codewhale plugin marketplace](https://github.com/codewhale-hq/codewhale-plugin-marketplace/tree/main/skills). User and trusted project skills with the same name take precedence.
 
 The repository keeps guides for [contributor onboarding and feedback](skills/README.md).
 The maintainer and release-operator skills have been retired.
@@ -187,6 +187,16 @@ When a user mentions the skill, Codewhale can start an enabled, approved lazy
 MCP server with that exact name. The turn’s tool restrictions still apply.
 Tool names are shown as guidance. Configure and approve new servers through
 the normal MCP setup flow.
+
+Project MCP approval applies to the reviewed configuration. After a configuration change, review and approve the updated file before the skill can start that server.
+
+### Running a companion script
+
+To run a listed companion script, pass `skill_script` to the `bash` tool. Set `name` to an enabled native skill that permits model invocation and `path` to the script’s path relative to its skill directory. In `command`, use `node` for a `.mjs` file or `sh` or `bash` for a `.sh` file, followed by the same file’s absolute path and any literal arguments. The local runner requires Node.js for both types of script.
+
+Skill scripts run locally under the usual shell approval and sandbox rules. The receipt records the skill, entry path, and SHA-256 of the source supplied to the interpreter. Set `skill_script.sha256` to require a particular digest. A script can produce a launch receipt and still exit with an error.
+
+JavaScript companions require synchronous Node.js module hooks, introduced in Node.js 22.15 and 23.5. Relative imports resolve from the companion’s original location. On Unix, the shell reads the verified source through a file descriptor. It receives the original script path as `$0` and the literal arguments as `$1`, `$2`, and so on. Use `dirname "$0"` to locate neighboring files. In Bash, `BASH_SOURCE[0]` identifies the descriptor. Windows supports JavaScript companions. [Node.js module hooks](https://nodejs.org/api/module.html#moduleregisterhooksoptions)
 
 ### Non-ASCII names and saved activation
 
