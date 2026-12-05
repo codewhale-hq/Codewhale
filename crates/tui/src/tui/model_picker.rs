@@ -5401,6 +5401,8 @@ impl ModalView for ModelPickerView {
     }
 
     fn handle_paste(&mut self, text: &str) -> bool {
+        self.model_action_hits.get_mut().clear();
+        self.hovered_action = None;
         if self.editing_custom_context() {
             let text = text.trim();
             if !text.is_empty() {
@@ -5438,6 +5440,8 @@ impl ModalView for ModelPickerView {
             self.hovered_action = action;
         }
         if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+            self.model_action_hits.get_mut().clear();
+            self.hovered_action = None;
             if let Some(action) = action {
                 self.last_mouse_selected = None;
                 return match action {
@@ -6693,6 +6697,11 @@ mod tests {
             assert!(
                 matches!(picker.handle_mouse(click(pin)), ViewAction::Emit(ViewEvent::ModelPickerTogglePin {model, ..}) if model=="model")
             );
+            assert!(matches!(
+                picker.handle_mouse(click(startup)),
+                ViewAction::None
+            ));
+            render_text(&picker, width, 36);
             assert!(
                 matches!(picker.handle_mouse(click(startup)), ViewAction::EmitAndClose(ViewEvent::ModelPickerApplied {model,save_as_startup_default:true,..}) if model=="model")
             );
@@ -6707,6 +6716,53 @@ mod tests {
                 })
             ));
         }
+    }
+
+    #[test]
+    fn queued_action_click_after_row_change_or_paste_cannot_apply_a_new_route() {
+        let mut picker = test_picker();
+        let mut other = model_row(ProviderKind::Openai, true);
+        other.id = "other".into();
+        picker.model_rows.push(other);
+        render_text(&picker, 120, 36);
+        let click = |rect: Rect| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: rect.x + 1,
+            row: rect.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        let button = |picker: &ModelPickerView| {
+            picker
+                .model_action_hits
+                .borrow()
+                .iter()
+                .find(|(_, action)| *action == ModelRowAction::Startup)
+                .unwrap()
+                .0
+        };
+        let initial = button(&picker);
+        let other_row = picker
+            .row_hitboxes
+            .borrow()
+            .iter()
+            .find(|(_, pane, idx)| *pane == Pane::Model && *idx == 1)
+            .unwrap()
+            .0;
+        assert!(matches!(
+            picker.handle_mouse(click(other_row)),
+            ViewAction::None
+        ));
+        assert!(matches!(
+            picker.handle_mouse(click(initial)),
+            ViewAction::None
+        ));
+        render_text(&picker, 120, 36);
+        let second = button(&picker);
+        assert!(picker.handle_paste("model"));
+        assert!(matches!(
+            picker.handle_mouse(click(second)),
+            ViewAction::None
+        ));
     }
 
     #[test]
