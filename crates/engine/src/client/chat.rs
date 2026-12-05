@@ -1260,7 +1260,12 @@ fn chat_route_tool_projection(
     if matches!(provider, ProviderKind::Moonshot) {
         RouteToolProjection::Mfjs { strict_honored }
     } else if matches!(provider, ProviderKind::Xai) {
-        RouteToolProjection::Relaxed { strict_honored }
+        // xAI rejects a parameters root that is neither an object schema
+        // nor a root-level union whose every branch is an object (a shape
+        // its function-calling docs mark as valid). `XaiChat` keeps such a
+        // union intact while every other root still takes the
+        // Responses-style compatibility pass.
+        RouteToolProjection::XaiChat { strict_honored }
     } else {
         RouteToolProjection::Exact { strict_honored }
     }
@@ -9513,5 +9518,131 @@ mod local_template_regression {
             assert_eq!(body["model"], model);
             assert_eq!(body["max_tokens"], 99);
         }
+    }
+}
+
+#[cfg(test)]
+mod xai_tool_union_wire_tests {
+    use super::*;
+
+    fn union_tool_request(input_schema: Value) -> MessageRequest {
+        MessageRequest {
+            model: "grok-4".to_string(),
+            messages: vec![Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "notify someone".to_string(),
+                    cache_control: None,
+                }],
+            }],
+            max_tokens: 128,
+            system: None,
+            tools: Some(vec![Tool {
+                tool_type: None,
+                name: "notify".to_string(),
+                description: "Send a notification.".to_string(),
+                input_schema,
+                allowed_callers: None,
+                defer_loading: None,
+                input_examples: None,
+                strict: None,
+                cache_control: None,
+            }]),
+            tool_choice: None,
+            metadata: None,
+            thinking: None,
+            reasoning_effort: None,
+            stream: None,
+            temperature: None,
+            top_p: None,
+            safety_check: None,
+            title: None,
+        }
+    }
+
+    /// A root `oneOf` whose every branch declares `type: "object"` is a
+    /// documented-good xAI parameters root (xAI function-calling docs): the
+    /// xAI chat lane must keep the union — variants and required groups
+    /// intact — instead of folding it into one merged object.
+    #[test]
+    fn xai_chat_keeps_root_union_of_object_branches() {
+        let request = union_tool_request(json!({
+            "oneOf": [
+                {
+                    "type": "object",
+                    "properties": {
+                        "kind": {"const": "email"},
+                        "address": {"type": "string"}
+                    },
+                    "required": ["kind", "address"]
+                },
+                {
+                    "type": "object",
+                    "properties": {
+                        "kind": {"const": "sms"},
+                        "phone": {"type": "string"}
+                    },
+                    "required": ["kind", "phone"]
+                }
+            ]
+        }));
+
+        let body = build_chat_wire_body(
+            &request,
+            ProviderKind::Xai,
+            codewhale_config::descriptors::defaults::DEFAULT_XAI_BASE_URL,
+            false,
+            None,
+        )
+        .expect("xAI wire body");
+
+        let parameters = &body.body["tools"][0]["function"]["parameters"];
+        let branches = parameters["oneOf"]
+            .as_array()
+            .expect("root oneOf must survive the xAI chat lane");
+        assert_eq!(branches.len(), 2, "both object variants must survive");
+        assert_eq!(branches[0]["required"], json!(["kind", "address"]));
+        assert_eq!(branches[1]["required"], json!(["kind", "phone"]));
+        assert!(
+            parameters.get("type").is_none(),
+            "the root must not gain a forced object type: {parameters}"
+        );
+        assert!(
+            parameters.get("properties").is_none(),
+            "branch properties must not be merged into the root: {parameters}"
+        );
+    }
+
+    /// A root union with a non-object branch is not a documented-good xAI
+    /// root: it keeps the Responses-style sanitization on the wire.
+    #[test]
+    fn xai_chat_flattens_root_union_with_a_non_object_branch() {
+        let request = union_tool_request(json!({
+            "oneOf": [
+                {
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                    "required": ["path"]
+                },
+                {"type": "string"}
+            ]
+        }));
+
+        let body = build_chat_wire_body(
+            &request,
+            ProviderKind::Xai,
+            codewhale_config::descriptors::defaults::DEFAULT_XAI_BASE_URL,
+            false,
+            None,
+        )
+        .expect("xAI wire body");
+
+        let parameters = &body.body["tools"][0]["function"]["parameters"];
+        assert_eq!(parameters["type"], "object");
+        assert!(
+            parameters.get("oneOf").is_none(),
+            "a mixed union must still be flattened: {parameters}"
+        );
+        assert!(parameters["properties"].get("path").is_some());
     }
 }

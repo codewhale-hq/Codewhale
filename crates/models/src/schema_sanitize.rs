@@ -184,6 +184,115 @@ pub fn sanitize_for_responses(schema: &mut Value) -> Option<String> {
     combine_constraint_notes(constraint_note, dependent_note)
 }
 
+/// Whether a schema root is a union (`oneOf` / `anyOf`) whose every branch
+/// is an object schema.
+///
+/// xAI's function-calling API documents this shape as a valid parameters
+/// root, so the xAI chat lane keeps it through instead of applying the
+/// Responses flattening pass, which would fold the variants into one merged
+/// object and drop each branch's `required` group. Composite roots
+/// (`allOf`, `enum`, `not`, both union keywords at once, a declared
+/// non-object root type) and malformed union values stay ineligible and
+/// keep the flattening behavior.
+pub(crate) fn root_union_is_all_objects(schema: &Value) -> bool {
+    let Some(obj) = schema.as_object() else {
+        return false;
+    };
+    // A composite root never qualifies: the flattening pass removes these
+    // keywords from the wire, so shipping them through would send xAI a
+    // root shape it never sees today.
+    if obj.contains_key("allOf") || obj.contains_key("enum") || obj.contains_key("not") {
+        return false;
+    }
+    // A declared non-object root cannot satisfy an object branch, so
+    // pass-through would ship a root whose every instance fails the union.
+    // An explicit `type: "object"` beside the union stays eligible; the
+    // preserved branches force the effective object shape either way.
+    if obj
+        .get("type")
+        .is_some_and(|declared| declared.as_str() != Some("object"))
+    {
+        return false;
+    }
+    let mut unions = 0;
+    for key in ["oneOf", "anyOf"] {
+        let Some(branches) = obj.get(key).and_then(Value::as_array) else {
+            if obj.contains_key(key) {
+                // Present but not an array: the flattening pass removes the
+                // malformed keyword instead of shipping it to the wire.
+                return false;
+            }
+            continue;
+        };
+        if branches.is_empty() || branches.iter().any(|branch| !is_object_branch(branch)) {
+            return false;
+        }
+        unions += 1;
+    }
+    unions == 1
+}
+
+fn is_object_branch(branch: &Value) -> bool {
+    branch.get("type").and_then(Value::as_str) == Some("object")
+}
+
+/// Whether the shared normalization pass keeps every branch `required` of
+/// the root union intact.
+///
+/// `prune_dangling_required` drops `required` entries the branch's own
+/// `properties` does not declare, and `inject_properties_on_bare_objects`
+/// gives a bare object branch an empty `properties` first — so a branch
+/// whose group constraint is a bare `required` over the root's shared
+/// `properties` reaches the wire constraint-free. In an exactly-one
+/// `oneOf`, identically gutted branches accept the same instances, so the
+/// union admits no instance at all; such a union must fall back to the
+/// flattening pass, which discloses the dropped groups in its note instead
+/// of losing them silently.
+pub(crate) fn root_union_branches_keep_required(schema: &Value) -> bool {
+    let Some(obj) = schema.as_object() else {
+        return true;
+    };
+    for key in ["oneOf", "anyOf"] {
+        let branches_keep_required = obj
+            .get(key)
+            .and_then(Value::as_array)
+            // A present-but-malformed union value never reaches here
+            // (`root_union_is_all_objects` already rejected the shape).
+            .map(|branches| {
+                branches
+                    .iter()
+                    .all(|branch| !branch_required_would_be_pruned(branch))
+            })
+            .unwrap_or(true);
+        if !branches_keep_required {
+            return false;
+        }
+    }
+    true
+}
+
+/// Mirror [`prune_dangling_required`]: `true` when at least one `required`
+/// entry of this schema node would be pruned because it is not a key of the
+/// node's own `properties`.
+fn branch_required_would_be_pruned(branch: &Value) -> bool {
+    let Some(obj) = branch.as_object() else {
+        return false;
+    };
+    let Some(required) = obj.get("required").and_then(Value::as_array) else {
+        return false;
+    };
+    let known_keys: Vec<&String> = obj
+        .get("properties")
+        .and_then(Value::as_object)
+        .map(|props| props.keys().collect())
+        .unwrap_or_default();
+    required.iter().any(|entry| {
+        !entry
+            .as_str()
+            .is_some_and(|name| known_keys.iter().any(|known| *known == name))
+    })
+}
+
 pub fn strict_schema_supported(schema: &Value) -> bool {
     let mut normalized = schema.clone();
     sanitize(&mut normalized);
@@ -463,7 +572,7 @@ fn root_composition_constraint_note(obj: &Map<String, Value>) -> Option<String> 
 /// MFJS validates each node against a closed keyword allow-list, so a schema
 /// carrying either keyword would otherwise be omitted by route projection.
 /// Keep the remaining schema and disclose the lost conditional constraints.
-fn drop_dependent_keywords(schema: &mut Value) -> Option<String> {
+pub(crate) fn drop_dependent_keywords(schema: &mut Value) -> Option<String> {
     strip_dependent_keywords(schema).then(|| {
         "This provider cannot express conditional requirements from the original schema. \
          Honor any such requirements documented by the tool when calling it."
@@ -1211,6 +1320,56 @@ mod tests {
             }
         });
         assert!(!strict_schema_supported(&unsupported));
+    }
+
+    #[test]
+    fn root_union_gate_accepts_only_a_single_union_of_object_branches() {
+        let eligible = json!({
+            "oneOf": [
+                {"type": "object", "properties": {"a": {"type": "string"}}},
+                {"type": "object", "properties": {"b": {"type": "string"}}}
+            ]
+        });
+        assert!(root_union_is_all_objects(&eligible));
+
+        // A mixed-branch union, a composite root, a declared non-object
+        // root type, both union keywords at once, a malformed union value,
+        // and a non-object root all stay ineligible.
+        let mixed = json!({"oneOf": [{"type": "object"}, {"type": "string"}]});
+        assert!(!root_union_is_all_objects(&mixed));
+        let with_all_of = json!({"oneOf": [{"type": "object"}], "allOf": [{"type": "object"}]});
+        assert!(!root_union_is_all_objects(&with_all_of));
+        let declared_string = json!({"type": "string", "oneOf": [{"type": "object"}]});
+        assert!(!root_union_is_all_objects(&declared_string));
+        let both_unions = json!({"oneOf": [{"type": "object"}], "anyOf": [{"type": "object"}]});
+        assert!(!root_union_is_all_objects(&both_unions));
+        let malformed = json!({"oneOf": {"type": "object"}});
+        assert!(!root_union_is_all_objects(&malformed));
+        let empty_union = json!({"oneOf": []});
+        assert!(!root_union_is_all_objects(&empty_union));
+        let non_object_root = json!("not a schema object");
+        assert!(!root_union_is_all_objects(&non_object_root));
+    }
+
+    #[test]
+    fn root_union_required_guard_detects_branches_the_prune_would_gut() {
+        // A bare typed object branch declares its group without carrying
+        // the properties: `prune_dangling_required` empties its `required`.
+        let gutted = json!({
+            "oneOf": [
+                {"type": "object", "required": ["patch"]},
+                {"type": "object", "properties": {"changes": {"type": "array"}}, "required": ["changes"]}
+            ]
+        });
+        assert!(!root_union_branches_keep_required(&gutted));
+
+        let intact = json!({
+            "oneOf": [
+                {"type": "object", "properties": {"a": {"type": "string"}}, "required": ["a"]},
+                {"type": "object"}
+            ]
+        });
+        assert!(root_union_branches_keep_required(&intact));
     }
 }
 
