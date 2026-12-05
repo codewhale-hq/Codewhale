@@ -4477,6 +4477,17 @@ fn doctor_points_at_the_original_provider_table_spelling_before_root_fallback() 
             None
         );
     }
+    for name in ["base_url", "baseUrl"] {
+        let raw = format!(
+            "provider = 'deepseek'\n{name} = 'invalid-private'\n[providers.deepseek]\nbase_url = ''\n"
+        );
+        fs::write(&path, &raw).unwrap();
+        let store = ConfigStore::load(Some(path.clone())).unwrap();
+        assert_eq!(
+            store.provider_field_offset(ProviderKind::Deepseek, BaseUrl),
+            raw.find(name)
+        );
+    }
 }
 
 #[test]

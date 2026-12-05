@@ -66,6 +66,13 @@ pub enum LegacyRootField {
 }
 
 impl LegacyRootField {
+    pub(crate) fn root_keys(self) -> &'static [&'static str] {
+        match self {
+            Self::BaseUrl => &BASE_URL_KEYS,
+            Self::ApiKey => &API_KEY_KEYS,
+        }
+    }
+
     #[must_use]
     pub fn key(self) -> &'static str {
         match self {
