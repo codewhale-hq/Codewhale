@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Oversized session recovery now explains when the extracted `session.json` fits the TUI’s 256 MiB file limit. Its export and trim commands also accept IDs beginning with a dash. Thanks [@laozidabo](https://github.com/laozidabo) ([#7665](https://github.com/codewhale-hq/CodeWhale/issues/7665)).
 - Native Gemini routes report tools they omit to request preview and deferred tool discovery. Requests that force an omitted tool now fail before dispatch.
 - The website build and VS Code extension packager now use minimatch 11.0.10, which fixes incorrect glob matches caused by shared matcher cache poisoning.
 

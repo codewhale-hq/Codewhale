@@ -858,8 +858,10 @@ entries fail the export without replacing the destination.
 
 Unlike the sanitized `/export`, these archives retain unredacted
 session content, including system prompts, thinking, tool calls and results,
-journal branches, and approval receipts. Extract `session.json` and open it
-with `/load` in the TUI; `/resume` imports the conversation only. Extracted
+journal branches, and approval receipts. If the extracted `session.json` is at most 256 MiB,
+close any other window using that session and run `/load <path-to-session.json>`
+in the TUI. The size limit applies to the extracted file. `/resume` imports
+the conversation only. Extracted
 artifacts remain separate files and are not installed into the artifact store
 by `/load`. Pause writes before archiving if every artifact must reflect the
 same instant; growing files are bounded to their recorded size and shrinking
