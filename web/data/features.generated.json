@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "ef7fff96e0bf405bd1c0b087155abc4eb4fd2dadf2502e9c19e56cac3891f8e2"
+    "sha256": "46a08997d8f0804d200f7ca3e9089f6d3be3c467cb4cd3d5619adebb5b039bfe"
   },
   "features": [
     {
@@ -941,7 +941,7 @@
     {
       "id": "settings",
       "name": "Settings",
-      "summary": "/config and codewhale config edit schema-defined settings. The terminal shows the winning preference and removes its override on request.",
+      "summary": "Inspect a preference’s source with F2 and remove its override with Ctrl+R. Generate an editor schema with codewhale config schema and locate TOML errors with codewhale config doctor.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",

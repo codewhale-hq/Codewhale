@@ -149,8 +149,7 @@ pub fn toml_field_offset(source: &str, path: &[&str]) -> Option<usize> {
 }
 
 /// [`toml_error_location`] for an error from [`parse_config_toml_with_receipt`].
-/// A file with legacy top-level keys is parsed from a rewritten copy whose
-/// offsets name nothing the user wrote, so only the key path is reported.
+/// For rewritten legacy files, recover the field location from the original text.
 pub(crate) fn config_toml_error_location(raw: &str, err: &toml::de::Error) -> String {
     let rewritten = matches!(
         legacy_root::canonicalize_text(raw),

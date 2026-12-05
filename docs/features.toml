@@ -718,7 +718,7 @@ owner = "crates/engine/src/keybinding_table.rs"
 [[feature]]
 id = "settings"
 name = "Settings"
-summary = "/config and codewhale config edit schema-defined settings. The terminal shows the winning preference and removes its override on request."
+summary = "Inspect a preference’s source with F2 and remove its override with Ctrl+R. Generate an editor schema with codewhale config schema and locate TOML errors with codewhale config doctor."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/CONFIGURATION.md"
