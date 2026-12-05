@@ -9,6 +9,14 @@ pub(super) async fn apply(
     key: &str,
     target: PreferenceOverride,
 ) -> Result<commands::CommandResult> {
+    anyhow::ensure!(
+        key != "reasoning_effort"
+            || !(app.is_loading
+                || (app.fleet_reasoning_applied
+                    && !matches!(&target, PreferenceOverride::Session(_)))),
+        "the active reasoning owner changed"
+    );
+    let prior_auto_compact = app.auto_compact;
     let disk_key = key.to_owned();
     let config_path = app.config_path.clone();
     let profile = app.config_profile.clone();
@@ -53,7 +61,25 @@ pub(super) async fn apply(
         ))
     })
     .await??;
-    let mut result = if key == "notifications.sound_file" && value.is_empty() {
+    let mut result = if key == "reasoning_effort" {
+        let (effort, preference) = App::inherited_reasoning_effort(
+            config,
+            (!value.is_empty()).then_some(value.as_str()),
+            app.auto_model,
+            app.api_provider,
+            &app.active_route_base_url,
+            &config.active_route_base_url(),
+            &app.model,
+        );
+        app.reasoning_effort = effort;
+        app.reasoning_effort_preference = preference;
+        app.fleet_reasoning_applied = config.fleet_operator_reasoning_applied;
+        app.invalidate_route_receipts_for_reasoning_change();
+        app.update_model_compaction_budget();
+        let mut updated = commands::CommandResult::ok();
+        updated.action = Some(AppAction::UpdateCompaction(app.compaction_config()));
+        updated
+    } else if key == "notifications.sound_file" && value.is_empty() {
         let mut inherited = config.notifications_config();
         inherited.sound_file = None;
         config.notifications = Some(inherited);
@@ -72,9 +98,11 @@ pub(super) async fn apply(
                 || app
                     .session_setting_overrides
                     .contains_key("auto_compact_threshold_percent");
-            if !app.session_setting_overrides.contains_key("auto_compact") {
-                app.auto_compact = enabled;
-            }
+            app.auto_compact = if app.session_setting_overrides.contains_key("auto_compact") {
+                prior_auto_compact
+            } else {
+                enabled
+            };
             app.update_model_compaction_budget();
             result.action = Some(AppAction::UpdateCompaction(app.compaction_config()));
         }
@@ -119,6 +147,36 @@ fn remove_config_leaf(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reasoning_reset_restores_the_inherited_owner() {
+        use codewhale_engine::reasoning_preference::ReasoningEffort;
+        let mut config = Config::from_saved_document("reasoning_effort = 'high'", None).unwrap();
+        let resolve = |config: &Config, saved: Option<&str>| {
+            App::inherited_reasoning_effort(
+                config,
+                saved,
+                true,
+                codewhale_config::ProviderKind::Deepseek,
+                "",
+                "",
+                "auto",
+            )
+        };
+        assert_eq!(
+            resolve(&config, Some("low")),
+            (ReasoningEffort::Low, Some(ReasoningEffort::Low))
+        );
+        assert_eq!(
+            resolve(&config, None),
+            (ReasoningEffort::High, Some(ReasoningEffort::High))
+        );
+        config.fleet_operator_reasoning_applied = true;
+        assert_eq!(
+            resolve(&config, Some("low")),
+            (ReasoningEffort::High, Some(ReasoningEffort::High))
+        );
+    }
 
     #[test]
     fn removing_a_profile_override_preserves_the_root_and_its_siblings() {

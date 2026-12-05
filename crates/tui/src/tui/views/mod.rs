@@ -3500,8 +3500,15 @@ impl ConfigView {
                     if let Some(value) = session {
                         row.facts.authority = SettingAuthority::Session;
                         row.facts.reset = Some(PreferenceOverride::Session(value.clone()));
+                    } else if row.key == "reasoning_effort" && app.fleet_reasoning_applied {
+                        row.editable = false;
+                        row.facts.authority_detail = Some("Fleet [operator].reasoning");
+                        row.facts.config_source = app.fleet_reasoning_source.clone();
                     } else if row.facts.explicit_preference {
                         row.facts.reset = Some(PreferenceOverride::Saved(settings.value(&row.key)));
+                    } else if row.key == "reasoning_effort" {
+                        row.facts.config_source =
+                            config.preference_sources.get("reasoning_effort").cloned();
                     }
                 } else if matches!(
                     row.facts.authority,
@@ -3517,8 +3524,19 @@ impl ConfigView {
                 } else {
                     row.key.as_str()
                 };
-                row.facts.config_source = config.preference_sources.get(source_key).cloned();
-                let owner_profile = match &row.facts.config_source {
+                let owner = config.preference_sources.get(source_key);
+                row.facts.config_source = config.preference_sources.get(&row.key).cloned();
+                if row.key == "notifications.condition"
+                    && row.facts.config_source.is_none()
+                    && config
+                        .tui
+                        .as_ref()
+                        .and_then(|tui| tui.notification_condition)
+                        .is_some()
+                {
+                    row.facts.config_source = config.preference_sources.get("tui").cloned();
+                }
+                let owner_profile = match owner {
                     Some(PreferenceConfigSource::Profile(name))
                         if source_key == "notifications" =>
                     {
@@ -3527,14 +3545,12 @@ impl ConfigView {
                     _ => None,
                 };
                 if matches!(
-                    row.facts.config_source,
+                    owner,
                     Some(
                         PreferenceConfigSource::Managed(_) | PreferenceConfigSource::Environment(_)
                     )
-                ) || (matches!(
-                    row.facts.config_source,
-                    Some(PreferenceConfigSource::Profile(_))
-                ) && owner_profile.is_none())
+                ) || (matches!(owner, Some(PreferenceConfigSource::Profile(_)))
+                    && owner_profile.is_none())
                 {
                     row.editable = false;
                 } else if let Some(value) = app.session_setting_overrides.get(&row.key) {
@@ -3590,7 +3606,7 @@ impl ConfigView {
             auto_model: app.auto_model,
             // Settings opens on Appearance (design: first rail category).
             category: ConfigCategory::Appearance,
-            settings_path: Settings::path().ok(),
+            settings_path: Settings::read_path().ok(),
             config_path: config
                 .loaded_config_path
                 .clone()
@@ -4181,6 +4197,9 @@ impl ConfigView {
 
     fn winning_source(&self, row: &ConfigRow) -> Cow<'static, str> {
         use codewhale_runtime::config::PreferenceConfigSource;
+        if row.facts.authority_detail == Some("Fleet [operator].reasoning") {
+            return Cow::Borrowed("Fleet [operator].reasoning");
+        }
         if row.facts.authority_detail == Some("low_motion") {
             return Cow::Owned(config_label_for_key_for_locale(self.locale, "low_motion"));
         }
@@ -4198,6 +4217,7 @@ impl ConfigView {
                         .replace("{name}", name),
                 ),
                 PreferenceConfigSource::Managed(_) => self.tr(MessageId::ConfigSourceManaged),
+                PreferenceConfigSource::Fleet(_) => Cow::Borrowed("Fleet [operator].reasoning"),
             };
         }
         if row.facts.store == SettingStore::WorkspaceConfig
@@ -5097,6 +5117,15 @@ impl ModalView for ConfigView {
                     return ViewAction::None;
                 };
                 let path = match row.facts.store {
+                    SettingStore::UserSettings if row.facts.config_source.is_some() => {
+                        match row.facts.config_source.as_ref() {
+                            Some(
+                                codewhale_runtime::config::PreferenceConfigSource::Managed(path)
+                                | codewhale_runtime::config::PreferenceConfigSource::Fleet(path),
+                            ) => Some(path.as_path()),
+                            _ => self.config_path.as_deref(),
+                        }
+                    }
                     SettingStore::UserSettings => self.settings_path.as_deref(),
                     SettingStore::WorkspaceConfig => match &row.facts.config_source {
                         Some(codewhale_runtime::config::PreferenceConfigSource::Managed(path)) => {

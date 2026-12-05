@@ -1899,6 +1899,9 @@ pub(crate) fn set_explicit_setting(
     {
         if persist {
             app.session_setting_overrides.remove(canonical);
+            if canonical == "reasoning_effort" {
+                app.fleet_reasoning_applied = false;
+            }
         } else if !matches!(canonical, "default_mode" | "session_auto_resume") {
             app.session_setting_overrides
                 .insert(canonical.to_owned(), value.to_owned());

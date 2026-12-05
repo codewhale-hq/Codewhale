@@ -875,6 +875,11 @@ impl Settings {
         })
     }
 
+    pub fn read_path() -> Result<PathBuf> {
+        let (primary, legacy_home, legacy_config) = settings_path_candidates();
+        resolve_settings_path_from_candidates(primary, legacy_home, legacy_config)
+    }
+
     pub fn select_launch_config(path: &Path) -> Result<()> {
         let path = codewhale_config::resolve_config_path(Some(path.to_owned()))?;
         let (primary, _, _) = settings_path_candidates_for_config(&path);
@@ -1704,6 +1709,13 @@ impl Settings {
             let mut doc = raw
                 .parse::<toml_edit::DocumentMut>()
                 .map_err(|_| anyhow::anyhow!("settings.toml: invalid TOML"))?;
+            anyhow::ensure!(
+                expected.is_none()
+                    || doc.contains_key(field)
+                    || (canonical == "auto_compact_threshold_percent"
+                        && doc.contains_key("auto_compact_threshold")),
+                "the observed field is not in the writable settings document"
+            );
             if let Some(input) = value {
                 settings.set(key, input)?;
                 let values = toml::to_string(&settings)?.parse::<toml_edit::DocumentMut>()?;

@@ -33,6 +33,15 @@ fn preference_origins_preserve_equal_profile_values_and_absent_leaves() {
         Some(&PreferenceConfigSource::Profile("work".into()))
     );
     assert_eq!(
+        config.preference_sources.get("notifications.quiet"),
+        Some(&PreferenceConfigSource::Profile("work".into()))
+    );
+    assert!(
+        !config
+            .preference_sources
+            .contains_key("notifications.threshold_secs")
+    );
+    assert_eq!(
         config.preference_sources.get("mcp_config_path"),
         Some(&PreferenceConfigSource::Root)
     );
