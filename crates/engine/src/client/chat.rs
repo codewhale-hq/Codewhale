@@ -1240,8 +1240,24 @@ fn mirror_minimax_reasoning_details_for_messages(messages: &mut [Value]) {
     }
 }
 
-fn mirror_minimax_reasoning_details_for_body(body: &mut Value, provider: ProviderKind) {
-    if provider != ProviderKind::Minimax {
+/// Mirror replayed `reasoning_content` into `reasoning_details` on
+/// gateway/relay MiniMax routes only.
+///
+/// MiniMax's current API reference no longer documents a request-side
+/// `reasoning_details` field on its OpenAI-compatible endpoint, so the
+/// first-party hosts (`api.minimax.io/v1`, `api.minimaxi.com/v1`) must keep
+/// the plain `reasoning_content` replay and must not receive the synthesized
+/// mirror. Third-party gateways and relays that proxy older MiniMax
+/// deployments still rely on the mirrored field, so any non-official route
+/// keeps it.
+fn mirror_minimax_reasoning_details_for_body(
+    body: &mut Value,
+    provider: ProviderKind,
+    base_url: &str,
+) {
+    if provider != ProviderKind::Minimax
+        || codewhale_config::provider::is_exact_minimax_chat_route(provider, base_url)
+    {
         return;
     }
     let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
@@ -1495,7 +1511,7 @@ pub fn build_chat_wire_body_with_window_and_options(
     } else {
         None
     };
-    mirror_minimax_reasoning_details_for_body(&mut body, provider);
+    mirror_minimax_reasoning_details_for_body(&mut body, provider, base_url);
 
     Ok(ChatWireBody {
         body,
@@ -2070,7 +2086,12 @@ impl<'a> PromptBuilder<'a> {
         if provider == ProviderKind::Arcee {
             apply_arcee_waf_safe_message_encoding(&mut messages);
         }
-        if provider == ProviderKind::Minimax {
+        // Keep the `reasoning_details` mirror on gateway/relay routes only:
+        // MiniMax's first-party endpoints no longer document the request-side
+        // field, so they receive plain `reasoning_content` replay alone.
+        if provider == ProviderKind::Minimax
+            && !codewhale_config::provider::is_exact_minimax_chat_route(provider, base_url)
+        {
             mirror_minimax_reasoning_details_for_messages(&mut messages);
         }
         if is_exact_mistral_chat_route(provider, base_url) {
@@ -5386,13 +5407,13 @@ mod arcee_waf_message_encoding_tests {
 mod minimax_reasoning_replay_tests {
     use super::{
         build_chat_messages_for_request_and_provider,
-        build_chat_messages_for_request_and_provider_and_route,
+        build_chat_messages_for_request_and_provider_and_route, build_chat_wire_body,
     };
     use codewhale_config::ProviderKind;
     use codewhale_config::catalog::reviewed::constants::KIMI_CODE_K3_MODEL;
     use codewhale_config::descriptors::defaults::{
-        DEFAULT_KIMI_CODE_BASE_URL, DEFAULT_MINIMAX_MODEL, DEFAULT_MODELSTUDIO_TOKEN_PLAN_BASE_URL,
-        DEFAULT_MOONSHOT_BASE_URL,
+        DEFAULT_KIMI_CODE_BASE_URL, DEFAULT_MINIMAX_BASE_URL, DEFAULT_MINIMAX_MODEL,
+        DEFAULT_MODELSTUDIO_TOKEN_PLAN_BASE_URL, DEFAULT_MOONSHOT_BASE_URL,
     };
     use codewhale_models::Role;
     use codewhale_models::{ContentBlock, Message, MessageRequest};
@@ -5442,6 +5463,76 @@ mod minimax_reasoning_replay_tests {
             assistant
                 .get("reasoning_content")
                 .and_then(|value| value.as_str()),
+            Some("Inspect tool state")
+        );
+        assert_eq!(
+            assistant
+                .pointer("/reasoning_details/0/type")
+                .and_then(|value| value.as_str()),
+            Some("text")
+        );
+        assert_eq!(
+            assistant
+                .pointer("/reasoning_details/0/text")
+                .and_then(|value| value.as_str()),
+            Some("Inspect tool state")
+        );
+    }
+
+    #[test]
+    fn minimax_official_route_replays_thinking_as_reasoning_content_only() {
+        // MiniMax's current OpenAI-compatible API reference no longer
+        // documents a request-side `reasoning_details` field, so the
+        // first-party hosts must receive the plain `reasoning_content` replay
+        // without the synthesized mirror anywhere on the wire.
+        let request = request_with_assistant_thinking();
+
+        for base_url in [DEFAULT_MINIMAX_BASE_URL, "https://api.minimaxi.com/v1"] {
+            let wire = build_chat_wire_body(&request, ProviderKind::Minimax, base_url, false, None)
+                .expect("valid official MiniMax request");
+            let messages = wire
+                .body
+                .get("messages")
+                .and_then(serde_json::Value::as_array)
+                .expect("messages on the wire");
+            let assistant = &messages[0];
+
+            assert_eq!(
+                assistant.get("reasoning_content").and_then(|v| v.as_str()),
+                Some("Inspect tool state"),
+                "{base_url}: official route keeps the reasoning_content replay"
+            );
+            assert!(
+                assistant.get("reasoning_details").is_none(),
+                "{base_url}: official route must not receive synthesized reasoning_details"
+            );
+        }
+    }
+
+    #[test]
+    fn minimax_gateway_route_still_mirrors_thinking_as_reasoning_details() {
+        // Gateways and relays proxying MiniMax deployments keep the mirrored
+        // `reasoning_details` field alongside the plain `reasoning_content`
+        // replay.
+        let request = request_with_assistant_thinking();
+
+        let wire = build_chat_wire_body(
+            &request,
+            ProviderKind::Minimax,
+            "https://relay.example.com/v1",
+            false,
+            None,
+        )
+        .expect("valid gateway request");
+        let messages = wire
+            .body
+            .get("messages")
+            .and_then(serde_json::Value::as_array)
+            .expect("messages on the wire");
+        let assistant = &messages[0];
+
+        assert_eq!(
+            assistant.get("reasoning_content").and_then(|v| v.as_str()),
             Some("Inspect tool state")
         );
         assert_eq!(
