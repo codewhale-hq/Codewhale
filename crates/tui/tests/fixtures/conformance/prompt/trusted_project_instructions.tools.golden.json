@@ -37,6 +37,26 @@
           ],
           "type": "string"
         },
+        "skill_script": {
+          "additionalProperties": false,
+          "description": "Record verified launch of a native skill companion with node (.mjs) or bash/sh (.sh).",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "sha256": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "path"
+          ],
+          "type": "object"
+        },
         "timeout": {
           "description": "Optional seconds to wait in the foreground (default 30 seconds). A command still running then is not killed: it moves to the background by itself and you get its output so far, how long ago it last printed, its build phase, and a task_id. Call task_shell_wait directly with that task_id to read more or wait for it; do not sleep-poll with bash.",
           "type": "number"
