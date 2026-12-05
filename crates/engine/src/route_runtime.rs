@@ -15,7 +15,7 @@ use codewhale_models::KIMI_CODE_K3_CONTEXT_WINDOW_TOKENS;
 use codewhale_runtime::codex_model_roster::{CodexModelCacheFreshness, CodexModelRoster};
 use codewhale_runtime::config::{
     Config, ProviderIdentity, is_exact_direct_moonshot_k3_route, is_exact_kimi_code_bare_k3_route,
-    validate_kimi_code_api_model_id,
+    is_kimi_code_k31_route, is_kimi_k31_on_direct_platform_route, validate_kimi_code_api_model_id,
 };
 
 /// Why a route is using its effective context-window value.  Keep this
@@ -911,12 +911,21 @@ fn plan_limit_overrides(
         model_configured.or_else(|| context_window_override.filter(|window| *window > 0));
     let mut effective_context = resolved.limits().context_tokens;
     if !declared_field(LimitField::OutputTokens)
-        && is_exact_direct_moonshot_k3_route(
+        && (is_exact_direct_moonshot_k3_route(
             provider,
             &resolved.endpoint().base_url,
             resolved.wire_model_id().as_str(),
-        )
+        ) || is_kimi_k31_on_direct_platform_route(
+            provider,
+            &resolved.endpoint().base_url,
+            resolved.wire_model_id().as_str(),
+        ))
     {
+        // The K3.1 direct spellings mirror bare `kimi-k3`'s pre-existing
+        // documented route output maximum: models-overview's K3-series column
+        // transfers the parameter constraints, and the existing
+        // DIRECT_KIMI_K3_MAX_OUTPUT_TOKENS constant already captures the
+        // 1,048,576 direct-route maximum for `kimi-k3`.
         overrides.push(SourcedLimitOverride {
             field: LimitField::OutputTokens,
             value: Some(u64::from(DIRECT_KIMI_K3_MAX_OUTPUT_TOKENS)),
@@ -998,13 +1007,20 @@ fn plan_limit_overrides(
         };
     }
 
-    let is_exact_kimi_code_k3 = is_exact_kimi_code_bare_k3_route(
+    // The membership-plan routes: Kimi Code's bare `k3` and the K3.1 family
+    // spellings on the exact membership endpoint — plan-tier products, not
+    // aliases for Moonshot's public `kimi-k3` catalog entry.
+    let is_membership_plan_route = is_exact_kimi_code_bare_k3_route(
+        provider,
+        &resolved.endpoint().base_url,
+        resolved.wire_model_id().as_str(),
+    ) || is_kimi_code_k31_route(
         provider,
         &resolved.endpoint().base_url,
         resolved.wire_model_id().as_str(),
     );
     let now = Utc::now();
-    if is_exact_kimi_code_k3
+    if is_membership_plan_route
         && provider_reported_context.is_some_and(|reported| {
             reported.context_tokens == 1_048_576
                 && reported.observed_at <= now
@@ -1027,11 +1043,10 @@ fn plan_limit_overrides(
         };
     }
 
-    // Kimi Code's bare `k3` is a membership-plan route, not an alias for
-    // Moonshot's public `kimi-k3` catalog entry.  The safe all-plan floor is
-    // the route's next precedence after an explicit config or fresh, scoped
-    // provider report.
-    if is_exact_kimi_code_k3 {
+    // The safe all-plan floor is the route's next precedence after an
+    // explicit config or a fresh, scoped provider report, and covers the
+    // K3.1 membership spellings on the same terms as bare `k3`.
+    if is_membership_plan_route {
         overrides.push(SourcedLimitOverride {
             field: LimitField::ContextTokens,
             value: Some(u64::from(KIMI_CODE_K3_CONTEXT_WINDOW_TOKENS)),
@@ -1862,6 +1877,97 @@ mod tests {
             262_144
         );
         assert_ne!(candidate.limits().output_tokens, Some(1_048_576));
+    }
+
+    /// The K3.1 family inherits the K3 route-limit facts with the same
+    /// provenance: the direct spellings get the documented 1M output maximum
+    /// (endpoint-aware override, on both official direct hosts), and the
+    /// membership spellings ride the plan safe floor — with a fresh 1M
+    /// entitlement report winning and a stale one falling back, exactly like
+    /// bare `k3`. Spellings resolve case-insensitively.
+    #[test]
+    fn kimi_k31_routes_inherit_the_k3_documented_limits_with_provenance() {
+        let direct = resolve_route_candidate(
+            ProviderKind::Moonshot,
+            Some("kimi-k3.1-pro"),
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("Moonshot K3.1 direct route");
+        assert_eq!(direct.limits().context_tokens, Some(1_048_576));
+        assert_eq!(direct.limits().output_tokens, Some(1_048_576));
+        assert!(direct.applied_limit_overrides().contains(
+            &codewhale_config::route::SourcedLimitOverride {
+                field: codewhale_config::route::LimitField::OutputTokens,
+                value: Some(1_048_576),
+                source: codewhale_config::route::OverrideSource::DocumentedRouteOutputMaximum,
+            }
+        ));
+
+        let cn_direct = resolve_route_candidate(
+            ProviderKind::Moonshot,
+            Some("KIMI-K3.1-PRO-HIGHSPEED"),
+            None,
+            Some("https://api.moonshot.cn/v1".to_string()),
+            None,
+            None,
+        )
+        .expect("Moonshot K3.1 direct route on the China-region host");
+        assert_eq!(cn_direct.limits().output_tokens, Some(1_048_576));
+
+        let base =
+            Some(codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL.to_string());
+        let floor = resolve_route_candidate(
+            ProviderKind::Moonshot,
+            Some("k3.1-pro"),
+            None,
+            base.clone(),
+            None,
+            None,
+        )
+        .expect("membership K3.1 route");
+        assert_eq!(floor.limits().context_tokens, Some(262_144));
+        assert_ne!(floor.limits().context_tokens, floor.limits().output_tokens);
+
+        let reported = resolve_route_candidate_with_context_metadata(
+            ProviderKind::Moonshot,
+            Some("k3.1-pro-highspeed"),
+            None,
+            base.clone(),
+            None,
+            None,
+            Some(ProviderReportedKimiCodeContext {
+                context_tokens: 1_048_576,
+                observed_at: Utc::now(),
+            }),
+        )
+        .expect("fresh documented provider metadata");
+        assert_eq!(reported.context_window.tokens, 1_048_576);
+        assert_eq!(
+            reported.context_window.source,
+            ContextWindowSource::ProviderReported
+        );
+
+        let stale = resolve_route_candidate_with_context_metadata(
+            ProviderKind::Moonshot,
+            Some("k3.1-pro"),
+            None,
+            base,
+            None,
+            None,
+            Some(ProviderReportedKimiCodeContext {
+                context_tokens: 1_048_576,
+                observed_at: Utc::now() - Duration::hours(25),
+            }),
+        )
+        .expect("stale metadata falls back safely");
+        assert_eq!(stale.context_window.tokens, 262_144);
+        assert_eq!(
+            stale.context_window.source,
+            ContextWindowSource::StaticKimiCodeSafeFloor
+        );
     }
 
     #[test]

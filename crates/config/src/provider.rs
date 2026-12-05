@@ -219,8 +219,12 @@ fn is_exact_https_route(base_url: &str, expected_authority: &str, expected_path:
 
 /// Whether a configured route is exactly the official Kimi Code endpoint.
 ///
-/// A trailing slash is insignificant, but neighboring Kimi-hosted paths must
-/// not inherit membership-plan credentials merely because they share a host.
+/// The membership plan is served on both official hosts, `api.kimi.com` and
+/// the overseas alias `api.kimi.ai`; saved settings keep the alias verbatim,
+/// so the route gate must learn it or the membership contract silently
+/// misses there. A trailing slash is insignificant, but neighboring
+/// Kimi-hosted paths must not inherit membership-plan credentials merely
+/// because they share a host.
 #[must_use]
 pub fn is_exact_kimi_code_route(kind: ProviderKind, base_url: &str) -> bool {
     if kind != ProviderKind::Moonshot {
@@ -228,6 +232,7 @@ pub fn is_exact_kimi_code_route(kind: ProviderKind, base_url: &str) -> bool {
     }
 
     is_exact_https_route(base_url, "api.kimi.com", "coding/v1")
+        || is_exact_https_route(base_url, "api.kimi.ai", "coding/v1")
 }
 
 /// Whether a configured Ollama route is exactly the hosted OpenAI-compatible
@@ -796,6 +801,45 @@ mod tests {
             assert!(
                 !is_exact_kimi_code_route(ProviderKind::Moonshot, neighboring_route),
                 "{neighboring_route} must not inherit Kimi Code membership semantics"
+            );
+        }
+    }
+
+    /// The vendor serves the Kimi Code membership plan on the overseas alias
+    /// host, and saved settings keep it verbatim, so the exact route gate
+    /// must accept it on the same terms as the default host — and lookalike
+    /// hosts, neighboring paths, and scheme downgrades must stay outside.
+    #[test]
+    fn kimi_code_route_gate_covers_both_membership_hosts() {
+        for base_url in [
+            "https://api.kimi.ai/coding/v1",
+            "https://api.kimi.ai/coding/v1/",
+            "HTTPS://API.KIMI.AI/coding/v1/",
+            "  https://api.kimi.ai/coding/v1  ",
+        ] {
+            assert!(
+                is_exact_kimi_code_route(ProviderKind::Moonshot, base_url),
+                "{base_url} must stay an exact Kimi Code membership route"
+            );
+            assert_eq!(
+                credential_help_for_route(ProviderKind::Moonshot, base_url).credential_url,
+                Some(KIMI_CODE_MEMBERSHIP_PLAN_CONSOLE_URL),
+                "{base_url} must keep the membership credential referral"
+            );
+        }
+        for lookalike in [
+            "https://api.kimi.ai/CODING/v1",
+            "https://api.kimi.ai/coding/V1",
+            "http://api.kimi.ai/coding/v1",
+            "https://api.kimi.ai:443/coding/v1",
+            "https://api.kimi.ai/coding/v1?preview=1",
+            "https://api.kimi.ai/coding/v1//",
+            "https://api.kimi.cn/coding/v1",
+            "https://api.kimi.ai/v1",
+        ] {
+            assert!(
+                !is_exact_kimi_code_route(ProviderKind::Moonshot, lookalike),
+                "{lookalike} must not inherit Kimi Code membership semantics"
             );
         }
     }

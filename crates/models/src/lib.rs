@@ -1552,6 +1552,45 @@ mod tests {
         assert_eq!(max_output_tokens_for_model("glm-5.3-flash"), Some(131_072));
     }
 
+    /// The K3.1 family sits in the same K3-series column for budget facts.
+    /// The direct spellings carry `kimi-k3`'s 1M context and reasoning flag;
+    /// the membership spellings carry bare `k3`'s plan-dependent safe floor
+    /// and series default ceiling. Thinking stays route-scoped for the
+    /// membership ids (like bare `k3`): no global reasoning flag, because
+    /// the contract belongs only to the exact membership endpoints.
+    /// Resolution is case-insensitive like every catalog lookup.
+    #[test]
+    fn kimi_k31_budget_facts_match_the_k3_siblings() {
+        assert_eq!(context_window_for_model("kimi-k3.1-pro"), Some(1_048_576));
+        assert_eq!(
+            context_window_for_model("kimi-k3.1-pro-highspeed"),
+            Some(1_048_576)
+        );
+        assert!(model_supports_reasoning("kimi-k3.1-pro"));
+        assert_eq!(context_window_for_model("k3.1-pro"), Some(262_144));
+        assert_eq!(
+            context_window_for_model("k3.1-pro-highspeed"),
+            Some(262_144)
+        );
+        assert!(!model_supports_reasoning("k3.1-pro"));
+        assert_eq!(
+            max_output_tokens_for_model("kimi-k3.1-pro"),
+            Some(1_048_576)
+        );
+        assert_eq!(
+            max_output_tokens_for_model("k3.1-pro-highspeed"),
+            Some(131_072)
+        );
+        // Case-insensitive resolution: a `KIMI-K3.1-PRO` spelling names the
+        // same rows as its lowercase form.
+        assert_eq!(context_window_for_model("KIMI-K3.1-PRO"), Some(1_048_576));
+        assert_eq!(
+            context_window_for_model("K3.1-PRO-HIGHSPEED"),
+            Some(262_144)
+        );
+        assert_eq!(max_output_tokens_for_model("K3.1-PRO"), Some(131_072));
+    }
+
     #[test]
     fn deepseek_models_with_k_suffix_use_hint() {
         assert_eq!(context_window_for_model("deepseek-v3.2-32k"), Some(32_000));
