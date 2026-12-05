@@ -2068,7 +2068,7 @@ pub(crate) async fn handle_view_events(
                     .as_ref()
                     .filter(|existing| existing.expires_at > chrono::Utc::now().timestamp())
                     .map(|existing| existing.session_id.clone());
-                let result = tokio::task::spawn_blocking(move || -> Result<()> {
+                let result = tokio::task::spawn_blocking(move || -> Result<bool> {
                     anyhow::ensure!(
                         api_base
                             == codewhale_config::descriptors::defaults::DEFAULT_CODEWHALE_BASE_URL,
@@ -2078,13 +2078,16 @@ pub(crate) async fn handle_view_events(
                         codewhale_account_cli::AccountClient::new(profile.as_deref(), None)?;
                     let status = client.status()?;
                     anyhow::ensure!(
-                        status.api_base == codewhale_secrets::account::DEFAULT_ACCOUNT_API_BASE
-                            && status.revision == expected_revision
-                            && status.account.account_id.as_deref() == Some(account_id.as_str())
-                            && status.account.session_id.as_deref()
-                                == Some(access.session_id.as_str()),
-                        "The signed-in account changed. Reconnect account models"
+                        status.api_base == codewhale_secrets::account::DEFAULT_ACCOUNT_API_BASE,
+                        "Account models require the first-party account endpoint"
                     );
+                    if status.revision != expected_revision
+                        || status.account.account_id.as_deref() != Some(account_id.as_str())
+                        || status.account.session_id.as_deref() != Some(access.session_id.as_str())
+                        || access.expires_at <= chrono::Utc::now().timestamp()
+                    {
+                        return Ok(false);
+                    }
                     codewhale_app_server::runtime_api::install_account_model_access(
                         &config_for_install,
                         profile.as_deref(),
@@ -2097,13 +2100,13 @@ pub(crate) async fn handle_view_events(
                         },
                     )
                     .map_err(|error| anyhow::anyhow!(error.message))?;
-                    Ok(())
+                    Ok(true)
                 })
                 .await
                 .map_err(|error| anyhow::anyhow!("{error}"))
                 .and_then(|result| result);
                 match result {
-                    Ok(()) => {
+                    Ok(true) => {
                         let identity = config
                             .builtin_provider_identity(ProviderKind::Codewhale)
                             .map_err(anyhow::Error::msg)?;
@@ -2130,6 +2133,20 @@ pub(crate) async fn handle_view_events(
                             );
                         }
                     }
+                    Ok(false) => {
+                        app.view_stack.push(
+                            crate::tui::account_login::AccountLoginView::connect(
+                                app.config_profile.clone(),
+                                app.ui_locale,
+                            )
+                            .with_preferred_model(Some(model)),
+                        );
+                        app.push_status_toast(
+                            app.tr(MessageId::AccountModelsSessionChanged).into_owned(),
+                            StatusToastLevel::Warning,
+                            Some(8_000),
+                        );
+                    }
                     Err(error) => app.push_status_toast(
                         app.tr(MessageId::AccountModelsConnectFailed)
                             .replace("{error}", &error.to_string()),
@@ -2144,12 +2161,9 @@ pub(crate) async fn handle_view_events(
                     begin_first_connection_setup(app);
                 }
                 match account {
-                    Some(true) if crate::tui::account_login::ACCOUNT_SIGN_IN_ENABLED => app
-                        .view_stack
-                        .push(crate::tui::account_login::AccountLoginView::connect(
-                            app.config_profile.clone(),
-                            app.ui_locale,
-                        )),
+                    Some(true) if crate::tui::account_login::ACCOUNT_SIGN_IN_ENABLED => {
+                        open_account_model_choice(app, config)
+                    }
                     Some(_) => Box::pin(open_provider_picker(app, config, engine_handle)).await,
                     None if app.onboarding == OnboardingState::Provider => {
                         back_from_provider_onboarding(app)
@@ -3343,6 +3357,9 @@ pub(crate) async fn handle_view_events(
                         .replace("{model}", &model);
                     app.add_message(HistoryCell::System { content: notice });
                 }
+                let onboarding_choice = app.onboarding == OnboardingState::Provider
+                    && identity.is_some()
+                    && app.onboarding_model_choice.take().as_ref() == identity.as_ref();
                 let applied = Box::pin(apply_model_picker_choice(
                     app,
                     engine_handle,
@@ -3358,6 +3375,10 @@ pub(crate) async fn handle_view_events(
                 if applied && let Some(tokens) = context_window_override {
                     apply_active_model_context_window_override(app, engine_handle, config, tokens)
                         .await;
+                }
+                if applied && onboarding_choice {
+                    let provider = app.api_provider;
+                    complete_provider_picker_onboarding(app, provider);
                 }
                 refresh_parked_fleet_roster(app, config);
             }
@@ -3375,6 +3396,7 @@ pub(crate) async fn handle_view_events(
                 view,
                 selected_row_id,
             } => {
+                app.onboarding_model_choice = None;
                 sync_config_provider_from_app(config, app);
                 app.model_picker_memory = Some(crate::tui::app::ModelPickerMemory {
                     catalog_view,
@@ -3458,11 +3480,6 @@ pub(crate) async fn handle_view_events(
                 reason,
             } => {
                 app.show_command_result(reason, StatusToastLevel::Warning);
-                // Close the model picker if it is still open, then hand off to
-                // the provider auth flow for the locked model's provider.
-                while app.view_stack.top_kind() == Some(ModalKind::ModelPicker) {
-                    let _ = app.view_stack.pop();
-                }
                 if let Some(picker) =
                     crate::tui::provider_picker::ProviderPickerView::new_for_missing_auth(
                         app.api_provider,
@@ -3471,7 +3488,11 @@ pub(crate) async fn handle_view_events(
                         None,
                     )
                 {
-                    app.view_stack.push(picker);
+                    app.view_stack.push(
+                        picker
+                            .with_locale(app.ui_locale)
+                            .with_provider_health(&app.provider_health),
+                    );
                 } else {
                     app.show_command_result(
                         format!(
@@ -3516,18 +3537,20 @@ pub(crate) async fn handle_view_events(
                 }
             }
             ViewEvent::ProviderPickerApplied { identity } => {
-                let provider = identity.provider;
                 let model_override = provider_picker_model_override(app, config, &identity);
                 let switched = Box::pin(switch_provider(
                     app,
                     engine_handle,
                     config,
-                    identity,
+                    identity.clone(),
                     model_override,
                 ))
                 .await;
-                if switched && app.onboarding == OnboardingState::Provider {
-                    complete_provider_picker_onboarding(app, provider);
+                if switched
+                    && (app.onboarding == OnboardingState::Provider
+                        || app.view_stack.top_model_picker().is_some())
+                {
+                    open_connected_models(app, config, &identity);
                 }
                 refresh_config_view_if_open(app, "provider");
             }
@@ -3575,6 +3598,9 @@ pub(crate) async fn handle_view_events(
                 if completed && app.onboarding == OnboardingState::Provider {
                     complete_provider_picker_onboarding(app, provider);
                 }
+                if completed && app.view_stack.top_model_picker().is_some() {
+                    app.view_stack.pop();
+                }
                 refresh_config_view_if_open(app, "provider");
             }
             ViewEvent::ProviderPickerCustomProviderSubmitted {
@@ -3603,16 +3629,16 @@ pub(crate) async fn handle_view_events(
             ViewEvent::ProviderPickerXaiOAuthRequested => {
                 let switched =
                     run_xai_device_login_from_tui(terminal, app, engine_handle, config).await?;
-                complete_provider_picker_onboarding_if_switched(app, ProviderKind::Xai, switched);
+                if switched {
+                    continue_provider_model_choice(app, config, ProviderKind::Xai);
+                }
             }
             ViewEvent::ProviderPickerChatgptOAuthRequested => {
                 let switched =
                     run_chatgpt_pkce_login_from_tui(terminal, app, engine_handle, config).await?;
-                complete_provider_picker_onboarding_if_switched(
-                    app,
-                    ProviderKind::OpenaiCodex,
-                    switched,
-                );
+                if switched {
+                    continue_provider_model_choice(app, config, ProviderKind::OpenaiCodex);
+                }
             }
             ViewEvent::ProviderPickerPluginOAuthRequested { provider } => {
                 run_plugin_oauth_from_tui(terminal, app, config, provider, false).await?;
@@ -3621,11 +3647,9 @@ pub(crate) async fn handle_view_events(
                 let switched =
                     run_orcarouter_pkce_login_from_tui(terminal, app, engine_handle, config)
                         .await?;
-                complete_provider_picker_onboarding_if_switched(
-                    app,
-                    ProviderKind::Orcarouter,
-                    switched,
-                );
+                if switched {
+                    continue_provider_model_choice(app, config, ProviderKind::Orcarouter);
+                }
             }
             ViewEvent::ProviderPickerExternalConsentConfirmed {
                 provider,
@@ -3664,8 +3688,8 @@ pub(crate) async fn handle_view_events(
                         // route. Without this the picker closes on success and
                         // the user is returned to the provider step they just
                         // satisfied — the second half of the reported loop.
-                        if switched && app.onboarding == OnboardingState::Provider {
-                            complete_provider_picker_onboarding(app, provider);
+                        if switched {
+                            continue_provider_model_choice(app, config, provider);
                         }
                         refresh_config_view_if_open(app, "provider");
                     }

@@ -8449,7 +8449,7 @@ pub(crate) async fn run_plugin_oauth_from_tui(
                 Some(8_000),
             );
             if !logout {
-                open_model_picker_for_provider(app, config, &identity);
+                open_connected_models(app, config, &identity);
             }
         }
         Err(error) => app.push_status_toast(

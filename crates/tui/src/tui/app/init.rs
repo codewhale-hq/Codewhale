@@ -967,6 +967,7 @@ impl App {
             sidebar_hover: SidebarHoverState::default(),
             sidebar_hover_tooltip: None,
             model_picker_memory: None,
+            onboarding_model_choice: None,
             external_agents: Vec::new(),
             external_agents_rx: None,
             external_agent: None,

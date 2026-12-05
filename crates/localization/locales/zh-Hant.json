@@ -2679,6 +2679,8 @@
   "ConnectionSetupAccountDetail": "登入並查看帳戶中可用的模型。",
   "ConnectionSetupLocal": "在此電腦上連接",
   "ConnectionSetupLocalDetail": "使用供應商帳戶、API 金鑰或本機模型。",
+  "AccountModelsSessionChanged": "帳戶工作階段已變更。請從重新整理的清單中選擇模型。",
+  "ProviderNoModelsRetry": "沒有可用模型。按 Esc 檢查金鑰或端點，然後重試。",
   "AccountModelsTitle": "選擇帳戶模型",
   "AccountModelsLoading": "正在檢查帳戶模型存取權限…",
   "AccountModelsUnavailable": "此處沒有可用的帳戶模型。請在此電腦上連接供應商，或在 Codewhale 應用程式中更新模型連接。",

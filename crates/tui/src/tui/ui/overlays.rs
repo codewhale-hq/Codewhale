@@ -441,11 +441,50 @@ pub(crate) fn toggle_live_transcript_overlay(app: &mut App) {
     open_live_transcript_overlay(app);
 }
 
-/// Open the `/model` picker pre-filtered to `provider` (#3083). The model
-/// picker's search already scopes rows by provider display name, so we reuse
-/// the standard "open model picker" path and seed its query by replaying the
-/// provider's display name as character input through the public view-stack
-/// key path — no model-picker internals are touched.
+pub(crate) fn open_account_model_choice(app: &mut App, config: &Config) {
+    let preferred = config
+        .builtin_provider_identity(ProviderKind::Codewhale)
+        .ok()
+        .and_then(|identity| {
+            app.view_stack
+                .top_model_picker()
+                .and_then(|picker| picker.intended_model(&identity))
+                .or_else(|| {
+                    (app.provider_identity_for_persistence() == identity.key.as_str())
+                        .then(|| app.model.clone())
+                })
+        });
+    app.view_stack.push(
+        crate::tui::account_login::AccountLoginView::connect(
+            app.config_profile.clone(),
+            app.ui_locale,
+        )
+        .with_preferred_model(preferred),
+    );
+}
+
+pub(crate) fn continue_provider_model_choice(
+    app: &mut App,
+    config: &Config,
+    provider: ProviderKind,
+) {
+    match config.builtin_provider_identity(provider) {
+        Ok(identity) => open_connected_models(app, config, &identity),
+        Err(reason) => app.push_status_toast(reason, StatusToastLevel::Error, Some(8_000)),
+    }
+}
+
+pub(crate) fn open_connected_models(
+    app: &mut App,
+    config: &Config,
+    identity: &codewhale_runtime::config::ProviderIdentity,
+) {
+    if app.onboarding == OnboardingState::Provider {
+        app.onboarding_model_choice = Some(identity.clone());
+    }
+    open_model_picker_for_provider(app, config, identity);
+}
+
 pub(crate) fn open_model_picker_for_provider(
     app: &mut App,
     config: &Config,
@@ -455,18 +494,16 @@ pub(crate) fn open_model_picker_for_provider(
         app.push_status_toast(reason, StatusToastLevel::Error, Some(8_000));
         return;
     }
-    if app.view_stack.top_kind() != Some(ModalKind::ModelPicker) {
-        app.view_stack
-            .push(crate::tui::model_picker::ModelPickerView::new(app, config));
+    let parked = app.view_stack.top_model_picker();
+    let preferred = parked
+        .as_deref()
+        .and_then(|picker| picker.intended_model(identity));
+    if parked.is_some() {
+        app.view_stack.pop();
     }
-    for ch in identity.key.as_str().chars() {
-        // Char input updates the query and never emits a ViewEvent, so the
-        // returned (empty) event list is safe to drop.
-        let _ = app.view_stack.handle_key(crossterm::event::KeyEvent::new(
-            KeyCode::Char(ch),
-            KeyModifiers::NONE,
-        ));
-    }
+    let mut picker = crate::tui::model_picker::ModelPickerView::new(app, config);
+    picker.browse_provider(identity, preferred.as_deref());
+    app.view_stack.push(picker);
     app.needs_redraw = true;
 }
 

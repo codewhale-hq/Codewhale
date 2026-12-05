@@ -33,6 +33,12 @@ host is a `[providers.<name>]` table with a base URL, a model, and a key env
 and a key" path for exactly this. Where available, offerings come from live
 `GET /v1/models` plus the Codewhale catalog (#5350, #6289).
 
+### Connecting from the terminal model picker
+
+Selecting a locked row in `/model` opens setup for that exact provider. Backing out returns to the model list. After a key check, setup highlights the requested model if the endpoint offers it. If a complete roster contains no models, press Esc to return to key entry, check the account or endpoint, and retry.
+
+Built-in OAuth setup continues to a model list scoped to the connected provider. Select a model to finish first-run provider setup and continue to the workspace trust decision when required. A refreshed account roster requires an explicit selection from the current account.
+
 Bundled compatible hosts. These ship as descriptor rows in
 `crates/config/assets/provider_descriptors.json` (compiled in by
 `crates/config/src/descriptors.rs`): each row says how to reach the host — wire,

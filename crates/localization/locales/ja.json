@@ -2679,6 +2679,8 @@
   "ConnectionSetupAccountDetail": "サインインして、アカウントで利用できるモデルを確認します。",
   "ConnectionSetupLocal": "このコンピューターで接続",
   "ConnectionSetupLocalDetail": "プロバイダーのアカウント、API キー、またはローカルモデルを使います。",
+  "AccountModelsSessionChanged": "アカウントのセッションが変更されました。更新された一覧からモデルを選んでください。",
+  "ProviderNoModelsRetry": "利用可能なモデルがありません。Esc を押してキーまたはエンドポイントを確認し、もう一度お試しください。",
   "AccountModelsTitle": "アカウントのモデルを選択",
   "AccountModelsLoading": "アカウントのモデルアクセスを確認しています…",
   "AccountModelsUnavailable": "ここでは利用できるアカウントモデルがありません。このコンピューターでプロバイダーを接続するか、Codewhale アプリでモデル接続を更新してください。",

@@ -2086,6 +2086,7 @@ pub struct App {
     /// restores the view mode and highlighted row instead of resetting to the
     /// top (#4109 picker memory). Session-scoped, never persisted.
     pub model_picker_memory: Option<ModelPickerMemory>,
+    pub(crate) onboarding_model_choice: Option<codewhale_runtime::config::ProviderIdentity>,
     pub external_agents: Vec<codewhale_app_server::runtime_api::ExternalAgentDiscoveryRow>,
     pub external_agents_rx: Option<
         tokio::sync::oneshot::Receiver<

@@ -2679,6 +2679,8 @@
   "ConnectionSetupAccountDetail": "Masuk dan periksa model yang tersedia di akun Anda.",
   "ConnectionSetupLocal": "Hubungkan di komputer ini",
   "ConnectionSetupLocalDetail": "Gunakan akun penyedia, kunci API, atau model lokal.",
+  "AccountModelsSessionChanged": "Sesi akun berubah. Pilih model dari daftar yang telah diperbarui.",
+  "ProviderNoModelsRetry": "Tidak ada model yang tersedia. Tekan Esc untuk memeriksa kunci atau endpoint, lalu coba lagi.",
   "AccountModelsTitle": "Pilih model akun",
   "AccountModelsLoading": "Memeriksa akses model akun…",
   "AccountModelsUnavailable": "Tidak ada model akun yang dapat digunakan di sini. Hubungkan penyedia di komputer ini atau perbarui koneksi model Anda di aplikasi Codewhale.",

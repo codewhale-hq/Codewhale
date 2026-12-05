@@ -2679,6 +2679,8 @@
   "ConnectionSetupAccountDetail": "로그인하여 계정에서 사용할 수 있는 모델을 확인합니다.",
   "ConnectionSetupLocal": "이 컴퓨터에서 연결",
   "ConnectionSetupLocalDetail": "공급자 계정, API 키 또는 로컬 모델을 사용합니다.",
+  "AccountModelsSessionChanged": "계정 세션이 변경되었습니다. 새로 고친 목록에서 모델을 선택하세요.",
+  "ProviderNoModelsRetry": "사용 가능한 모델이 없습니다. Esc를 눌러 키 또는 엔드포인트를 확인한 후 다시 시도하세요.",
   "AccountModelsTitle": "계정 모델 선택",
   "AccountModelsLoading": "계정 모델 접근 권한을 확인하는 중…",
   "AccountModelsUnavailable": "여기에서 사용할 수 있는 계정 모델이 없습니다. 이 컴퓨터에서 공급자를 연결하거나 Codewhale 앱에서 모델 연결을 업데이트하세요.",

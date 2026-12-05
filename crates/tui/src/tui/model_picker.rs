@@ -1100,7 +1100,13 @@ impl ModelPickerView {
                 }
             })
             .collect();
-        let custom = self.custom_model_row_for_visible(&visible);
+        let custom = self
+            .custom_model_row_for_visible(&visible)
+            .filter(|(_, identity)| {
+                self.provider_filter
+                    .as_deref()
+                    .is_none_or(|key| key == identity.key.as_str())
+            });
         if let Some((model, provider)) = custom.as_ref() {
             rows.push(PaneRow {
                 primary: model.clone(),
@@ -1924,6 +1930,39 @@ impl ModelPickerView {
         } else {
             self.view
         }
+    }
+
+    pub(crate) fn intended_model(
+        &self,
+        identity: &codewhale_runtime::config::ProviderIdentity,
+    ) -> Option<String> {
+        let rows = self.visible_model_rows();
+        let row = rows.get(self.selected_model_idx)?;
+        (self.purpose == ModelPickerPurpose::Session
+            && row.admitted_identity.as_ref() == Some(identity))
+        .then(|| row.id.clone())
+    }
+
+    pub(crate) fn browse_provider(
+        &mut self,
+        identity: &codewhale_runtime::config::ProviderIdentity,
+        preferred: Option<&str>,
+    ) {
+        self.view = ModelListView::Catalog;
+        self.query.clear();
+        self.set_provider_filter(Some(identity.key.to_string()));
+        let preferred = preferred.or_else(|| {
+            (self.initial_identity.as_ref() == Some(identity))
+                .then_some(self.initial_model.as_str())
+        });
+        let index = {
+            let rows = self.visible_model_rows();
+            rows.iter()
+                .position(|row| row.selectable && Some(row.id.as_str()) == preferred)
+                .or_else(|| rows.iter().position(|row| row.selectable))
+        };
+        self.selected_model_idx = index.unwrap_or(0);
+        self.select_effort_for_current_model();
     }
 
     fn cycle_provider_filter(&mut self) {
@@ -6763,6 +6802,39 @@ mod tests {
             picker.handle_mouse(click(second)),
             ViewAction::None
         ));
+    }
+
+    #[test]
+    fn provider_continuation_selects_only_an_available_model_on_the_exact_route() {
+        let mut picker = test_picker();
+        let identity = picker
+            .route_config
+            .test_identity_for_kind(ProviderKind::Openai);
+        let mut intended = model_row(ProviderKind::Openai, true);
+        intended.id = "intended".into();
+        let mut other = model_row(ProviderKind::Anthropic, true);
+        other.id = "intended".into();
+        picker.model_rows.extend([other, intended]);
+        picker.browse_provider(&identity, Some("intended"));
+        assert_eq!(
+            picker.intended_model(&identity).as_deref(),
+            Some("intended")
+        );
+        assert!(
+            picker
+                .visible_model_rows()
+                .iter()
+                .all(|row| row.admitted_identity.as_ref() == Some(&identity))
+        );
+        picker
+            .model_rows
+            .iter_mut()
+            .find(|row| row.id == "intended" && row.provider == Some(ProviderKind::Openai))
+            .unwrap()
+            .selectable = false;
+        *picker.projection.get_mut() = None;
+        picker.browse_provider(&identity, Some("intended"));
+        assert_eq!(picker.intended_model(&identity).as_deref(), Some("model"));
     }
 
     #[test]

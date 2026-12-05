@@ -2679,6 +2679,8 @@
   "ConnectionSetupAccountDetail": "登录并查看账户中可用的模型。",
   "ConnectionSetupLocal": "在此电脑上连接",
   "ConnectionSetupLocalDetail": "使用提供商账户、API 密钥或本地模型。",
+  "AccountModelsSessionChanged": "账户会话已更改。请从刷新后的列表中选择模型。",
+  "ProviderNoModelsRetry": "没有可用模型。按 Esc 检查密钥或端点，然后重试。",
   "AccountModelsTitle": "选择账户模型",
   "AccountModelsLoading": "正在检查账户模型访问权限…",
   "AccountModelsUnavailable": "此处没有可用的账户模型。请在此电脑上连接提供商，或在 Codewhale 应用中更新模型连接。",

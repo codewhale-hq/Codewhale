@@ -2679,6 +2679,8 @@
   "ConnectionSetupAccountDetail": "Connectez-vous et consultez les modèles disponibles sur votre compte.",
   "ConnectionSetupLocal": "Connecter sur cet ordinateur",
   "ConnectionSetupLocalDetail": "Utilisez un compte fournisseur, une clé API ou un modèle local.",
+  "AccountModelsSessionChanged": "La session du compte a changé. Choisissez un modèle dans la liste actualisée.",
+  "ProviderNoModelsRetry": "Aucun modèle disponible. Appuyez sur Échap pour vérifier la clé ou le point de terminaison, puis réessayez.",
   "AccountModelsTitle": "Choisir un modèle du compte",
   "AccountModelsLoading": "Vérification de l’accès aux modèles du compte…",
   "AccountModelsUnavailable": "Aucun modèle du compte n’est utilisable ici. Connectez un fournisseur sur cet ordinateur ou mettez à jour vos connexions de modèles dans l’application Codewhale.",

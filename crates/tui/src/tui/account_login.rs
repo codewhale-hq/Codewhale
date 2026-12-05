@@ -59,6 +59,7 @@ pub(crate) struct AccountLoginView {
     connecting_models: bool,
     profile: Option<String>,
     models: Option<AccountModels>,
+    preferred_model: Option<String>,
     models_unavailable: bool,
     models_failed: bool,
     worker: Option<Receiver<WorkerResult>>,
@@ -79,6 +80,11 @@ impl AccountLoginView {
 
     pub(crate) fn connect(profile: Option<String>, locale: Locale) -> Self {
         Self::start(profile, false, true, locale)
+    }
+
+    pub(crate) fn with_preferred_model(mut self, model: Option<String>) -> Self {
+        self.preferred_model = model;
+        self
     }
 
     fn start(
@@ -138,6 +144,7 @@ impl AccountLoginView {
             connecting_models,
             profile,
             models: None,
+            preferred_model: None,
             models_unavailable: false,
             models_failed: false,
             worker: Some(receiver),
@@ -193,6 +200,11 @@ impl AccountLoginView {
         }
         if let Some(models) = &mut self.models {
             if let Some(model) = models.models.get(selected) {
+                if models.expires_at <= chrono::Utc::now().timestamp() {
+                    self.preferred_model = Some(model.id.clone());
+                    self.load_models();
+                    return ViewAction::Redraw;
+                }
                 let Some(key) = models.credential.take() else {
                     return self.finish(AccountOperationOutcome::Failed);
                 };
@@ -264,6 +276,18 @@ impl AccountLoginView {
             let _ = sender.send(result.unwrap_or(WorkerResult::ModelsFailed));
         });
     }
+}
+
+fn preferred_account_model_index(
+    models: &[codewhale_account_cli::AccountModel],
+    preferred: Option<&str>,
+    default: Option<&str>,
+) -> usize {
+    [preferred, default]
+        .into_iter()
+        .flatten()
+        .find_map(|id| models.iter().position(|model| model.id == id))
+        .unwrap_or(0)
 }
 
 impl Drop for AccountLoginView {
@@ -567,11 +591,11 @@ impl ModalView for AccountLoginView {
                         self.models_unavailable =
                             models.models.is_empty() || models.credential.is_none();
                         if !self.models_unavailable {
-                            self.selected = models
-                                .models
-                                .iter()
-                                .position(|model| Some(&model.id) == models.default_model.as_ref())
-                                .unwrap_or(0);
+                            self.selected = preferred_account_model_index(
+                                &models.models,
+                                self.preferred_model.as_deref(),
+                                models.default_model.as_deref(),
+                            );
                             self.models = Some(models);
                         }
                         return ViewAction::Redraw;
@@ -796,6 +820,29 @@ impl ModalView for ConnectionSetupView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_refresh_prefers_an_available_intent_then_the_new_accounts_default() {
+        let models =
+            ["fallback", "wanted", "default"].map(|id| codewhale_account_cli::AccountModel {
+                id: id.into(),
+                label: id.into(),
+                provider: "fixture".into(),
+                model: id.into(),
+                protocol: String::new(),
+                billing_mode: String::new(),
+                is_default: id == "default",
+            });
+        assert_eq!(
+            preferred_account_model_index(&models, Some("wanted"), Some("default")),
+            1
+        );
+        assert_eq!(
+            preferred_account_model_index(&models, Some("old-account-only"), Some("default")),
+            2
+        );
+        assert_eq!(preferred_account_model_index(&models, None, None), 0);
+    }
 
     #[test]
     fn hidden_account_sign_in_routes_connection_setup_to_local_model() {
