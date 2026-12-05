@@ -3874,7 +3874,87 @@ async fn call_method_times_out_while_waiting_for_response() {
             .contains("MCP method 'tools/call' on server 'mock' timed out after 0s"),
         "unexpected error: {err:#}"
     );
-    assert_eq!(sent.lock().unwrap().len(), 1);
+    let frames = sent.lock().unwrap();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0]["method"], "tools/call");
+    assert_eq!(frames[1]["method"], "notifications/cancelled");
+    assert!(frames[1].get("id").is_none());
+    assert_eq!(frames[1]["params"]["requestId"], frames[0]["id"]);
+}
+
+struct StallOnSecondSendTransport {
+    sent: Arc<Mutex<Vec<serde_json::Value>>>,
+}
+
+#[async_trait::async_trait]
+impl McpTransport for StallOnSecondSendTransport {
+    async fn send(&mut self, msg: Vec<u8>) -> Result<()> {
+        let should_stall = {
+            let mut frames = self.sent.lock().unwrap();
+            if !frames.is_empty() {
+                true
+            } else {
+                frames.push(serde_json::from_slice(&msg)?);
+                false
+            }
+        };
+        if should_stall {
+            return std::future::pending().await;
+        }
+        Ok(())
+    }
+
+    async fn recv(&mut self) -> Result<Vec<u8>> {
+        std::future::pending().await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn call_method_timeout_sends_cancelled_notification_and_disconnects_when_cancel_write_stalls()
+{
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let mut conn = test_connection(Box::new(HangingValueTransport {
+        sent: Arc::clone(&sent),
+    }));
+    let err = conn
+        .call_method("tools/call", serde_json::json!({"name": "slow"}), 1)
+        .await
+        .expect_err("hung receive should time out");
+    assert!(
+        err.to_string()
+            .contains("MCP method 'tools/call' on server 'mock' timed out after 1s"),
+        "unexpected error: {err:#}"
+    );
+    assert!(conn.is_ready());
+    {
+        let frames = sent.lock().unwrap();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[1]["method"], "notifications/cancelled");
+        assert_eq!(frames[1]["params"]["requestId"], frames[0]["id"]);
+        assert!(
+            frames[1]["params"]["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("timed out after 1s"))
+        );
+    }
+
+    let stalled_sent = Arc::new(Mutex::new(Vec::new()));
+    let mut stalled_conn = test_connection(Box::new(StallOnSecondSendTransport {
+        sent: Arc::clone(&stalled_sent),
+    }));
+    let stalled_err = stalled_conn
+        .call_method("tools/call", serde_json::json!({"name": "slow"}), 1)
+        .await
+        .expect_err("hung receive should still return original timeout error");
+    assert!(
+        stalled_err
+            .to_string()
+            .contains("MCP method 'tools/call' on server 'mock' timed out after 1s"),
+        "unexpected error: {stalled_err:#}"
+    );
+    assert_eq!(stalled_conn.state(), ConnectionState::Disconnected);
+    assert!(!stalled_conn.is_ready());
+    assert_eq!(stalled_sent.lock().unwrap().len(), 1);
 }
 
 /// JSON-RPC requires exactly one of `result` / `error` on a response. A

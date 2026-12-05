@@ -3035,26 +3035,49 @@ impl McpConnection {
         // expiry the request is abandoned and the connection kept: a late
         // reply carries the abandoned id and the next receive skips it.
         //
-        // Known limitation: the server is never told a request was abandoned
-        // (no `notifications/cancelled`), whether by this budget or by the
-        // caller dropping the call (turn cancellation). A server that handles
-        // requests one at a time answers the next call only after finishing
-        // the abandoned one, so that call can wait up to its own budget —
-        // 1800s for `tools/call` by default. Cancelling `cancel_token` instead
-        // marks the connection dead, so the pool rebuilds it (a new child for
-        // stdio) before the next call.
-        let response = match tokio::time::timeout_at(deadline, self.recv_reply(call_id, None))
-            .await
-            .with_context(|| {
-                format!(
-                    "MCP method '{}' on server '{}' timed out after {}s",
-                    method, self.name, timeout_secs
-                )
-            }) {
-            Ok(Ok(response)) => response,
-            Ok(Err(error)) => return self.finish_guarded_error(error).await,
-            Err(error) => return self.finish_guarded_error(error).await,
-        };
+        // On receive timeout, send a best-effort bounded `notifications/cancelled`
+        // so servers that honor MCP cancellation can stop work early instead of
+        // blocking the next call. Caller-dropped turn cancellations still rely on
+        // cancelling `cancel_token`, which marks the connection dead so the pool
+        // rebuilds it (a new child for stdio) before the next call.
+        let response =
+            match tokio::time::timeout_at(deadline, self.recv_reply(call_id.clone(), None))
+                .await
+                .with_context(|| {
+                    format!(
+                        "MCP method '{}' on server '{}' timed out after {}s",
+                        method, self.name, timeout_secs
+                    )
+                }) {
+                Ok(Ok(response)) => response,
+                Ok(Err(error)) => return self.finish_guarded_error(error).await,
+                Err(error) => {
+                    if self.state == ConnectionState::Ready {
+                        let cancel_timeout = Duration::from_secs(2);
+                        let cancel_msg = serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "method": "notifications/cancelled",
+                            "params": {
+                                "requestId": call_id,
+                                "reason": format!(
+                                    "MCP method '{}' timed out after {}s",
+                                    method, timeout_secs
+                                ),
+                            }
+                        });
+                        if tokio::time::timeout(
+                            cancel_timeout,
+                            self.send_decided(cancel_msg, None, cancel_timeout),
+                        )
+                        .await
+                        .is_err()
+                        {
+                            self.state = ConnectionState::Disconnected;
+                        }
+                    }
+                    return self.finish_guarded_error(error).await;
+                }
+            };
 
         if let Some(source) = self.config.reviewed_plugin_source() {
             source.validate_before_use(&self.name, method)?;
