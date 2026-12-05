@@ -1680,6 +1680,8 @@
   "FleetRouteNotInCatalog": " · нет в текущем каталоге",
   "PickerActionSetStartupDefault": "установить как значение по умолчанию при запуске",
   "PickerActionPin": "закрепить",
+  "PickerActionUnpin": "Открепить",
+  "PickerActionSetStartup": "Модель при запуске",
   "PickerActionFleet": "флот",
   "PickerActionCancel": "отмена",
   "PickerActionClear": "очистить",

@@ -1699,6 +1699,8 @@
   "FleetRouteNotInCatalog": " · fora do catálogo atual",
   "PickerActionSetStartupDefault": "definir como padrão de inicialização",
   "PickerActionPin": "fixar",
+  "PickerActionUnpin": "Desafixar",
+  "PickerActionSetStartup": "Usar ao iniciar",
   "PickerActionFleet": "frota",
   "PickerActionCancel": "cancelar",
   "PickerActionClear": "limpar",

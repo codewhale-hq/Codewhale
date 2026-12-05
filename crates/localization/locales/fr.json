@@ -1680,6 +1680,8 @@
   "FleetRouteNotInCatalog": " · absent du catalogue actuel",
   "PickerActionSetStartupDefault": "définir comme valeur par défaut au démarrage",
   "PickerActionPin": "épingler",
+  "PickerActionUnpin": "Désépingler",
+  "PickerActionSetStartup": "Modèle au démarrage",
   "PickerActionFleet": "flotte",
   "PickerActionCancel": "annuler",
   "PickerActionClear": "effacer",

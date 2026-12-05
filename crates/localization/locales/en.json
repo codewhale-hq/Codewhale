@@ -1699,6 +1699,8 @@
   "FleetRouteNotInCatalog": " · not in current catalog",
   "PickerActionSetStartupDefault": "set startup default",
   "PickerActionPin": "pin",
+  "PickerActionUnpin": "Unpin",
+  "PickerActionSetStartup": "Set startup",
   "PickerActionFleet": "fleet",
   "PickerActionCancel": "cancel",
   "PickerActionClear": "clear",

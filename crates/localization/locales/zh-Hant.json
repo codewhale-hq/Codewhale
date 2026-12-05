@@ -1697,6 +1697,8 @@
   "FleetRouteNotInCatalog": " · 不在目前目錄中",
   "PickerActionSetStartupDefault": "設為啟動預設值",
   "PickerActionPin": "釘選",
+  "PickerActionUnpin": "取消釘選",
+  "PickerActionSetStartup": "設為啟動模型",
   "PickerActionFleet": "船隊",
   "PickerActionCancel": "取消",
   "PickerActionClear": "清除",

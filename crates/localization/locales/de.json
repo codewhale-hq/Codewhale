@@ -1680,6 +1680,8 @@
   "FleetRouteNotInCatalog": " · nicht im aktuellen Katalog",
   "PickerActionSetStartupDefault": "als Startstandard festlegen",
   "PickerActionPin": "anheften",
+  "PickerActionUnpin": "Lösen",
+  "PickerActionSetStartup": "Als Startmodell",
   "PickerActionFleet": "Flotte",
   "PickerActionCancel": "abbrechen",
   "PickerActionClear": "leeren",

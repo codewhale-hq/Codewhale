@@ -297,6 +297,10 @@ pub struct ModelPickerView {
     /// UI locale captured from the app at construction (#4057 wave 2).
     locale: Locale,
     pinned_models: Vec<PinnedModel>,
+    personal_pins: Vec<PinnedModel>,
+    startup_route: Option<(String, String)>,
+    model_action_hits: RefCell<Vec<(Rect, ModelRowAction)>>,
+    hovered_action: Option<ModelRowAction>,
     // Navigation only changes selection. Catalog projections are rebuilt when
     // the query, view, sort, pins or readiness/catalog snapshot changes.
     projection: RefCell<Option<ModelPickerProjection>>,
@@ -313,6 +317,12 @@ pub struct ModelPickerView {
     notice: Option<(String, StatusToastLevel)>,
     /// Theme the notice resolves its semantic ink through.
     theme: codewhale_palette::UiTheme,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModelRowAction {
+    Pin,
+    Startup,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -764,6 +774,18 @@ impl ModelPickerView {
             hovered_row: None,
             locale: app.ui_locale,
             pinned_models: pins,
+            personal_pins: app.pinned_models.clone(),
+            startup_route: codewhale_runtime::config::home_config_path().and_then(|path| {
+                match codewhale_engine::route_preferences::selected_route(&path) {
+                    Ok((provider, model, _)) => Some((provider, model)),
+                    Err(error) => {
+                        tracing::debug!(%error, "could not read the saved model picker startup route");
+                        None
+                    }
+                }
+            }),
+            model_action_hits: RefCell::default(),
+            hovered_action: None,
             projection: RefCell::new(None),
             sort: None,
             column_hitboxes: RefCell::new(Vec::new()),
@@ -2014,7 +2036,85 @@ impl ModelPickerView {
         } else {
             1
         };
-        let visible_height = usize::from(area.height.saturating_sub(header_height));
+        let mut controls = Vec::new();
+        let mut status = Vec::new();
+        let mut right = 2u16;
+        let mut control_row = 0u16;
+        if state.pane == Pane::Model
+            && area.height >= header_height + 3
+            && state.selected < rows.len()
+        {
+            let highlighted = self.visible_model_rows();
+            let model = highlighted.get(state.selected);
+            if rows[state.selected].active {
+                status.push(tr(self.locale, MessageId::ModelPickerSectionCurrent));
+            }
+            let pinned = model.is_some_and(|row| pin_for_row(&self.personal_pins, row).is_some());
+            if pinned {
+                status.push(tr(self.locale, MessageId::ModelPickerPinnedChip));
+            }
+            let startup = self
+                .startup_route
+                .as_ref()
+                .is_some_and(|(provider, model)| {
+                    self.resolved_admitted_identity()
+                        .is_some_and(|identity| identity.key.as_str() == provider)
+                        && self.resolved_model() == *model
+                });
+            if startup && self.purpose == ModelPickerPurpose::Session {
+                status.push(tr(self.locale, MessageId::ConfigFactStartup));
+            }
+            let mut button = |action, key, label| {
+                let text = format!(" {key} {} ", tr(self.locale, label));
+                let width = u16::try_from(unicode_width::UnicodeWidthStr::width(text.as_str()))
+                    .unwrap_or(u16::MAX);
+                if right > 2 && right.saturating_add(width) > area.width.saturating_sub(1) {
+                    control_row += 1;
+                    right = 2;
+                }
+                let width = width.min(area.width.saturating_sub(right + 1));
+                if width > 0 {
+                    controls.push((action, right, control_row, width, text));
+                    right = right.saturating_add(width + 1);
+                }
+            };
+            if self.highlighted_route().is_some() {
+                button(
+                    ModelRowAction::Pin,
+                    if self.query.is_empty() {
+                        "⇧P"
+                    } else {
+                        "Ctrl+P"
+                    },
+                    if pinned {
+                        MessageId::PickerActionUnpin
+                    } else {
+                        MessageId::PickerActionPin
+                    },
+                );
+            }
+            if self.purpose == ModelPickerPurpose::Session
+                && model.is_none_or(|row| row.external_agent.is_none())
+                && self.selected_model_is_selectable()
+            {
+                button(
+                    ModelRowAction::Startup,
+                    if self.query.is_empty() {
+                        "⇧D"
+                    } else {
+                        "Alt+D"
+                    },
+                    MessageId::PickerActionSetStartup,
+                );
+            }
+        }
+        let controls_height = controls.last().map_or(0, |(_, _, row, _, _)| row + 1);
+        let status_height =
+            u16::from(!status.is_empty() && area.height >= header_height + controls_height + 3);
+        let visible_height = usize::from(
+            area.height
+                .saturating_sub(header_height + controls_height + status_height),
+        );
         let (start, end) = pane_row_window(state.selected, rows, visible_height);
         let title_badge = if rows.len() > visible_height && visible_height > 0 {
             if start + 1 == end {
@@ -2137,7 +2237,7 @@ impl ModelPickerView {
             } else {
                 Style::default().fg(palette::TEXT_MUTED)
             };
-            if group_header_before(rows, idx) && pane_height > 1 {
+            if group_header_before(rows, idx) && visible_height > 1 {
                 lines.push(Line::from(Span::styled(
                     format!("  {}", row.group.as_deref().unwrap_or_default()),
                     Style::default().fg(palette::TEXT_MUTED).bold(),
@@ -2172,6 +2272,40 @@ impl ModelPickerView {
                     Style::default()
                 }),
             );
+            if is_selected {
+                if status_height > 0 {
+                    lines.push(Line::styled(
+                        format!(
+                            "  {}",
+                            status
+                                .iter()
+                                .map(|label| label.as_ref())
+                                .collect::<Vec<_>>()
+                                .join(" · ")
+                        ),
+                        Style::default().fg(palette::TEXT_SOFT),
+                    ));
+                }
+                let first = lines.len();
+                for _ in 0..controls_height {
+                    lines.push(Line::default());
+                }
+                for (action, x, row, width, text) in &controls {
+                    let line = &mut lines[first + usize::from(*row)];
+                    let gap = usize::from(*x).saturating_sub(line.width());
+                    line.spans.push(Span::raw(" ".repeat(gap)));
+                    let style = if self.hovered_action == Some(*action) {
+                        menu_style::hovered_row_style().fg(accent).underlined()
+                    } else {
+                        Style::default().fg(accent).bg(palette::SURFACE_ELEVATED)
+                    };
+                    line.spans.push(Span::styled(text.clone(), style.bold()));
+                    self.model_action_hits.borrow_mut().push((
+                        Rect::new(inner.x + x, inner.y + first as u16 + row, *width, 1),
+                        *action,
+                    ));
+                }
+            }
         }
         if rows.is_empty() {
             let message = if self.query.is_empty() {
@@ -5008,6 +5142,8 @@ impl ModelPickerView {
             .as_ref()
             .map(|session| session.agent_id.clone());
         self.pinned_models = picker_pins_for_app(app);
+        self.personal_pins.clone_from(&app.pinned_models);
+        self.model_action_hits.borrow_mut().clear();
         self.model_rows = picker_model_rows_for_app(app, config);
         self.apply_fleet_route_rows(app, config);
         *self.projection.get_mut() = None;
@@ -5044,6 +5180,36 @@ impl ModelPickerView {
         Some((row.provider?, row.provider_identity.clone(), row.id.clone()))
     }
 
+    fn toggle_highlighted_pin(&self) -> ViewAction {
+        let Some((provider, provider_id, model)) = self.highlighted_route() else {
+            return ViewAction::None;
+        };
+        ViewAction::Emit(ViewEvent::ModelPickerTogglePin {
+            provider,
+            provider_id,
+            model,
+        })
+    }
+
+    fn set_highlighted_startup(&mut self) -> ViewAction {
+        if self.model_row_count() == 0
+            || (self.purpose == ModelPickerPurpose::Session
+                && self
+                    .visible_model_rows()
+                    .get(self.selected_model_idx)
+                    .is_some_and(|row| row.external_agent.is_some()))
+        {
+            return ViewAction::None;
+        }
+        if !self.selected_model_is_selectable() {
+            return self.explain_unselectable_selection();
+        }
+        if self.resolved_context_override_change().is_err() {
+            return ViewAction::None;
+        }
+        ViewAction::EmitAndClose(self.build_apply_event(true))
+    }
+
     fn emit_pin_move(&self, delta: isize) -> ViewAction {
         let Some((provider, provider_id, model)) = self.highlighted_route() else {
             return ViewAction::None;
@@ -5072,6 +5238,8 @@ impl ModalView for ModelPickerView {
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> ViewAction {
+        self.hovered_action = None;
+        self.model_action_hits.borrow_mut().clear();
         self.last_mouse_selected = None;
         self.hovered_row = None;
         self.notice = None;
@@ -5126,31 +5294,17 @@ impl ModalView for ModelPickerView {
                 }
                 ViewAction::EmitAndClose(self.build_apply_event(false))
             }
-            // Shift+D makes the visible provider/model pair the startup
-            // default. Plain Enter deliberately stays session-local, so a
-            // one-off route comparison cannot silently change the next launch.
-            // Exactly Shift: this chord persists the next launch's route, so
-            // Ctrl/Alt/Super+Shift+D must not save it by accident (U07-12).
             KeyCode::Char(ch)
-                if key.modifiers == KeyModifiers::SHIFT
-                    && self.query.is_empty()
-                    && ch.eq_ignore_ascii_case(&'d')
-                    && self.selected_model_is_selectable() =>
+                if ch.eq_ignore_ascii_case(&'d')
+                    && ((key.modifiers == KeyModifiers::SHIFT && self.query.is_empty())
+                        || (key.modifiers == KeyModifiers::ALT
+                            && self.purpose == ModelPickerPurpose::Session
+                            && self
+                                .visible_model_rows()
+                                .get(self.selected_model_idx)
+                                .is_none_or(|row| row.external_agent.is_none()))) =>
             {
-                if self.resolved_context_override_change().is_err() {
-                    return ViewAction::None;
-                }
-                ViewAction::EmitAndClose(self.build_apply_event(true))
-            }
-            // Only an empty query explains a locked row. While searching,
-            // ⇧D is query text: it used to open provider auth for a row that
-            // was not locked at all (#6500).
-            KeyCode::Char(ch)
-                if key.modifiers == KeyModifiers::SHIFT
-                    && self.query.is_empty()
-                    && ch.eq_ignore_ascii_case(&'d') =>
-            {
-                self.explain_unselectable_selection()
+                self.set_highlighted_startup()
             }
             // ⇧P / ⇧F act on the highlighted row while no search is typed;
             // while searching they are query text, so `Step-5-Preview` types
@@ -5163,14 +5317,7 @@ impl ModalView for ModelPickerView {
                     && ((key.modifiers == KeyModifiers::SHIFT && self.query.is_empty())
                         || key.modifiers == KeyModifiers::CONTROL) =>
             {
-                let Some((provider, provider_id, model)) = self.highlighted_route() else {
-                    return ViewAction::None;
-                };
-                ViewAction::Emit(ViewEvent::ModelPickerTogglePin {
-                    provider,
-                    provider_id,
-                    model,
-                })
+                self.toggle_highlighted_pin()
             }
             KeyCode::Char(ch)
                 if ch.eq_ignore_ascii_case(&'f')
@@ -5279,6 +5426,26 @@ impl ModalView for ModelPickerView {
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent) -> ViewAction {
+        let action = self
+            .model_action_hits
+            .borrow()
+            .iter()
+            .find_map(|(rect, action)| {
+                rect.contains((mouse.column, mouse.row).into())
+                    .then_some(*action)
+            });
+        if mouse.kind == MouseEventKind::Moved {
+            self.hovered_action = action;
+        }
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+            if let Some(action) = action {
+                self.last_mouse_selected = None;
+                return match action {
+                    ModelRowAction::Pin => self.toggle_highlighted_pin(),
+                    ModelRowAction::Startup => self.set_highlighted_startup(),
+                };
+            }
+        }
         let over_catalog = self
             .catalog_action_hitbox
             .borrow()
@@ -5305,6 +5472,8 @@ impl ModalView for ModelPickerView {
                 ViewAction::None
             }
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                self.hovered_action = None;
+                self.model_action_hits.borrow_mut().clear();
                 self.last_mouse_selected = None;
                 self.hovered_row = None;
                 let pane = self.pane_hitboxes.borrow().iter().find_map(|(rect, pane)| {
@@ -5397,6 +5566,7 @@ impl ModalView for ModelPickerView {
 
 impl ModelPickerView {
     fn render_route(&self, area: Rect, buf: &mut Buffer) {
+        self.model_action_hits.borrow_mut().clear();
         self.row_hitboxes.borrow_mut().clear();
         self.column_hitboxes.borrow_mut().clear();
         self.pane_hitboxes.borrow_mut().clear();
@@ -5490,7 +5660,13 @@ impl ModelPickerView {
 
         let show_rule = content.height >= 10;
         let show_filter_bar = content.height >= 6;
-        let top_rows = 1 + u16::from(show_filter_bar) + u16::from(show_rule);
+        let show_routes = self.purpose == ModelPickerPurpose::Session && content.height >= 10;
+        let stacked_routes = show_routes && content.width < 72;
+        let top_rows = 1
+            + u16::from(show_filter_bar)
+            + u16::from(show_rule)
+            + u16::from(show_routes)
+            + u16::from(stacked_routes);
         let shell = ratatui::layout::Layout::default()
             .direction(ratatui::layout::Direction::Vertical)
             .constraints([
@@ -5587,6 +5763,46 @@ impl ModelPickerView {
                 Style::default().fg(palette::TEXT_MUTED),
             ));
             Paragraph::new(Line::from(filter_spans)).render(filter_row, buf);
+        }
+        if show_routes {
+            let current = self.initial_external_agent_id.clone().unwrap_or_else(|| {
+                format!("{}/{}", self.initial_provider_identity, self.initial_model)
+            });
+            let startup = self
+                .startup_route
+                .as_ref()
+                .map(|(provider, model)| format!("{provider}/{model}"))
+                .unwrap_or_else(|| tr(self.locale, MessageId::ConfigUnavailable).into_owned());
+            let width = if stacked_routes {
+                top.width
+            } else {
+                top.width / 2
+            };
+            for (index, (label, value)) in [
+                (MessageId::ModelPickerSectionCurrent, current),
+                (MessageId::ConfigFactStartup, startup),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let x = if stacked_routes {
+                    top.x
+                } else {
+                    top.x + index as u16 * width
+                };
+                let y = top.y + 2 + if stacked_routes { index as u16 } else { 0 };
+                let label = format!("{}  ", tr(self.locale, label));
+                let available = usize::from(width)
+                    .saturating_sub(unicode_width::UnicodeWidthStr::width(label.as_str()) + 1);
+                Paragraph::new(Line::from(vec![
+                    Span::styled(label, Style::default().fg(palette::TEXT_SOFT)),
+                    Span::styled(
+                        codewhale_tui_kit::ui_text::semantic_truncate(&value, available),
+                        Style::default().fg(palette::TEXT_PRIMARY),
+                    ),
+                ]))
+                .render(Rect::new(x, y, width, 1), buf);
+            }
         }
         if show_rule && top.height >= top_rows {
             render_modal_rule(
@@ -5697,27 +5913,11 @@ impl ModelPickerView {
                 "Ctrl+S {}",
                 tr(self.locale, MessageId::SessionsActionSort)
             ));
-            if self.purpose == ModelPickerPurpose::Session && !searching {
+            if self.highlighted_route().is_some() && self.purpose == ModelPickerPurpose::Session {
+                let fleet_key = if searching { "Ctrl+F" } else { "⇧F" };
                 parts.push(format!(
-                    "⇧D {}",
-                    tr(self.locale, MessageId::PickerActionSetStartupDefault)
-                ));
-            }
-            if self.highlighted_route().is_some() {
-                let (fleet_key, pin_key) = if searching {
-                    ("Ctrl+F", "Ctrl+P")
-                } else {
-                    ("⇧F", "⇧P")
-                };
-                if self.purpose == ModelPickerPurpose::Session {
-                    parts.push(format!(
-                        "{fleet_key} {}",
-                        tr(self.locale, MessageId::PickerActionFleet)
-                    ));
-                }
-                parts.push(format!(
-                    "{pin_key} {}",
-                    tr(self.locale, MessageId::PickerActionPin)
+                    "{fleet_key} {}",
+                    tr(self.locale, MessageId::PickerActionFleet)
                 ));
             }
             let hint_paragraph = Paragraph::new(Line::from(Span::styled(
@@ -6423,6 +6623,10 @@ mod tests {
             hovered_row: None,
             locale: Locale::En,
             pinned_models: Vec::new(),
+            personal_pins: Vec::new(),
+            startup_route: None,
+            model_action_hits: RefCell::default(),
+            hovered_action: None,
             projection: RefCell::new(None),
             sort: None,
             column_hitboxes: RefCell::new(Vec::new()),
@@ -6436,9 +6640,91 @@ mod tests {
         }
     }
 
-    /// Opened for a Fleet row, Enter hands the editor the absolute route
-    /// instead of switching the session; the startup-default chord is the
-    /// same pick.
+    #[test]
+    fn selected_model_actions_have_localized_mouse_targets_at_both_widths() {
+        for (width, locale) in [(48, Locale::ZhHans), (120, Locale::En)] {
+            let mut picker = test_picker();
+            picker.locale = locale;
+            picker.startup_route = Some(("openai".into(), "model".into()));
+            picker.personal_pins.push(PinnedModel {
+                provider: "openai".into(),
+                model: "model".into(),
+                label: None,
+            });
+            let screen = render_text(&picker, width, 36);
+            let compact_text = screen.replace(' ', "");
+            for label in [
+                MessageId::ModelPickerSectionCurrent,
+                MessageId::PickerActionUnpin,
+                MessageId::PickerActionSetStartup,
+            ] {
+                assert!(
+                    compact_text.contains(&tr(locale, label).replace(' ', "")),
+                    "{screen}"
+                );
+            }
+            assert!(screen.contains("openai/model"));
+            let hit = |action| {
+                picker
+                    .model_action_hits
+                    .borrow()
+                    .iter()
+                    .find(|(_, id)| *id == action)
+                    .unwrap()
+                    .0
+            };
+            let pin = hit(ModelRowAction::Pin);
+            let startup = hit(ModelRowAction::Startup);
+            let selected = picker
+                .row_hitboxes
+                .borrow()
+                .iter()
+                .find(|(_, pane, i)| *pane == Pane::Model && *i == 0)
+                .unwrap()
+                .0;
+            assert!(pin.y > selected.y && pin.y <= selected.y + 2);
+            assert!(startup.y >= pin.y && startup.y <= pin.y + 1);
+            let click = |rect: Rect| MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: rect.x + 1,
+                row: rect.y,
+                modifiers: KeyModifiers::NONE,
+            };
+            assert!(
+                matches!(picker.handle_mouse(click(pin)), ViewAction::Emit(ViewEvent::ModelPickerTogglePin {model, ..}) if model=="model")
+            );
+            assert!(
+                matches!(picker.handle_mouse(click(startup)), ViewAction::EmitAndClose(ViewEvent::ModelPickerApplied {model,save_as_startup_default:true,..}) if model=="model")
+            );
+            picker.update_query("model".into());
+            let screen = render_text(&picker, width, 36);
+            assert!(screen.contains("Alt+D"));
+            assert!(matches!(
+                picker.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::ALT)),
+                ViewAction::EmitAndClose(ViewEvent::ModelPickerApplied {
+                    save_as_startup_default: true,
+                    ..
+                })
+            ));
+        }
+    }
+
+    #[test]
+    fn fleet_only_pin_and_distinct_startup_are_reported_independently() {
+        let mut picker = test_picker();
+        picker.startup_route = Some(("openai".into(), "saved-model".into()));
+        picker.pinned_models.push(PinnedModel {
+            provider: "openai".into(),
+            model: "model".into(),
+            label: Some("Fleet".into()),
+        });
+        let screen = render_text(&picker, 100, 36);
+        assert!(screen.contains("openai/model"), "{screen}");
+        assert!(screen.contains("openai/saved-model"), "{screen}");
+        assert!(screen.contains("⇧P pin"), "{screen}");
+        assert!(!screen.contains("Unpin"), "{screen}");
+    }
+
     #[test]
     fn catalog_header_click_matches_keyboard_at_compact_and_wide_sizes() {
         for (width, height) in [(40, 12), (80, 24), (140, 40)] {

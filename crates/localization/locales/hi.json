@@ -1680,6 +1680,8 @@
   "FleetRouteNotInCatalog": " · मौजूदा कैटलॉग में नहीं",
   "PickerActionSetStartupDefault": "आरंभिक डिफ़ॉल्ट के रूप में सेट करें",
   "PickerActionPin": "पिन करें",
+  "PickerActionUnpin": "पिन हटाएँ",
+  "PickerActionSetStartup": "आरंभिक मॉडल बनाएँ",
   "PickerActionFleet": "फ़्लीट",
   "PickerActionCancel": "रद्द करें",
   "PickerActionClear": "साफ़ करें",

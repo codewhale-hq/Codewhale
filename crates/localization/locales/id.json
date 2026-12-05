@@ -1680,6 +1680,8 @@
   "FleetRouteNotInCatalog": " · tidak ada di katalog saat ini",
   "PickerActionSetStartupDefault": "tetapkan sebagai default saat mulai",
   "PickerActionPin": "sematkan",
+  "PickerActionUnpin": "Lepas sematan",
+  "PickerActionSetStartup": "Pakai saat mulai",
   "PickerActionFleet": "armada",
   "PickerActionCancel": "batal",
   "PickerActionClear": "bersihkan",

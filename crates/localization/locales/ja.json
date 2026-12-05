@@ -1699,6 +1699,8 @@
   "FleetRouteNotInCatalog": " · 現在のカタログにありません",
   "PickerActionSetStartupDefault": "起動時の既定値に設定",
   "PickerActionPin": "ピン留め",
+  "PickerActionUnpin": "固定解除",
+  "PickerActionSetStartup": "起動時に使う",
   "PickerActionFleet": "フリート",
   "PickerActionCancel": "キャンセル",
   "PickerActionClear": "クリア",

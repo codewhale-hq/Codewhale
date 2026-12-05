@@ -1699,6 +1699,8 @@
   "FleetRouteNotInCatalog": " · không có trong danh mục hiện tại",
   "PickerActionSetStartupDefault": "đặt làm mặc định khi khởi động",
   "PickerActionPin": "ghim",
+  "PickerActionUnpin": "Bỏ ghim",
+  "PickerActionSetStartup": "Dùng khi khởi động",
   "PickerActionFleet": "đội hình",
   "PickerActionCancel": "hủy",
   "PickerActionClear": "xóa",

@@ -1699,6 +1699,8 @@
   "FleetRouteNotInCatalog": " · 현재 카탈로그에 없음",
   "PickerActionSetStartupDefault": "시작 기본값으로 설정",
   "PickerActionPin": "고정",
+  "PickerActionUnpin": "고정 해제",
+  "PickerActionSetStartup": "시작 모델로 설정",
   "PickerActionFleet": "플릿",
   "PickerActionCancel": "취소",
   "PickerActionClear": "지우기",
