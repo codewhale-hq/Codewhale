@@ -194,7 +194,9 @@ Project MCP approval applies to the reviewed configuration. After a configuratio
 
 To run a listed companion script, pass `skill_script` to the `bash` tool. Set `name` to an enabled native skill that permits model invocation and `path` to the script’s path relative to its skill directory. In `command`, use `node` for a `.mjs` file or `sh` or `bash` for a `.sh` file, followed by the same file’s absolute path and any literal arguments. The local runner requires Node.js for both types of script.
 
-Skill scripts run in the foreground under the usual shell approval and sandbox rules. When the operating system confirms that the interpreter launched with that path and those arguments, the tool records the launch, even if the script later fails. The recorded SHA-256 describes the file checked immediately before launch. To require a particular digest at that check, supply `skill_script.sha256`. The file can still change before the interpreter reads it.
+Skill scripts run locally under the usual shell approval and sandbox rules. The receipt records the skill, entry path, and SHA-256 of the source supplied to the interpreter. Set `skill_script.sha256` to require a particular digest. A script can produce a launch receipt and still exit with an error.
+
+JavaScript companions require synchronous Node.js module hooks, introduced in Node.js 22.15 and 23.5. Relative imports resolve from the companion’s original location. Shell companions receive their original path as `$0` and their literal arguments as `$1`, `$2`, and so on. Use `$0` when locating files relative to a shell companion. [Node.js module hooks](https://nodejs.org/api/module.html#moduleregisterhooksoptions)
 
 ### Non-ASCII names and saved activation
 
