@@ -27,6 +27,8 @@ impl Engine {
             progress.turn_error = Some(reason);
         }
         if let Some(reason) = skip_reason {
+            // A local deadline or permission gate refused execution.
+            turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             return PhaseResult::Return((
                 TurnOutcomeStatus::Failed,
                 Some(format!("RLM code was not run: {reason}")),
@@ -74,7 +76,10 @@ impl Engine {
                         let _ = self
                             .send_event(Event::status(format!("REPL init failed: {e}")))
                             .await;
+                        // The terminal decision happens at the kernel-failed
+                        // funnel below; keep the source paired with the error.
                         progress.turn_error = Some(format!("REPL init failed: {e}"));
+                        progress.turn_error_source = Some(TurnErrorSource::Runtime);
                         return PhaseResult::Break;
                     }
                 };
@@ -215,6 +220,7 @@ impl Engine {
                                 e.clone()
                             },
                         );
+                        progress.turn_error_source = Some(TurnErrorSource::Runtime);
                         // A transport error or timeout means Python
                         // may still be executing unknown code. Do not
                         // send another block into that process or
@@ -227,6 +233,9 @@ impl Engine {
 
             if kernel_failed {
                 self.repl_kernel = None;
+                if let Some(source) = progress.turn_error_source {
+                    turn.latch_terminal_error_source(source);
+                }
                 return PhaseResult::Return((
                     TurnOutcomeStatus::Failed,
                     progress
@@ -277,6 +286,8 @@ impl Engine {
         state.last_response = text.clone();
         if state.mode == crate::core::engine::rlm_host::RlmMode::Completion {
             if text.trim().is_empty() {
+                // The provider produced no content at all.
+                turn.latch_terminal_error_source(TurnErrorSource::Model);
                 return PhaseResult::Return((
                     TurnOutcomeStatus::Failed,
                     Some("empty LLM response".into()),
@@ -308,10 +319,13 @@ impl Engine {
             .run_rlm_code_round(turn, tool_policy, progress, code)
             .await
         {
-            PhaseResult::Ready(()) => PhaseResult::Return((
-                TurnOutcomeStatus::Failed,
-                Some("RLM code was not available on the captured surface".into()),
-            )),
+            PhaseResult::Ready(()) => {
+                turn.latch_terminal_error_source(TurnErrorSource::Runtime);
+                PhaseResult::Return((
+                    TurnOutcomeStatus::Failed,
+                    Some("RLM code was not available on the captured surface".into()),
+                ))
+            }
             PhaseResult::Retry => PhaseResult::Retry,
             PhaseResult::Break => PhaseResult::Break,
             PhaseResult::Return(outcome) => PhaseResult::Return(outcome),

@@ -82,7 +82,7 @@ use super::authority::agent_approval_mode_for_turn;
 use super::authority::{
     PolicyNarrowingEvent, RunOrigin, TurnAuthority, effective_input_policy, shell_policy_for_mode,
 };
-use super::events::{Event, TurnOutcomeStatus, TurnRoute};
+use super::events::{Event, TurnErrorSource, TurnOutcomeStatus, TurnRoute};
 use super::ops::{
     McpManagerUpdate, Op, ProviderRuntimeStatus, SessionContextBudget, SessionSnapshot,
     TurnInputAuthorship, TurnSpec, USER_SHELL_TOOL_ID_PREFIX, UserInputProvenance,
@@ -3262,6 +3262,9 @@ impl Engine {
             routed_usage_dropped_records: 0,
             status,
             error,
+            // A composer shell command runs locally; it never has a model
+            // transport to fail.
+            error_source: Some(TurnErrorSource::Runtime),
             tool_catalog: None,
             base_url: None,
         });
@@ -6258,6 +6261,8 @@ impl Engine {
                 routed_usage_dropped_records: 0,
                 status: TurnOutcomeStatus::Failed,
                 error: Some(message),
+                // Rejected locally before any model dispatch.
+                error_source: Some(TurnErrorSource::Runtime),
                 tool_catalog: None,
                 base_url: None,
             })
@@ -7628,6 +7633,8 @@ impl Engine {
                     routed_usage_dropped_records: 0,
                     status: TurnOutcomeStatus::Failed,
                     error: Some(detail.clone()),
+                    // Local voice preparation failed before dispatch.
+                    error_source: Some(TurnErrorSource::Runtime),
                     tool_catalog: None,
                     base_url: None,
                 });
@@ -7699,6 +7706,8 @@ impl Engine {
                 routed_usage_dropped_records: 0,
                 status: TurnOutcomeStatus::Failed,
                 error: Some(message),
+                // Route preparation failed before any model dispatch.
+                error_source: Some(TurnErrorSource::Runtime),
                 tool_catalog: None,
                 base_url: None,
             });
@@ -8038,6 +8047,8 @@ impl Engine {
                 routed_usage_dropped_records: turn.routed_usage_dropped_records,
                 status,
                 error: error.clone(),
+                // No model client was configured; local setup failed.
+                error_source: Some(TurnErrorSource::Runtime),
                 tool_catalog: None,
                 base_url: None,
             });
@@ -8360,6 +8371,8 @@ impl Engine {
             }
             if let Err(error) = context_update {
                 self.post_turn_budget_stop(&error).await;
+                // Local session-context application failed before dispatch.
+                turn.latch_terminal_error_source(TurnErrorSource::Runtime);
                 return (TurnOutcomeStatus::Failed, Some(error));
             }
             let Some(surface) = surface else {
@@ -8388,6 +8401,8 @@ impl Engine {
             Err(panic) => {
                 let detail = codewhale_util::utils::panic_message(&*panic);
                 codewhale_util::utils::record_caught_panic("engine-event-loop", &detail);
+                // An internal panic is local engine work, never the provider.
+                turn.latch_terminal_error_source(TurnErrorSource::Runtime);
                 (
                     TurnOutcomeStatus::Failed,
                     Some(format!(
@@ -8505,6 +8520,8 @@ impl Engine {
             routed_usage_dropped_records: turn.routed_usage_dropped_records,
             status,
             error: error.clone(),
+            // Latched by the turn loop where the failure became terminal.
+            error_source: turn.terminal_error_source,
             tool_catalog: turn_catalog,
             base_url: base_url_for_event,
         });
@@ -8656,6 +8673,8 @@ impl Engine {
                     routed_usage_dropped_records: 0,
                     status: TurnOutcomeStatus::Failed,
                     error: Some(message),
+                    // Purge is a local runtime operation.
+                    error_source: Some(TurnErrorSource::Runtime),
                     tool_catalog: None,
                     base_url: None,
                 })
@@ -8748,6 +8767,8 @@ impl Engine {
                 routed_usage_dropped_records: 0,
                 status,
                 error,
+                // Purge is a local runtime operation.
+                error_source: Some(TurnErrorSource::Runtime),
                 tool_catalog: None,
                 base_url: None,
             })

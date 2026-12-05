@@ -625,9 +625,12 @@ pub fn event_to_protocol(event: &Event, ids: &ProtocolIds) -> wire::EventMsg {
             routed_usage_dropped_records,
             status,
             error,
+            source_accounting: _,
+            // Internal producer evidence is not part of the wire protocol:
+            // hosts that need it subscribe to engine events.
+            error_source: _,
             tool_catalog,
             base_url,
-            ..
         } => wire::EventMsg::TurnComplete {
             thread_id,
             session_id,
@@ -1517,6 +1520,7 @@ mod tests {
         };
         let complete = event_to_protocol(
             &Event::TurnComplete {
+                error_source: None,
                 source_accounting: false,
 
                 turn_id: None,
@@ -1596,6 +1600,7 @@ mod tests {
     #[test]
     fn manual_compaction_terminal_keeps_its_operation_id_in_projection() {
         let event = Event::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -1613,6 +1618,44 @@ mod tests {
         assert_eq!(value["compaction_id"], "compact-1");
         assert!(value.get("turn_id").is_none());
         assert!(value.get("submission_id").is_none());
+    }
+
+    /// The error source is engine-event evidence only. Whatever its producer
+    /// classified, the wire terminal carries the status and the error string
+    /// and never the classification.
+    #[test]
+    fn terminal_error_source_is_not_projected_to_the_wire() {
+        for source in [
+            crate::core::events::TurnErrorSource::Model,
+            crate::core::events::TurnErrorSource::Runtime,
+        ] {
+            let event = Event::TurnComplete {
+                source_accounting: false,
+
+                turn_id: Some("turn-1".into()),
+                submission_id: None,
+                compaction_id: None,
+                usage: Usage::default(),
+                parent_route_usage: Usage::default(),
+                routed_usage_dropped_records: 0,
+                status: TurnOutcomeStatus::Failed,
+                error_source: Some(source),
+                error: Some("terminal failure".into()),
+                tool_catalog: None,
+                base_url: None,
+            };
+            let terminal = serde_json::to_value(event.to_protocol(&ids())).unwrap();
+            assert_eq!(terminal["status"], "failed");
+            assert_eq!(terminal["error"], "terminal failure");
+            assert!(terminal.get("error_source").is_none());
+            // The serialized wire payload never carries the field, so a host
+            // on the protocol stream cannot even observe its absence by name.
+            let raw = serde_json::to_string(&event.to_protocol(&ids())).unwrap();
+            assert!(
+                !raw.contains("error_source"),
+                "wire payload leaked the engine-side classification: {raw}"
+            );
+        }
     }
 
     /// The guard is the exhaustive `match` in `event_to_protocol`: this test
@@ -1665,6 +1708,7 @@ mod tests {
                 submission_id: Some("sub-host-1".into()),
             },
             Event::TurnComplete {
+                error_source: None,
                 source_accounting: false,
 
                 turn_id: Some("turn-1".into()),

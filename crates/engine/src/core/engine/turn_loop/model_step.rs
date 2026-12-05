@@ -22,6 +22,8 @@ impl Engine {
         let child_job = self.child_job();
         if let Some(job) = child_job.as_ref() {
             if let Err(error) = job.project(&self.session.messages, job.steps()).await {
+                // Local child-state persistence failed before any dispatch.
+                turn.latch_terminal_error_source(TurnErrorSource::Runtime);
                 return PhaseResult::Return((
                     TurnOutcomeStatus::Failed,
                     Some(format!(
@@ -51,6 +53,8 @@ impl Engine {
                 {
                     return PhaseResult::Return((TurnOutcomeStatus::Interrupted, None));
                 }
+                // Local child-receipt bookkeeping failed before any dispatch.
+                turn.latch_terminal_error_source(TurnErrorSource::Runtime);
                 return PhaseResult::Return((
                     TurnOutcomeStatus::Failed,
                     Some(format!(
@@ -71,6 +75,8 @@ impl Engine {
                 if self.cancel_token.is_cancelled() {
                     return PhaseResult::Return((TurnOutcomeStatus::Interrupted, None));
                 }
+                // Local event delivery failed before any dispatch.
+                turn.latch_terminal_error_source(TurnErrorSource::Runtime);
                 return PhaseResult::Return((
                     TurnOutcomeStatus::Failed,
                     Some(format!(
@@ -318,6 +324,8 @@ impl Engine {
                             Ok(true) => {
                                 turn.unanswered_user_message = None;
                                 self.emit_session_updated().await;
+                                // The provider rejection stays the primary cause.
+                                turn.latch_terminal_error_source(TurnErrorSource::Model);
                                 return PhaseResult::Return((
                                     TurnOutcomeStatus::Failed,
                                     Some(codewhale_config::persistence::redact_secrets(&format!(
@@ -329,6 +337,7 @@ impl Engine {
                                 self.clear_child_pending_route();
                             }
                             Err(error) => {
+                                turn.latch_terminal_error_source(TurnErrorSource::Model);
                                 return PhaseResult::Return((
                                     TurnOutcomeStatus::Failed,
                                     Some(codewhale_config::persistence::redact_secrets(&format!(
@@ -338,6 +347,7 @@ impl Engine {
                             }
                         },
                         Err(error) => {
+                            turn.latch_terminal_error_source(TurnErrorSource::Model);
                             return PhaseResult::Return((
                                 TurnOutcomeStatus::Failed,
                                 Some(codewhale_config::persistence::redact_secrets(&format!(
@@ -552,6 +562,7 @@ impl Engine {
                         }
                         Ok(false) => {}
                         Err(error) => {
+                            turn.latch_terminal_error_source(TurnErrorSource::Model);
                             return PhaseResult::Return((
                                 TurnOutcomeStatus::Failed,
                                 Some(format!(
@@ -561,7 +572,10 @@ impl Engine {
                         }
                     }
                 }
+                // Terminal stream-open failure after every retry budget is
+                // spent: the provider/model transport is the producer.
                 progress.turn_error = Some(display_message);
+                turn.latch_terminal_error_source(TurnErrorSource::Model);
                 if envelope.severity == codewhale_error_taxonomy::ErrorSeverity::Warning {
                     envelope.severity = codewhale_error_taxonomy::ErrorSeverity::Error;
                 }
@@ -784,6 +798,8 @@ impl Engine {
                 };
                 self.add_interrupted_assistant_text(&current_text_visible)
                     .await;
+                // The provider stream produced an unusable response.
+                turn.latch_terminal_error_source(TurnErrorSource::Model);
                 return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
             }
             // Rejected fragments remain in the interrupted Session/code receipt,
@@ -812,6 +828,8 @@ impl Engine {
         ) {
             self.add_interrupted_assistant_text(&current_text_visible)
                 .await;
+            // The model produced tool-call ids the wire protocol cannot admit.
+            turn.latch_terminal_error_source(TurnErrorSource::Model);
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error.to_string())));
         }
 
@@ -882,6 +900,9 @@ impl Engine {
                     )
                 };
                 codewhale_runtime::logging::warn(&error);
+                // The provider stopped without a complete response or accepted
+                // tool call.
+                turn.latch_terminal_error_source(TurnErrorSource::Model);
                 return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
             }
         }
@@ -910,6 +931,8 @@ impl Engine {
                 let _ = self.send_stream_event(Event::error(envelope)).await;
                 self.add_interrupted_assistant_text(&current_text_visible)
                     .await;
+                // The model emitted more calls than the admission gate allows.
+                turn.latch_terminal_error_source(TurnErrorSource::Model);
                 return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
             }
             final_text = parsed.clean_text;
@@ -931,6 +954,7 @@ impl Engine {
             ) {
                 self.add_interrupted_assistant_text(&current_text_visible)
                     .await;
+                turn.latch_terminal_error_source(TurnErrorSource::Model);
                 return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error.to_string())));
             }
         }
@@ -953,6 +977,11 @@ impl Engine {
             self.add_interrupted_assistant_text(&current_text_visible)
                 .await;
             turn.stop_diagnostics.last_response_tool_calls_suppressed = Some(tool_uses.len());
+            // The error (and its paired source, when the producer classified
+            // it) was latched where the stream failed.
+            if let Some(source) = progress.turn_error_source {
+                turn.latch_terminal_error_source(source);
+            }
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
         }
 
@@ -1015,6 +1044,8 @@ impl Engine {
             self.add_interrupted_assistant_text(&current_text_visible)
                 .await;
             let reason = stop_reason.as_deref().expect("matched tool stop");
+            // The provider promised a tool call and delivered none.
+            turn.latch_terminal_error_source(TurnErrorSource::Model);
             return PhaseResult::Return((
                 TurnOutcomeStatus::Failed,
                 Some(
@@ -1186,6 +1217,7 @@ impl Engine {
                 .permission_denial_rounds_without_progress = 0;
         }
         progress.turn_error = None;
+        progress.turn_error_source = None;
         let _ = self
             .send_event(Event::status("Continuing — queued steer input"))
             .await;
@@ -1249,6 +1281,8 @@ impl Engine {
         ));
         let display_message = format!("{hint}\n{detail}");
         progress.turn_error = Some(display_message.clone());
+        // The provider rejected the request's image count.
+        progress.turn_error_source = Some(TurnErrorSource::Model);
         let _ = self
             .send_event(Event::error(
                 codewhale_error_taxonomy::ErrorEnvelope::image_count_exceeded(display_message),
@@ -1301,6 +1335,7 @@ impl Engine {
                     () = job.authority.runtime.cancel_token.cancelled() => Some(PhaseResult::Return((TurnOutcomeStatus::Interrupted, None))),
                     () = tokio::time::sleep(delay) => {
                         progress.turn_error = None;
+                        progress.turn_error_source = None;
                         Some(PhaseResult::Retry)
                     }
                 }

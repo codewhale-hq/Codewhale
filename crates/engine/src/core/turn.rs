@@ -124,7 +124,23 @@ pub struct TurnContext {
     /// request (capability, auth, unreachable). The turn then fails on that
     /// cause, not on the context budget the recovery was trying to fix.
     pub context_recovery_rejection: Option<anyhow::Error>,
+    /// Producer of [`Self::context_recovery_rejection`], stored where the
+    /// rejection is: a provider rejection is [`TurnErrorSource::Model`];
+    /// the local compaction-disabled and compaction-thrash refusals are
+    /// [`TurnErrorSource::Runtime`]. Consumed together with the rejection.
+    pub context_recovery_source: Option<super::events::TurnErrorSource>,
     pub recent_actions: Vec<RecentReviewAction>,
+
+    /// Producer of the error this turn failed with, latched by the turn loop
+    /// only where a failure becomes the terminal decision — never by an
+    /// advisory error event, a recovered retry, or a step that continues.
+    /// Terminal sites latch immediately before their `Failed` return, and
+    /// funnel sites latch once where a paired failure is returned, so the
+    /// value read by the terminal `TurnComplete` engine event is the
+    /// producer of the error the turn actually failed with. `None` for
+    /// completed/interrupted turns and for failure paths whose producer
+    /// does not classify.
+    pub terminal_error_source: Option<super::events::TurnErrorSource>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,7 +186,9 @@ impl TurnContext {
             compaction_refusal_notified: false,
             pending_route: None,
             context_recovery_rejection: None,
+            context_recovery_source: None,
             recent_actions: Vec::new(),
+            terminal_error_source: None,
         }
     }
 
@@ -221,6 +239,16 @@ impl TurnContext {
         let mut snapshot = self.last_request_snapshot.take()?;
         snapshot.terminal = Some(self.stop_diagnostics.clone());
         Some(snapshot)
+    }
+
+    /// Latch the producer of the error this turn is failing with. Called only
+    /// where the turn loop selects its final failure — immediately before a
+    /// terminal `Failed` return, or once at the funnel that returns a failure
+    /// paired with its source — so advisory errors and later-recovered
+    /// attempts never write it. The write itself is last-writer-wins; the
+    /// discipline above is what makes the value the terminal one.
+    pub fn latch_terminal_error_source(&mut self, source: super::events::TurnErrorSource) {
+        self.terminal_error_source = Some(source);
     }
 
     /// Add usage from an API response

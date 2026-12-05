@@ -17302,6 +17302,7 @@ fn user_input_completion_preserves_newer_question_and_dispatch() {
     observe_human_request_settlement(
         &mut app,
         &EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -17351,6 +17352,7 @@ fn user_input_turn_end_cancel_and_disconnect_retire_question_views() {
             _ => observe_human_request_settlement(
                 &mut app,
                 &EngineEvent::TurnComplete {
+                    error_source: None,
                     source_accounting: false,
 
                     turn_id: None,
@@ -20206,6 +20208,7 @@ fn local_cancel_marks_late_stream_events_for_suppression() {
     ));
     assert!(!suppress_engine_event_after_local_cancel(
         &EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -20239,6 +20242,7 @@ fn turn_end_outbox_uses_the_terminal_events_owner() {
     app.runtime_turn_id = Some("turn-model".to_string());
 
     let model_terminal = EngineEvent::TurnComplete {
+        error_source: None,
         source_accounting: false,
 
         turn_id: Some("turn-model".to_string()),
@@ -20262,6 +20266,7 @@ fn turn_end_outbox_uses_the_terminal_events_owner() {
     assert_eq!(model.turn_id.as_deref(), Some("turn-model"));
 
     let rejected_terminal = EngineEvent::TurnComplete {
+        error_source: None,
         source_accounting: false,
 
         turn_id: None,
@@ -20285,6 +20290,7 @@ fn turn_end_outbox_uses_the_terminal_events_owner() {
     assert!(rejected.turn_id.is_none());
 
     let compaction_terminal = EngineEvent::TurnComplete {
+        error_source: None,
         source_accounting: false,
 
         turn_id: None,

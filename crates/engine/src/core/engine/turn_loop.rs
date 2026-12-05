@@ -14,6 +14,7 @@ use super::dispatch::{
 use super::search_consent::SearchConsentStep;
 use super::*;
 use crate::core::authority::{ToolPermission, resolve_tool_permission};
+use crate::core::events::TurnErrorSource;
 use crate::core::ops::UserInputProvenance;
 use crate::llm_client::LlmError;
 use crate::runtime_handoff::{
@@ -36,6 +37,10 @@ const MAX_IMAGE_COUNT_RECOVERIES: u8 = 3;
 // Engine session, clocks, event queue, prompt and approval owners remain authoritative.
 struct TurnLoopProgress {
     turn_error: Option<String>,
+    /// Set and cleared exactly where `turn_error` is, so the paired source
+    /// travels with the error to the funnel that finally returns it. `None`
+    /// when the error's producer does not classify.
+    turn_error_source: Option<TurnErrorSource>,
     step_budget_exhaustion_is_terminal: bool,
     final_report_sent: bool,
     context_recovery_attempts: u8,
@@ -1891,7 +1896,12 @@ impl Engine {
             },
         ) {
             Ok(evicted) => evicted,
-            Err(error) => return (TurnOutcomeStatus::Failed, Some(error.to_string())),
+            Err(error) => {
+                // Measurement runs through the model client, so a failure here
+                // is provider-side, not local engine work.
+                turn.latch_terminal_error_source(TurnErrorSource::Model);
+                return (TurnOutcomeStatus::Failed, Some(error.to_string()));
+            }
         };
         super::tool_catalog::remove_evicted_cache_activations(
             &tool_catalog,
@@ -2034,6 +2044,7 @@ impl Engine {
 
         let mut progress = TurnLoopProgress {
             turn_error,
+            turn_error_source: None,
             step_budget_exhaustion_is_terminal,
             final_report_sent,
             context_recovery_attempts,
@@ -2072,6 +2083,14 @@ impl Engine {
                 PhaseResult::Retry => continue,
                 PhaseResult::Break => break,
                 PhaseResult::Return(outcome) => {
+                    // A phase may produce a failure whose error (and paired
+                    // source) was recorded where it originated; latch the
+                    // source before the outcome leaves the loop.
+                    if outcome.0 == TurnOutcomeStatus::Failed
+                        && let Some(source) = progress.turn_error_source.take()
+                    {
+                        turn.latch_terminal_error_source(source);
+                    }
                     self.send_answer_retry_summary(&turn.stop_diagnostics, outcome.0)
                         .await;
                     return outcome;
@@ -2085,6 +2104,14 @@ impl Engine {
                 PhaseResult::Retry => continue,
                 PhaseResult::Break => break,
                 PhaseResult::Return(outcome) => {
+                    // A phase may produce a failure whose error (and paired
+                    // source) was recorded where it originated; latch the
+                    // source before the outcome leaves the loop.
+                    if outcome.0 == TurnOutcomeStatus::Failed
+                        && let Some(source) = progress.turn_error_source.take()
+                    {
+                        turn.latch_terminal_error_source(source);
+                    }
                     self.send_answer_retry_summary(&turn.stop_diagnostics, outcome.0)
                         .await;
                     return outcome;
@@ -2098,6 +2125,14 @@ impl Engine {
                 PhaseResult::Retry => continue,
                 PhaseResult::Break => break,
                 PhaseResult::Return(outcome) => {
+                    // A phase may produce a failure whose error (and paired
+                    // source) was recorded where it originated; latch the
+                    // source before the outcome leaves the loop.
+                    if outcome.0 == TurnOutcomeStatus::Failed
+                        && let Some(source) = progress.turn_error_source.take()
+                    {
+                        turn.latch_terminal_error_source(source);
+                    }
                     self.send_answer_retry_summary(&turn.stop_diagnostics, outcome.0)
                         .await;
                     return outcome;
@@ -2111,6 +2146,14 @@ impl Engine {
                 PhaseResult::Retry => continue,
                 PhaseResult::Break => break,
                 PhaseResult::Return(outcome) => {
+                    // A phase may produce a failure whose error (and paired
+                    // source) was recorded where it originated; latch the
+                    // source before the outcome leaves the loop.
+                    if outcome.0 == TurnOutcomeStatus::Failed
+                        && let Some(source) = progress.turn_error_source.take()
+                    {
+                        turn.latch_terminal_error_source(source);
+                    }
                     self.send_answer_retry_summary(&turn.stop_diagnostics, outcome.0)
                         .await;
                     return outcome;
@@ -2135,6 +2178,10 @@ impl Engine {
             }
             self.send_answer_retry_summary(&turn.stop_diagnostics, TurnOutcomeStatus::Failed)
                 .await;
+            // The source was paired with this error where it was produced.
+            if let Some(source) = progress.turn_error_source.take() {
+                turn.latch_terminal_error_source(source);
+            }
             return (TurnOutcomeStatus::Failed, Some(err));
         }
         let running = foreground_children

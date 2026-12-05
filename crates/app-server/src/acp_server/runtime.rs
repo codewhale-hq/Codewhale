@@ -834,6 +834,7 @@ mod tests {
             engine
                 .tx_event
                 .send(Event::TurnComplete {
+                    error_source: None,
                     source_accounting: false,
 
                     turn_id: None,

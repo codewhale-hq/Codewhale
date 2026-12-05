@@ -2239,6 +2239,7 @@ mod tests {
             ..Usage::default()
         };
         Event::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,

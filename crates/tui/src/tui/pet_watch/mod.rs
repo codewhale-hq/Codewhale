@@ -447,6 +447,7 @@ mod tests {
     }
     fn turn_completed() -> Event {
         Event::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -644,6 +645,7 @@ mod tests {
 
         let turn = metadata(
             &Event::TurnComplete {
+                error_source: None,
                 source_accounting: false,
 
                 turn_id: None,

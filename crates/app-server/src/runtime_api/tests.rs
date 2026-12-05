@@ -4183,6 +4183,7 @@ async fn compatibility_stream_closes_losslessly_across_replay_live_handoff() -> 
             .await;
         let _ = tx_event
             .send(EngineEvent::TurnComplete {
+                error_source: None,
                 source_accounting: false,
 
                 turn_id: None,
@@ -4462,6 +4463,7 @@ async fn compatibility_stream_exposes_and_resolves_user_input_without_answer_ech
         harness
             .tx_event
             .send(EngineEvent::TurnComplete {
+                error_source: None,
                 source_accounting: false,
 
                 turn_id: None,
@@ -4870,6 +4872,7 @@ async fn thread_endpoints_expose_lifecycle_contract() -> Result<()> {
                         .await;
                     let _ = tx_event
                         .send(EngineEvent::TurnComplete {
+                            error_source: None,
                             source_accounting: false,
 
                             turn_id: None,
@@ -4896,6 +4899,7 @@ async fn thread_endpoints_expose_lifecycle_contract() -> Result<()> {
                 Op::CompactContext { .. } => {
                     let _ = tx_event
                         .send(EngineEvent::TurnComplete {
+                            error_source: None,
                             source_accounting: false,
 
                             turn_id: None,
@@ -5041,6 +5045,7 @@ async fn turn_endpoint_operation_key_returns_original_and_conflicts_on_mismatch(
             sleep(Duration::from_millis(20)).await;
             let _ = tx_event
                 .send(EngineEvent::TurnComplete {
+                    error_source: None,
                     source_accounting: false,
 
                     turn_id: None,
@@ -5503,6 +5508,7 @@ async fn turn_operation_lookup_is_authenticated_read_only_and_survives_restart()
         harness
             .tx_event
             .send(EngineEvent::TurnComplete {
+                error_source: None,
                 source_accounting: false,
                 turn_id: None,
                 submission_id: None,
@@ -5660,6 +5666,7 @@ async fn events_endpoint_respects_since_seq_cursor() -> Result<()> {
             .await;
         let _ = tx_event
             .send(EngineEvent::TurnComplete {
+                error_source: None,
                 source_accounting: false,
 
                 turn_id: None,
@@ -6619,6 +6626,7 @@ async fn steer_and_interrupt_endpoints_work_on_active_turn() -> Result<()> {
         sleep(Duration::from_millis(60)).await;
         let _ = tx_event
             .send(EngineEvent::TurnComplete {
+                error_source: None,
                 source_accounting: false,
 
                 turn_id: None,
@@ -7180,6 +7188,7 @@ async fn stream_endpoint_remains_backward_compatible() -> Result<()> {
             .await;
         let _ = tx_event
             .send(EngineEvent::TurnComplete {
+                error_source: None,
                 source_accounting: false,
 
                 turn_id: None,
@@ -9905,6 +9914,7 @@ async fn session_create_from_thread_rejects_active_turn() -> Result<()> {
             .await;
         let _ = tx_event
             .send(EngineEvent::TurnComplete {
+                error_source: None,
                 source_accounting: false,
 
                 turn_id: None,
@@ -23404,6 +23414,7 @@ async fn runtime_image_http_rejects_before_dispatch_and_accepts_large_canonical_
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -30790,6 +30801,7 @@ async fn runtime_api_owner_composers_record_person_messages_while_mobile_device_
                 sleep(Duration::from_millis(10)).await;
                 let _ = tx_event
                     .send(EngineEvent::TurnComplete {
+                        error_source: None,
                         source_accounting: false,
                         turn_id: None,
                         submission_id: None,

@@ -49,6 +49,9 @@ impl Engine {
         // named, matching how the step ceiling below reports.
         if let Some(error) = self.turn_wall_clock_exhausted_error() {
             self.post_turn_budget_stop(&error).await;
+            // A local wall-clock budget stops the turn before another
+            // billable request.
+            turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
         }
 
@@ -122,6 +125,7 @@ impl Engine {
             }
             if turn.at_max_steps() {
                 job.stop_for_limit(codewhale_protocol::agent_run::AgentLimitKind::Step);
+                turn.latch_terminal_error_source(TurnErrorSource::Runtime);
                 return PhaseResult::Return((
                     TurnOutcomeStatus::Failed,
                     Some("child model-step work budget exhausted".into()),
@@ -162,6 +166,9 @@ impl Engine {
                     turn.budget_source.key_label(),
                 );
                 self.post_turn_budget_stop(&error).await;
+                // A configured step ceiling is local engine policy, not a
+                // provider failure.
+                turn.latch_terminal_error_source(TurnErrorSource::Runtime);
                 return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
             }
         }
@@ -221,6 +228,7 @@ impl Engine {
             .await
         {
             self.post_turn_budget_stop(&error).await;
+            turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
         }
         match self
@@ -752,6 +760,8 @@ impl Engine {
                     message.clone(),
                 )))
                 .await;
+            // Repeated local compaction thrash is engine-side, not provider-side.
+            turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(message)));
         }
         if progress.context_recovery_attempts >= MAX_CONTEXT_RECOVERY_ATTEMPTS {
@@ -762,6 +772,7 @@ impl Engine {
                 input_budget,
             );
             progress.turn_error = Some(message.clone());
+            turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             let _ = self
                 .send_event(Event::error(ErrorEnvelope::context_overflow(message)))
                 .await;
@@ -784,6 +795,9 @@ impl Engine {
         // cause, and a history with nothing to summarize is a
         // window problem, not a failed compaction.
         if let Some(message) = self.report_context_recovery_failure(turn).await {
+            // The source was stored beside the rejection: Model for a
+            // provider rejection, Runtime for the local disabled/thrash
+            // refusals that borrow the same slot.
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(message)));
         }
         let message = if crate::compaction::has_compactable_history(&self.session.messages) {
@@ -808,6 +822,9 @@ impl Engine {
                 message.clone(),
             )))
             .await;
+        // The history cannot fit this route's context window; a local window
+        // budget, not a provider failure.
+        turn.latch_terminal_error_source(TurnErrorSource::Runtime);
         PhaseResult::Return((TurnOutcomeStatus::Failed, Some(message)))
     }
 
@@ -821,6 +838,8 @@ impl Engine {
     ) -> PhaseResult<PreparedModelStep> {
         let state = self.rlm_host.as_ref().expect("RLM host");
         if let Err(error) = state.caller.validate_live() {
+            // Local RLM caller validation, not a provider response.
+            turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error.to_string())));
         }
         if self.cancel_token.is_cancelled() {
@@ -830,11 +849,13 @@ impl Engine {
             ));
         }
         if let Some(error) = self.turn_wall_clock_exhausted_error() {
+            turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
         }
         if turn.at_max_steps() {
             let state = self.rlm_host.as_mut().expect("RLM host");
             state.termination = Some(crate::rlm::turn::RlmTermination::Exhausted);
+            turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             return PhaseResult::Return((
                 TurnOutcomeStatus::Failed,
                 Some(format!(
@@ -871,6 +892,7 @@ impl Engine {
             .apply_instruction_budget_notices(&[], planned_output_tokens)
             .await
         {
+            turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
         }
         let estimated = turn
@@ -897,6 +919,7 @@ impl Engine {
                 )
                 .unwrap_or(budget.input_budget_ceiling)
         }) {
+            turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some("RLM whole round history exceeds the captured route context budget; history was not truncated".into())));
         }
         let mut request = prepare_primary_turn_request(PrimaryTurnRequest {
@@ -923,6 +946,7 @@ impl Engine {
             request.max_tokens,
             estimated,
         ) else {
+            turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some("RLM whole round history leaves no output room in the captured route context window; history was not truncated".into())));
         };
         request.max_tokens =

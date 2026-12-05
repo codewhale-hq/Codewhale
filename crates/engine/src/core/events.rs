@@ -54,6 +54,57 @@ pub enum TurnOutcomeStatus {
     Failed,
 }
 
+/// Producer of the error a failed turn ended with, classified by the turn
+/// loop where the failure became the terminal decision. This is engine-side
+/// evidence for hosts: a `Model` failure is the provider/model transport
+/// failing (retryable, a candidate for route re-derivation), while a
+/// `Runtime` failure is local engine work (budgets, route preparation,
+/// panics, shutdown) worth reporting or reproducing. It is deliberately not
+/// inferred from the error's display text, the selected route, or advisory
+/// error events, and it is not part of the wire protocol.
+///
+/// Relationship to the existing taxonomy: advisory error envelopes already
+/// carry a [`codewhale_error_taxonomy::ErrorCategory`], and run receipts
+/// project that category through
+/// [`crate::core::termination::classify_turn_termination`] into
+/// `RunTerminationReason`. `TurnErrorSource` is the terminal-EVENT
+/// projection of the same taxonomy: the categories those receipts report as
+/// `ModelError` project onto [`TurnErrorSource::Model`], and
+/// `State`/`Internal` (receipts: `InfrastructureError`) project onto
+/// [`TurnErrorSource::Runtime`]. The projection is coarser by design —
+/// `Budget`, `Timeout`, and `Tool` name causes that can be either
+/// provider-side or a local decision, so [`Self::for_error_category`]
+/// returns `None` for them and the turn loop classifies from the actual
+/// producer instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnErrorSource {
+    Model,
+    Runtime,
+}
+
+impl TurnErrorSource {
+    /// Terminal-event projection of a shared taxonomy category, where the
+    /// category alone determines the producer. `None` where the category is
+    /// ambiguous: `Budget` and `Timeout` cover both provider-side limits and
+    /// locally enforced ones, and `Tool` names tool execution, which does not
+    /// terminate the turn loop itself — those sources are classified by the
+    /// producing code path, not by the category.
+    #[must_use]
+    pub fn for_error_category(category: codewhale_error_taxonomy::ErrorCategory) -> Option<Self> {
+        use codewhale_error_taxonomy::ErrorCategory;
+        match category {
+            ErrorCategory::Network
+            | ErrorCategory::Authentication
+            | ErrorCategory::Authorization
+            | ErrorCategory::RateLimit
+            | ErrorCategory::InvalidInput
+            | ErrorCategory::Parse => Some(Self::Model),
+            ErrorCategory::State | ErrorCategory::Internal => Some(Self::Runtime),
+            ErrorCategory::Budget | ErrorCategory::Timeout | ErrorCategory::Tool => None,
+        }
+    }
+}
+
 /// Provider/model route resolved for a model-backed turn.
 ///
 /// Emitted at `RouteDispatched` so hosts retain provenance until the matching
@@ -565,6 +616,11 @@ pub enum Event {
         routed_usage_dropped_records: u64,
         status: TurnOutcomeStatus,
         error: Option<String>,
+        /// Source of this exact terminal error, when its producer classified
+        /// it. `None` for successful/interrupted turns and for failure paths
+        /// whose producer does not classify. Engine-event evidence only:
+        /// deliberately not projected onto the wire protocol.
+        error_source: Option<TurnErrorSource>,
         /// Tool catalog sent with this turn's model request.
         tool_catalog: Option<Vec<Tool>>,
         /// API base URL used by this turn's client.
@@ -1419,6 +1475,67 @@ mod status_visibility_tests {
                 approval_wait_tool_call(not_a_heartbeat),
                 None,
                 "{not_a_heartbeat}"
+            );
+        }
+    }
+}
+
+/// The terminal-event source is the event projection of the shared error
+/// taxonomy, so the two surfaces must agree on which categories are
+/// provider-side.
+#[cfg(test)]
+mod turn_error_source_tests {
+    use super::{TurnErrorSource, TurnOutcomeStatus};
+    use crate::core::termination::{RunTerminationReason, classify_turn_termination};
+    use codewhale_error_taxonomy::ErrorCategory;
+
+    #[test]
+    fn error_source_projection_agrees_with_termination_receipts() {
+        for category in [
+            ErrorCategory::Network,
+            ErrorCategory::Authentication,
+            ErrorCategory::Authorization,
+            ErrorCategory::RateLimit,
+            ErrorCategory::InvalidInput,
+            ErrorCategory::Parse,
+        ] {
+            assert_eq!(
+                classify_turn_termination(TurnOutcomeStatus::Failed, Some(category), false, false),
+                RunTerminationReason::ModelError,
+                "{category:?} must stay a model-error receipt"
+            );
+            assert_eq!(
+                TurnErrorSource::for_error_category(category),
+                Some(TurnErrorSource::Model),
+                "{category:?} must project onto the terminal event source Model"
+            );
+        }
+        for category in [ErrorCategory::State, ErrorCategory::Internal] {
+            assert_eq!(
+                classify_turn_termination(TurnOutcomeStatus::Failed, Some(category), false, false),
+                RunTerminationReason::InfrastructureError,
+                "{category:?} must stay an infrastructure receipt"
+            );
+            assert_eq!(
+                TurnErrorSource::for_error_category(category),
+                Some(TurnErrorSource::Runtime),
+                "{category:?} must project onto the terminal event source Runtime"
+            );
+        }
+        for category in [
+            ErrorCategory::Budget,
+            ErrorCategory::Timeout,
+            ErrorCategory::Tool,
+        ] {
+            assert_ne!(
+                classify_turn_termination(TurnOutcomeStatus::Failed, Some(category), false, false),
+                RunTerminationReason::ModelError,
+                "{category:?} must not be a model-error receipt"
+            );
+            assert_eq!(
+                TurnErrorSource::for_error_category(category),
+                None,
+                "{category:?} is producer-ambiguous and must not project"
             );
         }
     }
