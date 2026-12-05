@@ -4449,6 +4449,37 @@ fn masked_diagnostic_names_the_selected_project_layer_and_uses_character_columns
 }
 
 #[test]
+fn doctor_points_at_the_original_provider_table_spelling_before_root_fallback() {
+    use crate::legacy_root::LegacyRootField::BaseUrl;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join(CONFIG_FILE_NAME);
+    for (name, provider) in [
+        ("ollama_cloud", ProviderKind::OllamaCloud),
+        ("nvidia_nim", ProviderKind::NvidiaNim),
+        ("nim", ProviderKind::NvidiaNim),
+        ("chatgpt-codex", ProviderKind::OpenaiCodex),
+    ] {
+        let raw = format!(
+            "provider = 'deepseek'\nbase_url = 'https://api.deepseek.com'\n[providers.{name}]\nbase_url = 'invalid-private'\n"
+        );
+        fs::write(&path, &raw).unwrap();
+        let store = ConfigStore::load(Some(path.clone())).unwrap();
+        assert_eq!(
+            store.provider_field_offset(provider, BaseUrl),
+            raw.rfind("base_url")
+        );
+        assert_eq!(
+            store.provider_field_offset(ProviderKind::Deepseek, BaseUrl),
+            raw.find("base_url")
+        );
+        assert_eq!(
+            store.provider_field_offset(ProviderKind::Anthropic, BaseUrl),
+            None
+        );
+    }
+}
+
+#[test]
 fn config_store_rendered_body_preserves_comments_at_legacy_deepseek_path() {
     // #3410 legacy case: a config still living under `.deepseek/` keeps its
     // comments when written back through a transaction at the same path.
