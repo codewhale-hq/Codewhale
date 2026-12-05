@@ -3,7 +3,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use encoding_rs::{CoderResult, Decoder, UTF_8};
+use encoding_rs::{CoderResult, Decoder, Encoding, UTF_8};
 
 const BOUNDED_OUTPUT_MAX_LINES: usize = 400;
 const BOUNDED_OUTPUT_MAX_BYTES: usize = 16 * 1024;
@@ -771,6 +771,147 @@ pub(super) fn new_shared_raw_output() -> SharedRawOutput {
     Arc::new(Mutex::new(RawOutputBuffer::new()))
 }
 
+/// Decode a self-contained slice of raw shell output as UTF-8, falling back
+/// to the Windows ANSI code page (ACP) only when the bytes are not valid
+/// UTF-8.
+///
+/// Use this for whole-buffer decodes — the synchronous result, the full
+/// output view, and tail windows — not for per-poll deltas. Deltas stay
+/// lossy until they share the persistent stateful decoder (#5602: buffered
+/// across pipe reads, sticky once engaged): a stateless per-chunk
+/// strict-first decision re-introduces the independently-decoded-per-poll
+/// pattern that review rejected, and can flip alternating chunks between
+/// correctly decoded ACP and misread text.
+///
+/// Shell output is expected to be UTF-8, and the shell wrapper forces UTF-8
+/// console settings. On CJK and European Windows installs, native tools that
+/// write bytes straight to the pipe can still emit the process ANSI code page,
+/// which strict decoding renders as mojibake. Valid UTF-8 must therefore pass
+/// through byte-exact, and only a genuine decode failure switches to the ACP
+/// (`GetACP`) via `encoding_rs`'s legacy-encoding table. Note the trade-off:
+/// one invalid byte flips the whole slice to the ACP, so a mixed chunk's
+/// previously valid non-ASCII UTF-8 fragments decode incorrectly under it.
+/// Without a mapping — UTF-8 (`65001`), OEM code pages, unmapped code pages,
+/// or any non-Windows host — the bytes degrade with `from_utf8_lossy`,
+/// exactly as before.
+pub(super) fn decode_shell_bytes(bytes: &[u8]) -> String {
+    decode_shell_bytes_with_legacy(bytes, system_legacy_encoding())
+}
+
+fn decode_shell_bytes_with_legacy(
+    bytes: &[u8],
+    legacy_encoding: Option<&'static Encoding>,
+) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(valid) => valid.to_owned(),
+        Err(_) => match legacy_encoding {
+            Some(encoding) => decode_legacy_bytes(encoding, bytes),
+            None => String::from_utf8_lossy(bytes).into_owned(),
+        },
+    }
+}
+
+fn decode_legacy_bytes(encoding: &'static Encoding, bytes: &[u8]) -> String {
+    let mut decoder = encoding.new_decoder_without_bom_handling();
+    let capacity = decoder
+        .max_utf8_buffer_length(bytes.len())
+        .unwrap_or(bytes.len().saturating_mul(3).saturating_add(3));
+    let mut decoded = String::with_capacity(capacity);
+    let mut offset = 0;
+    loop {
+        let (result, read, _) = decoder.decode_to_string(&bytes[offset..], &mut decoded, true);
+        offset += read;
+        if result == CoderResult::InputEmpty {
+            return decoded;
+        }
+        decoded.reserve(capacity.max(4));
+    }
+}
+
+#[cfg(windows)]
+fn system_legacy_encoding() -> Option<&'static Encoding> {
+    #[cfg(test)]
+    if let Some(encoding) = system_legacy_encoding_override() {
+        return Some(encoding);
+    }
+    // SAFETY: GetACP takes no arguments and has no caller-owned lifetime.
+    legacy_encoding_for_code_page(unsafe { windows::Win32::Globalization::GetACP() })
+}
+
+#[cfg(not(windows))]
+fn system_legacy_encoding() -> Option<&'static Encoding> {
+    #[cfg(test)]
+    if let Some(encoding) = system_legacy_encoding_override() {
+        return Some(encoding);
+    }
+    None
+}
+
+#[cfg(test)]
+fn system_legacy_encoding_override() -> Option<&'static Encoding> {
+    SYSTEM_LEGACY_ENCODING_OVERRIDE.with(|slot| *slot.borrow())
+}
+
+/// Test seam: makes [`system_legacy_encoding`] report `encoding` until the
+/// returned guard drops, so platform-neutral tests can drive the real decode
+/// paths as if a legacy mapping were available on hosts whose real mapping is
+/// `None` (every non-Windows host). Only the in-crate tests drive it, so
+/// unlike the `test-support` seams it is gated `#[cfg(test)]` and compiled
+/// out of every non-test build. Thread-local, so concurrent tests keep the
+/// platform's real mapping; do not nest overrides on one thread.
+#[cfg(test)]
+pub(super) fn override_system_legacy_encoding(
+    encoding: &'static Encoding,
+) -> SystemLegacyEncodingOverride {
+    SYSTEM_LEGACY_ENCODING_OVERRIDE.with(|slot| *slot.borrow_mut() = Some(encoding));
+    SystemLegacyEncodingOverride
+}
+
+/// Resets the mapping override on drop; see
+/// [`override_system_legacy_encoding`].
+#[cfg(test)]
+pub(super) struct SystemLegacyEncodingOverride;
+
+#[cfg(test)]
+impl Drop for SystemLegacyEncodingOverride {
+    fn drop(&mut self) {
+        SYSTEM_LEGACY_ENCODING_OVERRIDE.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static SYSTEM_LEGACY_ENCODING_OVERRIDE: std::cell::RefCell<Option<&'static Encoding>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Best-effort mapping for the Windows ANSI process code page. This is only a
+/// fallback after UTF-8 decoding fails: it cannot identify OEM code pages or
+/// arbitrary encodings selected independently by a child program.
+// Only the Windows `system_legacy_encoding` calls this in production; the
+// mapping table itself is exercised cross-platform by the unit tests.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn legacy_encoding_for_code_page(code_page: u32) -> Option<&'static Encoding> {
+    match code_page {
+        65001 => None,
+        874 => Some(encoding_rs::WINDOWS_874),
+        932 => Some(encoding_rs::SHIFT_JIS),
+        936 => Some(encoding_rs::GBK),
+        949 => Some(encoding_rs::EUC_KR),
+        950 => Some(encoding_rs::BIG5),
+        1250 => Some(encoding_rs::WINDOWS_1250),
+        1251 => Some(encoding_rs::WINDOWS_1251),
+        1252 => Some(encoding_rs::WINDOWS_1252),
+        1253 => Some(encoding_rs::WINDOWS_1253),
+        1254 => Some(encoding_rs::WINDOWS_1254),
+        1255 => Some(encoding_rs::WINDOWS_1255),
+        1256 => Some(encoding_rs::WINDOWS_1256),
+        1257 => Some(encoding_rs::WINDOWS_1257),
+        1258 => Some(encoding_rs::WINDOWS_1258),
+        _ => None,
+    }
+}
+
 pub(super) fn take_delta_from_buffer(
     buffer: &SharedRawOutput,
     cursor: &mut usize,
@@ -809,7 +950,9 @@ pub(super) fn take_delta_from_buffer(
 /// Avoids cloning the full buffer when only a trailing excerpt is needed
 /// (e.g. for the job-panel display). `max_tail_chars` is in Unicode scalar
 /// values; we read at most `max_tail_chars * 4` bytes from the end to account
-/// for multi-byte UTF-8 sequences.
+/// for multi-byte UTF-8 sequences. The boundary snap targets UTF-8: when the
+/// stream is in a legacy encoding, the window edge can still cut a multi-byte
+/// character, mis-decoding at most one character at the tail's start.
 pub(super) fn tail_from_buffer(buffer: &SharedRawOutput, max_tail_chars: usize) -> (usize, String) {
     let guard = buffer.lock().unwrap_or_else(|e| e.into_inner());
     // The reported length is the stream's total, not what is still held: a
@@ -820,13 +963,13 @@ pub(super) fn tail_from_buffer(buffer: &SharedRawOutput, max_tail_chars: usize) 
     let retained_len = retained.len();
     // Over-estimate byte count (4 bytes per char worst case for UTF-8).
     let mut tail_start = retained_len.saturating_sub(max_tail_chars.saturating_mul(4));
-    // Snap forward to the next valid UTF-8 codepoint boundary so we don't
-    // pass a slice beginning with continuation bytes (0x80-0xBF) to
-    // from_utf8_lossy, which would emit a leading U+FFFD replacement char.
+    // Snap forward to the next valid UTF-8 codepoint boundary so the decoded
+    // tail never opens with a replacement character (UTF-8 lossy) or a
+    // mis-decoded legacy character (ACP fallback).
     while tail_start < retained_len && (retained[tail_start] & 0xC0) == 0x80 {
         tail_start += 1;
     }
-    let tail_str = String::from_utf8_lossy(&retained[tail_start..]).into_owned();
+    let tail_str = decode_shell_bytes(&retained[tail_start..]);
     (total, tail_text(&tail_str, max_tail_chars))
 }
 
@@ -850,7 +993,8 @@ mod tests {
     use super::{
         BOUNDED_OUTPUT_MAX_BYTES, BOUNDED_OUTPUT_MAX_LINES, BOUNDED_OUTPUT_RETAIN_BYTES,
         BoundedOutputAccumulator, RAW_STREAM_MAX_BYTES, RawOutputBuffer, SessionArtifactSpec,
-        SharedRawOutput, tail_from_buffer, take_delta_from_buffer,
+        SharedRawOutput, decode_shell_bytes, decode_shell_bytes_with_legacy,
+        legacy_encoding_for_code_page, tail_from_buffer, take_delta_from_buffer,
     };
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
@@ -1294,5 +1438,114 @@ mod tests {
         assert!(
             super::resource_exhaustion_hint(&Error::from(ErrorKind::PermissionDenied)).is_none()
         );
+    }
+
+    // === Windows ANSI code page fallback for raw shell output ===
+
+    #[test]
+    fn ansi_code_page_mapping_includes_supported_encodings() {
+        let cases = [
+            (874, Some(encoding_rs::WINDOWS_874)),
+            (932, Some(encoding_rs::SHIFT_JIS)),
+            (936, Some(encoding_rs::GBK)),
+            (949, Some(encoding_rs::EUC_KR)),
+            (950, Some(encoding_rs::BIG5)),
+            (1250, Some(encoding_rs::WINDOWS_1250)),
+            (1251, Some(encoding_rs::WINDOWS_1251)),
+            (1252, Some(encoding_rs::WINDOWS_1252)),
+            (1253, Some(encoding_rs::WINDOWS_1253)),
+            (1254, Some(encoding_rs::WINDOWS_1254)),
+            (1255, Some(encoding_rs::WINDOWS_1255)),
+            (1256, Some(encoding_rs::WINDOWS_1256)),
+            (1257, Some(encoding_rs::WINDOWS_1257)),
+            (1258, Some(encoding_rs::WINDOWS_1258)),
+            // UTF-8 is handled by the strict path, not a legacy decoder.
+            (65001, None),
+            // OEM code pages are deliberately unmapped: the fallback covers
+            // only the ANSI code page.
+            (437, None),
+        ];
+
+        for (code_page, expected) in cases {
+            assert_eq!(legacy_encoding_for_code_page(code_page), expected);
+        }
+    }
+
+    #[test]
+    fn decode_shell_bytes_returns_valid_utf8_unchanged_on_every_platform() {
+        assert_eq!(decode_shell_bytes(b"plain ascii\n"), "plain ascii\n");
+        assert_eq!(decode_shell_bytes("中文\n".as_bytes()), "中文\n");
+    }
+
+    #[test]
+    fn decode_shell_bytes_prefers_strict_utf8_over_the_legacy_encoding() {
+        // These bytes decode under GBK too; strict UTF-8 must win and stay
+        // byte-exact.
+        let text = "中文 exits\n";
+        assert_eq!(
+            decode_shell_bytes_with_legacy(text.as_bytes(), Some(encoding_rs::GBK)),
+            text
+        );
+    }
+
+    #[test]
+    fn decode_shell_bytes_falls_back_to_the_legacy_encoding_on_invalid_utf8() {
+        let (encoded, _, had_errors) = encoding_rs::GBK.encode("错误: 中文输出\n");
+        assert!(!had_errors);
+        assert!(
+            std::str::from_utf8(&encoded).is_err(),
+            "GBK bytes must not be valid UTF-8 for this test"
+        );
+        assert_eq!(
+            decode_shell_bytes_with_legacy(&encoded, Some(encoding_rs::GBK)),
+            "错误: 中文输出\n"
+        );
+    }
+
+    #[test]
+    fn decode_shell_bytes_without_a_mapping_degrades_to_lossy_replacement() {
+        let (encoded, _, had_errors) = encoding_rs::GBK.encode("错误\n");
+        assert!(!had_errors);
+        let decoded = decode_shell_bytes_with_legacy(&encoded, None);
+        assert!(decoded.contains('\u{FFFD}'), "{decoded}");
+    }
+
+    /// Runs only on Windows CI: exercises the real process ANSI code page.
+    /// Proves the wiring end to end — bytes that are not valid UTF-8 must
+    /// decode through the mapped ACP encoding, and must keep the previous
+    /// lossy behavior when the ACP is unmapped (UTF-8 or OEM). The mapped
+    /// expectation composes the production entry point with a direct legacy
+    /// decode of the same bytes, so this asserts that the ACP is engaged;
+    /// the decode semantics themselves are covered by the platform-neutral
+    /// tests above and by upstream Windows CI.
+    #[cfg(windows)]
+    #[test]
+    fn decode_shell_bytes_engages_the_process_ansi_code_page_on_windows() {
+        // SAFETY: GetACP takes no arguments and has no caller-owned lifetime.
+        let acp = unsafe { windows::Win32::Globalization::GetACP() };
+        let mapped = legacy_encoding_for_code_page(acp);
+        assert_eq!(super::system_legacy_encoding(), mapped);
+
+        // 0xD6 is a UTF-8 lead byte and 0xD0 starts with the same prefix
+        // bits, so these two bytes are never valid UTF-8 together and the
+        // code page alone decides the result.
+        let bytes = [0xD6, 0xD0];
+        let decoded = decode_shell_bytes(&bytes);
+        match mapped {
+            Some(encoding) => {
+                assert_eq!(
+                    decoded,
+                    super::decode_legacy_bytes(encoding, &bytes),
+                    "ACP {acp} must drive the fallback"
+                );
+            }
+            None => {
+                assert_eq!(
+                    decoded,
+                    String::from_utf8_lossy(&bytes).into_owned(),
+                    "unmapped ACP {acp} must keep the lossy behavior"
+                );
+            }
+        }
     }
 }

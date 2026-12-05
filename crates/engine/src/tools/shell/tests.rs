@@ -1,3 +1,4 @@
+use super::output::override_system_legacy_encoding;
 use super::*;
 
 use crate::tools::spec::ToolContext;
@@ -7032,4 +7033,57 @@ fn bounded_spill_finalization_retries_before_acknowledging_wait_or_completion() 
             codewhale_runtime::hashing::sha256_hex(&raw)
         );
     }
+}
+
+/// Pins the scope boundary of the ACP fallback: `decode_shell_bytes` maps
+/// whole-buffer slices that fail strict UTF-8 through the system code page,
+/// but the per-poll delta path (`BackgroundShell::take_delta`) must stay
+/// lossy — a stateless strict-first decision per chunk re-introduces the
+/// independently-lossy-decoding-per-poll pattern the #5602 review named as
+/// the bug. The injected mapping makes the boundary observable on hosts
+/// whose system mapping is `None` (every non-Windows host): if the delta
+/// sites are ever routed through `decode_shell_bytes`, the mapped character
+/// replaces the replacement character and this test fails.
+#[test]
+fn delta_decode_stays_lossy_even_when_a_legacy_mapping_is_available() {
+    let workspace = tempdir().expect("workspace");
+    let mut manager = ShellManager::new(workspace.path().to_path_buf());
+    manager.seed_finished_record_for_test("delta-lossy", Duration::ZERO);
+    let shell = manager
+        .processes
+        .get_mut("delta-lossy")
+        .expect("seeded shell");
+    // A lone 0x80 byte is invalid UTF-8 (lossy decode: one replacement
+    // character) and maps to the euro sign under windows-1252, so the two
+    // decoders produce distinguishable text.
+    let seed = |buffer: &SharedRawOutput| {
+        buffer
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .append(&[0x80]);
+    };
+    seed(&shell.stdout_buffer);
+    seed(shell.stderr_buffer.as_ref().expect("seeded stderr buffer"));
+
+    let _mapping = override_system_legacy_encoding(encoding_rs::WINDOWS_1252);
+    // Control: the seam is live, and the whole-buffer entry honors the
+    // injected mapping on this very host.
+    assert_eq!(decode_shell_bytes(&[0x80]), "\u{20ac}");
+
+    let (
+        stdout_delta,
+        stderr_delta,
+        stdout_delta_len,
+        stderr_delta_len,
+        stdout_total_len,
+        stderr_total_len,
+        persisted_artifact,
+    ) = shell.take_delta();
+    assert_eq!(stdout_delta, "\u{FFFD}");
+    assert_eq!(stderr_delta, "\u{FFFD}");
+    assert_eq!(stdout_delta_len, 1);
+    assert_eq!(stderr_delta_len, 1);
+    assert_eq!(stdout_total_len, 1);
+    assert_eq!(stderr_total_len, 1);
+    assert!(persisted_artifact.is_none());
 }
