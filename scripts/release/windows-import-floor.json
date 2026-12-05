@@ -6,7 +6,7 @@
       "osArchitecture": "x64",
       "qualification": {
         "result": "PASS",
-        "kind": "reporter exact-OS export resolution plus 20 documented Microsoft named API minima",
+        "kind": "reporter exact-OS export resolution plus 23 documented Microsoft named API minima",
         "evidence": {
           "issue": "https://github.com/codewhale-hq/Codewhale/issues/6953",
           "binary": "https://github.com/codewhale-hq/Codewhale/releases/download/v0.10.1/codewhale-windows-x64.exe",
@@ -16,7 +16,7 @@
           "previous_sha256": "f7b35a1e928f67884637f36b01fc72854f50690130f191bac3bcf62ece3c1d84"
         },
         "runtimeAcceptance": "Final 0.10.2 release bytes on 14393 not run",
-        "qualifiedPairs": 476,
+        "qualifiedPairs": 479,
         "namedApiContracts": [
           {
             "dll": "advapi32.dll",
@@ -137,6 +137,24 @@
             "symbol": "PeekNamedPipe",
             "minimumClient": "Windows 2000 Professional",
             "source": "https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-peeknamedpipe"
+          },
+          {
+            "dll": "api-ms-win-crt-math-l1-1-0.dll",
+            "symbol": "cbrtf",
+            "minimumClient": "Exact API-set pair introduced in 10.0.10240",
+            "source": "https://learn.microsoft.com/en-us/uwp/win32-and-com/win32-extension-apis"
+          },
+          {
+            "dll": "api-ms-win-crt-math-l1-1-0.dll",
+            "symbol": "exp2f",
+            "minimumClient": "Exact API-set pair introduced in 10.0.10240",
+            "source": "https://learn.microsoft.com/en-us/uwp/win32-and-com/win32-extension-apis"
+          },
+          {
+            "dll": "api-ms-win-crt-math-l1-1-0.dll",
+            "symbol": "fmodf",
+            "minimumClient": "Exact API-set pair introduced in 10.0.10240",
+            "source": "https://learn.microsoft.com/en-us/uwp/win32-and-com/win32-extension-apis"
           }
         ],
         "namedApiContractEvidence": {
@@ -276,6 +294,7 @@
           "atan2",
           "atanh",
           "cbrt",
+          "cbrtf",
           "ceil",
           "ceilf",
           "copysign",
@@ -284,12 +303,14 @@
           "cosh",
           "exp",
           "exp2",
+          "exp2f",
           "expf",
           "expm1",
           "floor",
           "floorf",
           "fmaf",
           "fmod",
+          "fmodf",
           "frexp",
           "hypot",
           "ldexp",
@@ -1025,6 +1046,25 @@
             "kernel32Sha256": "3b05fea371380c19022ca18c8ece9690057108954794038e9818f0dfeaf1cb46",
             "resolved": 450,
             "unresolved": 0
+          },
+          {
+            "pairs": [
+              "api-ms-win-crt-math-l1-1-0.dll!cbrtf",
+              "api-ms-win-crt-math-l1-1-0.dll!exp2f",
+              "api-ms-win-crt-math-l1-1-0.dll!fmodf"
+            ],
+            "time": "2026-12-05T21:15:03.7107465Z",
+            "osBuild": "26200.9974",
+            "processArchitecture": "ARM64",
+            "source": "50b841d08324bdab40436a1e204ecbe9760e6a78",
+            "buildRun": "https://github.com/codewhale-hq/Codewhale/actions/runs/47565194704",
+            "probeRun": "https://github.com/codewhale-hq/Codewhale/actions/runs/47570050913",
+            "binarySha256": "e9ad61c989752f0e1c6cab05663347bbc4c759bfdd67244a5a9113847ce34d3a",
+            "importReceiptSha256": "769cb92de8cff620177f9b0bc34694a7ca538292bb0179c37359de8383ba4f72",
+            "probeReceiptSha256": "5272905c1d0f0b51e326cda3cc04584b11abf37121a2f3fa4065de011e6fe065",
+            "ucrtbaseSha256": "e59858bf4245cb0889d8da773612b75d58ac716be5d6bb801e1b39594dccfc6d",
+            "resolved": 453,
+            "unresolved": 0
           }
         ]
       },
@@ -1113,15 +1153,18 @@
           "atan2",
           "atanh",
           "cbrt",
+          "cbrtf",
           "copysign",
           "cos",
           "cosf",
           "cosh",
           "exp",
           "exp2",
+          "exp2f",
           "expf",
           "expm1",
           "fmod",
+          "fmodf",
           "frexp",
           "hypot",
           "ldexp",
