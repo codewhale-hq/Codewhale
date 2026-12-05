@@ -3637,6 +3637,25 @@
         "aliases": {},
         "wire_slugs": {}
       }
+    },
+    {
+      "id": "genmagic",
+      "label": "GenMagic",
+      "wire": "openai-compatible",
+      "base_url": "https://genmagic.co/api/v1",
+      "api_key_env": "GENMAGIC_API_KEY",
+      "default_model": "deepseek/deepseek-v3.2",
+      "discovery": "models_endpoint",
+      "docs_url": "https://genmagic.co/developers",
+      "credential_url": "https://genmagic.co/get-api-key",
+      "guidance": "OpenAI-compatible pay-as-you-go gateway (Chat Completions + GET /api/v1/models). Namespaced vendor/model IDs such as deepseek/deepseek-v3.2, anthropic/claude-sonnet-5, and openai/gpt-5-mini. Store GENMAGIC_API_KEY, not a raw key.",
+      "models": {
+        "ids": "catalog",
+        "accept": [],
+        "strip_prefixes": [],
+        "aliases": {},
+        "wire_slugs": {}
+      }
     }
   ],
   "constant_refs": {
