@@ -24,6 +24,22 @@ use super::test_support::*;
 use std::time::UNIX_EPOCH;
 
 #[test]
+fn depth_origin_requires_the_leaf_in_the_winning_fleet_table() {
+    let text = "[fleet.exec]\nmax_spawn_depth = 2\n[profiles.work.fleet.exec]\nmax_turns = 4\n";
+    for (profile, expected) in [
+        (None, Some(PreferenceConfigSource::Root)),
+        (Some("work"), None),
+    ] {
+        let mut config = Config::from_saved_document(text, profile).unwrap();
+        config.record_removable_preference_values(&toml::from_str(text).unwrap(), profile);
+        assert_eq!(
+            config.preference_sources.get("fleet.exec.max_spawn_depth"),
+            expected.as_ref()
+        );
+    }
+}
+
+#[test]
 fn preference_origins_preserve_equal_profile_values_and_absent_leaves() {
     let text = "mcp_config_path = 'root.json'\n[notifications]\nquiet = true\n[profiles.work.notifications]\nquiet = true\n";
     let mut config = Config::from_saved_document(text, Some("work")).unwrap();

@@ -16,13 +16,24 @@ impl App {
         legacy_base_url: &str,
         model: &str,
     ) -> (ReasoningEffort, Option<ReasoningEffort>) {
-        let reasoning_effort_explicit = config.fleet_operator_reasoning_applied
-            || saved_effort.is_some()
-            || config.reasoning_effort_is_explicit();
+        let (inherited, explicit) = config
+            .reasoning_before_saved_preference
+            .as_ref()
+            .map_or_else(
+                || {
+                    (
+                        config.reasoning_effort(),
+                        config.reasoning_effort_is_explicit(),
+                    )
+                },
+                |(prior, explicit)| (prior.as_deref(), *explicit),
+            );
+        let reasoning_effort_explicit =
+            config.fleet_operator_reasoning_applied || saved_effort.is_some() || explicit;
         let configured_reasoning_effort = if config.fleet_operator_reasoning_applied {
             config.reasoning_effort()
         } else {
-            saved_effort.or_else(|| config.reasoning_effort())
+            saved_effort.or(inherited)
         };
         let reasoning_effort_preference = configured_reasoning_effort
             .filter(|_| reasoning_effort_explicit)
@@ -900,16 +911,7 @@ impl App {
             pending_provider_switch: None,
             reasoning_effort,
             reasoning_effort_preference,
-            fleet_reasoning_source: config
-                .preference_sources
-                .get("reasoning_effort")
-                .filter(|source| {
-                    matches!(
-                        source,
-                        codewhale_runtime::config::PreferenceConfigSource::Fleet(_)
-                    )
-                })
-                .cloned(),
+            configured_reasoning_source: config.preference_sources.get("reasoning_effort").cloned(),
             fleet_reasoning_applied: config.fleet_operator_reasoning_applied,
             last_effective_reasoning_effort: None,
             workspace,

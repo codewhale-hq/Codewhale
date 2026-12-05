@@ -1713,6 +1713,7 @@ pub enum PreferenceConfigSource {
     Environment(&'static str),
     Managed(PathBuf),
     Fleet(PathBuf),
+    Project(PathBuf),
 }
 
 /// Resolved CLI configuration, including defaults and environment overrides.
@@ -1791,6 +1792,8 @@ pub struct Config {
     /// inherits the ordinary session/settings reasoning preference.
     #[serde(skip)]
     pub fleet_operator_reasoning_applied: bool,
+    #[serde(skip)]
+    pub reasoning_before_saved_preference: Option<(Option<String>, bool)>,
     /// Original first-party DeepSeek alias captured before model normalization.
     /// This runtime-only receipt lets diagnostics explain why the resolved
     /// model changed without persisting compatibility state back to config.
@@ -3827,6 +3830,18 @@ impl Config {
         profile: Option<&str>,
     ) {
         let profile_table = profile.and_then(|name| document.get("profiles")?.get(name));
+        let fleet = profile_table
+            .and_then(|table| table.get("fleet"))
+            .or_else(|| document.get("fleet"));
+        if fleet
+            .and_then(|table| table.get("exec"))
+            .and_then(|table| table.get("max_spawn_depth"))
+            .is_some()
+            && let Some(owner) = self.preference_sources.get("fleet").cloned()
+        {
+            self.preference_sources
+                .insert("fleet.exec.max_spawn_depth".into(), owner);
+        }
         let notification_owner = profile_table
             .filter(|table| table.get("notifications").is_some())
             .unwrap_or(document);
@@ -10020,7 +10035,7 @@ fn preference_source_entries(
         ("tui", config.tui.is_some()),
         ("reasoning_effort", config.reasoning_effort_is_explicit()),
         ("telemetry", config.telemetry.is_some()),
-        ("fleet.exec.max_spawn_depth", config.fleet.is_some()),
+        ("fleet", config.fleet.is_some()),
     ];
     fields
         .into_iter()
@@ -10132,6 +10147,9 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
         reasoning_effort_inferred_from_legacy_alias: override_cfg
             .reasoning_effort_inferred_from_legacy_alias
             || base.reasoning_effort_inferred_from_legacy_alias,
+        reasoning_before_saved_preference: override_cfg
+            .reasoning_before_saved_preference
+            .or(base.reasoning_before_saved_preference),
         fleet_operator_route_applied: override_cfg.fleet_operator_route_applied
             || base.fleet_operator_route_applied,
         fleet_operator_reasoning_applied: override_cfg.fleet_operator_reasoning_applied
@@ -10934,6 +10952,20 @@ fn apply_managed_overrides(config: &mut Config) -> Result<()> {
         &managed,
         PreferenceConfigSource::Managed(path.clone()),
     ));
+    if managed.fleet.is_some() {
+        merged
+            .preference_sources
+            .remove("fleet.exec.max_spawn_depth");
+        if let Some(owner) = managed
+            .preference_sources
+            .get("fleet.exec.max_spawn_depth")
+            .cloned()
+        {
+            merged
+                .preference_sources
+                .insert("fleet.exec.max_spawn_depth".into(), owner);
+        }
+    }
     if managed.notifications.is_some() {
         merged
             .preference_sources

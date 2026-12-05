@@ -1109,6 +1109,62 @@ fn saved_reasoning_preference_overrides_config_for_non_tui_runtimes() {
 }
 
 #[test]
+fn launch_reasoning_reset_recovers_the_profile_then_the_project_source() {
+    use crate::test_support::{EnvVarGuard, lock_test_env};
+    use codewhale_engine::reasoning_preference::ReasoningEffort;
+    use codewhale_runtime::config::PreferenceConfigSource;
+    let _lock = lock_test_env();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let _config = EnvVarGuard::set("CODEWHALE_CONFIG_PATH", &path);
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", dir.path());
+    std::fs::write(
+        &path,
+        "reasoning_effort = 'medium'\n[profiles.work]\nreasoning_effort = 'high'\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("settings.toml"),
+        "reasoning_effort = 'low'\n",
+    )
+    .unwrap();
+    let cli = parse_cli(&["codewhale"]);
+    let mut config =
+        load_config_with_cli_preferences(Some(path), Some("work"), &cli.options).unwrap();
+    assert_eq!(config.reasoning_effort(), Some("low"));
+    codewhale_runtime::settings::Settings::remove_observed_override(
+        "reasoning_effort",
+        Some("low"),
+    )
+    .unwrap();
+    let resolve = |config: &Config| {
+        crate::tui::app::App::inherited_reasoning_effort(
+            config,
+            None,
+            true,
+            codewhale_config::ProviderKind::Deepseek,
+            "",
+            "",
+            "auto",
+        )
+        .0
+    };
+    assert_eq!(resolve(&config), ReasoningEffort::High);
+    let workspace = dir.path().join("workspace");
+    let project = workspace
+        .join(codewhale_config::CODEWHALE_APP_DIR)
+        .join("config.toml");
+    std::fs::create_dir_all(project.parent().unwrap()).unwrap();
+    std::fs::write(&project, "reasoning_effort = 'max'\n").unwrap();
+    merge_project_config_with_approval_baseline(&mut config, &workspace, None).unwrap();
+    assert_eq!(resolve(&config), ReasoningEffort::Max);
+    assert_eq!(
+        config.preference_sources.get("reasoning_effort"),
+        Some(&PreferenceConfigSource::Project(project))
+    );
+}
+
+#[test]
 fn exec_accepts_resume_session_flags_for_harnesses() {
     let cli = parse_cli(&[
         "codewhale",

@@ -11822,6 +11822,7 @@ fn apply_selected_fleet_operator_for_launch(
     {
         selected_config.reasoning_effort = Some(reasoning);
         selected_config.reasoning_effort_inferred_from_legacy_alias = false;
+        selected_config.reasoning_before_saved_preference = None;
         selected_config.fleet_operator_reasoning_applied = true;
         selected_config.preference_sources.insert(
             "reasoning_effort".into(),
@@ -11864,6 +11865,12 @@ fn apply_saved_reasoning_preference(
     let Some(reasoning_effort) = settings.reasoning_effort.as_ref() else {
         return;
     };
+    if config.reasoning_before_saved_preference.is_none() {
+        config.reasoning_before_saved_preference = Some((
+            config.reasoning_effort.clone(),
+            config.reasoning_effort_is_explicit(),
+        ));
+    }
     config.reasoning_effort = Some(reasoning_effort.clone());
     config.reasoning_effort_inferred_from_legacy_alias = false;
 }
@@ -15408,6 +15415,12 @@ fn merge_project_config_with_approval_baseline(
         && !v.is_empty()
     {
         config.reasoning_effort = Some(v.to_string());
+        config.reasoning_before_saved_preference = None;
+        config.reasoning_effort_inferred_from_legacy_alias = false;
+        config.preference_sources.insert(
+            "reasoning_effort".into(),
+            codewhale_runtime::config::PreferenceConfigSource::Project(path.clone()),
+        );
     }
 
     if let Some(v) = table.get("approval_policy").and_then(toml::Value::as_str)

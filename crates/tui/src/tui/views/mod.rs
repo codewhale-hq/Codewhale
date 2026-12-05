@@ -3503,12 +3503,14 @@ impl ConfigView {
                     } else if row.key == "reasoning_effort" && app.fleet_reasoning_applied {
                         row.editable = false;
                         row.facts.authority_detail = Some("Fleet [operator].reasoning");
-                        row.facts.config_source = app.fleet_reasoning_source.clone();
+                        row.facts.config_source = app.configured_reasoning_source.clone();
                     } else if row.facts.explicit_preference {
                         row.facts.reset = Some(PreferenceOverride::Saved(settings.value(&row.key)));
                     } else if row.key == "reasoning_effort" {
-                        row.facts.config_source =
-                            config.preference_sources.get("reasoning_effort").cloned();
+                        row.facts.config_source = app
+                            .configured_reasoning_source
+                            .clone()
+                            .or_else(|| config.preference_sources.get("reasoning_effort").cloned());
                     }
                 } else if matches!(
                     row.facts.authority,
@@ -4218,6 +4220,9 @@ impl ConfigView {
                 ),
                 PreferenceConfigSource::Managed(_) => self.tr(MessageId::ConfigSourceManaged),
                 PreferenceConfigSource::Fleet(_) => Cow::Borrowed("Fleet [operator].reasoning"),
+                PreferenceConfigSource::Project(path) => {
+                    Cow::Owned(codewhale_config::quote_os_path(path))
+                }
             };
         }
         if row.facts.store == SettingStore::WorkspaceConfig
@@ -5121,7 +5126,8 @@ impl ModalView for ConfigView {
                         match row.facts.config_source.as_ref() {
                             Some(
                                 codewhale_runtime::config::PreferenceConfigSource::Managed(path)
-                                | codewhale_runtime::config::PreferenceConfigSource::Fleet(path),
+                                | codewhale_runtime::config::PreferenceConfigSource::Fleet(path)
+                                | codewhale_runtime::config::PreferenceConfigSource::Project(path),
                             ) => Some(path.as_path()),
                             _ => self.config_path.as_deref(),
                         }

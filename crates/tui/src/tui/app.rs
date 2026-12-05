@@ -1881,7 +1881,8 @@ pub struct App {
     /// normalizes it. `None` means the current live tier is an implicit route
     /// default or compatibility inference and must not constrain Auto routing.
     pub(crate) reasoning_effort_preference: Option<ReasoningEffort>,
-    pub(crate) fleet_reasoning_source: Option<codewhale_runtime::config::PreferenceConfigSource>,
+    pub(crate) configured_reasoning_source:
+        Option<codewhale_runtime::config::PreferenceConfigSource>,
     pub(crate) fleet_reasoning_applied: bool,
     /// Last effective thinking receipt for the most recently accepted route.
     pub(crate) last_effective_reasoning_effort: Option<EffectiveReasoningEffort>,
