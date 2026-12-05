@@ -1072,6 +1072,9 @@ fn save_picker_route_as_default(app: &mut App, config: &Config, effort: Reasonin
                 .replace("{setting}", &app.tr(MessageId::SettingSubjectThinking))
                 .replace("{error}", &error.to_string()),
         );
+    } else {
+        app.session_setting_overrides.remove("reasoning_effort");
+        app.fleet_reasoning_applied = false;
     }
     if let Some(project_model) = config.project_model.as_deref() {
         receipt.push_str(" · ");

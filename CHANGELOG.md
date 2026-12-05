@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Choose Quiet or Comfortable footer density in terminal Settings. Generate completion and validation for editable settings.toml preferences with `codewhale config schema`; the editor also checks numeric ranges.
 - In terminal Settings, F2 shows the selected preference’s source and storage location. Ctrl+R removes the current session or saved preference override and reveals the inherited value, including when the saved value equals the default.
 - In terminal Settings, F2 shows the selected preference’s source and storage location. Ctrl+R removes the current session or saved preference override and reveals the inherited value, including when the saved value equals the default. Reasoning resets restore the configured or route-specific effort and preserve Fleet-owned settings.
+- In terminal Settings, F2 shows the selected preference’s source and storage location. Ctrl+R removes the current session or saved preference override and reveals the inherited value, including when the saved value equals the default. Reasoning resets restore the configured or route-specific effort and preserve Fleet-owned settings. Saving a model and thinking tier with Shift+D updates the Settings source to the saved preference.
 
 - Terminal settings, model and provider pickers now carry the Underwater chat’s directional light into the reading surface. Selection, theme swatches and input controls retain their own colors.
 

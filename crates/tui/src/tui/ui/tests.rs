@@ -26850,6 +26850,13 @@ async fn model_picker_apply_is_session_local_until_startup_default_is_requested(
     assert!(!app.auto_model);
     assert_eq!(app.reasoning_effort, ReasoningEffort::High);
 
+    assert_eq!(
+        app.session_setting_overrides
+            .get("reasoning_effort")
+            .map(String::as_str),
+        Some("high")
+    );
+
     let state = codewhale_config::SetupState::load()
         .expect("load setup state")
         .expect("setup state");
@@ -26937,6 +26944,10 @@ async fn model_picker_startup_default_overrides_configured_xai_route_after_resta
     .await;
 
     assert_eq!(app.api_provider, ProviderKind::Deepseek);
+    assert!(
+        !app.session_setting_overrides
+            .contains_key("reasoning_effort")
+    );
     assert_eq!(app.model, "deepseek-v4-flash");
     assert!(
         app.setup_notice()
