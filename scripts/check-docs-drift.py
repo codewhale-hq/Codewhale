@@ -47,6 +47,7 @@ EXCLUDED_VERSION_FILES = frozenset(
     }
 )
 EXCLUDED_VERSION_DIRS = (
+    "changes/",
     "docs/design/",
     "docs/releases/",
     "docs/rfcs/",

@@ -17,7 +17,8 @@
 #   5. The TUI crate's packaged changelog copy matches root `CHANGELOG.md`.
 #   6. The current version has either an explicit source-candidate entry or a
 #      dated Keep a Changelog release entry and a matching compare link.
-#   7. README contributor additions are mentioned in the current release entry.
+#   7. README contributor additions are mentioned in the current release entry
+#      or a pending changes/*.md fragment.
 #   8. `.github/SECURITY.md` keeps the dedicated security contact.
 #   9. Generated website facts carry the workspace version.
 #  10. Public install and version snippets point at the current release.
@@ -237,8 +238,14 @@ if [[ "${require_dated_release}" == "1" ]]; then
     fi
   fi
 fi
+pending_fragments=""
+for fragment in changes/*.md; do
+  [[ -f "${fragment}" && "$(basename "${fragment}")" != README.md ]] || continue
+  pending_fragments+="$(cat "${fragment}")"$'\n'
+done
 credit_sections="${current_section}
-${unreleased_section}"
+${unreleased_section}
+${pending_fragments}"
 
 # 7) Contributor-credit cross-check for README additions on the release branch.
 # This cannot prove every external PR author has been credited, but it does
@@ -272,9 +279,9 @@ if [[ -n "${previous_tag}" ]]; then
       if [[ -n "${handle}" && "${handle}" != "${line}" ]]; then
         if ! grep -Fq "github.com/${handle}" <<<"${credit_sections}" && ! grep -Fq "@${handle}" <<<"${credit_sections}"; then
           if [[ "${range_audit_advisory}" == "1" ]]; then
-            echo "::warning::README.md adds contributor @${handle}, but CHANGELOG.md ${workspace_version} or [Unreleased] does not mention that credit. Advisory here; blocking on every release path." >&2
+            echo "::warning::README.md adds contributor @${handle}, but CHANGELOG.md ${workspace_version}, [Unreleased] or changes/*.md does not mention that credit. Advisory here; blocking on every release path." >&2
           else
-            echo "::error::README.md adds contributor @${handle}, but CHANGELOG.md ${workspace_version} or [Unreleased] does not mention that credit." >&2
+            echo "::error::README.md adds contributor @${handle}, but CHANGELOG.md ${workspace_version}, [Unreleased] or changes/*.md does not mention that credit." >&2
             fail=1
           fi
         fi

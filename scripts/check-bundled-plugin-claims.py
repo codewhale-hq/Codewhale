@@ -8,7 +8,8 @@ to the assets. Vendored bundles get bumped by a dependency sweep; the sentence
 describing them is prose nobody re-reads.
 
 Checks that every shipped bundled-plugin version, and the first-party
-marketplace revision, literally appear in CHANGELOG.md. Cheap, offline, and it
+marketplace revision, literally appear in CHANGELOG.md or a pending changes/*.md
+fragment. Cheap, offline, and it
 fails on the bump rather than at release.
 """
 from __future__ import annotations
@@ -23,7 +24,9 @@ PLUGIN_DIR = ROOT / "crates/tui/plugins"
 
 
 def main() -> int:
-    text = CHANGELOG.read_text()
+    text = CHANGELOG.read_text() + "".join(
+        path.read_text() for path in sorted((ROOT / "changes").glob("*.md")) if path.name != "README.md"
+    )
     problems: list[str] = []
 
     for manifest in sorted(PLUGIN_DIR.glob("*/plugin.json")):
@@ -55,7 +58,7 @@ def main() -> int:
         print("Bundled-plugin claims are stale:\n")
         print("\n".join(problems))
         print(
-            "\nUpdate the prose in CHANGELOG.md to match the shipped assets, or\n"
+            "\nAdd a changes/*.md fragment (or fix CHANGELOG.md) to match the shipped assets, or\n"
             "bump the assets. A version in the changelog is a claim to users."
         )
         return 1

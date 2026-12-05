@@ -196,6 +196,7 @@ jobs:
           python3 scripts/check-docs-drift.test.py
           python3 scripts/check-swallowed-errors-budget.test.py
           bash scripts/release/app-server-smoke.test.sh
+          python3 scripts/release/compile-changelog.test.py
           bash scripts/release/check-feature-release-notes.test.sh
           bash scripts/release/check-npm-binary-version.test.sh
           bash scripts/release/check-ohos-deps.test.sh
@@ -620,6 +621,10 @@ jobs:
           bash scripts/ci/ratchet-gate.sh --name persistence-backlog
           --update "python3 scripts/check-persistence-backlog-budget.py --update"
           -- python3 scripts/check-persistence-backlog-budget.py
+      - name: Check changelog fragments
+        run: |
+          python3 scripts/release/compile-changelog.test.py
+          python3 scripts/release/compile-changelog.py --check
       - name: Check README translations stay in sync
         run: python3 scripts/check-readme-translations.py
       - name: Check README locale link symmetry

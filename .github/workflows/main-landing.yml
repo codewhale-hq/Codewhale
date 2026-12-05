@@ -9,7 +9,8 @@ name: Main landing gate
 # that had moved crates).
 #
 # This job is deliberately narrow. It runs the fast checks for exactly the
-# class of breakage that reaches `main` unnoticed: rustfmt, the CHANGELOG slice,
+# class of breakage that reaches `main` unnoticed: rustfmt, the CHANGELOG slice
+# and changes/*.md fragments,
 # README locale stamps, the dead-code/blocking-calls/swallowed-errors/bare-git
 # budgets, generated-asset drift (including the website's generated facts, agent
 # docs and feature registry), behavioural-guard receipts, and feature
@@ -60,6 +61,7 @@ jobs:
           set -euo pipefail
           cargo fmt --all -- --check
           bash scripts/sync-changelog.sh --check
+          python3 scripts/release/compile-changelog.py --check
 
       - name: README and source budgets
         run: |

@@ -40,6 +40,14 @@ known limitations and publication approval. These proofs are separate.
 
 ## 1. CHANGELOG entry exists for the version
 
+- [ ] Fold the pending `changes/*.md` fragments: `prepare-release.sh X.Y.Z`
+      (section 2) runs `scripts/release/compile-changelog.py X.Y.Z`, which
+      merges them and any `## [Unreleased]` lines into `## [X.Y.Z]` in Keep a
+      Changelog order, adds the compare link, deletes the fragments and
+      regenerates `crates/tui/CHANGELOG.md`. Preview first with
+      `python3 scripts/release/compile-changelog.py X.Y.Z --dry-run`, or run it
+      on its own (`--date YYYY-MM-DD` to set the heading date). Then write the
+      summary paragraph under the heading by hand.
 - [ ] `CHANGELOG.md` has a `## [X.Y.Z] - YYYY-MM-DD` heading at the top
 - [ ] The entry credits every external contributor, integrated contributor,
       linked issue reporter, reproduction/log provider, reviewer, and
@@ -63,8 +71,8 @@ known limitations and publication approval. These proofs are separate.
       not edit that file by hand, and do not copy the full root changelog
       into it — older entries live in `docs/CHANGELOG_ARCHIVE.md`.
 - [ ] Run `scripts/release/check-feature-release-notes.sh vPREV HEAD`. Every
-      issue-linked `feat` commit must leave a receipt in `CHANGELOG.md` or the
-      archive; the Version drift CI gate runs the same check with full history.
+      issue-linked `feat` commit must leave a receipt in `CHANGELOG.md`, the
+      archive or a pending fragment; the Version drift CI gate runs the same check with full history.
 - [ ] Stamp `docs/features.toml`: every row with `since = "unreleased"` whose
       feature is in this release's binary or tagged tree gets
       `since = "X.Y.Z"`, decided row by row against the code and this
@@ -91,8 +99,9 @@ known limitations and publication approval. These proofs are separate.
       and lock, public source-candidate facts, and README
       install-tag examples; it refreshes the Cargo/npm locks, regenerates
       `crates/tui/CHANGELOG.md` and `web/lib/facts.generated.ts`, and ends
-      by running the version and OHOS gates. Write the CHANGELOG entry
-      **before** running it. The helper is safe to rerun at the requested
+      by running the version and OHOS gates. It folds pending changelog
+      fragments into the `## [X.Y.Z]` section first; write the summary
+      paragraph after it runs. The helper is safe to rerun at the requested
       workspace version; it skips replacements but refreshes both generated
       files and reruns the gates.
 - [ ] Legacy `npm/deepseek-tui/` is retired from the repository; npmjs

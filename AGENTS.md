@@ -31,7 +31,7 @@ setup, issue and patch submission, and maintainer responsibilities.
 | Prompts and session context | [BASE_PROMPT](crates/engine/src/prompts/text.rs) is the sole base prompt. Keep the session-pinned system prompt and tool catalog stable. Append changing context as user-role history. See [prompt caching](docs/CACHE.md). |
 | Logging and replay | Record every model-visible input as a session event so the request can be reconstructed. Live presentation must agree with the persisted record. |
 | Configuration and async work | Report invalid configuration as soon as it can be resolved. Use async I/O on Tokio, or move blocking work to a blocking worker or dedicated thread. |
-| Commands, providers and feature flags | Update the [feature registry](docs/features.toml) in the same change. Maintainers add release notes for user-visible changes under the [commit guidelines](CONTRIBUTING.md#commit-messages). |
+| Commands, providers and feature flags | Update the [feature registry](docs/features.toml) in the same change. Maintainers add a `changes/<slug>.md` [changelog fragment](CONTRIBUTING.md#changelog-fragments) for user-visible changes instead of editing `CHANGELOG.md`. |
 | Existing behavior | Review the [behavioral guards](crates/engine/tests/behavioural_guards.rs). Change a guard with the promise it represents. The [triage guide](docs/ISSUE_TRIAGE.md) defines regressions. |
 
 ## Claiming a test passed

@@ -1280,6 +1280,7 @@ assert.match(mainLanding, /^  push:\n    branches: \[main\]\n/m, "the landing ga
 assert.doesNotMatch(landingPreflight, /scripts\/preflight\.sh/, "the landing preflight must invoke direct checks instead of retired scripts/preflight.sh");
 for (const cmd of [
   "bash scripts/sync-changelog.sh --check",
+  "python3 scripts/release/compile-changelog.py --check",
   "node web/scripts/check-facts.mjs",
   "node web/scripts/check-cloud-facts.mjs",
   "node web/scripts/check-release-docs.mjs",

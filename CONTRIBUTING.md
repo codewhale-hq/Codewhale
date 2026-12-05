@@ -298,15 +298,49 @@ Use clear, descriptive commit messages following conventional commits:
 Example: `feat: add doctor subcommand for system diagnostics`
 
 **Contributors do not edit the changelog.** A maintainer or agent landing a
-user-visible change adds its `CHANGELOG.md` line in the same commit, and
-`./scripts/sync-changelog.sh` keeps the packaged slice in
-`crates/tui/CHANGELOG.md` in sync.
+user-visible change adds one changelog fragment in the same commit (see
+[Changelog fragments](#changelog-fragments)); nobody edits `CHANGELOG.md` or
+`crates/tui/CHANGELOG.md` between releases.
 
 One check is enforced by CI: a `feat:` commit whose message mentions an
-issue (`#N`) must add `#N` to `CHANGELOG.md` in the same change
-(`scripts/release/check-feature-release-notes.sh`). As a contributor, put issue
-numbers in the Contribution issue instead of in `feat:` commit messages; the
-maintainer who lands the work writes the entry.
+issue (`#N`) must leave `#N` in a fragment (or `CHANGELOG.md`) in the same
+change (`scripts/release/check-feature-release-notes.sh`). As a contributor, put
+issue numbers in the Contribution issue instead of in `feat:` commit messages;
+the maintainer who lands the work writes the fragment.
+
+#### Changelog fragments
+
+Every commit used to edit the top of the 14k-line `CHANGELOG.md`, so parallel
+worktrees conflicted on every rebase. A user-visible change now adds one new
+file, `changes/<unique-slug>.md`:
+
+```markdown
+---
+section: Fixed
+issues: #1234
+prs: #1240
+credit: @handle
+---
+One entry, written for users. It may wrap across lines.
+```
+
+- `section` is required: `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`
+  or `Security`.
+- `issues` and `prs` are optional comma-separated `#N` lists; `credit` is an
+  optional comma-separated `@handle` list. The compiler renders them as the
+  usual linked "Thanks @handle (#N)." suffix, and the credit and
+  feature-receipt gates read them before release.
+- The body is one entry. Use a slug unique to the change so two worktrees never
+  touch the same file.
+- `python3 scripts/release/compile-changelog.py --check` validates every
+  fragment (an unknown section, empty body, bare issue number or second entry
+  fails). CI Lint and the landing gate run it.
+
+At release time `scripts/release/prepare-release.sh X.Y.Z` runs
+`scripts/release/compile-changelog.py X.Y.Z`, which folds the fragments (and
+anything still under `## [Unreleased]`) into `## [X.Y.Z]` in Keep a Changelog
+section order, adds the compare link, deletes the fragments and regenerates
+`crates/tui/CHANGELOG.md`. Preview with `--dry-run`.
 
 **AI-assistant co-author trailers are fine.** Using an assistant is welcome and
 needs no disclosure, and CI no longer rejects an auto-appended
@@ -334,7 +368,7 @@ else whose commits are in the branch.
    be adapted or left out, they post that list on the issue before landing it, so
    you can correct a misreading.
 3. **They bring it up to date with `main`**, resolve conflicts and add the
-   changelog entry. A second person or agent reviews the integrated change.
+   changelog fragment. A second person or agent reviews the integrated change.
    Maintainers resolve the findings and run the full suite on Linux, macOS and
    Windows on the exact commit.
 4. **It lands on `main`, and the issue gets a note** with the commit, what was

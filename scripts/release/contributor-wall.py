@@ -114,6 +114,7 @@ def refresh() -> None:
     for handle in re.findall(r"\]\(https://github\.com/([A-Za-z0-9-]+)\)", record):
         credit(handle, "contributor record")
     changelog = (ROOT / "CHANGELOG.md").read_text() + (ROOT / "crates" / "tui" / "CHANGELOG.md").read_text()
+    changelog += "".join(path.read_text() for path in sorted((ROOT / "changes").glob("*.md")) if path.name != "README.md")
     for handle in re.findall(r"(?<![A-Za-z0-9._%+/-])@([A-Za-z0-9][A-Za-z0-9-]{0,38})(?![A-Za-z0-9-]*\.[A-Za-z]{2,})(?![A-Za-z0-9-]*/)", changelog):
         if not handle.isdigit():
             credit(handle, "changelog credit")

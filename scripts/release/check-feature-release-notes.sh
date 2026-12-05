@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Require issue-linked feature commits in a release range to leave a durable
-# changelog receipt. This catches shipped user-visible features that otherwise
+# changelog receipt in CHANGELOG.md, the archive, or a pending changes/*.md
+# fragment. This catches shipped user-visible features that otherwise
 # disappear when the GitHub Release body is generated from CHANGELOG.md.
 set -euo pipefail
 
@@ -13,8 +14,14 @@ cd "${repo_root}"
 
 if [[ "$#" -gt 0 ]]; then
   notes_files=("$@")
+  notes_label="${notes_files[*]}"
 else
   notes_files=(CHANGELOG.md docs/CHANGELOG_ARCHIVE.md)
+  notes_label="CHANGELOG.md, docs/CHANGELOG_ARCHIVE.md or changes/*.md"
+  for fragment in changes/*.md; do
+    [[ -f "${fragment}" && "$(basename "${fragment}")" != README.md ]] || continue
+    notes_files+=("${fragment}")
+  done
 fi
 
 for ref in "${base_ref}" "${head_ref}"; do
@@ -53,7 +60,7 @@ while IFS= read -r -d '' sha &&
       fi
     done
     if [[ "${found}" -eq 0 ]]; then
-      echo "::error::Feature commit ${sha:0:12} references #${issue}, but no release-note receipt exists in ${notes_files[*]}." >&2
+      echo "::error::Feature commit ${sha:0:12} references #${issue}, but no release-note receipt exists in ${notes_label}." >&2
       echo "  ${subject}" >&2
       fail=1
     fi
@@ -67,7 +74,7 @@ while IFS= read -r -d '' sha &&
 done < <(git log -z --no-merges --format='%H%x00%s%x00%b' "${base_ref}..${head_ref}")
 
 if [[ "${fail}" -ne 0 ]]; then
-  echo "Add the missing user-visible feature to the appropriate changelog section before release." >&2
+  echo "Add a changes/<slug>.md fragment naming the issue (see CONTRIBUTING.md#changelog-fragments) before release." >&2
   exit 1
 fi
 

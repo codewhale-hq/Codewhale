@@ -399,4 +399,52 @@ fi
 grep -Fq "restored the checkout's pre-run release files" "${gate_failure_log}"
 diff -ru "${gate_failure_snapshot}" "${gate_failure_root}"
 
+
+add_fragment_fixture() {
+  local root="$1"
+  cp "${repo_root}/scripts/release/compile-changelog.py" \
+    "${root}/scripts/release/compile-changelog.py"
+  mkdir -p "${root}/changes"
+  printf '# Fragments\n' >"${root}/changes/README.md"
+  printf -- '---\nsection: Fixed\nissues: #321\n---\nFragment fix.\n' \
+    >"${root}/changes/fragment-fix.md"
+}
+
+fragment_root="${tmp_dir}/fragment"
+fragment_markers="${tmp_dir}/fragment-markers"
+make_fixture "${fragment_root}"
+add_fragment_fixture "${fragment_root}"
+mkdir -p "${fragment_markers}"
+PREPARE_RELEASE_TEST_MARKERS="${fragment_markers}" \
+  PATH="${fragment_root}/bin:${PATH}" \
+  "${fragment_root}/scripts/release/prepare-release.sh" 0.9.0 >/dev/null
+grep -Fq '### Fixed' "${fragment_root}/CHANGELOG.md"
+grep -Fq -- '- Fragment fix ([#321](' "${fragment_root}/CHANGELOG.md"
+[[ ! -e "${fragment_root}/changes/fragment-fix.md" ]] || {
+  echo "prepare-release left a folded fragment behind" >&2
+  exit 1
+}
+[[ -f "${fragment_root}/changes/README.md" ]]
+
+fragment_failure_root="${tmp_dir}/fragment-failure"
+fragment_failure_snapshot="${tmp_dir}/fragment-failure-before"
+fragment_failure_markers="${tmp_dir}/fragment-failure-markers"
+make_fixture "${fragment_failure_root}"
+add_fragment_fixture "${fragment_failure_root}"
+mkdir -p "${fragment_failure_markers}"
+cat >"${fragment_failure_root}/scripts/release/check-versions.sh" <<'EOS'
+#!/usr/bin/env bash
+exit 19
+EOS
+chmod +x "${fragment_failure_root}/scripts/release/check-versions.sh"
+cp -R "${fragment_failure_root}" "${fragment_failure_snapshot}"
+if PREPARE_RELEASE_TEST_MARKERS="${fragment_failure_markers}" \
+  PATH="${fragment_failure_root}/bin:${PATH}" \
+  "${fragment_failure_root}/scripts/release/prepare-release.sh" 0.9.0 \
+  >"${tmp_dir}/fragment-failure.log" 2>&1; then
+  echo "failing gate after fragment folding unexpectedly passed" >&2
+  exit 1
+fi
+diff -ru "${fragment_failure_snapshot}" "${fragment_failure_root}"
+
 echo "prepare-release tests passed"
