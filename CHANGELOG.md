@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Terminal settings, model and provider pickers now carry the Underwater chat’s directional light into the reading surface. Selection, theme swatches and input controls retain their own colors.
+
 - The Engine ships six starter skill bodies. Optional guides are maintained in the marketplace. The upgrade still recognizes earlier bundled copies by digest and preserves edited guides.
 
 - Deferred tool activation cache (`ToolActivationCache`) now disables LRU eviction by default so previously admitted deferred tools remain append-only up to the 2x ceiling and preserve provider prompt caches; callers can still opt into eviction via `with_eviction(true)` (#6969).

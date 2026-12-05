@@ -239,6 +239,7 @@ pub(crate) fn render_rounded_surface_themed(
     .padding(Padding::new(pad_x, pad_x, 0, 0));
     let inner = block.inner(surface);
     block.render(surface, buf);
+    super::paint_settings_surface(inner, buf, bg);
     let light = if active { accent } else { muted };
     light_title_edge(surface, buf, 4 + title.width(), border_color, light, bg);
     inner
@@ -281,6 +282,7 @@ pub(crate) fn render_rounded_modal(
     .padding(Padding::new(pad_x, pad_x, 0, 0));
     let inner = block.inner(popup_area);
     block.render(popup_area, buf);
+    super::paint_settings_surface(inner, buf, bg);
     let light = if active {
         theme.accent_primary
     } else {
@@ -461,6 +463,41 @@ mod tests {
         );
         let light = palette::LIGHT_UI_THEME;
         assert!(crate::tui::ocean::OceanColumn::still_room(area, &light, Some(caps)).is_none());
+    }
+
+    #[test]
+    fn settings_carry_still_chat_light_inside_the_surface() {
+        use super::super::{ModalKind, ModalThemeScope};
+        let area = Rect::new(0, 0, 106, 39);
+        let theme = palette::UNDERWATER_UI_THEME;
+        let caps = crate::tui::color_compat::ColorCompatBackend::new(
+            std::io::sink(),
+            palette::ColorDepth::TrueColor,
+            palette::PaletteMode::Dark,
+        )
+        .native_ocean_caps();
+        let _theme = ModalThemeScope::with_ocean(Some(theme), None, Some(caps));
+        let draw = |kind| {
+            let _surface = ModalThemeScope::for_view(kind, area);
+            let mut buf = Buffer::empty(area);
+            let body = render_rounded_surface(area, &mut buf, "Settings", None, true);
+            (body, buf)
+        };
+        let (body, settings) = draw(ModalKind::Config);
+        let (_, models) = draw(ModalKind::ModelPicker);
+        let (_, approval) = draw(ModalKind::Approval);
+        let left = (body.x + 2, body.y + 2);
+        let right = (body.right() - 3, body.y + 2);
+        assert_ne!(settings[left].bg, settings[right].bg);
+        assert_eq!(settings[left], models[left]);
+        assert_eq!(approval[left].bg, resolved_surface_bg(&theme));
+        assert_eq!(settings[left].symbol(), " ");
+        let _preview = ModalThemeScope::enter(Some(palette::LIGHT_UI_THEME));
+        let (body, preview) = draw(ModalKind::ThemePicker);
+        assert_eq!(
+            preview[(body.x, body.y)].bg,
+            resolved_surface_bg(&palette::LIGHT_UI_THEME)
+        );
     }
 
     #[test]

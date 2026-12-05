@@ -105,13 +105,14 @@ pub enum ModalKind {
 
 #[derive(Clone, Copy)]
 struct ModalPaint {
+    settings_water: Option<OceanColumn>,
     theme: Option<palette::UiTheme>,
     ocean: Option<OceanColumn>,
     caps: Option<codewhale_ratatui::Caps>,
 }
 
 thread_local! {
-    static ACTIVE_MODAL_THEME: Cell<ModalPaint> = const { Cell::new(ModalPaint { theme: None, ocean: None, caps: None }) };
+    static ACTIVE_MODAL_THEME: Cell<ModalPaint> = const { Cell::new(ModalPaint { theme: None, ocean: None, settings_water: None, caps: None }) };
 }
 
 pub(crate) struct ModalThemeScope(ModalPaint);
@@ -119,7 +120,44 @@ pub(crate) struct ModalThemeScope(ModalPaint);
 impl ModalThemeScope {
     pub(crate) fn enter(theme: Option<palette::UiTheme>) -> Self {
         let paint = ACTIVE_MODAL_THEME.with(Cell::get);
-        Self::with_ocean(theme, paint.ocean, paint.caps)
+        Self(ACTIVE_MODAL_THEME.with(|slot| slot.replace(ModalPaint { theme, ..paint })))
+    }
+
+    fn for_view(kind: ModalKind, viewport: Rect) -> Self {
+        let paint = ACTIVE_MODAL_THEME.with(Cell::get);
+        let settings_water = match (kind, paint.theme, paint.caps) {
+            (
+                ModalKind::Config
+                | ModalKind::ModelPicker
+                | ModalKind::ProviderPicker
+                | ModalKind::ThemePicker
+                | ModalKind::ModePicker
+                | ModalKind::StatusPicker
+                | ModalKind::RouterSetup
+                | ModalKind::HotbarSetup
+                | ModalKind::FleetSetup
+                | ModalKind::SetupWizard
+                | ModalKind::SkillsManager
+                | ModalKind::Extensions,
+                Some(theme),
+                Some(caps),
+            ) if theme == palette::UNDERWATER_UI_THEME => {
+                OceanColumn::still_room(viewport, &theme, Some(caps))
+                    .filter(|column| {
+                        column
+                            .paint_theme(theme.surface_bg)
+                            .is_some_and(|t| t.caps().paints_tokens())
+                    })
+                    .map(|column| column.with_session_depth(0.66))
+            }
+            _ => None,
+        };
+        Self(ACTIVE_MODAL_THEME.with(|slot| {
+            slot.replace(ModalPaint {
+                settings_water,
+                ..paint
+            })
+        }))
     }
 
     pub(crate) fn with_ocean(
@@ -127,8 +165,14 @@ impl ModalThemeScope {
         ocean: Option<OceanColumn>,
         caps: Option<codewhale_ratatui::Caps>,
     ) -> Self {
-        let previous =
-            ACTIVE_MODAL_THEME.with(|slot| slot.replace(ModalPaint { theme, ocean, caps }));
+        let previous = ACTIVE_MODAL_THEME.with(|slot| {
+            slot.replace(ModalPaint {
+                theme,
+                ocean,
+                caps,
+                settings_water: None,
+            })
+        });
         Self(previous)
     }
 }
@@ -225,7 +269,7 @@ impl<'a> SurfaceFrame<'a> {
 }
 
 fn surface_colors(theme_override: Option<palette::UiTheme>) -> (Color, Color, Color, Color, Color) {
-    if let Some(theme) = theme_override {
+    if let Some(theme) = theme_override.or_else(active_modal_theme) {
         let backdrop = theme.surface_bg;
         let fill = if theme.composer_bg != Color::Reset {
             theme.composer_bg
@@ -321,6 +365,7 @@ fn render_framed_block(
     }
     let inner = block.inner(rect);
     block.render(rect, buf);
+    paint_settings_surface(inner, buf, fill_bg);
     if outer {
         rounded::light_title_edge(rect, buf, title_end, border_fg, accent_fg, fill_bg);
     }
@@ -505,6 +550,15 @@ fn prepare_room(area: Rect, panel: Rect, buf: &mut Buffer, ink: Color, ground: C
     }
 }
 
+fn paint_settings_surface(area: Rect, buf: &mut Buffer, fill: Color) {
+    let paint = ACTIVE_MODAL_THEME.with(Cell::get);
+    if let (Some(water), Some(theme)) = (paint.settings_water, paint.theme)
+        && theme == palette::UNDERWATER_UI_THEME
+    {
+        water.paint_matching_native(area, buf, fill, &theme, &[]);
+    }
+}
+
 fn render_room_body(area: Rect, buf: &mut Buffer) -> Rect {
     let body = room_bounds(area, 0, 0);
     let (ground, fill, _, _, ink) = surface_colors(active_modal_theme());
@@ -512,6 +566,7 @@ fn render_room_body(area: Rect, buf: &mut Buffer) -> Rect {
     Block::default()
         .style(Style::default().fg(ink).bg(fill))
         .render(body, buf);
+    paint_settings_surface(body, buf, fill);
     body
 }
 
@@ -1908,6 +1963,7 @@ impl ViewStack {
                 Color::Reset,
                 active_modal_backdrop_bg(),
             );
+            let _surface = ModalThemeScope::for_view(view.kind(), area);
             view.render(view_area, buf);
         }
     }
