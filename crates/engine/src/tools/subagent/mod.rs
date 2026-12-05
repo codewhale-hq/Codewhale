@@ -7432,8 +7432,9 @@ impl SubAgentManager {
                 // WaitingForUser can never be answered: no user path will
                 // resume or finalize it, so counting it live leaks its claim
                 // as a permanent gate on every later writer. A *paired*
-                // waiting child keeps its claim — the user can still answer
-                // and the child will write again.
+                // waiting child keeps its claim while its loop is still
+                // alive — the user can still answer and the child will write
+                // again.
                 && !(record.status == AgentWorkerStatus::WaitingForUser
                     && !self.agents.contains_key(id))
                 // A child parked at its parent's turn end is not a child that
@@ -7449,6 +7450,25 @@ impl SubAgentManager {
                     .agents
                     .get(id)
                     .is_some_and(|agent| self.is_from_prior_session(agent))
+                // An interrupted child is not a writer that can come back:
+                // its loop is gone, and every continuation path
+                // (`resume_from_checkpoint`, `continue_child_from_user`)
+                // re-dispatches a fresh loop under a NEW agent id that
+                // registers its own claim, so the interrupted id can never
+                // write again. An interrupt that lands while the child sits
+                // on an approval prompt (or before its terminal commit) leaves
+                // the record parked in WaitingForUser next to an `Interrupted`
+                // agent, and counting that record live kept the child's claim
+                // gating every later writer — including the resume itself —
+                // until the child was resumed or removed. A child genuinely
+                // waiting on an answer keeps its agent `Running`, so it stays
+                // live through the agent branch above; a re-dispatch that
+                // reuses the id projects the record back to an active status,
+                // which re-arms the claim through the same predicate.
+                && !self
+                    .agents
+                    .get(id)
+                    .is_some_and(|agent| matches!(agent.status, SubAgentStatus::Interrupted(_)))
             })
     }
 
