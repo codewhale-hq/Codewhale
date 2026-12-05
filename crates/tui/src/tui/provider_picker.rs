@@ -2974,19 +2974,28 @@ impl ProviderPickerView {
         Some(picker)
     }
 
-    pub(crate) fn select_verified_model(&mut self, preferred: Option<&str>, empty_roster: bool) {
-        if empty_roster {
-            self.model_options.clear();
-            self.selected_model = None;
-            self.model_selected_idx = 0;
-        } else if let Some(index) = self
-            .model_options
-            .iter()
-            .position(|model| Some(model.as_str()) == preferred)
-        {
-            self.model_selected_idx = index;
-            self.selected_model = self.model_options.get(index).cloned();
+    pub(crate) fn select_verified_model(
+        &mut self,
+        preferred: Option<&str>,
+        verified: Option<&std::collections::BTreeSet<String>>,
+    ) {
+        if let Some(listed) = verified {
+            self.model_options.retain(|model| listed.contains(model));
         }
+        self.model_selected_idx = [preferred, self.selected_model.as_deref()]
+            .into_iter()
+            .flatten()
+            .find_map(|candidate| {
+                self.model_options
+                    .iter()
+                    .position(|model| model == candidate)
+            })
+            .unwrap_or(0);
+        self.selected_model = self.model_options.get(self.model_selected_idx).cloned();
+    }
+
+    pub(crate) fn has_model_choices(&self) -> bool {
+        !self.model_options.is_empty()
     }
 
     fn enter_model_pick(&mut self) {
@@ -10012,7 +10021,10 @@ api_key = "fixture-moonshot-key"
 
     #[test]
     fn verified_roster_restores_requested_id_and_empty_roster_offers_only_back() {
-        let config = Config::default();
+        let config = Config::from_saved_document(
+            "provider = 'openrouter'\n[providers.openrouter]\nbase_url = 'http://127.0.0.1:9/v1'\n[[custom_models]]\nprovider = 'openrouter'\nbase_url = 'http://127.0.0.1:9/v1'\nid = 'requested'\n[[custom_models]]\nprovider = 'openrouter'\nbase_url = 'http://127.0.0.1:9/v1'\nid = 'first'\n",
+            None,
+        ).unwrap();
         let identity = config.test_identity_for_kind(ProviderKind::Openrouter);
         let mut picker = ProviderPickerView::new_for_model_pick_after_validation(
             ProviderKind::Openrouter,
@@ -10023,10 +10035,20 @@ api_key = "fixture-moonshot-key"
             None,
         )
         .unwrap();
-        picker.model_options = vec!["first".into(), "requested".into()];
-        picker.select_verified_model(Some("requested"), false);
+        assert!(
+            picker
+                .model_options
+                .iter()
+                .any(|model| model == "requested")
+        );
+        assert!(picker.model_options.iter().any(|model| model == "first"));
+        picker.select_verified_model(Some("requested"), None);
         assert_eq!(picker.selected_model.as_deref(), Some("requested"));
-        picker.select_verified_model(Some("requested"), true);
+        let live = std::collections::BTreeSet::from(["first".to_owned()]);
+        picker.select_verified_model(Some("requested"), Some(&live));
+        assert_eq!(picker.model_options, ["first"]);
+        assert_eq!(picker.selected_model.as_deref(), Some("first"));
+        picker.select_verified_model(Some("requested"), Some(&Default::default()));
         assert!(matches!(picker.advance_from_model_pick(), ViewAction::None));
         let screen = render_text(&picker, 80, 20);
         assert!(

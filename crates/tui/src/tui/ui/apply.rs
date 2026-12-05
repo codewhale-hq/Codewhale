@@ -4626,9 +4626,12 @@ pub(crate) async fn apply_provider_picker_api_key_with_verifier(
     }
     match outcome {
         Ok(roster) => {
-            let empty_roster = roster
-                .as_ref()
-                .is_some_and(|roster| roster.offerings.is_empty());
+            let verified = roster.as_ref().map(|list| {
+                list.offerings
+                    .iter()
+                    .map(|row| row.wire_model_id.clone())
+                    .collect()
+            });
             let preferred = app
                 .view_stack
                 .top_model_picker()
@@ -4679,14 +4682,15 @@ pub(crate) async fn apply_provider_picker_api_key_with_verifier(
                     base_url_override,
                 )
                 .map(|mut picker| {
-                    picker.select_verified_model(preferred.as_deref(), empty_roster);
+                    picker.select_verified_model(preferred.as_deref(), verified.as_ref());
                     picker
                         .with_locale(app.ui_locale)
                         .with_provider_health(&app.provider_health)
                 })
             {
+                let has_choices = picker.has_model_choices();
                 app.view_stack.push(picker);
-                let (message, level) = if empty_roster {
+                let (message, level) = if !has_choices {
                     (MessageId::ProviderNoCatalogModels, StatusToastLevel::Warning)
                 } else if observed {
                     (MessageId::ProviderConnectionCheckedPickModel, StatusToastLevel::Success)
