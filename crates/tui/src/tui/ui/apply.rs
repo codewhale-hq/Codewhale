@@ -967,6 +967,13 @@ pub(crate) async fn apply_model_picker_choice(
         changed
     };
     let live_effort_changed = effective_effort != app.reasoning_effort;
+    if preference_changed || effort_changed {
+        let chosen = app
+            .reasoning_effort_preference
+            .map_or("default", |e| e.as_setting());
+        app.session_setting_overrides
+            .insert("reasoning_effort".into(), chosen.into());
+    }
     if !model_is_auto || preserve_auto_effort {
         app.reasoning_effort = effective_effort;
     } else {
@@ -1095,6 +1102,8 @@ pub(crate) async fn apply_picker_effort_choice(
     let live_changed = effective_effort != app.reasoning_effort;
     let preference_changed = app.reasoning_effort_preference != Some(effort);
     let selection_changed = effort != previous_effort || live_changed;
+    app.session_setting_overrides
+        .insert("reasoning_effort".into(), effort.as_setting().into());
 
     if live_changed || preference_changed {
         app.reasoning_effort = effective_effort;

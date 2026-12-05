@@ -7,6 +7,87 @@
 use super::*;
 
 impl App {
+    pub(crate) fn inherited_reasoning_effort(
+        config: &Config,
+        saved_effort: Option<&str>,
+        auto_model: bool,
+        provider: ProviderKind,
+        active_route_base_url: &str,
+        legacy_base_url: &str,
+        model: &str,
+    ) -> (ReasoningEffort, Option<ReasoningEffort>) {
+        let reasoning_effort_explicit = config.fleet_operator_reasoning_applied
+            || saved_effort.is_some()
+            || config.reasoning_effort_is_explicit();
+        let configured_reasoning_effort = if config.fleet_operator_reasoning_applied {
+            config.reasoning_effort()
+        } else {
+            saved_effort.or_else(|| config.reasoning_effort())
+        };
+        let reasoning_effort_preference = configured_reasoning_effort
+            .filter(|_| reasoning_effort_explicit)
+            .map(ReasoningEffort::from_setting);
+        let mut reasoning_effort = if auto_model && !reasoning_effort_explicit {
+            // A retired fixed-model alias can infer a compatibility effort in
+            // Config. That is route metadata, not an explicit user preference,
+            // so it must not silently constrain unresolved auto routing.
+            ReasoningEffort::Auto
+        } else {
+            configured_reasoning_effort.map_or_else(
+                || {
+                    if auto_model {
+                        ReasoningEffort::Auto
+                    } else {
+                        ReasoningEffort::default()
+                    }
+                },
+                |setting| {
+                    if auto_model {
+                        ReasoningEffort::from_setting(setting)
+                    } else {
+                        ReasoningEffort::from_setting_for_provider(setting, provider)
+                    }
+                },
+            )
+        };
+        if !auto_model
+            && !reasoning_effort_explicit
+            && let Some(effort) = codewhale_runtime::config::legacy_deepseek_alias_effort_for_route(
+                provider,
+                legacy_base_url,
+                model,
+            )
+        {
+            reasoning_effort = ReasoningEffort::from_setting_for_provider(effort, provider);
+        }
+        if !auto_model
+            && codewhale_runtime::config::is_exact_direct_moonshot_k3_route(
+                provider,
+                active_route_base_url,
+                model,
+            )
+        {
+            // Keep the visible/effective tier truthful on first launch too;
+            // direct K3 cannot honor a persisted `off` setting.
+            reasoning_effort =
+                reasoning_effort.normalize_for_route(provider, active_route_base_url, model);
+        } else if !auto_model && !reasoning_effort_explicit {
+            if let Some(default) =
+                ReasoningEffort::catalog_default(provider, active_route_base_url, model)
+            {
+                reasoning_effort = default;
+            }
+        } else if !auto_model
+            && ReasoningEffort::catalog_effort_values(provider, active_route_base_url, model)
+                .is_some()
+        {
+            reasoning_effort =
+                reasoning_effort.normalize_for_route(provider, active_route_base_url, model);
+        }
+
+        (reasoning_effort, reasoning_effort_preference)
+    }
+
     /// Install the Config owner's current policy and refresh its read-only UI projection.
     pub(crate) fn refresh_notification_settings(&mut self, config: &Config) {
         self.notification_settings = config.notifications_config();
@@ -417,20 +498,6 @@ impl App {
                     None,
                 ))
         };
-        let reasoning_effort_explicit = config.fleet_operator_reasoning_applied
-            || settings.reasoning_effort.is_some()
-            || config.reasoning_effort_is_explicit();
-        let configured_reasoning_effort = if config.fleet_operator_reasoning_applied {
-            config.reasoning_effort()
-        } else {
-            settings
-                .reasoning_effort
-                .as_deref()
-                .or_else(|| config.reasoning_effort())
-        };
-        let reasoning_effort_preference = configured_reasoning_effort
-            .filter(|_| reasoning_effort_explicit)
-            .map(ReasoningEffort::from_setting);
         let threshold_model = if auto_model {
             DEFAULT_TEXT_MODEL
         } else {
@@ -453,63 +520,15 @@ impl App {
                 active_route_limits,
             )
         };
-        let mut reasoning_effort = if auto_model && !reasoning_effort_explicit {
-            // A retired fixed-model alias can infer a compatibility effort in
-            // Config. That is route metadata, not an explicit user preference,
-            // so it must not silently constrain unresolved auto routing.
-            ReasoningEffort::Auto
-        } else {
-            configured_reasoning_effort.map_or_else(
-                || {
-                    if auto_model {
-                        ReasoningEffort::Auto
-                    } else {
-                        ReasoningEffort::default()
-                    }
-                },
-                |setting| {
-                    if auto_model {
-                        ReasoningEffort::from_setting(setting)
-                    } else {
-                        ReasoningEffort::from_setting_for_provider(setting, provider)
-                    }
-                },
-            )
-        };
-        if !auto_model
-            && !reasoning_effort_explicit
-            && let Some(effort) = codewhale_runtime::config::legacy_deepseek_alias_effort_for_route(
-                provider,
-                &effective_auth_config.active_route_base_url(),
-                &model,
-            )
-        {
-            reasoning_effort = ReasoningEffort::from_setting_for_provider(effort, provider);
-        }
-        if !auto_model
-            && codewhale_runtime::config::is_exact_direct_moonshot_k3_route(
-                provider,
-                &active_route_base_url,
-                &model,
-            )
-        {
-            // Keep the visible/effective tier truthful on first launch too;
-            // direct K3 cannot honor a persisted `off` setting.
-            reasoning_effort =
-                reasoning_effort.normalize_for_route(provider, &active_route_base_url, &model);
-        } else if !auto_model && !reasoning_effort_explicit {
-            if let Some(default) =
-                ReasoningEffort::catalog_default(provider, &active_route_base_url, &model)
-            {
-                reasoning_effort = default;
-            }
-        } else if !auto_model
-            && ReasoningEffort::catalog_effort_values(provider, &active_route_base_url, &model)
-                .is_some()
-        {
-            reasoning_effort =
-                reasoning_effort.normalize_for_route(provider, &active_route_base_url, &model);
-        }
+        let (reasoning_effort, reasoning_effort_preference) = Self::inherited_reasoning_effort(
+            config,
+            settings.reasoning_effort.as_deref(),
+            auto_model,
+            provider,
+            &active_route_base_url,
+            &effective_auth_config.active_route_base_url(),
+            &model,
+        );
 
         // Resolve the saved mode separately from the permission posture.
         let preferred_mode = AppMode::from_setting(&settings.default_mode);
@@ -881,6 +900,17 @@ impl App {
             pending_provider_switch: None,
             reasoning_effort,
             reasoning_effort_preference,
+            fleet_reasoning_source: config
+                .preference_sources
+                .get("reasoning_effort")
+                .filter(|source| {
+                    matches!(
+                        source,
+                        codewhale_runtime::config::PreferenceConfigSource::Fleet(_)
+                    )
+                })
+                .cloned(),
+            fleet_reasoning_applied: config.fleet_operator_reasoning_applied,
             last_effective_reasoning_effort: None,
             workspace,
             workflow_config: config.workflow_config(),

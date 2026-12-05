@@ -2177,6 +2177,8 @@ openrouter = "openai/gpt-5"
     assert_eq!(app.model, "deepseek-v4-flash-vision-exp");
     assert_eq!(app.reasoning_effort, ReasoningEffort::High);
     assert_eq!(app.reasoning_effort_preference, Some(ReasoningEffort::High));
+    let view = crate::tui::views::ConfigView::new_for_app(&app);
+    assert!(view.preference_override("reasoning_effort").is_none());
 }
 
 #[test]

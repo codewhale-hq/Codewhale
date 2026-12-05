@@ -1712,6 +1712,7 @@ pub enum PreferenceConfigSource {
     Profile(String),
     Environment(&'static str),
     Managed(PathBuf),
+    Fleet(PathBuf),
 }
 
 /// Resolved CLI configuration, including defaults and environment overrides.
@@ -3835,10 +3836,12 @@ impl Config {
                 .iter()
                 .try_fold(notification_owner, |table, key| table.get(*key))
             {
-                self.removable_preference_values.insert(
-                    format!("notifications.{}", setting.key()),
-                    value.to_string(),
-                );
+                let key = format!("notifications.{}", setting.key());
+                if let Some(origin) = self.preference_sources.get("notifications").cloned() {
+                    self.preference_sources.insert(key.clone(), origin);
+                }
+                self.removable_preference_values
+                    .insert(key, value.to_string());
             }
         }
         if let Some(value) = document.get("mcp_config_path") {
@@ -10014,6 +10017,8 @@ fn preference_source_entries(
     let fields = [
         ("mcp_config_path", config.mcp_config_path.is_some()),
         ("notifications", config.notifications.is_some()),
+        ("tui", config.tui.is_some()),
+        ("reasoning_effort", config.reasoning_effort_is_explicit()),
         ("telemetry", config.telemetry.is_some()),
         ("fleet.exec.max_spawn_depth", config.fleet.is_some()),
     ];
@@ -10542,7 +10547,13 @@ fn load_single_config_file(path: &Path) -> Result<Config> {
             true,
         )
     })?;
-    Ok(*parsed.base)
+    let mut base = *parsed.base;
+    base.preference_sources =
+        preference_source_entries(&base, PreferenceConfigSource::Managed(path.to_owned()));
+    if let Ok(document) = toml::from_str(&contents) {
+        base.record_removable_preference_values(&document, None);
+    }
+    Ok(base)
 }
 
 /// Table key for a built-in route's `[providers.<key>]` entry.
@@ -10923,6 +10934,18 @@ fn apply_managed_overrides(config: &mut Config) -> Result<()> {
         &managed,
         PreferenceConfigSource::Managed(path.clone()),
     ));
+    if managed.notifications.is_some() {
+        merged
+            .preference_sources
+            .retain(|key, _| !key.starts_with("notifications."));
+        merged.preference_sources.extend(
+            managed
+                .preference_sources
+                .iter()
+                .filter(|(key, _)| key.starts_with("notifications."))
+                .map(|(key, origin)| (key.clone(), origin.clone())),
+        );
+    }
     apply_layer_root_model(&mut merged, &managed);
     let merged_route = merged
         .active_provider_identity()

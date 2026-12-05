@@ -11823,6 +11823,10 @@ fn apply_selected_fleet_operator_for_launch(
         selected_config.reasoning_effort = Some(reasoning);
         selected_config.reasoning_effort_inferred_from_legacy_alias = false;
         selected_config.fleet_operator_reasoning_applied = true;
+        selected_config.preference_sources.insert(
+            "reasoning_effort".into(),
+            codewhale_runtime::config::PreferenceConfigSource::Fleet(selected.path.clone()),
+        );
     }
     *config = selected_config;
     Ok(true)
