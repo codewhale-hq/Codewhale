@@ -2,6 +2,7 @@ export const STREAM_EVENT_NAMES = [
   "thread.started",
   "thread.updated",
   "thread.forked",
+  "thread.model_changed",
   "thread.permissions_changed",
   "thread.plugin_changed",
   "turn.started",

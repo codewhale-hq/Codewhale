@@ -29912,6 +29912,61 @@ async fn agent_mail_wake_sweeper_wakes_idle_thread_and_reads_never_wake() -> Res
 }
 
 #[tokio::test]
+async fn direct_agent_mail_delivery_racing_the_wake_sweeper_reports_the_one_turn() -> Result<()> {
+    let dir = test_runtime_dir();
+    let workspace = dir.join("ws-race");
+    fs::create_dir_all(&workspace)?;
+    let manager = test_manager(dir)?;
+    let source = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(workspace.clone()),
+            task_id: Some("race_src".into()),
+            ..Default::default()
+        })
+        .await?;
+    let worker = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(workspace),
+            task_id: Some("race_dst".into()),
+            ..Default::default()
+        })
+        .await?;
+    let _harness = install_mock_engine(&manager, &worker.id).await;
+
+    manager
+        .queue_agent_mail(agent_mail_request(
+            "mail_race_1",
+            &source.id,
+            &worker.id,
+            "race_src",
+            "Race the sweeper.",
+            AgentMailDeliveryMode::WakeAtSafeBoundary,
+        ))
+        .await?;
+    let message_id = AgentMailMessageId::parse("mail_race_1")?;
+    let (direct, swept) = tokio::join!(
+        manager.deliver_agent_mail(&worker.id, &message_id),
+        manager.sweep_idle_agent_mail(),
+    );
+    swept?;
+    let (envelope, _) = direct?;
+    assert_eq!(envelope.status, AgentMailStatus::Delivered);
+    let turn_id = envelope
+        .delivery_turn_id
+        .clone()
+        .context("direct delivery reported no turn")?;
+    let turns: Vec<_> = manager
+        .store
+        .list_turns_for_thread(&worker.id)?
+        .into_iter()
+        .filter(|turn| turn.agent_mail_message_id.as_deref() == Some("mail_race_1"))
+        .collect();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].id, turn_id);
+    Ok(())
+}
+
+#[tokio::test]
 async fn agent_mail_wake_sweeper_skips_busy_thread_and_delivers_after_settle() -> Result<()> {
     use std::time::Instant as StdInstant;
 

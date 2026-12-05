@@ -7327,6 +7327,15 @@ impl RuntimeThreadManager {
         thread_id: &str,
         message_id: &AgentMailMessageId,
     ) -> Result<(AgentMailEnvelope, Option<TurnRecord>)> {
+        let _claim = self.mail_wake_sweep.lock().await;
+        Box::pin(self.deliver_agent_mail_claimed(thread_id, message_id)).await
+    }
+
+    async fn deliver_agent_mail_claimed(
+        &self,
+        thread_id: &str,
+        message_id: &AgentMailMessageId,
+    ) -> Result<(AgentMailEnvelope, Option<TurnRecord>)> {
         self.ensure_accepting_execution()?;
         let thread = self.get_thread(thread_id).await?;
         let address = agent_mail_address(&self.store.owner_id, &thread)?;
@@ -7586,6 +7595,7 @@ impl RuntimeThreadManager {
             ))
             .into());
         }
+        self.await_settled_turn_release(thread_id).await;
         let (turn, _) = self
             .start_turn_with_source(
                 thread_id,
@@ -7598,7 +7608,27 @@ impl RuntimeThreadManager {
         Ok(turn)
     }
 
+    const SETTLED_TURN_RELEASE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+    async fn await_settled_turn_release(&self, thread_id: &str) {
+        let deadline = tokio::time::Instant::now() + Self::SETTLED_TURN_RELEASE_WAIT;
+        while let Some(turn_id) = self.active_turn_id(thread_id).await {
+            let settled = self
+                .load_turn_record(&turn_id)
+                .is_ok_and(|turn| !turn.status.is_active_work());
+            if !settled || tokio::time::Instant::now() >= deadline {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
     pub(super) async fn deliver_next_wake_agent_mail(&self, thread_id: &str) -> Result<bool> {
+        let _claim = self.mail_wake_sweep.lock().await;
+        Box::pin(self.deliver_next_wake_agent_mail_claimed(thread_id)).await
+    }
+
+    async fn deliver_next_wake_agent_mail_claimed(&self, thread_id: &str) -> Result<bool> {
         self.ensure_accepting_execution()?;
         let next = self
             .list_agent_mail_for_thread(thread_id)
@@ -7616,7 +7646,7 @@ impl RuntimeThreadManager {
             });
         if let Some(mail) = next {
             let (envelope, turn) =
-                Box::pin(self.deliver_agent_mail(thread_id, &mail.message_id)).await?;
+                Box::pin(self.deliver_agent_mail_claimed(thread_id, &mail.message_id)).await?;
             return Ok(turn.is_some()
                 || envelope.status == AgentMailStatus::Delivered
                 || envelope.status == AgentMailStatus::Failed);
@@ -7664,7 +7694,7 @@ impl RuntimeThreadManager {
             if thread.archived {
                 continue;
             }
-            match Box::pin(self.deliver_next_wake_agent_mail(&thread_id)).await {
+            match Box::pin(self.deliver_next_wake_agent_mail_claimed(&thread_id)).await {
                 Ok(true) => {
                     swept = swept.saturating_add(1);
                 }
@@ -22509,6 +22539,11 @@ source_usage_records: Default::default(),
         }
         let authority = state.engine.runtime_permission_authority();
         Some((authority.auto_approve, authority.trust_mode))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn turn_claim_released(&self, thread_id: &str) -> bool {
+        self.active_turn_id(thread_id).await.is_none()
     }
 
     pub(super) async fn active_turn_id(&self, thread_id: &str) -> Option<String> {

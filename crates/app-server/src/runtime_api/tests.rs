@@ -33176,23 +33176,32 @@ async fn fleet_native_worker_revive_keeps_ids_restores_ledger_and_refuses_retire
     let worker_thread_id = worker_thread_id.context("worker_thread_id")?;
     let worker_id = worker_id.context("worker_id")?;
 
-    for _ in 0..80 {
-        let t = threads.get_thread(&worker_thread_id).await?;
-        if let Some(turn_id) = t.latest_turn_id.as_deref()
-            && threads
-                .load_turn_record(turn_id)
-                .is_ok_and(|turn| !turn.status.is_active_work())
-        {
-            break;
+    let worker_turn_settled = || async {
+        let deadline = tokio::time::Instant::now() + ci_scaled(Duration::from_secs(10));
+        loop {
+            let t = threads.get_thread(&worker_thread_id).await?;
+            if let Some(turn_id) = t.latest_turn_id.as_deref()
+                && threads
+                    .load_turn_record(turn_id)
+                    .is_ok_and(|turn| !turn.status.is_active_work())
+                && threads.turn_claim_released(&worker_thread_id).await
+            {
+                return anyhow::Ok(());
+            }
+            anyhow::ensure!(
+                tokio::time::Instant::now() < deadline,
+                "worker turn never settled"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    worker_turn_settled().await?;
 
     let _ = client
         .post(url(&format!("/v1/fleet/workers/{worker_id}/stop")))
         .send()
         .await?;
+    worker_turn_settled().await?;
 
     let revive_resp = client
         .post(url(&format!("/v1/fleet/workers/{worker_id}/revive")))
@@ -33348,18 +33357,23 @@ async fn fleet_native_worker_idle_mail_auto_wakes_once_and_reads_never_wake() ->
     }
     let worker_thread_id = worker_thread_id.context("worker_thread_id")?;
 
-    for _ in 0..80 {
+    let deadline = tokio::time::Instant::now() + ci_scaled(Duration::from_secs(10));
+    loop {
         let t = threads.get_thread(&worker_thread_id).await?;
         if let Some(turn_id) = t.latest_turn_id.as_deref()
             && threads
                 .load_turn_record(turn_id)
                 .is_ok_and(|turn| !turn.status.is_active_work())
+            && threads.turn_claim_released(&worker_thread_id).await
         {
             break;
         }
+        anyhow::ensure!(
+            tokio::time::Instant::now() < deadline,
+            "worker turn never settled"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(mock.call_count(), 1);
 
     for _ in 0..3 {
@@ -33601,18 +33615,23 @@ async fn fleet_native_worker_patch_hotswitch_preflight_pool_deferral_and_wiremoc
     let worker_thread_id = worker_thread_id.context("worker_thread_id")?;
     let worker_id = worker_id.context("worker_id")?;
 
-    for _ in 0..80 {
+    let deadline = tokio::time::Instant::now() + ci_scaled(Duration::from_secs(10));
+    loop {
         let t = manager.get_thread(&worker_thread_id).await?;
         if let Some(turn_id) = t.latest_turn_id.as_deref()
             && manager
                 .load_turn_record(turn_id)
                 .is_ok_and(|turn| !turn.status.is_active_work())
+            && manager.turn_claim_released(&worker_thread_id).await
         {
             break;
         }
+        anyhow::ensure!(
+            tokio::time::Instant::now() < deadline,
+            "worker turn never settled"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(provider_a.received_requests().await.unwrap().len(), 1);
 
     let bad_provider = client
