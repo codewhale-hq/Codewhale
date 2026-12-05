@@ -115,7 +115,8 @@ until you review it.
 | Content | Authoritative source | Copies to check |
 | --- | --- | --- |
 | Catalog, WhaleWiki, Whalesong, Cloudflare Docs | `codewhale-hq/codewhale-plugin-marketplace` | Core catalog snapshot |
-| Bundled skills | Core active catalog and `crates/tui/assets/skills` | Marketplace `skills` and `skills/upstream.json` |
+| Six starter skills | Engine `crates/skills/assets/skills` | Shared marketplace copies listed in `skills/upstream.json` |
+| Optional skills | Marketplace `skills/` and plugin skill directories | Engine marketplace catalog snapshot |
 | Computer Use | `codewhale-hq/codewhale-cu-plugin` | Versioned release archive and checksum in the catalog; no current runtime mirror |
 
 The `Marketplace connection` workflow validates the exact catalog revision on

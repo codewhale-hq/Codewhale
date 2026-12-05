@@ -112,15 +112,15 @@ fn interrupted_starter_replacement_recovers_a_selected_missing_body() {
     for file in ["SKILL.md", ".updating-SKILL"] {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
-        let dir = root.join(".system/debug");
+        let dir = root.join(".system/documents");
         fs::create_dir_all(&dir).unwrap();
         fs::write(
             dir.join(file),
-            include_str!("../../assets/skills/debug/SKILL.md"),
+            include_str!("../../tests/fixtures/legacy-documents.md"),
         )
         .unwrap();
         let updated = BundledSkill {
-            name: "debug",
+            name: "documents",
             body: "Updated body",
             introduced_in: 5,
         };
