@@ -192,9 +192,9 @@ Project MCP approval applies to the reviewed configuration. After a configuratio
 
 ### Running a companion script
 
-To run a native skill’s Node.js ES module as a skill action, pass `skill_script` to the `bash` tool. Set `name` to an enabled native skill that permits model invocation. Set `path` to a listed companion’s path relative to the skill directory. Use a Node.js installation with synchronous module hooks (`module.registerHooks`). In `command`, invoke Node with the absolute path to that same `.mjs` file. An optional `sha256` in `skill_script` pins the expected script bytes.
+To run a listed companion script, pass `skill_script` to the `bash` tool. Set `name` to an enabled native skill that permits model invocation and `path` to the script’s path relative to its skill directory. In `command`, use `node` for a `.mjs` file or `sh` or `bash` for a `.sh` file, followed by the same file’s absolute path and any literal arguments. The local runner requires Node.js for both types of script.
 
-This action runs locally in the foreground and requires shell permission. The tool records the skill name, companion path and digest when it verifies the executed entry module. Ordinary shell commands do not produce this skill usage record.
+Skill scripts run in the foreground under the usual shell approval and sandbox rules. When the operating system confirms that the interpreter launched with that path and those arguments, the tool records the launch, even if the script later fails. The recorded SHA-256 describes the file checked immediately before launch. To require a particular digest at that check, supply `skill_script.sha256`. The file can still change before the interpreter reads it.
 
 ### Non-ASCII names and saved activation
 
