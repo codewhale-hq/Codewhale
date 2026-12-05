@@ -168,7 +168,7 @@ dependencies:
 
 技能脚本在本地前台运行，遵循常规的 shell 审批和沙箱规则。启动记录包含技能名、入口文件路径，以及交给解释器的源码的 SHA-256。可用 `skill_script.sha256` 指定所需的摘要。即使脚本最终因错误退出，仍可产生启动记录。
 
-JavaScript 配套脚本需要 Node.js 的同步模块钩子，该功能在 22.15 和 23.5 版本中引入。相对导入从脚本原位置解析。对于 shell 脚本，`$0` 是脚本原路径，`$1`、`$2` 等是传入的字面参数。要定位脚本旁边的文件，请使用 `$0`。[Node.js 模块钩子文档](https://nodejs.org/api/module.html#moduleregisterhooksoptions)
+JavaScript 配套脚本需要 Node.js 的同步模块钩子，该功能在 22.15 和 23.5 版本中引入。相对导入从脚本原位置解析。在 Unix 上，shell 通过文件描述符读取经过校验的源码。`$0` 是脚本原路径，`$1`、`$2` 等是传入的字面参数。可用 `dirname "$0"` 定位脚本旁边的文件。在 Bash 中，`BASH_SOURCE[0]` 指向文件描述符。Windows 支持 JavaScript 配套脚本。[Node.js 模块钩子文档](https://nodejs.org/api/module.html#moduleregisterhooksoptions)
 
 ### 非 ASCII 名称与保存的启用状态
 

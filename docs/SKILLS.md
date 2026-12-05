@@ -196,7 +196,7 @@ To run a listed companion script, pass `skill_script` to the `bash` tool. Set `n
 
 Skill scripts run locally under the usual shell approval and sandbox rules. The receipt records the skill, entry path, and SHA-256 of the source supplied to the interpreter. Set `skill_script.sha256` to require a particular digest. A script can produce a launch receipt and still exit with an error.
 
-JavaScript companions require synchronous Node.js module hooks, introduced in Node.js 22.15 and 23.5. Relative imports resolve from the companion’s original location. Shell companions receive their original path as `$0` and their literal arguments as `$1`, `$2`, and so on. Use `$0` when locating files relative to a shell companion. [Node.js module hooks](https://nodejs.org/api/module.html#moduleregisterhooksoptions)
+JavaScript companions require synchronous Node.js module hooks, introduced in Node.js 22.15 and 23.5. Relative imports resolve from the companion’s original location. On Unix, the shell reads the verified source through a file descriptor. It receives the original script path as `$0` and the literal arguments as `$1`, `$2`, and so on. Use `dirname "$0"` to locate neighboring files. In Bash, `BASH_SOURCE[0]` identifies the descriptor. Windows supports JavaScript companions. [Node.js module hooks](https://nodejs.org/api/module.html#moduleregisterhooksoptions)
 
 ### Non-ASCII names and saved activation
 
