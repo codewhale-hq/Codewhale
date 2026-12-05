@@ -26,4 +26,4 @@ codewhale-runtime = { path = "../runtime", version = "0.10.5", features = ["test
 
 [target.'cfg(windows)'.dependencies]
 dirs.workspace = true
-windows = { version = "0.62", features = ["Win32_Media_Audio", "Win32_System_Diagnostics_Debug", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.101", features = ["Win32_Media_Audio", "Win32_System_Diagnostics_Debug", "Win32_UI_WindowsAndMessaging"] }
