@@ -49,8 +49,16 @@ impl FimEditTool {
 enum FimError {
     #[error("Prefix anchor not found in file: '{0}'")]
     PrefixNotFound(String),
+    #[error(
+        "Prefix anchor matches {1} locations in the file: '{0}'. Use a longer anchor that appears exactly once."
+    )]
+    PrefixAmbiguous(String, usize),
     #[error("Suffix anchor not found after prefix anchor: '{0}'")]
     SuffixNotFound(String),
+    #[error(
+        "Suffix anchor matches {1} locations after the prefix anchor: '{0}'. Use a longer anchor that appears exactly once."
+    )]
+    SuffixAmbiguous(String, usize),
     #[error("Prefix and suffix anchors overlap (suffix starts at {0}, prefix ends at {1})")]
     AnchorsOverlap(usize, usize),
     #[error("FIM API call failed: {0}")]
@@ -68,7 +76,11 @@ impl ToolSpec for FimEditTool {
          prefix_anchor (text that appears before the section to replace), and \
          suffix_anchor (text that appears after the section to replace). The tool \
          calls the active route's fill-in-the-middle completion endpoint to \
-         generate replacement content."
+         generate replacement content. A non-empty anchor must appear exactly \
+         once in its region — the prefix anywhere in the file, the suffix after \
+         the prefix — and ambiguous anchors are refused with their match count \
+         (occurrences are counted without overlap). An empty prefix anchors at \
+         the start of the file and an empty suffix immediately after the prefix."
     }
 
     fn input_schema(&self) -> Value {
@@ -81,11 +93,11 @@ impl ToolSpec for FimEditTool {
                 },
                 "prefix_anchor": {
                     "type": "string",
-                    "description": "Text anchor marking the end of the prefix. Everything up to and including this anchor is kept as-is before the generated middle."
+                    "description": "Text anchor marking the end of the prefix. Everything up to and including this anchor is kept as-is before the generated middle. A non-empty anchor must appear exactly once in the file (counted without overlap); an empty prefix anchors at the start of the file."
                 },
                 "suffix_anchor": {
                     "type": "string",
-                    "description": "Text anchor marking the start of the suffix. Everything from this anchor onward is kept as-is after the generated middle."
+                    "description": "Text anchor marking the start of the suffix. Everything from this anchor onward is kept as-is after the generated middle. A non-empty anchor must appear exactly once after the prefix anchor (counted without overlap); an empty suffix anchors immediately after the prefix."
                 },
                 "max_tokens": {
                     "type": "integer",
@@ -140,14 +152,39 @@ impl ToolSpec for FimEditTool {
                 FimError::PrefixNotFound(prefix_anchor.to_string()).to_string(),
             )
         })?;
+        // Without this check an anchor that repeats would be matched only at
+        // its first occurrence and silently generate the middle at the wrong
+        // site, so ambiguity is refused instead of guessed. An empty anchor
+        // matches at every boundary and keeps its existing handling.
+        if !prefix_anchor.is_empty() {
+            let prefix_matches = content.matches(prefix_anchor).count();
+            if prefix_matches > 1 {
+                return Err(ToolError::execution_failed(
+                    FimError::PrefixAmbiguous(prefix_anchor.to_string(), prefix_matches)
+                        .to_string(),
+                ));
+            }
+        }
         let prefix_end = prefix_pos + prefix_anchor.len();
 
         // 3. Find suffix anchor (after prefix anchor)
-        let suffix_pos = content[prefix_end..].find(suffix_anchor).ok_or_else(|| {
+        let suffix_region = &content[prefix_end..];
+        let suffix_pos = suffix_region.find(suffix_anchor).ok_or_else(|| {
             ToolError::execution_failed(
                 FimError::SuffixNotFound(suffix_anchor.to_string()).to_string(),
             )
         })?;
+        // Same uniqueness rule for the suffix, scoped to the region after the
+        // prefix; empty anchors keep their existing handling.
+        if !suffix_anchor.is_empty() {
+            let suffix_matches = suffix_region.matches(suffix_anchor).count();
+            if suffix_matches > 1 {
+                return Err(ToolError::execution_failed(
+                    FimError::SuffixAmbiguous(suffix_anchor.to_string(), suffix_matches)
+                        .to_string(),
+                ));
+            }
+        }
         let suffix_start = prefix_end + suffix_pos;
 
         // 4. Validate anchors don't overlap
@@ -240,6 +277,98 @@ mod tests {
         assert!(capabilities.contains(&ToolCapability::WritesFiles));
         assert!(!capabilities.contains(&ToolCapability::ReadOnly));
         assert!(!tool.is_read_only());
+    }
+
+    fn workspace_with(content: &str) -> (tempfile::TempDir, ToolContext) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let context = ToolContext::new(tmp.path().to_path_buf());
+        std::fs::write(tmp.path().join("sample.txt"), content).expect("write fixture");
+        (tmp, context)
+    }
+
+    /// Run `execute` and return the error text; every caller asserts on the
+    /// specific error it expects.
+    async fn execution_error(input: serde_json::Value, context: &ToolContext) -> String {
+        FimEditTool::new(None, "fim-model".to_string())
+            .execute(input, context)
+            .await
+            .expect_err("expected the fim_edit call to fail")
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn fim_edit_refuses_ambiguous_prefix_anchor() {
+        let (_tmp, context) = workspace_with("fn a() {}\nfn main() {}\nfn a() {}\nlet _ = a;\n");
+        let message = execution_error(
+            json!({
+                "path": "sample.txt",
+                "prefix_anchor": "fn a() {}",
+                "suffix_anchor": "let _ = a;",
+            }),
+            &context,
+        )
+        .await;
+        assert!(message.contains("matches 2 locations"), "{message}");
+        assert!(message.contains("exactly once"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn fim_edit_refuses_ambiguous_suffix_after_prefix() {
+        let (_tmp, context) = workspace_with("head\nreturn 1\nmid\nreturn 1\ntail\n");
+        let message = execution_error(
+            json!({
+                "path": "sample.txt",
+                "prefix_anchor": "head",
+                "suffix_anchor": "return 1",
+            }),
+            &context,
+        )
+        .await;
+        assert!(
+            message.contains("Suffix anchor matches 2 locations"),
+            "{message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn fim_edit_unique_anchors_reach_the_api_boundary() {
+        let (_tmp, context) = workspace_with("head\nmid\ntail\n");
+        // With no client configured the call fails at the API boundary; that
+        // error proves the anchor validation accepted the unique anchors.
+        let message = execution_error(
+            json!({
+                "path": "sample.txt",
+                "prefix_anchor": "head",
+                "suffix_anchor": "tail",
+            }),
+            &context,
+        )
+        .await;
+        assert!(
+            message.contains("FIM API client not available"),
+            "unique anchors must reach the API boundary: {message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn fim_edit_suffix_occurrences_before_the_prefix_do_not_count() {
+        // Only the region after the prefix participates in the uniqueness
+        // check: an earlier occurrence is invisible, and one suffix after
+        // the prefix passes validation.
+        let (_tmp, context) = workspace_with("return 1\nhead\nmid\nreturn 1\ntail\n");
+        let message = execution_error(
+            json!({
+                "path": "sample.txt",
+                "prefix_anchor": "head",
+                "suffix_anchor": "return 1",
+            }),
+            &context,
+        )
+        .await;
+        assert!(
+            message.contains("FIM API client not available"),
+            "one suffix after the prefix must pass validation: {message}"
+        );
     }
 
     #[tokio::test]
