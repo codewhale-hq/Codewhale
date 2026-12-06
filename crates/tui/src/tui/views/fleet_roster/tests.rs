@@ -840,3 +840,51 @@ fn workbench_workers_header_is_clickable_without_moving_selection() {
         ));
     }
 }
+
+#[test]
+fn cjk_role_name_truncates_by_display_width_and_keeps_route_column_aligned() {
+    let mut members = FleetRoster::built_ins_only()
+        .members()
+        .iter()
+        .filter(|m| !m.id.trim().eq_ignore_ascii_case("operator"))
+        .cloned()
+        .collect::<Vec<_>>();
+    // Give one member a 14-char CJK role id (28 display columns), which exceeds
+    // the 24-column role cap even though its char count is under 24.
+    let mut cjk_member = members[0].clone();
+    cjk_member.id = "代码审查架构师与性能优化专家".to_string();
+    cjk_member.profile.model = Some("cjk-pinned-model".to_string());
+    members.insert(0, cjk_member);
+    members[1].profile.model = Some("ascii-pinned-model".to_string());
+
+    let mut view = built_in_view();
+    view.members = members;
+    view.locale = Locale::ZhHans;
+
+    let area = Rect::new(0, 0, 120, 28);
+    let mut buf = Buffer::empty(area);
+    view.render(area, &mut buf);
+
+    let cell_col_of = |needle: &str| {
+        let needle_bytes: Vec<String> = needle.chars().map(|ch| ch.to_string()).collect();
+        for y in 0..area.height {
+            for x in 0..area.width.saturating_sub(needle_bytes.len() as u16) {
+                if needle_bytes
+                    .iter()
+                    .enumerate()
+                    .all(|(dx, sym)| buf[(x + dx as u16, y)].symbol() == sym)
+                {
+                    return x;
+                }
+            }
+        }
+        panic!("missing {needle:?} in rendered roster");
+    };
+
+    let cjk_route_col = cell_col_of("cjk-pinned-model");
+    let ascii_route_col = cell_col_of("ascii-pinned-model");
+    assert_eq!(
+        cjk_route_col, ascii_route_col,
+        "CJK role name overflowed role_width and shifted its route column"
+    );
+}
