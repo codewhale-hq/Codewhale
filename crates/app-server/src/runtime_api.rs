@@ -1819,6 +1819,7 @@ fn default_runtime_capabilities() -> RuntimeCapabilities {
         search_consent: true,
         worker_wake_and_revive: true,
         fleet_worker_model_hotswitch: true,
+        fleet_saved_whale_revision_check: true,
     }
 }
 
@@ -2090,6 +2091,8 @@ struct ManagedFleetRoleRequest {
     name: String,
     #[serde(default)]
     agent_profile: Option<String>,
+    #[serde(default)]
+    expected_revision: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -5272,6 +5275,15 @@ async fn create_fleet_run(
             match manager.create_queued_run_with_descriptor(document, max_workers, descriptor) {
                 Ok(report) => report,
                 Err(error) => {
+                    if error
+                        .chain()
+                        .any(|cause| cause.is::<codewhale_engine::saved_whales::Stale>())
+                    {
+                        return Ok(Err(ApiError::conflict(format!(
+                            "Saved whale changed before mission creation: {error}"
+                        ))
+                        .with_code("saved_whale_revision_mismatch")));
+                    }
                     return Ok(Err(ApiError::bad_request(format!(
                         "Failed to create Fleet run: {error}"
                     ))));
@@ -5433,7 +5445,24 @@ fn prepare_managed_fleet_run(
                 }
             })
             .transpose()?;
-        if roles.insert(normalized.clone(), agent_profile).is_some() {
+        let expected_revision = role
+            .expected_revision
+            .as_deref()
+            .map(|rev| managed_fleet_token("role.expected_revision", rev))
+            .transpose()?;
+        if expected_revision.is_some()
+            && !agent_profile
+                .as_deref()
+                .is_some_and(|profile| profile.trim_start().starts_with("whale:"))
+        {
+            return Err(ApiError::bad_request(format!(
+                "Fleet role '{normalized}' sets expected_revision without a saved whale agent_profile"
+            )));
+        }
+        if roles
+            .insert(normalized.clone(), (agent_profile, expected_revision))
+            .is_some()
+        {
             return Err(ApiError::bad_request(format!(
                 "duplicate Fleet role '{normalized}'"
             )));
@@ -5456,7 +5485,7 @@ fn prepare_managed_fleet_run(
             ))
         })?;
         let role = canonical_public_role_name(&managed_fleet_token("task.worker.role", role)?);
-        let declared_profile = roles.get(&role).ok_or_else(|| {
+        let (declared_profile, declared_revision) = roles.get(&role).ok_or_else(|| {
             ApiError::bad_request(format!(
                 "Fleet task '{}' references undeclared role '{role}'",
                 task.id
@@ -5473,6 +5502,35 @@ fn prepare_managed_fleet_run(
                 None => worker.agent_profile = Some(profile.clone()),
                 Some(_) => {}
             }
+        }
+        if let Some(task_revision) = worker.expected_revision.as_deref() {
+            worker.expected_revision = Some(managed_fleet_token(
+                "task.worker.expected_revision",
+                task_revision,
+            )?);
+        }
+        if let Some(role_revision) = declared_revision {
+            match worker.expected_revision.as_deref() {
+                Some(task_revision) if task_revision != role_revision => {
+                    return Err(ApiError::bad_request(format!(
+                        "Fleet task '{}' overrides role '{role}' expected_revision '{role_revision}' with '{task_revision}'",
+                        task.id
+                    )));
+                }
+                None => worker.expected_revision = Some(role_revision.clone()),
+                Some(_) => {}
+            }
+        }
+        if worker.expected_revision.is_some()
+            && !worker
+                .agent_profile
+                .as_deref()
+                .is_some_and(|profile| profile.trim_start().starts_with("whale:"))
+        {
+            return Err(ApiError::bad_request(format!(
+                "Fleet task '{}' sets worker.expected_revision without a saved whale agent_profile",
+                task.id
+            )));
         }
         worker.role = Some(role.clone());
         used_roles.insert(role);
@@ -7087,6 +7145,7 @@ fn fleet_receipt_json(receipt: &codewhale_protocol::fleet::FleetReceipt) -> Valu
         "retry_eligible": retry_eligible,
         "score": score_json,
         "artifacts": receipt.artifacts.iter().map(fleet_artifact_json).collect::<Vec<_>>(),
+        "resolved_route": receipt.resolved_route.as_ref(),
         "saved_session_id": receipt.saved_session_id.clone(),
         "evidence_available": evidence_available,
     })
@@ -8939,6 +8998,7 @@ async fn runtime_info(
     capabilities.fleet_run_create = !session_only;
     capabilities.fleet_run_start = !session_only;
     capabilities.fleet_local_target = !session_only;
+    capabilities.fleet_saved_whale_revision_check = !session_only;
     let sandbox = runtime_sandbox_info(&state).await;
     Json(RuntimeInfoResponse {
         service: "codewhale-runtime-api",

@@ -3376,6 +3376,7 @@ async fn fleet_status_runtime_api_exposes_state_and_actions() -> Result<()> {
         worker: Some(codewhale_protocol::fleet::FleetTaskWorkerProfile {
             provider: None,
             agent_profile: None,
+            expected_revision: None,
             role: Some("reviewer".to_string()),
             loadout: None,
             model_class: None,
@@ -18828,6 +18829,92 @@ fn fleet_receipt_json_pass_result_has_no_failure_fields() {
     assert_eq!(value["retry_eligible"], false);
     assert_eq!(value["evidence_available"], false);
     assert!(value["score"].is_null());
+    assert!(value["resolved_route"].is_null());
+}
+
+#[test]
+fn fleet_receipt_json_exposes_native_and_external_resolved_route() {
+    use codewhale_protocol::fleet::{
+        FleetReceipt, FleetResolvedRoute, FleetRunId, FleetTaskResult,
+    };
+    let native_receipt = FleetReceipt {
+        run_id: FleetRunId::from("run-1"),
+        task_id: "task-native".to_string(),
+        worker_id: "worker-native".to_string(),
+        attempt: Some(1),
+        terminal_seq: Some(10),
+        completed_at: "2026-12-05T00:00:00Z".to_string(),
+        result: FleetTaskResult::Pass,
+        failure_kind: None,
+        artifacts: Vec::new(),
+        score: None,
+        resolved_route: Some(FleetResolvedRoute {
+            provider_id: "deepseek".to_string(),
+            provider_exact_id: Some("deepseek".to_string()),
+            provider_kind: "deepseek".to_string(),
+            canonical_model: Some("deepseek-v4-flash".to_string()),
+            wire_model_id: "deepseek-chat".to_string(),
+            protocol: "chat_completions".to_string(),
+            role: Some("implement".to_string()),
+            loadout: Some("balanced".to_string()),
+            model_class: None,
+            model_route: Some("fixed".to_string()),
+            reasoning_effort: Some("medium".to_string()),
+            role_source: Some("task".to_string()),
+            loadout_source: None,
+            model_class_source: None,
+            model_source: Some("profile".to_string()),
+            external_agent: None,
+            external_agent_transport: None,
+            source: "resolver".to_string(),
+        }),
+        saved_session_id: None,
+        effective_permissions: None,
+    };
+    let native_json = fleet_receipt_json(&native_receipt);
+    assert_eq!(native_json["resolved_route"]["provider_id"], "deepseek");
+    assert_eq!(native_json["resolved_route"]["wire_model_id"], "deepseek-chat");
+    assert_eq!(native_json["resolved_route"]["reasoning_effort"], "medium");
+    assert!(native_json["resolved_route"]["external_agent"].is_null());
+
+    let acp_receipt = FleetReceipt {
+        run_id: FleetRunId::from("run-1"),
+        task_id: "task-acp".to_string(),
+        worker_id: "worker-acp".to_string(),
+        attempt: Some(1),
+        terminal_seq: Some(11),
+        completed_at: "2026-12-05T00:00:01Z".to_string(),
+        result: FleetTaskResult::Pass,
+        failure_kind: None,
+        artifacts: Vec::new(),
+        score: None,
+        resolved_route: Some(FleetResolvedRoute {
+            provider_id: "external-acp".to_string(),
+            provider_exact_id: None,
+            provider_kind: "external".to_string(),
+            canonical_model: Some("antigravity/model-b".to_string()),
+            wire_model_id: "model-b".to_string(),
+            protocol: "acp".to_string(),
+            role: Some("review".to_string()),
+            loadout: None,
+            model_class: None,
+            model_route: Some("fixed".to_string()),
+            reasoning_effort: None,
+            role_source: Some("task".to_string()),
+            loadout_source: None,
+            model_class_source: None,
+            model_source: Some("profile".to_string()),
+            external_agent: Some("antigravity".to_string()),
+            external_agent_transport: Some("acp".to_string()),
+            source: "resolver".to_string(),
+        }),
+        saved_session_id: None,
+        effective_permissions: None,
+    };
+    let acp_json = fleet_receipt_json(&acp_receipt);
+    assert_eq!(acp_json["resolved_route"]["external_agent"], "antigravity");
+    assert_eq!(acp_json["resolved_route"]["external_agent_transport"], "acp");
+    assert_eq!(acp_json["resolved_route"]["wire_model_id"], "model-b");
 }
 
 #[test]
@@ -19414,6 +19501,7 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
         worker: Some(codewhale_protocol::fleet::FleetTaskWorkerProfile {
             provider: None,
             agent_profile: None,
+            expected_revision: None,
             role: Some("reviewer".to_string()),
             loadout: None,
             model_class: None,

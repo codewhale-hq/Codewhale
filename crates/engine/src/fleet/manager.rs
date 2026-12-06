@@ -3354,6 +3354,7 @@ mod tests {
             worker: Some(FleetTaskWorkerProfile {
                 provider: None,
                 agent_profile: None,
+                expected_revision: None,
                 role: Some("reviewer".to_string()),
                 loadout: None,
                 model_class: None,
@@ -3512,6 +3513,7 @@ mod tests {
         nested.worker = Some(FleetTaskWorkerProfile {
             provider: None,
             agent_profile: None,
+            expected_revision: None,
             role: Some("reviewer".to_string()),
             loadout: None,
             model_class: None,
@@ -3588,6 +3590,7 @@ mod tests {
         spec.worker = Some(FleetTaskWorkerProfile {
             provider: None,
             agent_profile: None,
+            expected_revision: None,
             role: Some("reviewer".to_string()),
             loadout: None,
             model_class: None,
@@ -3858,6 +3861,7 @@ mod tests {
             task.worker = Some(FleetTaskWorkerProfile {
                 provider: None,
                 agent_profile: None,
+                expected_revision: None,
                 role: Some("builder".to_string()),
                 loadout: None,
                 model_class: None,
@@ -3921,6 +3925,7 @@ mod tests {
         spec.worker = Some(FleetTaskWorkerProfile {
             provider: None,
             agent_profile: None,
+            expected_revision: None,
             role: Some("reviewer".to_string()),
             loadout: None,
             model_class: None,
@@ -3973,6 +3978,7 @@ mod tests {
         spec.worker = Some(FleetTaskWorkerProfile {
             provider: None,
             agent_profile: None,
+            expected_revision: None,
             role: Some("reviewer".to_string()),
             loadout: None,
             model_class: None,
@@ -4185,6 +4191,7 @@ mod tests {
         spec.worker = Some(FleetTaskWorkerProfile {
             provider: None,
             agent_profile: None,
+            expected_revision: None,
             role: Some(role.to_string()),
             loadout: None,
             model: None,
@@ -4565,6 +4572,7 @@ mod tests {
             provider: None,
             role: None,
             agent_profile: Some("missing".to_string()),
+            expected_revision: None,
             loadout: None,
             model_class: None,
             model: None,
@@ -4612,6 +4620,7 @@ mod tests {
             task.worker = Some(FleetTaskWorkerProfile {
                 provider: None,
                 agent_profile: profile.map(str::to_string),
+                expected_revision: None,
                 role: role.map(str::to_string),
                 loadout: None,
                 model_class: None,
@@ -5943,6 +5952,7 @@ esac
                 provider: None,
                 role: Some(role.to_string()),
                 agent_profile: None,
+                expected_revision: None,
                 loadout: None,
                 model_class: None,
                 model: None,
@@ -6271,6 +6281,7 @@ esac
         contextual.worker = Some(FleetTaskWorkerProfile {
             provider: None,
             agent_profile: None,
+            expected_revision: None,
             role: Some("reviewer".to_string()),
             loadout: None,
             model_class: None,
@@ -6342,6 +6353,7 @@ esac
                 worker: Some(FleetTaskWorkerProfile {
                     provider: None,
                     agent_profile: None,
+                    expected_revision: None,
                     role: Some("release-checker".to_string()),
                     loadout: None,
                     model_class: None,
@@ -6385,6 +6397,7 @@ esac
                 worker: Some(FleetTaskWorkerProfile {
                     provider: None,
                     agent_profile: None,
+                    expected_revision: None,
                     role: Some("reviewer".to_string()),
                     loadout: None,
                     model_class: None,

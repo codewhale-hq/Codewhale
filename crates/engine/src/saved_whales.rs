@@ -220,12 +220,26 @@ pub fn fleet_selector_identity(selector: &str) -> Option<(&str, uuid::Uuid)> {
     (uuid.to_string() == instance).then_some((id, uuid))
 }
 
+#[cfg(test)]
 pub(crate) fn read_fleet_member(selector: &str) -> Result<AgentProfile> {
+    read_fleet_member_checked(selector, None)
+}
+
+pub(crate) fn read_fleet_member_checked(
+    selector: &str,
+    expected_revision: Option<&str>,
+) -> Result<AgentProfile> {
     let (id, _) =
         fleet_selector_identity(selector).context("Invalid saved whale Fleet selector")?;
     let path = path_for(id)?;
     let raw = read(&path)?.ok_or(Missing)?;
     let whale = projection(&path, &raw)?;
+    if let Some(expected) = expected_revision {
+        let expected = expected.trim();
+        if whale.revision != expected {
+            return Err(Stale.into());
+        }
+    }
     if let Some(reason) = whale.fleet_unavailable_reason {
         anyhow::bail!(reason);
     }

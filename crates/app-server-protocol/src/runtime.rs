@@ -265,6 +265,8 @@ pub struct RuntimeCapabilities {
     pub worker_wake_and_revive: bool,
     #[serde(default)]
     pub fleet_worker_model_hotswitch: bool,
+    #[serde(default)]
+    pub fleet_saved_whale_revision_check: bool,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -631,6 +633,7 @@ mod tests {
             search_consent: true,
             worker_wake_and_revive: true,
             fleet_worker_model_hotswitch: true,
+            fleet_saved_whale_revision_check: true,
         };
         let value = serde_json::to_value(&caps).unwrap();
         let obj = value.as_object().unwrap();

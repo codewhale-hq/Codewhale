@@ -117,6 +117,7 @@ export type RuntimeCapabilities = {
   search_consent: boolean
   worker_wake_and_revive: boolean
   fleet_worker_model_hotswitch: boolean
+  fleet_saved_whale_revision_check: boolean
   [key: string]: Json | undefined
 }
 

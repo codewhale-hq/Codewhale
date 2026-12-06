@@ -254,6 +254,8 @@ pub struct FleetTaskWorkerProfile {
     /// runtime layer.
     #[serde(default, alias = "profile", skip_serializing_if = "Option::is_none")]
     pub agent_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     /// Fleet loadout intent such as `auto`, `fast`, or `review`.
@@ -1236,6 +1238,7 @@ mod tests {
                 worker: Some(FleetTaskWorkerProfile {
                     provider: None,
                     agent_profile: None,
+                    expected_revision: None,
                     role: Some("release-checker".to_string()),
                     loadout: None,
                     model_class: None,

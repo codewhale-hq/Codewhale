@@ -946,6 +946,7 @@ mod tests {
             worker: Some(FleetTaskWorkerProfile {
                 provider: None,
                 agent_profile: None,
+                expected_revision: None,
                 role: Some("reviewer".to_string()),
                 loadout: None,
                 model_class: None,

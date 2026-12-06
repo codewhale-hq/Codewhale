@@ -202,10 +202,19 @@ pub(super) fn freeze_fleet_task_members_for_config(
                     "Fleet task {} must select a member from the active named Fleet",
                     task.id
                 );
-                crate::saved_whales::read_fleet_member(selector)
-                    .with_context(|| format!("Fleet task {} cannot use the saved whale", task.id))
+                crate::saved_whales::read_fleet_member_checked(
+                    selector,
+                    worker.expected_revision.as_deref(),
+                )
+                .with_context(|| format!("Fleet task {} cannot use the saved whale", task.id))
             })
             .transpose()?;
+        if saved_whale.is_none() && worker.expected_revision.is_some() {
+            bail!(
+                "Fleet task {} sets worker.expected_revision without a saved whale selector",
+                task.id
+            );
+        }
         let selected = if let Some(whale) = saved_whale.as_ref() {
             Some(whale)
         } else if let Some(selector) = explicit_selector.as_deref() {
@@ -2352,6 +2361,7 @@ mod tests {
         FleetTaskWorkerProfile {
             provider: None,
             agent_profile: agent_profile.map(str::to_string),
+            expected_revision: None,
             role: role.map(str::to_string),
             loadout: loadout.map(str::to_string),
             model_class: model_class.map(str::to_string),
@@ -2579,6 +2589,72 @@ mod tests {
         assert_eq!(
             frozen.profile.role.instructions.as_deref(),
             Some("Read the source")
+        );
+    }
+
+    #[test]
+    fn saved_whale_expected_revision_queues_matching_and_rejects_stale_edit() {
+        let _home = crate::test_support::SealedHome::new();
+        let initial = crate::saved_whales::save(
+            "auditor",
+            serde_json::Map::from_iter([
+                ("soul".into(), serde_json::json!("Initial instructions")),
+                ("model".into(), serde_json::json!("deepseek-v4-flash")),
+            ]),
+            None,
+        )
+        .unwrap();
+        let selector = initial.fleet_member_selector.as_deref().unwrap();
+
+        let mut matching_profile = worker_profile(
+            Some(selector),
+            Some(&initial.fleet_role),
+            None,
+            None,
+            None,
+            vec![],
+        );
+        matching_profile.expected_revision = Some(initial.revision.clone());
+        let mut matching_task = fleet_task("matched", Some(matching_profile));
+        freeze_fleet_task_members(std::slice::from_mut(&mut matching_task), &[], false)
+            .expect("unchanged revision must freeze cleanly");
+
+        let updated = crate::saved_whales::save(
+            "auditor",
+            serde_json::Map::from_iter([
+                ("soul".into(), serde_json::json!("Updated instructions")),
+                ("model".into(), serde_json::json!("deepseek-v4-reasoner")),
+            ]),
+            Some(&initial.revision),
+        )
+        .unwrap();
+        assert_ne!(initial.revision, updated.revision);
+
+        let mut stale_profile = worker_profile(
+            Some(selector),
+            Some(&initial.fleet_role),
+            None,
+            None,
+            None,
+            vec![],
+        );
+        stale_profile.expected_revision = Some(initial.revision.clone());
+        let mut stale_task = fleet_task("stale", Some(stale_profile));
+        let err = freeze_fleet_task_members(std::slice::from_mut(&mut stale_task), &[], false)
+            .expect_err("stale revision must fail closed");
+        assert!(
+            err.chain()
+                .any(|cause| cause.is::<crate::saved_whales::Stale>()),
+            "expected saved_whales::Stale in error chain: {err:#}"
+        );
+
+        let frozen = resolve_task_agent_profile(&matching_task, &[])
+            .unwrap()
+            .expect("original frozen snapshot");
+        assert_eq!(frozen.profile.model.as_deref(), Some("deepseek-v4-flash"));
+        assert_eq!(
+            frozen.profile.role.instructions.as_deref(),
+            Some("Initial instructions")
         );
     }
 
@@ -2965,6 +3041,7 @@ mod tests {
         let profile = FleetTaskWorkerProfile {
             provider: None,
             agent_profile: None,
+            expected_revision: None,
             role: None,
             loadout: None,
             model_class: None,
@@ -2986,6 +3063,7 @@ mod tests {
         let profile = FleetTaskWorkerProfile {
             provider: None,
             agent_profile: None,
+            expected_revision: None,
             role: None,
             loadout: None,
             model_class: None,
@@ -5131,6 +5209,7 @@ mod tests {
             worker: Some(FleetTaskWorkerProfile {
                 provider: None,
                 agent_profile: None,
+                expected_revision: None,
                 role: Some("reviewer".to_string()),
                 loadout: None,
                 model_class: None,
@@ -5253,6 +5332,7 @@ mod tests {
                 worker: Some(FleetTaskWorkerProfile {
                     provider: None,
                     agent_profile: None,
+                    expected_revision: None,
                     role: Some(role.to_string()),
                     loadout: None,
                     model_class: None,
