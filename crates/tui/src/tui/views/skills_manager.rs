@@ -17,7 +17,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
     ActionHint, EmptyState, ListDetailLayout, ModalKind, ModalView, ViewAction, ViewEvent,
-    render_modal_footer, render_underwater_surface, truncate_view_text,
+    render_modal_footer, render_underwater_surface,
 };
 use crate::tui::app::App;
 use codewhale_localization::{Locale, MessageId, tr};
@@ -30,6 +30,7 @@ use codewhale_skills::audit::{
 use codewhale_skills::mutation::{ConflictPolicy, SkillMutationRequest, SkillTargetScope};
 use codewhale_skills::roots::SkillRootKind;
 use codewhale_tui_kit::menu_style;
+use codewhale_tui_kit::ui_text::{pad_to_display_width, truncate_line_to_width};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ManagerMode {
@@ -407,10 +408,10 @@ impl SkillsManagerView {
                 Style::default().fg(palette::TEXT_PRIMARY)
             };
             let mark = codewhale_tui_kit::glyphs::selection_marker(selected);
+            let tier = pad_to_display_width(skill_tier_label(skill), 6);
             let line = format!(
-                "{mark} {:<6} {}  {}  {}",
-                skill_tier_label(skill),
-                truncate_view_text(&skill.name, 15),
+                "{mark} {tier} {}  {}  {}",
+                truncate_line_to_width(&skill.name, 15),
                 precedence_label(&skill.precedence),
                 source_label(skill.source_kind),
             );
@@ -470,7 +471,7 @@ impl SkillsManagerView {
                 "Description",
                 Style::default().fg(palette::TEXT_MUTED),
             )));
-            lines.push(Line::from(truncate_view_text(desc, 240)));
+            lines.push(Line::from(truncate_line_to_width(desc, 240)));
         }
 
         lines.push(Line::from(""));
@@ -648,7 +649,7 @@ fn provenance_label(state: &ProvenanceState) -> String {
 fn kv_line(key: &str, value: &str) -> Line<'static> {
     Line::from(vec![
         Span::styled(
-            format!("{key:<11}"),
+            pad_to_display_width(key, 11),
             Style::default().fg(palette::TEXT_MUTED),
         ),
         Span::raw(value.to_string()),
@@ -751,7 +752,7 @@ impl ModalView for SkillsManagerView {
         buf.set_stringn(
             header.x,
             header.y,
-            truncate_view_text(&mode_line, usize::from(header.width)),
+            truncate_line_to_width(&mode_line, usize::from(header.width)),
             usize::from(header.width),
             Style::default().fg(palette::TEXT_SECONDARY),
         );
@@ -1130,5 +1131,71 @@ mod tests {
             format!("---\nname: {name}\ndescription: d\n---\n{body}\n"),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn kv_line_pads_cjk_keys_by_display_width() {
+        let ascii = kv_line("Path", "/tmp/skill");
+        let cjk_short = kv_line("路径", "/tmp/skill");
+        let cjk_mid = kv_line("来源路径", "/tmp/skill");
+
+        let key_width = |line: &Line<'_>| {
+            codewhale_tui_kit::ui_text::text_display_width(line.spans[0].content.as_ref())
+        };
+        assert_eq!(key_width(&ascii), 11);
+        assert_eq!(key_width(&cjk_short), 11);
+        assert_eq!(key_width(&cjk_mid), 11);
+    }
+
+    #[test]
+    fn cjk_skill_name_truncates_by_display_width_in_list() {
+        let tmp = TempDir::new().unwrap();
+        let _home = IsolatedHome::new(&tmp);
+        let configured = tmp.path().join("custom-skills");
+        // 12 CJK chars = 24 display columns, which previously bypassed the
+        // 15-char `truncate_view_text` cap and pushed the precedence/source
+        // columns out of the 34-column list pane.
+        let cjk_name = "代码审查与自动化发布助手工具";
+        write_skill_pkg(&configured.join("cjk-skill"), cjk_name, "body");
+
+        let mut app = app_in(&tmp);
+        app.skills_dir = configured;
+        let mut view = SkillsManagerView::from_scan(
+            &app,
+            ManagerMode::Compatible,
+            SkillTargetScope::Global,
+            None,
+            None,
+        );
+        view.skills[0].name = cjk_name.to_string();
+        let area = Rect::new(0, 0, 90, 20);
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+
+        let rendered: Vec<String> = (0..area.height)
+            .map(|y| {
+                let mut row = String::new();
+                let mut x = 0u16;
+                while x < area.width {
+                    let sym = buf[(x, y)].symbol();
+                    row.push_str(sym);
+                    let w = codewhale_tui_kit::ui_text::text_display_width(sym).max(1) as u16;
+                    x = x.saturating_add(w);
+                }
+                row
+            })
+            .collect();
+        let row = rendered
+            .iter()
+            .find(|line| line.contains("代码审查"))
+            .unwrap_or_else(|| panic!("missing CJK skill row:\n{}", rendered.join("\n")));
+        assert!(
+            row.contains("..."),
+            "CJK skill name should be truncated to display width 15 with ellipsis: {row:?}"
+        );
+        assert!(
+            row.contains("active"),
+            "precedence column should remain visible after truncated CJK skill name: {row:?}"
+        );
     }
 }

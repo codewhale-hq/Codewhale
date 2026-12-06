@@ -264,22 +264,11 @@ fn truncate_notice(text: &str, budget: usize) -> Option<String> {
     if text.is_empty() || budget == 0 {
         return None;
     }
-    let mut fitted = String::new();
-    let mut used = 0usize;
-    for ch in text.chars() {
-        let width = ch.width().unwrap_or(0);
-        if used + width + 1 > budget {
-            break;
-        }
-        fitted.push(ch);
-        used += width;
+    let truncated = codewhale_tui_kit::ui_text::semantic_truncate(text, budget);
+    if truncated.is_empty() || truncated == "…" {
+        return None;
     }
-    let mut fitted = fitted.trim_end().to_string();
-    if let Some(space) = fitted.rfind(char::is_whitespace) {
-        fitted.truncate(space);
-    }
-    let fitted = fitted.trim_end();
-    (!fitted.is_empty()).then(|| format!("{fitted}…"))
+    Some(truncated)
 }
 
 /// Map the boot surface's typed severity through the same semantic palette as
@@ -508,6 +497,26 @@ mod tests {
             fit_notice(WARNING, 30, false).as_deref(),
             Some("Auto-denied exec_shell")
         );
+    }
+
+    #[test]
+    fn urgent_cjk_notice_with_ascii_space_keeps_trailing_cjk_within_budget() {
+        let notice = "已连接 MCP 服务器并加载全部工具列表";
+        let fitted = fit_notice(notice, 24, true).expect("urgent CJK notice must fit");
+        assert!(
+            fitted.width() <= 24,
+            "truncated notice exceeded budget: {fitted:?} (width {})",
+            fitted.width()
+        );
+        // Previously `rfind(char::is_whitespace)` cut back to the space after
+        // "MCP", discarding the entire trailing CJK phrase ("已连接 MCP…").
+        assert!(
+            fitted.contains("服务器"),
+            "early ASCII space must not discard trailing CJK text: {fitted:?}"
+        );
+        assert!(fitted.ends_with('…'), "{fitted:?}");
+        // When no content character fits before the ellipsis, return None.
+        assert_eq!(fit_notice(notice, 2, true), None);
     }
 
     #[test]

@@ -2705,7 +2705,10 @@ fn push_detail_line(lines: &mut Vec<Line<'static>>, label: &str, value: &str) {
     lines.push(Line::from(vec![
         Span::raw("  "),
         Span::styled(
-            format!("{label:<7} "),
+            format!(
+                "{} ",
+                codewhale_tui_kit::ui_text::pad_to_display_width(label, 7)
+            ),
             Style::default()
                 .fg(palette::WHALE_ACTION)
                 .add_modifier(Modifier::BOLD),
@@ -11165,6 +11168,28 @@ diff --git a/src/b.rs b/src/b.rs\n\
                 "#6652 collapsed inputs: {history_len} cells, before {before:?}/frame, after {after:?}/frame ({sink})"
             );
         }
+    }
+
+    #[test]
+    fn push_detail_line_pads_cjk_labels_by_display_width() {
+        let mut lines = Vec::new();
+        super::push_detail_line(&mut lines, "File", "src/main.rs");
+        super::push_detail_line(&mut lines, "文件", "src/main.rs");
+        super::push_detail_line(&mut lines, "提示词", "检查代码");
+        super::push_detail_line(&mut lines, "自动批准", "允许");
+
+        let label_width = |line: &Line<'_>| {
+            codewhale_tui_kit::ui_text::text_display_width(line.spans[1].content.as_ref())
+        };
+        // ASCII "File" (width 4), 2-char CJK "文件" (width 4), and 3-char CJK
+        // "提示词" (width 6) must all occupy the exact same 8-column label slot
+        // (7 padded columns + 1 trailing space).
+        assert_eq!(label_width(&lines[0]), 8);
+        assert_eq!(label_width(&lines[1]), 8);
+        assert_eq!(label_width(&lines[2]), 8);
+        // 4-char CJK "自动批准" (width 8) already exceeds 7 columns, so it
+        // receives only the single separator space (total width 9, not 12).
+        assert_eq!(label_width(&lines[3]), 9);
     }
 }
 
