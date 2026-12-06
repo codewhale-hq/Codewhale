@@ -5,6 +5,7 @@ use codewhale_engine::fleet::profile::{
     save_agent_profile_document, set_markdown_profile_route,
 };
 use codewhale_engine::fleet::roster::{FleetRoster, ProfileOrigin, project_agent_profiles_enabled};
+use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_runtime::config::{Config, is_workspace_trusted};
 use std::path::Path;
 
@@ -47,6 +48,7 @@ pub(crate) fn run(
     config: &Config,
     plugins: &codewhale_plugins::PluginRegistry,
     args: AgentProfilesArgs,
+    locale: Locale,
 ) -> Result<String> {
     let profiles = FleetRoster::load_agent_library(&config.fleet_config(), workspace, plugins);
     match args.command.unwrap_or(AgentProfilesCommand::List) {
@@ -55,7 +57,7 @@ pub(crate) fn run(
                 .members()
                 .iter()
                 .filter(|profile| profile.origin != ProfileOrigin::BuiltIn)
-                .map(profile_summary)
+                .map(|profile| profile_summary(profile, locale))
                 .chain(profiles.profile_load_issues().iter().map(|issue| {
                     format!(
                         "{} · invalid {} profile · {}",
@@ -79,7 +81,7 @@ pub(crate) fn run(
                 .with_context(|| format!("Agent profile {:?} is unavailable", display(&id)))?;
             Ok(format!(
                 "{}\n\n{}\n{}",
-                profile_summary(profile),
+                profile_summary(profile, locale),
                 display(profile.description.as_deref().unwrap_or("")),
                 display(&profile.source.display().to_string())
             ))
@@ -185,14 +187,33 @@ pub(crate) fn run(
     }
 }
 
-fn profile_summary(profile: &AgentProfile) -> String {
+fn profile_summary(profile: &AgentProfile, locale: Locale) -> String {
+    let route = if let Some(agent) = profile.profile.external_agent.as_deref() {
+        let transport = profile
+            .profile
+            .external_agent_transport
+            .as_deref()
+            .map(|value| format!(" · {}", display(value).to_ascii_uppercase()))
+            .unwrap_or_default();
+        let model = profile
+            .profile
+            .model
+            .as_deref()
+            .map(display)
+            .unwrap_or_else(|| tr(locale, MessageId::SavedAgentHarnessDefault).into_owned());
+        format!("{}{transport} / {model}", display(agent))
+    } else {
+        format!(
+            "{} / {}",
+            display(profile.profile.provider.as_deref().unwrap_or("inherit")),
+            display(profile.profile.model.as_deref().unwrap_or("inherit"))
+        )
+    };
     format!(
-        "{} · {} · {} · {} / {}",
+        "{} · {} · {} · {route}",
         display(&profile.id),
         profile.origin,
-        display(&profile.profile.role.name),
-        display(profile.profile.provider.as_deref().unwrap_or("inherit")),
-        display(profile.profile.model.as_deref().unwrap_or("inherit"))
+        display(&profile.profile.role.name)
     )
 }
 
@@ -219,6 +240,7 @@ mod tests {
             "id = \"scope-build\"\nmodel = \"deepseek-v4-pro\"\n",
         )
         .unwrap();
+        std::fs::write(directory.join("acp-member.toml"),"id='acp-member'\nmodel='model-b'\n[whale]\nexternal_agent_id='devin'\nexternal_agent_transport='acp'\n").unwrap();
         let workspace = tempfile::tempdir().unwrap();
         let config = Config::default();
         let plugins = codewhale_plugins::PluginRegistry::empty(workspace.path());
@@ -227,15 +249,27 @@ mod tests {
             &config,
             &plugins,
             parse_slash("").unwrap(),
+            Locale::En,
         )
         .unwrap();
         assert!(list.contains("scope-review"), "{list}");
         assert!(list.contains("scope-build"), "{list}");
+        assert!(list.contains("devin · ACP / model-b"), "{list}");
+        let external = run(
+            workspace.path(),
+            &config,
+            &plugins,
+            parse_slash("show acp-member").unwrap(),
+            Locale::En,
+        )
+        .unwrap();
+        assert!(external.contains("devin · ACP / model-b"), "{external}");
         let details = run(
             workspace.path(),
             &config,
             &plugins,
             parse_slash("show scope-review").unwrap(),
+            Locale::En,
         )
         .unwrap();
         assert!(details.contains("Review changes"), "{details}");

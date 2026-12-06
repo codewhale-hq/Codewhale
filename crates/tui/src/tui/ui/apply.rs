@@ -2398,8 +2398,9 @@ async fn apply_command_result_inner(
                         let workspace = app.workspace.clone();
                         let config = config.clone();
                         let plugins = std::sync::Arc::clone(&app.plugin_registry);
+                        let locale = app.ui_locale;
                         codewhale_runtime::runtime_control::owner_work(move || {
-                            crate::agent_profiles::run(&workspace, &config, &plugins, args)
+                            crate::agent_profiles::run(&workspace, &config, &plugins, args, locale)
                         })
                         .await
                     }

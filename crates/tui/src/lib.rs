@@ -3221,7 +3221,13 @@ async fn run_async_main_dispatch(
                 let config = load_config_from_cli(&cli)?;
                 let workspace = resolve_workspace(&cli);
                 let result = codewhale_runtime::runtime_control::owner_work(move || {
-                    agent_profiles::run(&workspace, &config, &plugin_registry, args)
+                    agent_profiles::run(
+                        &workspace,
+                        &config,
+                        &plugin_registry,
+                        args,
+                        codewhale_localization::Locale::En,
+                    )
                 })
                 .await?;
                 println!("{result}");
