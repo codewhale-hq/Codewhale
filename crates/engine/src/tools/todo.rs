@@ -265,10 +265,11 @@ impl ToolSpec for TodoWriteTool {
                             "status": {
                                 "type": "string",
                                 "enum": ["pending", "in_progress", "completed", "cancelled"],
-                                "description": "Task status"
+                                "default": "pending",
+                                "description": "Task status. Defaults to pending when omitted."
                             }
                         },
-                        "required": ["content", "status"]
+                        "required": ["content"]
                     }
                 }
             },
@@ -563,6 +564,82 @@ mod tests {
             Some(TodoStatus::InProgress)
         );
         assert_eq!(TodoStatus::parse("blocked"), None);
+    }
+
+    #[tokio::test]
+    async fn todo_item_status_is_optional_with_a_pending_default() {
+        // The executor reads a missing status as TodoStatus::Pending, so
+        // "leave status out = new pending todo" is the tool's real contract;
+        // requiring status in the schema made the declared call shape
+        // stricter than the execution semantics. The schema states the
+        // default where the model reads it, both as copy and as a
+        // machine-readable "default" like the sibling tools declare.
+        let schema = TodoWriteTool::new(new_shared_todo_list()).input_schema();
+        assert_eq!(
+            schema["properties"]["todos"]["items"]["required"],
+            json!(["content"]),
+            "status leaves required; content stays"
+        );
+        let status_property = &schema["properties"]["todos"]["items"]["properties"]["status"];
+        assert_eq!(
+            status_property["default"],
+            json!("pending"),
+            "the schema declares the default machine-readably"
+        );
+        let status_description = status_property["description"].as_str().unwrap_or_default();
+        assert!(
+            status_description
+                .to_ascii_lowercase()
+                .contains("defaults to pending"),
+            "the schema must state the default where the model reads it: {status_description}"
+        );
+
+        let tool = TodoWriteTool::new(new_shared_todo_list());
+        let context = ToolContext::new(std::env::temp_dir());
+        let result = tool
+            .execute(
+                json!({"todos": [{ "content": "fresh todo without status" }]}),
+                &context,
+            )
+            .await
+            .expect("a status-less todo is the documented default path");
+        let metadata = result.metadata.expect("metadata");
+        assert_eq!(
+            metadata["task_updates"]["checklist"]["items"][0]["status"],
+            json!("pending"),
+            "the execution default is pending"
+        );
+    }
+
+    #[tokio::test]
+    async fn todo_item_content_stays_required() {
+        // Negative pin for the status-optional change: only status left the
+        // required list. An item without text is not a todo, and the schema
+        // and executor must keep rejecting it.
+        let schema = TodoWriteTool::new(new_shared_todo_list()).input_schema();
+        let required = schema["properties"]["todos"]["items"]["required"]
+            .as_array()
+            .expect("required is an array");
+        assert!(
+            required
+                .iter()
+                .any(|value| value.as_str() == Some("content")),
+            "content stays required: {required:?}"
+        );
+        assert!(
+            required
+                .iter()
+                .all(|value| value.as_str() != Some("status")),
+            "status is not required again"
+        );
+
+        let tool = TodoWriteTool::new(new_shared_todo_list());
+        let context = ToolContext::new(std::env::temp_dir());
+        let err = tool
+            .execute(json!({"todos": [{ "status": "pending" }]}), &context)
+            .await
+            .expect_err("an item without content must fail");
+        assert!(format!("{err}").contains("missing 'content'"), "{err}");
     }
 
     #[tokio::test]
