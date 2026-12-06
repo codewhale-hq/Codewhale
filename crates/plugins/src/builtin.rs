@@ -25,6 +25,7 @@ macro_rules! agent_teams_file {
 }
 
 const AGENT_TEAMS_FILES: &[(&str, &[u8])] = &[
+    agent_teams_file!("CONVERSION.json"),
     agent_teams_file!("LICENSE"),
     agent_teams_file!("package.json"),
     agent_teams_file!("plugin.json"),
@@ -243,7 +244,11 @@ pub(crate) fn write_bundle(
             cursor = dir.parent();
         }
     }
+    let bundle_root = destination.join(name);
     if verify_snapshot(&destination, &directories, &expected).is_ok() {
+        if super::registry::verify_finalized_stage_root(&bundle_root, None).is_err() {
+            super::registry::harden_staged_tree(&bundle_root).map_err(io::Error::other)?;
+        }
         mark_snapshot_used(&destination);
         return Ok(destination);
     }
@@ -262,12 +267,16 @@ pub(crate) fn write_bundle(
     match publish_snapshot(&stage_path, &destination) {
         Ok(()) => {
             verify_snapshot(&destination, &directories, &expected)?;
+            super::registry::harden_staged_tree(&bundle_root).map_err(io::Error::other)?;
             mark_snapshot_used(&destination);
             Ok(destination)
         }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             let _ = fs::remove_dir_all(&stage_path);
             verify_snapshot(&destination, &directories, &expected)?;
+            if super::registry::verify_finalized_stage_root(&bundle_root, None).is_err() {
+                super::registry::harden_staged_tree(&bundle_root).map_err(io::Error::other)?;
+            }
             mark_snapshot_used(&destination);
             Ok(destination)
         }

@@ -1141,3 +1141,110 @@ async fn plugin_settings_round_trip_conflicts_and_security_boundaries() -> Resul
     handle.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn bundled_agent_teams_authorizes_workpane_ui_on_fresh_profile_and_revokes_on_disable()
+-> Result<()> {
+    let _policy = codewhale_plugins::activation::TestPolicyGuard::extension_host(true);
+    let temp = tempfile::tempdir()?;
+    let home = temp.path().join("home");
+    let workspace = temp.path().join("workspace");
+    fs::create_dir_all(&home)?;
+    fs::create_dir_all(&workspace)?;
+
+    let snapshot = codewhale_plugins::builtin::materialize_at_home(&home)?
+        .context("bundled agent-teams snapshot")?;
+    let discovery_config = codewhale_plugins::discovery::DiscoveryConfig {
+        workspace: workspace.clone(),
+        user_plugins_dir: home.join("plugins"),
+        workspace_plugins_dir: workspace.join(".codewhale/plugins"),
+        builtin_plugin_dirs: vec![snapshot],
+        state_path: home.join("plugins/state.json"),
+    };
+    assert!(!discovery_config.state_path.exists());
+
+    let mut config = Config::default();
+    config.set_feature("extension_host", true)?;
+
+    let (addr, _, handle) = spawn_test_server_with_root_token_mobile_workspace_and_overrides(
+        temp.path().join("runtime"),
+        temp.path().join("sessions"),
+        None,
+        false,
+        workspace,
+        TestServerOverrides {
+            config: Some(config),
+            plugin_discovery: Some(
+                codewhale_plugins::PluginDiscoveryContext::from_config_and_environment(
+                    &discovery_config,
+                    codewhale_plugins::HostEnvironment::from_entries(Vec::new()),
+                ),
+            ),
+            ..TestServerOverrides::default()
+        },
+    )
+    .await?
+    .context("bundled plugin UI test requires loopback")?;
+
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let base = format!("http://{addr}/v1/apps/plugins");
+    let (probe_status, probe_body) = ui(&client, &base, "agent-teams", "slot=workpane.panel").await?;
+    assert_eq!(probe_status, 400, "{probe_body}");
+    assert_eq!(probe_body["error"]["code"], "plugin_ui_dsh_slot_required");
+
+    let (status, grant) = ui(
+        &client,
+        &base,
+        "agent-teams",
+        "slot=workpane.panel&dsh_slot=sidebar.right.pane.tab",
+    )
+    .await?;
+    assert_eq!(status, 200, "{grant}");
+    assert_eq!(grant["slot"], "workpane.panel");
+    assert_eq!(grant["dsh_slot"], "sidebar.right.pane.tab");
+    assert_eq!(grant["entry"], "__codewhale_dsh_bootstrap.js");
+    assert_eq!(grant["bridge"]["kind"], "dsh-client");
+    let revision = grant["revision"].as_str().context("grant revision")?;
+
+    let bootstrap = client
+        .get(format!("{base}/agent-teams/ui/__codewhale_dsh_bootstrap.js"))
+        .header("If-Match", revision)
+        .send()
+        .await?;
+    assert_eq!(bootstrap.status(), StatusCode::OK);
+    let bootstrap_text = bootstrap.text().await?;
+    assert!(bootstrap_text.contains("@nanmicoder/dsh-agent-teams"));
+
+    let asset = client
+        .get(format!("{base}/agent-teams/ui/assets/agent-teams/team-lead-v2.png"))
+        .header("If-Match", revision)
+        .send()
+        .await?;
+    assert_eq!(asset.status(), StatusCode::OK);
+    assert!(!asset.bytes().await?.is_empty());
+
+    let _ = send_json_ok(
+        client.post(format!("{base}/agent-teams/disable")),
+        "disable bundled agent-teams",
+    )
+    .await?;
+
+    let after_disable = client
+        .get(format!("{base}/agent-teams/ui/assets/agent-teams/team-lead-v2.png"))
+        .header("If-Match", revision)
+        .send()
+        .await?;
+    assert_eq!(after_disable.status(), StatusCode::PRECONDITION_FAILED);
+
+    let (reopen_status, _) = ui(
+        &client,
+        &base,
+        "agent-teams",
+        "slot=workpane.panel&dsh_slot=sidebar.right.pane.tab",
+    )
+    .await?;
+    assert_eq!(reopen_status, 400);
+
+    handle.abort();
+    Ok(())
+}

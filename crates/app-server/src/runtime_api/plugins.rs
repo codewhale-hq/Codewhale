@@ -791,7 +791,7 @@ struct PluginUiGrant {
     service: Arc<tokio::sync::OnceCell<PluginRouteService>>,
     selector: String,
     authority: codewhale_config::PluginAuthority,
-    state_file: Arc<std::fs::File>,
+    state_file: Option<Arc<std::fs::File>>,
     root: PathBuf,
     root_file: Arc<std::fs::File>,
     ui_prefix: PathBuf,
@@ -955,7 +955,7 @@ fn admit_ui_grant(
     }
     codewhale_plugins::registry::capture_plugin_state_authority(
         &grant.authority,
-        Some(&grant.state_file),
+        grant.state_file.as_deref(),
     )
     .map_err(|_| ui_stale_revision())?;
     ui_root_matches(grant).map_err(|_| ui_stale_revision())?;
@@ -1336,7 +1336,7 @@ fn load_plugin_ui(state: &RuntimeApiState, selector: &str) -> Result<LoadedPlugi
         service: Default::default(),
         selector: selector.to_string(),
         authority,
-        state_file: Arc::new(state_file),
+        state_file: state_file.map(Arc::new),
         root,
         root_file: Arc::new(root_file),
         ui_prefix: PathBuf::new(),
