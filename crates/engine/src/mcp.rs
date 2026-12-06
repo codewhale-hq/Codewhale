@@ -7884,6 +7884,12 @@ impl McpPool {
             let mut input_schema = tool.input_schema.clone();
             codewhale_models::schema_sanitize::sanitize(&mut input_schema);
             codewhale_models::schema_canonicalize::canonicalize_schema(&mut input_schema);
+            // A schema-less tool deserializes to a null schema, and both
+            // passes above no-op on that root; null is not a JSON Schema
+            // object, so baseline the catalog on the empty object.
+            if input_schema.is_null() {
+                input_schema = serde_json::json!({ "type": "object" });
+            }
             api_tools.push(codewhale_models::Tool {
                 tool_type: None,
                 name,
