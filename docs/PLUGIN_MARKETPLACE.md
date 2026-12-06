@@ -1,5 +1,7 @@
 # First-party plugin marketplace
 
+> 阅读简体中文版：[zh_hans/PLUGIN_MARKETPLACE.md](zh_hans/PLUGIN_MARKETPLACE.md)
+
 Codewhale includes an offline snapshot of the `codewhale` catalog in the same
 marketplace store consumed by the terminal screen, recommendations, and
 Runtime API. Browse the [public first-party marketplace](https://github.com/codewhale-hq/codewhale-plugin-marketplace)
