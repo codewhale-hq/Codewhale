@@ -18,7 +18,7 @@
           "type": "string"
         },
         "description": {
-          "description": "Optional few-word summary shown to the user beside the command.",
+          "description": "Short active-voice 5–10 word summary of what this command does, shown to the user beside the command (e.g. 'Run engine unit tests').",
           "type": "string"
         },
         "justification": {
@@ -59,6 +59,10 @@
         },
         "timeout": {
           "description": "Optional seconds to wait in the foreground (default 30 seconds). A command still running then is not killed: it moves to the background by itself and you get its output so far, how long ago it last printed, its build phase, and a task_id. Call task_shell_wait directly with that task_id to read more or wait for it; do not sleep-poll with bash.",
+          "type": "number"
+        },
+        "timeout_s": {
+          "description": "Alias for timeout: seconds to wait in the foreground before moving to the background.",
           "type": "number"
         }
       },
