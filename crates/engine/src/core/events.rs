@@ -748,6 +748,8 @@ pub enum Event {
         replaced_count: usize,
         /// Summary message for display.
         message: String,
+        tokens_before: Option<u64>,
+        tokens_after: Option<u64>,
     },
 
     /// Context purge failed.

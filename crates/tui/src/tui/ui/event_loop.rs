@@ -4374,8 +4374,26 @@ pub(crate) async fn run_event_loop(
                         app.is_purging = true;
                         app.show_event_notice(message, StatusToastLevel::Info);
                     }
-                    EngineEvent::PurgeCompleted { message, .. } => {
+                    EngineEvent::PurgeCompleted {
+                        message,
+                        tokens_before,
+                        tokens_after,
+                        ..
+                    } => {
                         app.is_purging = false;
+                        app.context_token_cache
+                            .borrow_mut()
+                            .message_tokens
+                            .clear();
+                        if let Some(after) = tokens_after {
+                            app.last_billed_input_tokens = u32::try_from(after).ok();
+                        }
+                        if let (Some(before), Some(after)) = (tokens_before, tokens_after)
+                            && before > after
+                        {
+                            app.context_drop_notice =
+                                Some((before - after, std::time::Instant::now()));
+                        }
                         app.show_event_notice(message, StatusToastLevel::Success);
                     }
                     EngineEvent::PurgeFailed { message } => {

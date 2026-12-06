@@ -1251,6 +1251,7 @@ impl App {
             manual_compaction_id: None,
             deferred_manual_compaction: None,
             is_purging: false,
+            context_drop_notice: None,
             user_scrolled_during_stream: false,
             last_send_at: None,
             last_submitted_prompt: None,

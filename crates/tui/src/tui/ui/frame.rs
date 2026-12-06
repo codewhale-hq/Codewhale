@@ -187,10 +187,15 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
     // whole reading turns to the error token — it is the one fact on this
     // row that becomes a problem rather than a status.
     if shows(StatusItem::ContextPercent) {
+        let context_value = format_context_percent_with_drop(
+            pct,
+            app.context_drop_notice,
+            crate::tui::color_compat::ascii_safe_enabled(),
+        );
         segments.push(InfoSegment::new(
             InfoSegmentId::Context,
             context_label.as_ref(),
-            format!("{pct}%"),
+            context_value,
             // The posture bar one row above calls this exact threshold
             // `ChromeInk::Attention` (`phase_strip::at_context_cap`, also >= 80).
             // One condition, one family: a full context is consequential, not a
@@ -2658,6 +2663,36 @@ pub(crate) fn transcript_scroll_percent(top: usize, visible: usize, total: usize
     Some(percent.min(100))
 }
 
+const CONTEXT_DROP_NOTICE_TTL: std::time::Duration = std::time::Duration::from_millis(1500);
+
+fn format_compact_token_drop(tokens: u64) -> String {
+    if tokens >= 1_000_000 {
+        format!("{:.1}M", tokens as f64 / 1_000_000.0)
+    } else if tokens >= 1_000 {
+        format!("{:.0}k", tokens as f64 / 1_000.0)
+    } else {
+        tokens.to_string()
+    }
+}
+
+fn format_context_percent_with_drop(
+    pct: u8,
+    drop_notice: Option<(u64, std::time::Instant)>,
+    ascii_safe: bool,
+) -> String {
+    if let Some((dropped, recorded_at)) = drop_notice
+        && dropped > 0
+        && recorded_at.elapsed() < CONTEXT_DROP_NOTICE_TTL
+    {
+        let compact = format_compact_token_drop(dropped);
+        if ascii_safe {
+            return format!("{pct}% -{compact}");
+        }
+        return format!("{pct}% ↓{compact}");
+    }
+    format!("{pct}%")
+}
+
 pub(crate) fn estimated_context_tokens(app: &App) -> Option<i64> {
     // ONE estimator: this is `compaction::estimate_input_tokens_for_pressure`
     // over the same message list (per-message cache, framing included) —
@@ -4025,6 +4060,28 @@ mod pet_main_tests {
                 .handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
             assert_eq!(app.input, "My next message");
             assert_eq!(app.focus(), Focus::Composer);
+        }
+    }
+
+    #[test]
+    fn context_drop_notice_formats_unicode_ascii_and_expires_after_ttl() {
+        let now = std::time::Instant::now();
+        assert_eq!(
+            format_context_percent_with_drop(42, Some((18_400, now)), false),
+            "42% ↓18k"
+        );
+        assert_eq!(
+            format_context_percent_with_drop(42, Some((18_400, now)), true),
+            "42% -18k"
+        );
+        let expired = now
+            .checked_sub(std::time::Duration::from_secs(2))
+            .unwrap_or(now);
+        if expired != now {
+            assert_eq!(
+                format_context_percent_with_drop(42, Some((18_400, expired)), false),
+                "42%"
+            );
         }
     }
 }

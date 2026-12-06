@@ -20,7 +20,7 @@ use super::dispatch::{
     mcp_tool_approval_description, mcp_tool_is_parallel_safe, mcp_tool_is_read_only,
 };
 use super::tool_catalog::{CODE_EXECUTION_TOOL_NAME, EXECUTE_TOOLS_TOOL_NAME};
-use codewhale_tools::names::is_tool_search_tool;
+use codewhale_tools::names::{PRUNE_CONTEXT_NAME, is_tool_search_tool};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct PreparedToolPolicy {
@@ -215,6 +215,22 @@ pub(super) fn prepare_tool_call(
                 starts_detached: false,
                 approval: ApprovalRequirement::Auto,
                 resources: vec![ResourceClaim::ToolCatalogWrite],
+            },
+            auto_approve: session_auto_approve,
+        });
+    }
+
+    if name == PRUNE_CONTEXT_NAME {
+        return Ok(PreparedToolPolicy {
+            call: PreparedToolCall {
+                name: name.to_string(),
+                input,
+                description: "Prune stale conversation context".to_string(),
+                read_only: false,
+                supports_parallel: false,
+                starts_detached: false,
+                approval: ApprovalRequirement::Auto,
+                resources: global_exclusive_claim(),
             },
             auto_approve: session_auto_approve,
         });

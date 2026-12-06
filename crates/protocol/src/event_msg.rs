@@ -593,6 +593,10 @@ pub enum EventMsg {
         removed_count: u64,
         replaced_count: u64,
         message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tokens_before: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tokens_after: Option<u64>,
     },
     PurgeFailed {
         thread_id: ThreadId,
@@ -1388,6 +1392,8 @@ mod tests {
                 removed_count: 2,
                 replaced_count: 0,
                 message: "m".into(),
+                tokens_before: Some(12_000),
+                tokens_after: Some(6_000),
             },
             EventMsg::PurgeFailed {
                 thread_id: t.clone(),

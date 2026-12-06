@@ -746,6 +746,8 @@ pub fn event_to_protocol(event: &Event, ids: &ProtocolIds) -> wire::EventMsg {
             removed_count,
             replaced_count,
             message,
+            tokens_before,
+            tokens_after,
         } => wire::EventMsg::PurgeCompleted {
             thread_id,
             session_id,
@@ -754,6 +756,8 @@ pub fn event_to_protocol(event: &Event, ids: &ProtocolIds) -> wire::EventMsg {
             removed_count: count(*removed_count),
             replaced_count: count(*replaced_count),
             message: message.clone(),
+            tokens_before: *tokens_before,
+            tokens_after: *tokens_after,
         },
         Event::PurgeFailed { message } => wire::EventMsg::PurgeFailed {
             thread_id,

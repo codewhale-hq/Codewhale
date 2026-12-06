@@ -1228,6 +1228,7 @@ pub fn get_tool_category(name: &str) -> ToolCategory {
             | "load_skill"
             | "handle_read"
             | "retrieve_tool_result"
+            | codewhale_tools::names::PRUNE_CONTEXT_NAME
             | "context_archive_search"
             | "session_search"
             | "memory_search"

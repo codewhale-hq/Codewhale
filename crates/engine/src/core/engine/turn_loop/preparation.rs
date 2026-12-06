@@ -196,7 +196,7 @@ impl Engine {
                     .await;
         }
 
-        let active_tools = active_tools_for_request(
+        let mut active_tools = active_tools_for_request(
             &super::super::tool_catalog::mode_visible_catalog(
                 &progress.tool_catalog,
                 progress.mode,
@@ -347,6 +347,32 @@ impl Engine {
                     )
                     .await;
             }
+        }
+
+        if !zero_tool_turn
+            && route_window_tokens.is_some_and(|window| {
+                window > 0 && (estimated_input as u64).saturating_mul(100) / window >= 50
+            })
+            && tool_policy.allows_tool(codewhale_tools::names::PRUNE_CONTEXT_NAME)
+            && progress
+                .tool_catalog
+                .iter()
+                .any(|tool| tool.name == codewhale_tools::names::PRUNE_CONTEXT_NAME)
+            && progress
+                .active_tool_names
+                .insert(codewhale_tools::names::PRUNE_CONTEXT_NAME.to_string())
+        {
+            self.session
+                .pending_prefix_change_reason
+                .get_or_insert_with(|| "tool_surface".to_string());
+            active_tools = active_tools_for_request(
+                &super::super::tool_catalog::mode_visible_catalog(
+                    &progress.tool_catalog,
+                    progress.mode,
+                ),
+                &progress.active_tool_names,
+                strict_tool_mode,
+            );
         }
 
         // #136: drain any LSP diagnostics collected since the last

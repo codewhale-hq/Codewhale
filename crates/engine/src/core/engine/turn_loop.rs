@@ -3710,6 +3710,133 @@ impl Engine {
         }
     }
 
+    async fn execute_prune_context_plan(
+        &mut self,
+        plan: ToolExecutionPlan,
+        nested_gate_env: &mut NestedGateEnv<'_>,
+    ) -> ToolExecOutcome {
+        let started_at = Instant::now();
+        let _ = self
+            .send_event(Event::ToolExecutionStarted {
+                id: plan.id.clone(),
+            })
+            .await;
+        let activity_tx = self.tx_event.clone();
+        let activity = super::tool_execution::OperationSpanGuard::start(
+            &activity_tx,
+            &plan.id,
+            codewhale_protocol::engine_owner::OwnerActivityKind::Tool,
+            Some(crate::tools::activity::action_id(&plan.name, &plan.input)),
+            Some(self.cancel_token.clone()),
+        )
+        .await;
+
+        let result = self
+            .run_prune_context_tool(&plan.input, nested_gate_env.turn)
+            .await;
+
+        activity
+            .complete(crate::tools::activity::operation_outcome(
+                &result.clone().map(RichToolResult::plain),
+                self.cancel_token.is_cancelled(),
+            ))
+            .await;
+
+        let _ = self
+            .send_event(Event::ToolCallComplete {
+                model_call: plan.model_call.clone(),
+                id: plan.id.clone(),
+                name: plan.name.clone(),
+                result: result.clone(),
+            })
+            .await;
+
+        ToolExecOutcome {
+            model_call: plan.model_call,
+            index: plan.index,
+            id: plan.id,
+            name: plan.name,
+            input: plan.input,
+            started_at,
+            terminal: ToolExecutionOutcome::from_legacy(result),
+            content_blocks: Vec::new(),
+            original_content_digest: None,
+        }
+    }
+
+    async fn run_prune_context_tool(
+        &mut self,
+        input: &serde_json::Value,
+        turn: &mut TurnContext,
+    ) -> Result<ToolResult, ToolError> {
+        let action = input
+            .get("action")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                ToolError::invalid_input("prune_context requires 'action' ('inspect' or 'apply')")
+            })?;
+        let protected_from = active_turn_protected_start(&self.session.messages);
+
+        match action {
+            "inspect" => Ok(ToolResult::success(
+                crate::purge::format_prune_context_index(&self.session.messages, protected_from),
+            )),
+            "apply" => {
+                let ops = parse_prune_context_ops(input)?;
+                if crate::purge::prune_ops_touch_protected_range(
+                    &self.session.messages,
+                    &ops,
+                    protected_from,
+                ) {
+                    return Err(ToolError::invalid_input(format!(
+                        "prune_context cannot modify active-turn messages (IDs >= {}) or out-of-range IDs; call action='inspect' first",
+                        protected_from.saturating_add(1),
+                    )));
+                }
+                let messages_before = self.session.messages.len();
+                let tokens_before = crate::compaction::estimate_input_tokens_for_pressure(
+                    &self.session.messages,
+                    self.session.system_prompt.as_ref(),
+                ) as u64;
+                let purged = crate::purge::execute_purge_operations(
+                    &self.session.messages,
+                    &ops,
+                    &self.session.id,
+                )
+                .map_err(ToolError::execution_failed)?;
+                let messages_after = purged.messages.len();
+                self.session.replace_messages(purged.messages);
+                self.session.latest_parent_input_tokens = None;
+                turn.clear_parent_input_tokens();
+                self.emit_session_updated().await;
+
+                let tokens_after = crate::compaction::estimate_input_tokens_for_pressure(
+                    &self.session.messages,
+                    self.session.system_prompt.as_ref(),
+                ) as u64;
+                let freed = tokens_before.saturating_sub(tokens_after);
+                let summary = format!(
+                    "Pruned context: {messages_before} -> {messages_after} messages ({} removed, {} offloaded), ~{freed} tokens freed ({tokens_before} -> {tokens_after}). Offloaded messages remain recoverable via retrieve_tool_result.",
+                    purged.removed_count, purged.offloaded_count,
+                );
+                crate::purge::emit_purge_completed_with_tokens(
+                    &self.tx_event,
+                    messages_before,
+                    messages_after,
+                    purged.removed_count,
+                    purged.replaced_count,
+                    summary.clone(),
+                    Some((tokens_before, tokens_after)),
+                )
+                .await;
+                Ok(ToolResult::success(summary))
+            }
+            other => Err(ToolError::invalid_input(format!(
+                "Invalid prune_context action '{other}': expected 'inspect' or 'apply'"
+            ))),
+        }
+    }
+
     async fn settle_unrun(
         &self,
         plan: ToolExecutionPlan,
@@ -3937,6 +4064,7 @@ impl Engine {
                     .collect();
                 let mut tool_tasks = FuturesUnordered::new();
                 let mut tool_searches = Vec::new();
+                let mut prune_plans = Vec::new();
                 let steer_stop = CancellationToken::new();
                 let batch_posture = batch_tool_context
                     .as_ref()
@@ -3967,6 +4095,10 @@ impl Engine {
                     }
                     if is_tool_search_tool(&plan.name) {
                         tool_searches.push(plan);
+                        continue;
+                    }
+                    if plan.name == codewhale_tools::names::PRUNE_CONTEXT_NAME {
+                        prune_plans.push(plan);
                         continue;
                     }
                     let registry = tool_registry;
@@ -4150,6 +4282,16 @@ impl Engine {
                 let posture_before_search = self.applied_runtime_authority();
                 let mut settled = Vec::new();
                 let mut tools_cancelled = false;
+                for plan in prune_plans {
+                    if self.cancel_token.is_cancelled() {
+                        tools_cancelled = true;
+                        break;
+                    }
+                    settled.push(
+                        self.execute_prune_context_plan(plan, nested_gate_env)
+                            .await,
+                    );
+                }
                 let (searched, searches_cancelled) = if tool_searches.is_empty() {
                     (Vec::new(), false)
                 } else {
@@ -4245,6 +4387,15 @@ impl Engine {
                                 tool_catalog,
                                 active_tool_names,
                             )
+                            .await;
+                        outcomes[index] = Some(outcome);
+                        continue;
+                    }
+
+                    if tool_name == codewhale_tools::names::PRUNE_CONTEXT_NAME {
+                        let index = plan.index;
+                        let outcome = self
+                            .execute_prune_context_plan(plan, nested_gate_env)
                             .await;
                         outcomes[index] = Some(outcome);
                         continue;
@@ -8813,12 +8964,132 @@ pub(super) fn approval_timed_out_error(tool_name: &str) -> ToolError {
     ))
 }
 
+fn active_turn_protected_start(messages: &[Message]) -> usize {
+    messages
+        .iter()
+        .rposition(|msg| {
+            msg.role == codewhale_models::Role::User
+                && !msg.content.is_empty()
+                && !msg
+                    .content
+                    .iter()
+                    .all(|block| matches!(block, ContentBlock::ToolResult { .. }))
+        })
+        .unwrap_or(messages.len())
+}
+
+fn parse_prune_context_ops(input: &serde_json::Value) -> Result<Vec<crate::purge::PurgeOp>, ToolError> {
+    let raw_ops = input
+        .get("ops")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| {
+            ToolError::invalid_input("prune_context action='apply' requires a non-empty 'ops' array")
+        })?;
+    if raw_ops.is_empty() {
+        return Err(ToolError::invalid_input(
+            "prune_context action='apply' requires at least one operation in 'ops'",
+        ));
+    }
+    let mut ops = Vec::with_capacity(raw_ops.len());
+    for entry in raw_ops {
+        let op = entry
+            .get("op")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| ToolError::invalid_input("each prune_context op requires 'op'"))?;
+        let msg = entry
+            .get("msg")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok())
+            .filter(|&v| v >= 1)
+            .ok_or_else(|| {
+                ToolError::invalid_input("each prune_context op requires integer 'msg' >= 1")
+            })?;
+        match op {
+            "offload" => ops.push(crate::purge::PurgeOp::Offload { msg_id: msg }),
+            "remove" => ops.push(crate::purge::PurgeOp::Remove { msg_id: msg }),
+            other => {
+                return Err(ToolError::invalid_input(format!(
+                    "unsupported prune_context op '{other}': expected 'offload' or 'remove'"
+                )));
+            }
+        }
+    }
+    Ok(ops)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
     use std::time::Duration;
     use tempfile::tempdir;
+
+    #[test]
+    fn prune_context_protects_active_turn_and_parses_ops() {
+        let messages = vec![
+            Message {
+                role: codewhale_models::Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "earlier prompt".to_string(),
+                    cache_control: None,
+                }],
+            },
+            Message {
+                role: codewhale_models::Role::Assistant,
+                content: vec![ContentBlock::Text {
+                    text: "earlier reply".to_string(),
+                    cache_control: None,
+                }],
+            },
+            Message {
+                role: codewhale_models::Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "current prompt".to_string(),
+                    cache_control: None,
+                }],
+            },
+            Message {
+                role: codewhale_models::Role::Assistant,
+                content: vec![ContentBlock::ToolUse {
+                    id: "call_prune".to_string(),
+                    name: codewhale_tools::names::PRUNE_CONTEXT_NAME.to_string(),
+                    input: json!({"action": "inspect"}),
+                    execution_id: None,
+                    caller: None,
+                    thought_signature: None,
+                }],
+            },
+            Message {
+                role: codewhale_models::Role::User,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "call_prune".to_string(),
+                    content: "ok".to_string(),
+                    execution_id: None,
+                    is_error: None,
+                    content_blocks: None,
+                }],
+            },
+        ];
+
+        assert_eq!(active_turn_protected_start(&messages), 2);
+
+        let ops = parse_prune_context_ops(&json!({
+            "action": "apply",
+            "ops": [
+                {"op": "offload", "msg": 2},
+                {"op": "remove", "msg": 1}
+            ]
+        }))
+        .expect("valid ops");
+        assert_eq!(ops.len(), 2);
+
+        let err = parse_prune_context_ops(&json!({
+            "action": "apply",
+            "ops": [{"op": "replace", "msg": 1}]
+        }))
+        .expect_err("replace not allowed on prune_context");
+        assert!(err.to_string().contains("expected 'offload' or 'remove'"));
+    }
 
     fn stream_backpressure_fixture(
         workspace: &std::path::Path,

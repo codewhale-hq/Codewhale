@@ -120,6 +120,31 @@ pub async fn emit_purge_completed(
     replaced_count: usize,
     message: String,
 ) {
+    emit_purge_completed_with_tokens(
+        tx,
+        messages_before,
+        messages_after,
+        removed_count,
+        replaced_count,
+        message,
+        None,
+    )
+    .await;
+}
+
+pub async fn emit_purge_completed_with_tokens(
+    tx: &Sender<Event>,
+    messages_before: usize,
+    messages_after: usize,
+    removed_count: usize,
+    replaced_count: usize,
+    message: String,
+    tokens: Option<(u64, u64)>,
+) {
+    let (tokens_before, tokens_after) = match tokens {
+        Some((before, after)) => (Some(before), Some(after)),
+        None => (None, None),
+    };
     let _ = tx
         .send(Event::PurgeCompleted {
             messages_before,
@@ -127,6 +152,8 @@ pub async fn emit_purge_completed(
             removed_count,
             replaced_count,
             message,
+            tokens_before,
+            tokens_after,
         })
         .await;
 }
@@ -160,6 +187,83 @@ pub fn build_purge_prompt(messages: &[Message]) -> String {
     }
 
     buf
+}
+
+pub fn format_prune_context_index(messages: &[Message], protected_from: usize) -> String {
+    let mut buf = String::with_capacity(messages.len().saturating_mul(160));
+    let _ = writeln!(
+        buf,
+        "Conversation messages ({} total; IDs >= {} are protected active-turn messages):",
+        messages.len(),
+        protected_from.saturating_add(1),
+    );
+    for (idx, msg) in messages.iter().enumerate() {
+        let msg_id = idx + 1;
+        let approx_tokens = crate::compaction::estimate_tokens(std::slice::from_ref(msg));
+        let protected = if idx >= protected_from {
+            " [protected: active turn]"
+        } else {
+            ""
+        };
+        if msg.role == Role::User {
+            let _ = write!(buf, "[{msg_id}] user (~{approx_tokens} tok){protected} ");
+            match msg.content.first() {
+                Some(ContentBlock::Text { text, .. }) => {
+                    let snippet = truncate_str(text, TEXT_SNIPPET_CHARS);
+                    let _ = writeln!(buf, "Text ({} chars): \"{snippet}\"", text.len());
+                }
+                Some(ContentBlock::ToolResult {
+                    content,
+                    tool_use_id,
+                    ..
+                }) => {
+                    let snippet = truncate_str(content, TOOL_RESULT_SNIPPET_CHARS);
+                    let _ = writeln!(
+                        buf,
+                        "ToolResult (id={tool_use_id}, {} chars): \"{snippet}\"",
+                        content.len(),
+                    );
+                }
+                _ => {
+                    let _ = writeln!(buf, "(non-text block)");
+                }
+            }
+        } else {
+            let _ = writeln!(
+                buf,
+                "[{msg_id}] {} (~{approx_tokens} tok){protected}",
+                msg.role
+            );
+            for (blk_idx, block) in msg.content.iter().enumerate() {
+                format_content_block(&mut buf, blk_idx, block);
+            }
+        }
+    }
+    buf
+}
+
+pub fn prune_ops_touch_protected_range(
+    messages: &[Message],
+    ops: &[PurgeOp],
+    protected_from: usize,
+) -> bool {
+    let mut touched: FastHashSet<usize> = FastHashSet::default();
+    for op in ops {
+        let msg_id = match op {
+            PurgeOp::Remove { msg_id }
+            | PurgeOp::Offload { msg_id }
+            | PurgeOp::Replace { msg_id, .. } => *msg_id,
+        };
+        let Some(idx) = msg_id.checked_sub(1) else {
+            return true;
+        };
+        if idx >= messages.len() || idx >= protected_from {
+            return true;
+        }
+        touched.insert(idx);
+    }
+    cascade_tool_pair_removals(messages, &mut touched);
+    touched.iter().any(|&idx| idx >= protected_from)
 }
 
 fn format_user_message(buf: &mut String, msg_id: usize, msg: &Message) {
@@ -1468,5 +1572,53 @@ mod tests {
             assert_eq!(result.removed_count, 1);
             assert_eq!(result.messages.len(), 2);
         }
+    }
+
+    #[test]
+    fn prune_context_index_marks_protected_tail_and_blocks_cascading_into_active_turn() {
+        let messages = vec![
+            msg_text("user", "old prompt"),
+            Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::ToolUse {
+                    id: "t_old".to_string(),
+                    name: "bash".to_string(),
+                    input: json!({"command": "echo hi"}),
+                    execution_id: None,
+                    caller: None,
+                    thought_signature: None,
+                }],
+            },
+            Message {
+                role: Role::User,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "t_old".to_string(),
+                    content: "hi".to_string(),
+                    execution_id: None,
+                    is_error: None,
+                    content_blocks: None,
+                }],
+            },
+            msg_text("user", "active turn prompt"),
+        ];
+
+        let index = format_prune_context_index(&messages, 3);
+        assert!(index.contains("[4] user"), "{index}");
+        assert!(index.contains("[protected: active turn]"), "{index}");
+        assert!(!prune_ops_touch_protected_range(
+            &messages,
+            &[PurgeOp::Offload { msg_id: 2 }],
+            3,
+        ));
+        assert!(prune_ops_touch_protected_range(
+            &messages,
+            &[PurgeOp::Remove { msg_id: 4 }],
+            3,
+        ));
+        assert!(prune_ops_touch_protected_range(
+            &messages,
+            &[PurgeOp::Offload { msg_id: 2 }],
+            2,
+        ));
     }
 }

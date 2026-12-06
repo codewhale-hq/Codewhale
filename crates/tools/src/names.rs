@@ -2,6 +2,8 @@ pub const REQUEST_USER_INPUT_NAME: &str = "request_user_input";
 
 pub const TOOL_SEARCH_NAME: &str = "tool_search";
 
+pub const PRUNE_CONTEXT_NAME: &str = "prune_context";
+
 pub const TERMINAL_RUN_NAME: &str = "terminal_run";
 pub const TERMINAL_SEND_NAME: &str = "terminal_send";
 pub const TERMINAL_WAIT_NAME: &str = "terminal_wait";

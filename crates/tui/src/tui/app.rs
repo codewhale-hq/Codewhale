@@ -2718,6 +2718,7 @@ pub struct App {
     pub(crate) deferred_manual_compaction: Option<Option<String>>,
     /// Whether context purge is currently in progress.
     pub is_purging: bool,
+    pub context_drop_notice: Option<(u64, Instant)>,
     /// Set when the user scrolls up/down during a streaming turn so subsequent
     /// streamed chunks don't yank the view back to the live tail. Cleared
     /// when the user explicitly returns to bottom or the turn completes.

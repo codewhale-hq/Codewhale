@@ -7,8 +7,8 @@
 
 use crate::tools::execution_envelope::{holds_bounded_verification, tool_call_denied_for};
 use codewhale_tools::names::{
-    TERMINAL_CANCEL_NAME, TERMINAL_RESET_NAME, TERMINAL_RUN_NAME, TERMINAL_SEND_NAME,
-    TERMINAL_WAIT_NAME, TOOL_SEARCH_NAME, is_tool_search_tool,
+    PRUNE_CONTEXT_NAME, TERMINAL_CANCEL_NAME, TERMINAL_RESET_NAME, TERMINAL_RUN_NAME,
+    TERMINAL_SEND_NAME, TERMINAL_WAIT_NAME, TOOL_SEARCH_NAME, is_tool_search_tool,
 };
 use std::collections::HashSet;
 use std::path::Path;
@@ -378,8 +378,55 @@ pub fn ensure_advanced_tooling(
     if !catalog.iter().any(|t| t.name == TOOL_SEARCH_NAME) {
         catalog.push(tool_search_tool());
     }
+    if !catalog.iter().any(|t| t.name == PRUNE_CONTEXT_NAME) {
+        catalog.push(prune_context_tool());
+    }
     if had_cache_control {
         crate::tools::registry::apply_tool_cache_breakpoint(catalog);
+    }
+}
+
+fn prune_context_tool() -> Tool {
+    Tool {
+        tool_type: None,
+        name: PRUNE_CONTEXT_NAME.to_string(),
+        description: "Inspect conversation message IDs or offload/remove stale earlier outputs to free context window space before compaction. Active-turn messages are protected; offloaded messages remain recoverable via retrieve_tool_result.".to_string(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["inspect", "apply"],
+                    "description": "Use 'inspect' to list message IDs and token sizes, or 'apply' with 'ops' to offload or remove stale earlier messages."
+                },
+                "ops": {
+                    "type": "array",
+                    "description": "Required when action is 'apply'. List of offload/remove operations targeting 1-based message IDs from 'inspect'.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "op": {
+                                "type": "string",
+                                "enum": ["offload", "remove"]
+                            },
+                            "msg": {
+                                "type": "integer",
+                                "minimum": 1
+                            }
+                        },
+                        "required": ["op", "msg"],
+                        "additionalProperties": false
+                    }
+                }
+            },
+            "required": ["action"],
+            "additionalProperties": false
+        }),
+        allowed_callers: Some(vec!["direct".to_string()]),
+        defer_loading: Some(true),
+        input_examples: None,
+        strict: None,
+        cache_control: None,
     }
 }
 
@@ -1682,6 +1729,7 @@ fn suggest_tool_names(catalog: &[Tool], requested: &str, limit: usize) -> Vec<St
 pub(super) fn default_synthetic_catalog_tool_names() -> Vec<String> {
     let mut names: Vec<String> = vec![
         TOOL_SEARCH_NAME.to_string(),
+        PRUNE_CONTEXT_NAME.to_string(),
         CODE_EXECUTION_TOOL_NAME.to_string(),
         EXECUTE_TOOLS_TOOL_NAME.to_string(),
     ];
@@ -1693,7 +1741,10 @@ pub(super) fn default_synthetic_catalog_tool_names() -> Vec<String> {
 #[cfg(test)]
 fn is_synthetic_catalog_tool(name: &str) -> bool {
     is_tool_search_tool(name)
-        || matches!(name, CODE_EXECUTION_TOOL_NAME | EXECUTE_TOOLS_TOOL_NAME)
+        || matches!(
+            name,
+            PRUNE_CONTEXT_NAME | CODE_EXECUTION_TOOL_NAME | EXECUTE_TOOLS_TOOL_NAME
+        )
         || McpPool::is_mcp_tool(name)
 }
 
