@@ -56,6 +56,8 @@
 18. [VOICE.md](./VOICE.md) —— 语气与终端视觉章程（产品文案与界面的一致性原则）
 19. [CLAUDE_PLUGIN_COMPAT.md](./CLAUDE_PLUGIN_COMPAT.md) —— Claude Code 技能与插件包的兼容范围：支持哪些、拒绝哪些
 20. [OTHER_AGENTS.md](./OTHER_AGENTS.md) —— 在 Codewhale 中安装、登录并运行外部智能体
+21. [ACP.md](./ACP.md) —— 在编辑器中使用 Codewhale：通过 ACP（`codewhale serve --acp`）接入 Zed 等编辑器、权限与限制说明
+22. [ACCOUNT.md](./ACCOUNT.md) —— 登录 Codewhale 账号：本地与云端边界、账号内保存提供商密钥与 CI 机器令牌
 
 ## 四、开发者（阅读源码或为 Codewhale 贡献）
 

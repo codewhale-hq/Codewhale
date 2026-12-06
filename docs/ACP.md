@@ -1,5 +1,7 @@
 # Use Codewhale from your editor
 
+> 阅读简体中文版：[zh_hans/ACP.md](zh_hans/ACP.md)
+
 `codewhale serve --acp` runs Codewhale as an agent for editors that speak the
 [Agent Client Protocol](https://agentclientprotocol.com) (ACP), such as Zed.
 The editor starts the command and talks to it over standard input and output;
