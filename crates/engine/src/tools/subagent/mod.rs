@@ -6169,6 +6169,48 @@ impl SubAgentManager {
             .collect()
     }
 
+    /// The live peers that gate an isolated `owner`'s unbounded mutation:
+    /// writers registered against the SAME worktree root, minus `owner`'s
+    /// ancestor chain.
+    ///
+    /// Admission already serializes same-root OVERLAPPING claims, so a live
+    /// same-root peer always holds a disjoint scope — and an unbounded command
+    /// cannot prove it stays inside `owner`'s share of the checkout, so it
+    /// must not run across that peer. This continues the shared-checkout
+    /// gate's premise through the isolated admission chain, which now admits
+    /// several unrelated writers into ONE worktree. The exemptions mirror
+    /// admission: an ancestor delegated the work downward, so it is exempt; a
+    /// peer keyed on a different worktree never shared this checkout; a
+    /// legacy row with no recorded root predates serialization and keeps the
+    /// documented never-contending footing; and liveness is the same single
+    /// predicate both gates (and claim admission) consult.
+    fn live_peer_same_worktree_claim_owners(&self, owner: &str) -> Vec<String> {
+        let Some(own) = self
+            .coordination
+            .write_claims
+            .iter()
+            .find(|record| record.claim.owner == owner && record.isolated_worktree)
+        else {
+            return Vec::new();
+        };
+        let Some(worktree_root) = own.worktree_root.as_deref() else {
+            return Vec::new();
+        };
+        let exempt = self.worktree_claim_exemptions(Some(owner));
+        self.coordination
+            .write_claims
+            .iter()
+            .filter(|record| {
+                record.claim.owner != owner
+                    && record.isolated_worktree
+                    && record.worktree_root.as_deref() == Some(worktree_root)
+                    && self.is_live_coordination_owner(&record.claim.owner)
+                    && !exempt.contains(&record.claim.owner)
+            })
+            .map(|record| record.claim.owner.clone())
+            .collect()
+    }
+
     /// Whether `parent_id` is a child running in an isolated worktree, so a
     /// spawn it issues lands inside that worktree rather than the shared
     /// coordination root. Same precedence as the resume path: the parent's

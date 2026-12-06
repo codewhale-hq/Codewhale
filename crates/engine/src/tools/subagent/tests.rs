@@ -4957,6 +4957,180 @@ async fn claim_less_worktree_child_still_confers_isolation_through_its_manifest(
     );
 }
 
+/// The isolated lane carries the same contention premise as the shared one:
+/// the same-worktree admission chain lets several unrelated writers share ONE
+/// checkout on disjoint claims (overlapping same-root scopes are refused at
+/// admission, so a live peer here always holds a disjoint share), and an
+/// unbounded shell command cannot prove it stays inside the owner's share —
+/// so a live same-worktree peer blocks it, naming that peer. The old
+/// assumption "isolated means sole writer of the worktree" no longer holds
+/// once a worktree parent can fan children out into its own checkout.
+#[test]
+fn same_worktree_disjoint_sibling_blocks_unbounded_shell() {
+    run_worker_fixture(same_worktree_disjoint_sibling_blocks_unbounded_shell_body);
+}
+
+async fn same_worktree_disjoint_sibling_blocks_unbounded_shell_body() {
+    let tmp = tempdir().expect("tempdir");
+    let worktree = tmp.path().join("wt-blocked");
+    std::fs::create_dir_all(worktree.join("a-dir")).expect("worktree layout");
+    let canonical_worktree = worktree.canonicalize().expect("canonical worktree");
+    let manager = new_shared_subagent_manager(tmp.path().to_path_buf(), 4);
+    {
+        let mut guard = manager.write().await;
+        assert_eq!(guard.insert_test_running_agent("a", &worktree), "agent_a");
+        assert_eq!(guard.insert_test_running_agent("b", &worktree), "agent_b");
+        let live: HashSet<String> = ["agent_a".to_string(), "agent_b".to_string()]
+            .into_iter()
+            .collect();
+        for (owner, root) in [("agent_a", "a-dir"), ("agent_b", "b-dir")] {
+            guard
+                .coordination
+                .register_claim_in_scope(
+                    WriteScopeClaim {
+                        owner: owner.into(),
+                        roots: vec![root.into()],
+                        exact_files: vec![],
+                        contracts: vec![],
+                    },
+                    true,
+                    None,
+                    None,
+                    Some(canonical_worktree.to_string_lossy().into_owned()),
+                    &[],
+                    |candidate| live.contains(candidate),
+                )
+                .expect("disjoint same-worktree claims admit both live writers");
+        }
+    }
+    let registry = contended_builder_registry(&manager, &worktree, "agent_a");
+    let err = registry
+        .execute(
+            "agent_a",
+            "bash",
+            json!({"command": "touch a-dir/unbounded.txt"}),
+        )
+        .await
+        .expect_err("unbounded shell against a live same-worktree peer must be refused")
+        .to_string();
+    assert!(
+        err.contains("cannot prove a bounded file target"),
+        "refusal kind: {err}"
+    );
+    assert!(
+        err.contains("this same worktree") && err.contains("agent_b"),
+        "refusal must name the same-worktree blocking peer: {err}"
+    );
+    assert!(
+        !worktree.join("a-dir/unbounded.txt").exists(),
+        "the refused command must not have run"
+    );
+}
+
+/// The ancestor chain keeps its unbounded shell inside the shared worktree:
+/// admission deliberately admits a descendant overlapping its ancestors (one
+/// delegated work unit), so the parent's live claim must not gate the child
+/// the way an unrelated sibling does. Dropping the exemption turns this into
+/// a contention refusal and a delegation chain could never run ordinary
+/// shell work at all.
+#[test]
+fn same_worktree_ancestor_chain_keeps_unbounded_shell() {
+    run_worker_fixture(same_worktree_ancestor_chain_keeps_unbounded_shell_body);
+}
+
+async fn same_worktree_ancestor_chain_keeps_unbounded_shell_body() {
+    let tmp = tempdir().expect("tempdir");
+    let coordination_root = tmp.path().join("workspace");
+    let worktree = tmp
+        .path()
+        .join(".codewhale-worktrees")
+        .join("workspace")
+        .join("agent-wt-parent");
+    std::fs::create_dir_all(worktree.join("c-dir")).expect("worktree layout");
+    let manager = new_shared_subagent_manager(coordination_root.clone(), 4);
+    let claim = |root: &str| WriteScopeClaim {
+        owner: String::new(),
+        roots: vec![root.into()],
+        exact_files: vec![],
+        contracts: vec![],
+    };
+
+    let mut guard = manager.write().await;
+    let mut parent_runtime = stub_runtime();
+    parent_runtime.manager = Arc::clone(&manager);
+    let parent_origin = guard
+        .capture_direct_worker_origin_for_runtime(
+            &coordination_root,
+            parent_runtime.context.state_namespace.as_str(),
+            None,
+        )
+        .expect("worktree parent origin captures against the coordination root");
+    parent_runtime.context = ToolContext::new(&worktree);
+    let parent = guard
+        .spawn_background_with_assignment_options(
+            Arc::clone(&manager),
+            parent_runtime,
+            FleetRole::Builder,
+            "work in the worktree".into(),
+            make_assignment(),
+            Some(vec![]),
+            SubAgentSpawnOptions {
+                name: Some("shell-worktree-parent".into()),
+                origin: Some(parent_origin),
+                write_claim: Some(claim(".")),
+                isolated_worktree: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .expect("worktree parent admitted");
+    // Live parent: without this the peer never exists (an inactive owner
+    // cannot contend) and the test passes with the exemption removed.
+    if let Some(agent) = guard.agents.get_mut(&parent.agent_id) {
+        agent.status = SubAgentStatus::Running;
+    }
+    let child = {
+        let mut child_runtime = stub_runtime();
+        child_runtime.manager = Arc::clone(&manager);
+        child_runtime.context = ToolContext::new(&worktree);
+        child_runtime.parent_agent_id = Some(parent.agent_id.clone());
+        guard
+            .spawn_background_with_assignment_options(
+                Arc::clone(&manager),
+                child_runtime,
+                FleetRole::Builder,
+                "run shell in the delegated share".into(),
+                make_assignment(),
+                Some(vec![]),
+                SubAgentSpawnOptions {
+                    name: Some("shell-child".into()),
+                    write_claim: Some(claim("c-dir")),
+                    ..Default::default()
+                },
+                None,
+            )
+            .expect("a disjoint descendant of the live worktree parent is admitted")
+    };
+    drop(guard);
+
+    let registry = contended_builder_registry(&manager, &worktree, &child.agent_id);
+    registry
+        .execute(
+            &child.agent_id,
+            "bash",
+            json!({"command": "touch c-dir/chain.txt"}),
+        )
+        .await
+        .unwrap_or_else(|err| {
+            panic!(
+                "the parent's live claim must not gate the delegated child's unbounded shell: {err}"
+            )
+        });
+    assert!(
+        worktree.join("c-dir/chain.txt").exists(),
+        "the admitted command must actually have run"
+    );
+}
 
 /// Liveness and the worktree boundary stay load-bearing in the isolated
 /// gate: a settled sibling's claim cannot block (a terminal owner cannot

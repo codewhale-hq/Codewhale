@@ -503,22 +503,64 @@ impl ChildAuthority {
         {
             let held = self.coordination_manager.clone().read_owned().await;
             let owner = self.owner_agent_id.clone();
-            let blocking_peers = codewhale_runtime::runtime_control::owner_work(move || {
-                // A peer-free checkout still requires the exact held origin.
-                // The file/root checks stay on the bounded owner worker.
-                if let Some(claim) = held.shared_write_claim(&owner) {
-                    held.validate_coordination_claim_root(&owner, claim)
-                        .map_err(anyhow::Error::msg)?;
-                    Ok(held.live_peer_shared_write_claim_owners(&owner))
-                } else {
-                    Ok(Vec::new())
+            let (blocking_peers, same_worktree) =
+                codewhale_runtime::runtime_control::owner_work(move || {
+                    // A peer-free checkout still requires the exact held origin.
+                    // The file/root checks stay on the bounded owner worker.
+                    if let Some(claim) = held.shared_write_claim(&owner) {
+                        held.validate_coordination_claim_root(&owner, claim)
+                            .map_err(anyhow::Error::msg)?;
+                        Ok((held.live_peer_shared_write_claim_owners(&owner), false))
+                    } else {
+                        // The isolated lane carries the same premise: admission
+                        // lets several unrelated writers share one worktree on
+                        // disjoint claims, and an unbounded command cannot prove
+                        // it stays inside the owner's share, so a live
+                        // same-worktree peer (ancestor chain exempt, exactly as
+                        // at admission) blocks it too.
+                        let peers = held.live_peer_same_worktree_claim_owners(&owner);
+                        let same_worktree = !peers.is_empty();
+                        Ok((peers, same_worktree))
+                    }
+                })
+                .await
+                .map_err(|error| admission_denied(error.to_string()))?;
+            if !blocking_peers.is_empty() {
+                if same_worktree {
+                    return Err(admission_denied(format!(
+                        "Tool {name} cannot prove a bounded file target while another agent holds a write claim in this same worktree (blocking peers: {}). Use a bounded write tool, wait for the peer to settle, or relaunch the peers with separate worktrees. Disjoint write_roots alone do not constrain arbitrary code.",
+                        blocking_peers.join(", ")
+                    )));
                 }
+                return Err(admission_denied(format!(
+                    "Tool {name} cannot prove a bounded file target while peers are writing in this shared checkout (blocking peers: {}). Use a bounded write tool, or run executable work that needs writes in an isolated worktree. Disjoint write_roots alone do not constrain arbitrary code.",
+                    blocking_peers.join(", ")
+                )));
+            }
+        } else if self.enforce_write_claim
+            && !self.write_is_denied()
+            && !is_internal_coordination_state_tool(name)
+            // Unbounded shell in the isolated lane: admission lets several
+            // unrelated writers share one worktree on disjoint claims, and a
+            // shell command cannot prove it stays inside the owner's share —
+            // so a live same-worktree peer (ancestor chain exempt, the same
+            // exemptions claim admission consults) blocks it, exactly as the
+            // bounded-tool gate above does in both lanes. The shared checkout
+            // keeps its documented rule: shell runs there are governed by the
+            // execution envelope, sandbox and approval posture, and a shared
+            // peer's claim no longer denies a child its shell.
+            && is_unbounded_shell_run(name, input)
+        {
+            let held = self.coordination_manager.clone().read_owned().await;
+            let owner = self.owner_agent_id.clone();
+            let blocking_peers = codewhale_runtime::runtime_control::owner_work(move || {
+                Ok(held.live_peer_same_worktree_claim_owners(&owner))
             })
             .await
             .map_err(|error| admission_denied(error.to_string()))?;
             if !blocking_peers.is_empty() {
                 return Err(admission_denied(format!(
-                    "Tool {name} cannot prove a bounded file target while peers are writing in this shared checkout (blocking peers: {}). Use a bounded write tool, or run executable work that needs writes in an isolated worktree. Disjoint write_roots alone do not constrain arbitrary code.",
+                    "Tool {name} cannot prove a bounded file target while another agent holds a write claim in this same worktree (blocking peers: {}). Use a bounded write tool, wait for the peer to settle, or relaunch the peers with separate worktrees. Disjoint write_roots alone do not constrain arbitrary code.",
                     blocking_peers.join(", ")
                 )));
             }
