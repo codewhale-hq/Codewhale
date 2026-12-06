@@ -251,7 +251,10 @@ pub(super) fn apply_tool_surface_budget(
         if always_load_matches(always_load, &tool.name) {
             continue;
         }
-        if matches!(tool.name.as_str(), "Run" | "tasks" | "Web") {
+        if matches!(
+            tool.name.as_str(),
+            "create_goal" | "present" | "list_dir" | "file_search"
+        ) {
             tool.defer_loading = Some(true);
         }
     }

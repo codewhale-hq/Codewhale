@@ -455,6 +455,50 @@ fn compact_surface_keeps_agent_eager_defers_workflow() {
     }
 }
 
+#[test]
+fn compact_surface_budget_defers_secondary_eager_tools_and_keeps_core_loop_eager() {
+    let catalog = build_model_tool_catalog_with_surface(
+        [
+            "bash",
+            "read",
+            "edit",
+            "write",
+            "create_goal",
+            "present",
+            "list_dir",
+            "file_search",
+        ]
+        .into_iter()
+        .map(tool)
+        .collect(),
+        Vec::new(),
+        AppMode::Agent,
+        &HashSet::new(),
+        crate::model_profile::ToolSurfaceBudget::Compact,
+    );
+
+    for name in ["bash", "read", "edit", "write"] {
+        assert_eq!(
+            catalog
+                .iter()
+                .find(|definition| definition.name == name)
+                .and_then(|definition| definition.defer_loading),
+            Some(false),
+            "{name} should stay eager in Compact"
+        );
+    }
+    for name in ["create_goal", "present", "list_dir", "file_search"] {
+        assert_eq!(
+            catalog
+                .iter()
+                .find(|definition| definition.name == name)
+                .and_then(|definition| definition.defer_loading),
+            Some(true),
+            "{name} should defer in Compact"
+        );
+    }
+}
+
 /// The per-tool Registry paragraph is gone; the catalog builder must leave the
 /// shell tool's description exactly as the registry produced it, so the KV
 /// prefix stays byte-stable and there is one Registry authority (the prompt).

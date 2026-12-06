@@ -39,6 +39,7 @@ mod doctor;
 mod doctor_fix;
 use codewhale_engine::fleet::executor::exec_stream_final_answer_excerpt;
 mod integrations;
+mod mcp_cli;
 #[cfg(test)]
 mod plugins_dsh_tests;
 #[cfg(test)]
@@ -1954,7 +1955,12 @@ struct McpAddArgs {
 #[derive(Subcommand, Debug, Clone)]
 enum McpCommand {
     /// List configured MCP servers
-    List,
+    #[command(visible_alias = "servers")]
+    List {
+        /// Emit structured JSON output
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
     /// Create a template MCP config at the configured path
     Init {
         /// Overwrite an existing MCP config file
@@ -1968,11 +1974,35 @@ enum McpCommand {
         #[arg(value_name = "SERVER")]
         server: Option<String>,
     },
-    /// List tools discovered from MCP servers
+    /// List tools discovered from MCP servers or inspect one tool's schema
     Tools {
         /// Optional server name to list tools for
         #[arg(value_name = "SERVER")]
         server: Option<String>,
+        /// Optional tool name on SERVER to inspect its full JSON input schema
+        #[arg(value_name = "TOOL", requires = "server")]
+        tool: Option<String>,
+        /// Emit structured JSON output
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Call an MCP tool directly and print its output
+    Call {
+        /// MCP server name
+        #[arg(value_name = "SERVER")]
+        server: String,
+        /// MCP tool name on SERVER
+        #[arg(value_name = "TOOL")]
+        tool: String,
+        /// Optional JSON object of tool arguments (defaults to {})
+        #[arg(value_name = "ARGUMENTS")]
+        arguments: Option<String>,
+        /// Read JSON object arguments from a file path, or `-` for stdin
+        #[arg(long = "args-file", value_name = "PATH")]
+        args_file: Option<PathBuf>,
+        /// Emit raw structured JSON output
+        #[arg(long, default_value_t = false)]
+        json: bool,
     },
     /// Add an MCP server entry
     Add(Box<McpAddArgs>),
@@ -14250,45 +14280,48 @@ async fn run_mcp_command(
             println!("Edit the file, then run `codewhale mcp list` or `codewhale mcp tools`.");
             Ok(())
         }
-        McpCommand::List => {
+        McpCommand::List { json } => {
             let cfg = codewhale_engine::mcp::load_config_with_workspace_and_plugins(
                 &config_path,
                 workspace,
                 plugins,
             )?;
             if cfg.servers.is_empty() {
-                println!(
-                    "No MCP servers configured in {} or {}",
-                    config_path.display(),
-                    codewhale_engine::mcp::workspace_mcp_config_path(workspace).display()
-                );
+                if json {
+                    println!("[]");
+                } else {
+                    println!(
+                        "No MCP servers configured in {} or {}",
+                        config_path.display(),
+                        codewhale_engine::mcp::workspace_mcp_config_path(workspace).display()
+                    );
+                }
                 return Ok(());
             }
-            println!("MCP servers ({}):", cfg.servers.len());
             let duplicate_computer_use =
                 codewhale_engine::mcp::duplicate_computer_use_servers(&cfg);
+            let mut json_rows = Vec::new();
+            if !json {
+                println!("MCP servers ({}):", cfg.servers.len());
+            }
             for (name, server) in cfg.servers {
-                let status = if server.enabled && !server.disabled {
-                    "enabled"
-                } else {
-                    "disabled"
-                };
+                let enabled = server.enabled && !server.disabled;
+                let status = if enabled { "enabled" } else { "disabled" };
                 let auth_status = codewhale_engine::mcp::oauth::auth_status_for_server(
                     &name,
                     &server,
                     network_policy.as_ref(),
                 )
                 .await;
-                let auth =
+                let auth_label =
                     if auth_status == codewhale_engine::mcp::oauth::McpAuthStatus::Unsupported {
-                        String::new()
+                        None
                     } else {
-                        format!(
-                            " auth={}",
+                        Some(
                             auth_status
                                 .to_string()
                                 .to_ascii_lowercase()
-                                .replace(' ', "-")
+                                .replace(' ', "-"),
                         )
                     };
                 let cmd_str = mcp_server_listing(
@@ -14296,11 +14329,28 @@ async fn run_mcp_command(
                     &server.args,
                     server.url.as_deref(),
                 );
-                let required = if server.required { " required" } else { "" };
-                println!("  - {name} [{status}{required}{auth}] {cmd_str}");
+                if json {
+                    json_rows.push(serde_json::json!({
+                        "name": name,
+                        "enabled": enabled,
+                        "required": server.required,
+                        "auth": auth_label,
+                        "target": cmd_str,
+                    }));
+                } else {
+                    let auth = auth_label
+                        .as_deref()
+                        .map_or_else(String::new, |label| format!(" auth={label}"));
+                    let required = if server.required { " required" } else { "" };
+                    println!("  - {name} [{status}{required}{auth}] {cmd_str}");
+                }
             }
-            for (name, _) in &duplicate_computer_use {
-                println!("{}", duplicate_computer_use_warning(name));
+            if json {
+                println!("{}", serde_json::to_string_pretty(&json_rows)?);
+            } else {
+                for (name, _) in &duplicate_computer_use {
+                    println!("{}", duplicate_computer_use_warning(name));
+                }
             }
             Ok(())
         }
@@ -14340,7 +14390,7 @@ async fn run_mcp_command(
             }
             Ok(())
         }
-        McpCommand::Tools { server } => {
+        McpCommand::Tools { server, tool, json } => {
             let mut pool = McpPool::from_config_path_with_workspace_and_plugins(
                 &config_path,
                 workspace,
@@ -14359,16 +14409,76 @@ async fn run_mcp_command(
                         return Err(err);
                     }
                 };
-                if conn.tools().is_empty() {
+                if let Some(tool_name) = tool {
+                    let Some(found) = conn.tools().iter().find(|entry| entry.name == tool_name)
+                    else {
+                        bail!("MCP tool '{tool_name}' not found on server '{name}'");
+                    };
+                    if !conn.config().is_tool_enabled(&found.name) {
+                        bail!("MCP tool '{tool_name}' is disabled on server '{name}'");
+                    }
+                    if !found.is_model_visible() {
+                        bail!(
+                            "MCP tool '{tool_name}' on server '{name}' is restricted to app UI visibility"
+                        );
+                    }
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "server": name,
+                                "name": found.name,
+                                "description": found.description,
+                                "input_schema": found.input_schema,
+                            }))?
+                        );
+                    } else {
+                        println!("{name}.{}", found.name);
+                        if let Some(desc) = found
+                            .description
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            println!("{desc}");
+                        }
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&found.input_schema)?
+                        );
+                    }
+                    return Ok(());
+                }
+                let visible_tools: Vec<_> = conn
+                    .tools()
+                    .iter()
+                    .filter(|entry| {
+                        conn.config().is_tool_enabled(&entry.name) && entry.is_model_visible()
+                    })
+                    .collect();
+                if json {
+                    let payload: Vec<_> = visible_tools
+                        .iter()
+                        .map(|entry| {
+                            serde_json::json!({
+                                "server": name,
+                                "name": entry.name,
+                                "description": entry.description,
+                                "input_schema": entry.input_schema,
+                            })
+                        })
+                        .collect();
+                    println!("{}", serde_json::to_string_pretty(&payload)?);
+                } else if visible_tools.is_empty() {
                     println!("No tools found for MCP server: {name}");
                 } else {
                     println!("Tools for {name}:");
-                    for tool in conn.tools() {
+                    for entry in visible_tools {
                         println!(
                             "  - {}{}",
-                            tool.name,
+                            entry.name,
                             codewhale_engine::mcp::format_mcp_tool_description(
-                                tool.description.as_deref()
+                                entry.description.as_deref()
                             )
                         );
                     }
@@ -14384,21 +14494,93 @@ async fn run_mcp_command(
                         );
                     }
                 }
-                let tools = pool.all_operator_tools();
-                if tools.is_empty() {
+                let tools: Vec<_> = pool
+                    .all_operator_tools()
+                    .into_iter()
+                    .filter(|(_, entry)| entry.is_model_visible())
+                    .collect();
+                if json {
+                    let payload: Vec<_> = tools
+                        .iter()
+                        .map(|(qualified, entry)| {
+                            serde_json::json!({
+                                "name": qualified,
+                                "description": entry.description,
+                                "input_schema": entry.input_schema,
+                            })
+                        })
+                        .collect();
+                    println!("{}", serde_json::to_string_pretty(&payload)?);
+                } else if tools.is_empty() {
                     println!("No MCP tools discovered.");
                 } else {
                     println!("MCP tools:");
-                    for (name, tool) in tools {
+                    for (qualified, entry) in tools {
                         println!(
                             "  - {}{}",
-                            name,
+                            qualified,
                             codewhale_engine::mcp::format_mcp_tool_description(
-                                tool.description.as_deref()
+                                entry.description.as_deref()
                             )
                         );
                     }
                 }
+            }
+            Ok(())
+        }
+        McpCommand::Call {
+            server,
+            tool,
+            arguments,
+            args_file,
+            json,
+        } => {
+            let args = mcp_cli::parse_mcp_call_arguments(
+                arguments.as_deref(),
+                args_file.as_deref(),
+                io::stdin().lock(),
+            )?;
+            let mut pool = McpPool::from_config_path_with_workspace_and_plugins(
+                &config_path,
+                workspace,
+                std::sync::Arc::new(plugins.clone()),
+            )?
+            .with_backend(config.mcp_backend());
+            {
+                let conn = match pool.get_or_connect(&server).await {
+                    Ok(conn) => conn,
+                    Err(err) => {
+                        if codewhale_engine::mcp::oauth::error_looks_auth_required(&err) {
+                            let hint =
+                                codewhale_engine::mcp::oauth::auth_required_login_hint(&server);
+                            return Err(err).context(hint);
+                        }
+                        return Err(err);
+                    }
+                };
+                let Some(found) = conn.tools().iter().find(|entry| entry.name == tool) else {
+                    bail!("MCP tool '{tool}' not found on server '{server}'");
+                };
+                if !conn.config().is_tool_enabled(&found.name) {
+                    bail!("MCP tool '{tool}' is disabled on server '{server}'");
+                }
+                if !found.is_model_visible() {
+                    bail!(
+                        "MCP tool '{tool}' on server '{server}' is restricted to app UI visibility"
+                    );
+                }
+            }
+            let prefixed_name = format!("mcp_{server}_{tool}");
+            let result = pool
+                .call_tool_with_decision(&prefixed_name, args, None)
+                .await?;
+            let temp_dir = std::env::temp_dir();
+            let (rendered, is_error) = mcp_cli::render_mcp_call_result(&result, json, &temp_dir)?;
+            if !rendered.is_empty() {
+                println!("{rendered}");
+            }
+            if is_error {
+                bail!("MCP tool '{server}.{tool}' returned an error");
             }
             Ok(())
         }
@@ -23473,6 +23655,55 @@ mod mcp_add_arg_tests {
             panic!("expected mcp add subcommand");
         };
         assert_eq!(args.args, vec!["-y".to_string()]);
+    }
+
+    #[test]
+    fn mcp_cli_parses_servers_alias_tool_inspect_and_call() {
+        let servers = Cli::try_parse_from(["codewhale", "mcp", "servers", "--json"])
+            .expect("mcp servers --json");
+        assert!(matches!(
+            servers.command,
+            Some(Commands::Mcp {
+                command: McpCommand::List { json: true }
+            })
+        ));
+
+        let inspect = Cli::try_parse_from(["codewhale", "mcp", "tools", "github", "search", "--json"])
+            .expect("mcp tools server tool --json");
+        assert!(matches!(
+            inspect.command,
+            Some(Commands::Mcp {
+                command: McpCommand::Tools {
+                    server: Some(ref s),
+                    tool: Some(ref t),
+                    json: true,
+                }
+            }) if s == "github" && t == "search"
+        ));
+
+        let call = Cli::try_parse_from([
+            "codewhale",
+            "mcp",
+            "call",
+            "github",
+            "search",
+            "--args-file",
+            "-",
+            "--json",
+        ])
+        .expect("mcp call with --args-file -");
+        assert!(matches!(
+            call.command,
+            Some(Commands::Mcp {
+                command: McpCommand::Call {
+                    ref server,
+                    ref tool,
+                    arguments: None,
+                    args_file: Some(ref path),
+                    json: true,
+                }
+            }) if server == "github" && tool == "search" && path == Path::new("-")
+        ));
     }
 }
 

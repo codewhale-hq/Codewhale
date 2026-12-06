@@ -573,6 +573,13 @@ fn mcp_server_summary_details(summary: &McpServerSummary) -> String {
 /// never system-prompt text. Bounded in count, name length and size; an
 /// empty slice yields the withdrawal notice.
 pub fn mcp_server_summaries_runtime_message(servers: &[McpServerSummary]) -> Message {
+    mcp_server_summaries_runtime_message_with_cli_hint(servers, false)
+}
+
+pub fn mcp_server_summaries_runtime_message_with_cli_hint(
+    servers: &[McpServerSummary],
+    include_cli_hint: bool,
+) -> Message {
     let body = if servers.is_empty() {
         MCP_CONFIGURED_SERVERS_WITHDRAWN.to_string()
     } else {
@@ -587,9 +594,14 @@ pub fn mcp_server_summaries_runtime_message(servers: &[McpServerSummary]) -> Mes
         } else {
             String::new()
         };
+        let cli_line = if include_cli_hint {
+            "\nCLI discovery/invocation is also available via `codewhale mcp servers`, `codewhale mcp tools <server> [tool]`, and `codewhale mcp call <server> <tool> [json]`."
+        } else {
+            ""
+        };
         let mut body = MCP_CONFIGURED_SERVERS_PREAMBLE.to_string();
         let mut spare = MCP_CONFIGURED_SERVERS_NOTE_BYTES.saturating_sub(
-            body.len() + omission.len() + rows.iter().map(String::len).sum::<usize>(),
+            body.len() + omission.len() + cli_line.len() + rows.iter().map(String::len).sum::<usize>(),
         );
         for (row, summary) in rows.iter().zip(servers) {
             body.push_str(row);
@@ -600,6 +612,7 @@ pub fn mcp_server_summaries_runtime_message(servers: &[McpServerSummary]) -> Mes
             }
         }
         body.push_str(&omission);
+        body.push_str(cli_line);
         body
     };
     runtime_handoff_message_with_meta(
