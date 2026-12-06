@@ -600,7 +600,10 @@ impl AutomationsView {
         let sep = if ascii { " | " } else { " · " };
         let label = |id: MessageId| {
             Span::styled(
-                format!("{:<12} ", tr(locale, id)),
+                format!(
+                    "{} ",
+                    codewhale_tui_kit::ui_text::pad_to_display_width(&tr(locale, id), 12)
+                ),
                 Style::default().fg(palette::TEXT_MUTED).bold(),
             )
         };
@@ -1602,5 +1605,43 @@ mod tests {
         view.apply_rows(Vec::new());
         assert!(!view.detail_open);
         assert_eq!(view.detail_scroll, 0);
+    }
+
+    #[test]
+    fn detail_lines_align_values_under_zh_hans_labels() {
+        let mut rec = record("zh-align", AutomationStatus::Active);
+        rec.model = Some("gpt-5".to_string());
+        let row = AutomationRow {
+            record: rec,
+            execution_ownership: None,
+            runs: Vec::new(),
+            runs_error: None,
+        };
+        let view = AutomationsView::from_rows(vec![row.clone()], Locale::ZhHans);
+        let lines = view.detail_lines(&row);
+
+        let expected_labels = [
+            tr(Locale::ZhHans, MessageId::AutomationRruleLabel),
+            tr(Locale::ZhHans, MessageId::AutomationNextLabel),
+            tr(Locale::ZhHans, MessageId::AutomationCwdLabel),
+            tr(Locale::ZhHans, MessageId::SetupCardModelLabel),
+        ];
+        let mut widths = Vec::new();
+        for expected in &expected_labels {
+            let line = lines
+                .iter()
+                .find(|line| {
+                    line.spans
+                        .first()
+                        .is_some_and(|span| span.content.trim_end() == expected.as_ref())
+                })
+                .unwrap_or_else(|| panic!("missing zh-Hans detail row for {expected:?}"));
+            widths.push(line.spans[0].width());
+        }
+        assert_eq!(
+            widths,
+            vec![13, 13, 13, 13],
+            "all zh-Hans detail labels must pad to the same display width (12 + space)"
+        );
     }
 }

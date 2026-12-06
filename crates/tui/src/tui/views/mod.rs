@@ -7990,12 +7990,13 @@ fn append_subagent_group(
     for agent in agents {
         let block_start = lines.len();
         let is_selected = agent.agent_id == selected_id;
+        let pad = codewhale_tui_kit::ui_text::pad_to_display_width;
         let id = truncate_view_text(&agent.agent_id, 11);
         let display_name = agent
             .nickname
             .as_deref()
-            .map(|nick| format!("{nick:<12}"))
-            .unwrap_or_else(|| format!("{id:<12}"));
+            .map(|nick| pad(nick, 12))
+            .unwrap_or_else(|| pad(&id, 12));
         let kind = format_agent_type(whale.locale, &agent.agent_type);
         let (status, status_style, status_detail) =
             format_agent_status(whale.locale, &agent.status, agent.worker_status);
@@ -8029,13 +8030,10 @@ fn append_subagent_group(
         row.extend([
             Span::styled(display_name, name_style),
             Span::raw(" "),
-            Span::styled(format!("{id:<11}"), Style::default().fg(palette::TEXT_DIM)),
-            Span::styled(
-                format!("{kind:<9}"),
-                Style::default().fg(palette::TEXT_MUTED),
-            ),
+            Span::styled(pad(&id, 11), Style::default().fg(palette::TEXT_DIM)),
+            Span::styled(pad(&kind, 9), Style::default().fg(palette::TEXT_MUTED)),
             Span::raw("  "),
-            Span::styled(format!("{status:<10}"), status_style),
+            Span::styled(pad(&status, 10), status_style),
             Span::raw("  "),
             Span::styled(
                 format!("{:>4}✦", agent.steps_taken),
@@ -8631,6 +8629,77 @@ mod tests {
         assert!(
             !zh_hans_text.contains("Running: 1"),
             "English status leaked into zh-Hans modal: {zh_hans_text}"
+        );
+    }
+
+    #[test]
+    fn subagents_view_aligns_columns_under_zh_hans_and_cjk_nicknames() {
+        let mut first = manager_agent("agent_one", SubAgentStatus::Running);
+        first.nickname = Some("探索者".to_string());
+        first.agent_type = FleetRole::Builder;
+        first.steps_taken = 3;
+
+        let mut second = manager_agent("agent_two", SubAgentStatus::Failed("err".to_string()));
+        second.nickname = Some("测试".to_string());
+        second.agent_type = FleetRole::Worker;
+        second.steps_taken = 7;
+
+        let mut zh_hans_app = create_test_app();
+        zh_hans_app.ui_locale = Locale::ZhHans;
+        let view = SubAgentsView::for_app(&zh_hans_app, vec![first, second]);
+
+        let area = Rect::new(0, 0, 110, 30);
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+
+        let find_cell_x = |row_needle: &str, col_needle: &str| -> u16 {
+            use unicode_width::UnicodeWidthChar;
+            for y in area.y..area.y + area.height {
+                let row_text: String = (area.x..area.x + area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect();
+                if row_text.contains(row_needle) {
+                    for x in area.x..area.x + area.width {
+                        let mut cx = x;
+                        let mut matched = true;
+                        for ch in col_needle.chars() {
+                            if cx >= area.x + area.width
+                                || buf[(cx, y)].symbol() != ch.encode_utf8(&mut [0; 4])
+                            {
+                                matched = false;
+                                break;
+                            }
+                            cx += UnicodeWidthChar::width(ch).unwrap_or(1).max(1) as u16;
+                        }
+                        if matched {
+                            return x;
+                        }
+                    }
+                    panic!("row for {row_needle:?} missing {col_needle:?}: {row_text:?}");
+                }
+            }
+            panic!("missing row containing {row_needle:?}");
+        };
+
+        assert_eq!(
+            find_cell_x("agent_one", "agent_one"),
+            find_cell_x("agent_two", "agent_two"),
+            "id column must align despite different-width CJK nicknames"
+        );
+        assert_eq!(
+            find_cell_x("agent_one", "构建者"),
+            find_cell_x("agent_two", "通用"),
+            "role column must align"
+        );
+        assert_eq!(
+            find_cell_x("agent_one", "运行中"),
+            find_cell_x("agent_two", "失败"),
+            "status column must align despite different-width zh-Hans roles"
+        );
+        assert_eq!(
+            find_cell_x("agent_one", "✦"),
+            find_cell_x("agent_two", "✦"),
+            "steps column must align despite different-width zh-Hans statuses"
         );
     }
 
