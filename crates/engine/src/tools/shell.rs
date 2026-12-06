@@ -6752,6 +6752,19 @@ pub(crate) fn completed_bash_artifact_handle<'a>(
     .then_some(handle)
 }
 
+fn format_shell_exit_duration_summary(exit_code: Option<i64>, duration_ms: u64) -> String {
+    let code = exit_code.map_or_else(|| "unknown".to_string(), |c| c.to_string());
+    let elapsed = if duration_ms < 1_000 {
+        format!("{duration_ms}ms")
+    } else if duration_ms < 60_000 {
+        format!("{:.1}s", duration_ms as f64 / 1_000.0)
+    } else {
+        let total_secs = duration_ms / 1_000;
+        format!("{}m{:02}s", total_secs / 60, total_secs % 60)
+    };
+    format!("[exit {code}, {elapsed}]")
+}
+
 fn format_persisted_shell_artifact_footer(artifact: &PersistedShellArtifact) -> String {
     let label = if artifact.complete {
         "Full output"
@@ -6952,9 +6965,10 @@ impl ToolSpec for LowercaseBashTool {
             "properties": {
                 "command": { "type": "string", "description": guidance::runtime_command_guidance() },
                 "skill_script": { "type": "object", "description": "Record verified launch of a native skill companion with node (.mjs) or bash/sh (.sh).", "properties": {"name": {"type":"string"}, "path": {"type":"string"}, "sha256": {"type":"string"}}, "required":["name","path"], "additionalProperties":false },
-                "description": { "type": "string", "description": "Optional few-word summary shown to the user beside the command." },
+                "description": { "type": "string", "description": "Short active-voice 5–10 word summary of what this command does, shown to the user beside the command (e.g. 'Run engine unit tests')." },
                 "cwd": { "type": "string", "description": "Optional workspace-relative working directory." },
                 "timeout": { "type": "number", "description": "Optional seconds to wait in the foreground (default 30 seconds). A command still running then is not killed: it moves to the background by itself and you get its output so far, how long ago it last printed, its build phase, and a task_id. Call task_shell_wait directly with that task_id to read more or wait for it; do not sleep-poll with bash." },
+                "timeout_s": { "type": "number", "description": "Alias for timeout: seconds to wait in the foreground before moving to the background." },
                 "background": { "type": "boolean", "description": "Run immediately in the background and return a task_id (good for >5s or parallel jobs; incompatible with read_only=true). Call task_shell_wait to wait or cancel." },
                 "read_only": { "type": "boolean", "description": "Set true to run analysis code (including Python/SQLite) or a network fetch (curl) with mandatory native filesystem read-only isolation. Outbound network is on only in Full Access when the session sandbox, the network policy and your network grant allow it. Available during peer writes. Refused when native enforcement is unavailable; no background, stdin, external backend, or sandbox escalation." },
                 "sandbox_permissions": {
@@ -7079,6 +7093,7 @@ fn contract_bash_legacy_input(input: &serde_json::Value) -> Result<serde_json::V
                     | "description"
                     | "cwd"
                     | "timeout"
+                    | "timeout_s"
                     | "background"
                     | "read_only"
                     | "sandbox_permissions"
@@ -7104,7 +7119,12 @@ fn contract_bash_legacy_input(input: &serde_json::Value) -> Result<serde_json::V
     if let Some(cwd) = optional_str(input, "cwd")? {
         translated["cwd"] = json!(cwd);
     }
-    if let Some(timeout) = input.get("timeout") {
+    if input.get("timeout").is_some() && input.get("timeout_s").is_some() {
+        return Err(ToolError::invalid_input(
+            "Specify either timeout or timeout_s, not both",
+        ));
+    }
+    if let Some(timeout) = input.get("timeout").or_else(|| input.get("timeout_s")) {
         let seconds = timeout.as_f64().ok_or_else(|| {
             ToolError::invalid_input("Invalid timeout: expected a finite number of seconds")
         })?;
@@ -8056,8 +8076,19 @@ impl ToolSpec for BashTool {
             attach_python_build_dependency_hint(&mut metadata, python_dependency_hint);
             if let Some(artifact) = persisted_artifact.as_ref() {
                 output.push_str("\n\n");
+                output.push_str(&format_shell_exit_duration_summary(
+                    result.exit_code,
+                    result.duration_ms,
+                ));
+                output.push(' ');
                 output.push_str(&format_persisted_shell_artifact_footer(artifact));
                 stamp_persisted_shell_artifact_metadata(&mut metadata, artifact, &output);
+            } else if result.stdout_truncated || result.stderr_truncated {
+                output.push_str("\n\n");
+                output.push_str(&format_shell_exit_duration_summary(
+                    result.exit_code,
+                    result.duration_ms,
+                ));
             }
 
             return Ok(ToolResult {
@@ -8341,8 +8372,9 @@ impl ToolSpec for BashTool {
                     )
                 } else {
                     format!(
-                        "Command failed ({})\n\nSTDOUT:\n{}\n\nSTDERR:\n{}",
+                        "Command failed ({}) {}\n\nSTDOUT:\n{}\n\nSTDERR:\n{}",
                         exit_code_label(result.exit_code),
+                        format_shell_exit_duration_summary(result.exit_code, result.duration_ms),
                         result.stdout,
                         result.stderr
                     )
@@ -8450,8 +8482,19 @@ impl ToolSpec for BashTool {
                 attach_python_build_dependency_hint(&mut metadata, python_dependency_hint);
                 if let Some(artifact) = persisted_artifact.as_ref() {
                     output.push_str("\n\n");
+                    output.push_str(&format_shell_exit_duration_summary(
+                        result.exit_code,
+                        result.duration_ms,
+                    ));
+                    output.push(' ');
                     output.push_str(&format_persisted_shell_artifact_footer(artifact));
                     stamp_persisted_shell_artifact_metadata(&mut metadata, artifact, &output);
+                } else if result.stdout_truncated || result.stderr_truncated {
+                    output.push_str("\n\n");
+                    output.push_str(&format_shell_exit_duration_summary(
+                        result.exit_code,
+                        result.duration_ms,
+                    ));
                 }
 
                 Ok(ToolResult {

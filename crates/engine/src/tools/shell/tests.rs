@@ -320,7 +320,8 @@ fn lowercase_bash_schema_is_small_contract() {
             "read_only",
             "sandbox_permissions",
             "skill_script",
-            "timeout"
+            "timeout",
+            "timeout_s"
         ]
         .into_iter()
         .map(str::to_string)
@@ -7387,4 +7388,51 @@ fn delta_decode_stays_lossy_even_when_a_legacy_mapping_is_available() {
     assert_eq!(stdout_total_len, 1);
     assert_eq!(stderr_total_len, 1);
     assert!(persisted_artifact.is_none());
+}
+
+#[test]
+fn lowercase_bash_accepts_timeout_s_alias_and_rejects_duplicate_timeout_keys() {
+    let translated = contract_bash_legacy_input(&json!({
+        "command": "echo hi",
+        "timeout_s": 12.5,
+        "description": "Print greeting"
+    }))
+    .expect("timeout_s should translate to timeout_ms");
+    assert_eq!(translated["timeout_ms"], json!(12_500));
+    assert_eq!(translated["description"], json!("Print greeting"));
+
+    let err = contract_bash_legacy_input(&json!({
+        "command": "echo hi",
+        "timeout": 10,
+        "timeout_s": 10
+    }))
+    .expect_err("specifying both timeout and timeout_s must fail");
+    assert!(err.to_string().contains("not both"), "{err}");
+}
+
+#[test]
+fn lowercase_bash_schema_keeps_description_optional_with_active_voice_guidance() {
+    let schema = LowercaseBashTool.input_schema();
+    assert_eq!(schema["required"], json!(["command"]));
+    let desc = schema["properties"]["description"]["description"]
+        .as_str()
+        .expect("description guidance");
+    assert!(desc.contains("active-voice"), "{desc}");
+    assert!(schema["properties"]["timeout_s"].is_object());
+}
+
+#[test]
+fn shell_exit_duration_summary_formats_millis_seconds_and_minutes() {
+    assert_eq!(
+        format_shell_exit_duration_summary(Some(0), 420),
+        "[exit 0, 420ms]"
+    );
+    assert_eq!(
+        format_shell_exit_duration_summary(Some(1), 2_350),
+        "[exit 1, 2.4s]"
+    );
+    assert_eq!(
+        format_shell_exit_duration_summary(None, 125_000),
+        "[exit unknown, 2m05s]"
+    );
 }
