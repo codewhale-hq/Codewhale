@@ -2070,7 +2070,7 @@ impl ModelPickerView {
             }
             return;
         }
-        let header_height = if state.pane == Pane::Model && area.height >= 3 {
+        let header_height = if state.pane == Pane::Model && area.height >= 5 {
             2
         } else {
             1
@@ -5672,15 +5672,17 @@ impl ModelPickerView {
                 tr(self.locale, MessageId::PickerActionSwitch),
             ));
         }
-        footer_hints.push(ActionHint::new(
-            tr(self.locale, MessageId::RouteActionType),
-            tr(self.locale, MessageId::RouteActionSearchAnyModel),
-        ));
+        if inner.height >= 12 {
+            footer_hints.push(ActionHint::new(
+                tr(self.locale, MessageId::RouteActionType),
+                tr(self.locale, MessageId::RouteActionSearchAnyModel),
+            ));
+        }
         footer_hints.push(ActionHint::new(
             "Enter",
             tr(self.locale, self.apply_action_id()),
         ));
-        if !searching {
+        if !searching && inner.height >= 12 {
             footer_hints.push(ActionHint::new("⇧A", view_action));
         }
         footer_hints.push(ActionHint::new(
@@ -6684,8 +6686,13 @@ mod tests {
     }
 
     #[test]
-    fn selected_model_actions_have_localized_mouse_targets_at_both_widths() {
-        for (width, locale) in [(48, Locale::ZhHans), (120, Locale::En)] {
+    fn selected_model_actions_have_localized_mouse_targets_across_terminal_sizes() {
+        for (width, height, locale) in [
+            (40, 12, Locale::En),
+            (40, 12, Locale::ZhHans),
+            (48, 36, Locale::ZhHans),
+            (120, 36, Locale::En),
+        ] {
             let mut picker = test_picker();
             picker.locale = locale;
             picker.startup_route = Some(("openai".into(), "model".into()));
@@ -6694,7 +6701,7 @@ mod tests {
                 model: "model".into(),
                 label: None,
             });
-            let screen = render_text(&picker, width, 36);
+            let screen = render_text(&picker, width, height);
             let compact_text = screen.replace(' ', "");
             for label in [
                 MessageId::ModelPickerSectionCurrent,
@@ -6706,7 +6713,9 @@ mod tests {
                     "{screen}"
                 );
             }
-            assert!(screen.contains("openai/model"));
+            if height >= 36 {
+                assert!(screen.contains("openai/model"));
+            }
             let hit = |action| {
                 picker
                     .model_action_hits
@@ -6740,12 +6749,12 @@ mod tests {
                 picker.handle_mouse(click(startup)),
                 ViewAction::None
             ));
-            render_text(&picker, width, 36);
+            render_text(&picker, width, height);
             assert!(
                 matches!(picker.handle_mouse(click(startup)), ViewAction::EmitAndClose(ViewEvent::ModelPickerApplied {model,save_as_startup_default:true,..}) if model=="model")
             );
             picker.update_query("model".into());
-            let screen = render_text(&picker, width, 36);
+            let screen = render_text(&picker, width, height);
             assert!(screen.contains("Alt+D"));
             assert!(matches!(
                 picker.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::ALT)),

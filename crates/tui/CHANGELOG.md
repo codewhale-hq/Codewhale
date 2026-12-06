@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - The `bash` tool’s optional `skill_script` parameter can launch a native skill’s local JavaScript or shell companion and record its path and the SHA-256 of the entry source supplied to the interpreter. Companion checks read from the resolved skill directory.
-- In `/model`, click **Pin** or **Unpin** beside the highlighted model. Press **Enter** to use it for this session, or choose **Set startup** to use it now and save it for future sessions. The actions stay beside the model while searching and in narrow terminals.
+- In `/model`, click **Pin** or **Unpin** beside the highlighted model. Press **Enter** to use it for this session, or choose **Set startup** to use it now and save it for future sessions. The actions stay beside the model while searching and in terminals as small as 40 columns by 12 rows.
 - Connecting a provider from `/model` returns you to model selection after setup or sign-in. Codewhale highlights the model you started with if the provider offers it. An empty provider catalog keeps the picker open, and a refreshed account list asks you to confirm your selection.
 - Run `codewhale config schema` to generate editor completion and validation for `settings.toml`, including allowed choices and numeric ranges.
 - `codewhale metrics --roles` shows each Fleet role's token usage and USD/CNY cost when its tasks' receipts link a saved worker session, as `usage from N of M tasks`. A session linked by several tasks counts once, for the first task read, and a currency with an unpriced source stays `unknown`. Thanks [@ruanchaves](https://github.com/ruanchaves) ([#7678](https://github.com/codewhale-hq/Codewhale/pull/7678)).
@@ -24,14 +24,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Settings, choice editors and model and provider pickers follow the active chat theme. The Underwater theme carries its ocean lighting into these screens, and a slim scrollbar shows your position in long lists.
 - In **Settings → Work → Footer density**, choose **Quiet** to hide idle readings while keeping model and context controls within reach. **Comfortable** keeps the familiar layout.
-- In Settings, press **F2** to see where a preference comes from and where it is stored. **Ctrl+R** removes the active override, even if you explicitly saved the default value. Resetting thinking restores the inherited profile, project or model setting. Fleet-controlled thinking identifies its owner.
+- With a preference highlighted in Settings, press **F2** to open its source and storage details. **Ctrl+R** removes the active override, even if you explicitly saved the default value. Resetting thinking restores the inherited profile, project or model setting. Fleet-controlled thinking identifies its owner.
 - The Engine installs six starter skills. Optional guides are available from the marketplace. Upgrades preserve guides you edited.
 
 - Deferred tool activation cache (`ToolActivationCache`) now disables LRU eviction by default so previously admitted deferred tools remain append-only up to the 2x ceiling and preserve provider prompt caches; callers can still opt into eviction via `with_eviction(true)` (#6969).
 
 ### Fixed
-
-- F2 opens the selected preference’s details while terminal Settings has focus.
 
 - Configuration and settings errors now point to the offending file, line and column with a masked excerpt. `codewhale config doctor` checks the selected settings file and keeps invalid endpoint values private, including under provider table aliases and legacy root keys.
 
