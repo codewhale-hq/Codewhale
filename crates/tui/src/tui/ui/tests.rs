@@ -39035,14 +39035,8 @@ async fn fleet_coordination_mode_roundtrips_queue_and_session_and_resets_on_fork
 
     app.fleet_coordination_mode = false;
     let mut config = Config::default();
-    let mut engine = mock_engine_handle();
-    super::apply::apply_loaded_session_with_goal(
-        &mut app,
-        &mut config,
-        &engine.handle,
-        loaded,
-        None,
-    );
+    super::apply::apply_loaded_session_with_goal(&mut app, &mut config, loaded, None)
+        .expect("apply loaded session");
     assert!(app.fleet_coordination_mode);
 
     app.fleet_coordination_mode = true;

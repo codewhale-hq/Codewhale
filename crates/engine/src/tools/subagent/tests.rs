@@ -31041,31 +31041,22 @@ fn unprunable_oversized_store_emits_non_transient_state_error_envelope() {
 #[tokio::test]
 async fn delegated_subagent_refuses_saved_acp_profile_in_start_and_roster() {
     let _home = crate::test_support::SealedHome::new();
-    let agents_dir = codewhale_runtime::config::user_config_dir()
-        .expect("user config dir")
-        .join("agents");
+    let agents_dir =
+        crate::fleet::profile::personal_agent_profile_dir().expect("personal agents dir");
     std::fs::create_dir_all(&agents_dir).expect("agents dir");
-    std::fs::write(
-        agents_dir.join("acp-devin.toml"),
-        "id = \"acp-devin\"\nmodel = \"model-b\"\n[whale]\nexternal_agent_id = \"devin\"\nexternal_agent_transport = \"acp\"\n",
-    )
-    .expect("write acp profile");
+    let profile_path = agents_dir.join("acp-devin.toml");
+    let profile_toml = "id = \"acp-devin\"\nmodel = \"model-b\"\n[whale]\nexternal_agent_id = \"devin\"\nexternal_agent_transport = \"acp\"\n";
+    std::fs::write(&profile_path, profile_toml).expect("write acp profile");
 
-    let tmp = tempdir().expect("tempdir");
-    let manager = new_shared_subagent_manager(tmp.path().to_path_buf(), 1);
-    let mut runtime = stub_runtime();
-    runtime.context.workspace = tmp.path().to_path_buf();
-    let tool = AgentTool::new(manager, runtime);
-
-    let err = tool
-        .execute(
-            json!({"action": "start", "profile": "acp-devin", "prompt": "check"}),
-            &ToolContext::new(tmp.path()),
-        )
-        .await
+    let member = crate::fleet::profile::parse_agent_profile_text(&profile_path, profile_toml)
+        .expect("parse acp profile");
+    let mut spawn_request =
+        parse_spawn_request(&json!({"prompt": "check", "profile": "acp-devin"}))
+            .expect("parse spawn request");
+    let err = apply_spawn_profile(&mut spawn_request, &member)
         .expect_err("delegated start of saved ACP profile must fail closed");
     assert!(
-        matches!(err, ToolError::PermissionDenied(_)),
+        matches!(err, ToolError::PermissionDenied { .. }),
         "expected PermissionDenied, got {err:?}"
     );
     assert!(
@@ -31074,19 +31065,23 @@ async fn delegated_subagent_refuses_saved_acp_profile_in_start_and_roster() {
         "{err}"
     );
 
-    let roster_result = tool
-        .execute(json!({"action": "roster"}), &ToolContext::new(tmp.path()))
-        .await
-        .expect("roster action");
-    let payload: Value = serde_json::from_str(&roster_result.content).expect("roster JSON");
-    let entry = payload["profiles"]
-        .as_array()
-        .expect("profiles array")
-        .iter()
-        .find(|row| row["member_id"] == "acp-devin")
-        .expect("acp-devin entry in roster");
+    let tmp = tempdir().expect("tempdir");
+    let ws_agents = tmp.path().join(".codewhale").join("agents");
+    std::fs::create_dir_all(&ws_agents).expect("workspace agents dir");
+    std::fs::write(ws_agents.join("acp-devin.toml"), profile_toml).expect("write ws acp profile");
+    let plugins = codewhale_plugins::PluginRegistry::empty(tmp.path());
+    let roster = crate::fleet::roster::FleetRoster::load_agent_library(
+        &codewhale_runtime::config::Config::default().fleet_config(),
+        tmp.path(),
+        &plugins,
+    );
+    let mut runtime = stub_runtime();
+    runtime.context.workspace = tmp.path().to_path_buf();
+    let entry = resolved_profile_roster_entry(&runtime, &roster, &member).await;
     assert!(
-        entry.to_string().contains(crate::saved_whales::ACP_FLEET_UNAVAILABLE),
+        entry
+            .to_string()
+            .contains(crate::saved_whales::ACP_FLEET_UNAVAILABLE),
         "{entry}"
     );
 }

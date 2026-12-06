@@ -2156,7 +2156,7 @@ impl ModelPickerView {
         }
         let controls_height = controls.last().map_or(0, |(_, _, row, _, _)| row + 1);
         let status_height =
-            u16::from(!status.is_empty() && area.height >= header_height + controls_height + 3);
+            u16::from(!status.is_empty() && area.height >= header_height + controls_height + 2);
         let visible_height = usize::from(
             area.height
                 .saturating_sub(header_height + controls_height + status_height),
