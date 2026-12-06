@@ -1,5 +1,7 @@
 # Codewhale Classroom / Lab Install Checklist
 
+> 阅读简体中文版：[zh_hans/CLASSROOM_INSTALL.md](zh_hans/CLASSROOM_INSTALL.md)
+
 A step-by-step checklist for IT admins deploying Codewhale on lab or classroom
 machines running Windows.
 

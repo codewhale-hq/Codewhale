@@ -1,5 +1,7 @@
 # Native Runtime attachment
 
+> 阅读简体中文版：[zh_hans/NATIVE_RUNTIME.md](zh_hans/NATIVE_RUNTIME.md)
+
 This narrow `native_runtime_v1` capability extends authenticated local Control.
 It does not enable the paused App Server v2 migration or change compatibility
 Control's tool-free permissions. It requires an already running captured owner.
