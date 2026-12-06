@@ -26,7 +26,10 @@ pub(super) const STEER_DROPPED_REASON: &str =
 pub(super) const REQUEST_USER_INPUT_TOOL_NAME: &str = "request_user_input";
 pub(super) const REDACTED_USER_INPUT_RECEIPT: &str = "User input submitted";
 
-async fn external_executor_record(requested: &CreateThreadExecutor) -> Result<ExecutorRecord> {
+async fn external_executor_record(
+    requested: &CreateThreadExecutor,
+    named_whale: bool,
+) -> Result<ExecutorRecord> {
     if !is_external_executor_kind(&requested.kind) {
         let kind: String = requested.kind.chars().take(32).collect();
         return Err(crate::fleet::agents::ExecutorUnavailable::new(
@@ -89,6 +92,9 @@ async fn external_executor_record(requested: &CreateThreadExecutor) -> Result<Ex
         agent_version: None,
         protocol_version: None,
         foreign_session_id: None,
+        require_offered_model: named_whale
+            && preferred_transport == Some(EXECUTOR_TRANSPORT_ACP)
+            && model.is_some(),
         model,
         thought_level,
     })
@@ -9222,7 +9228,13 @@ impl RuntimeThreadManager {
                         "A session with another agent uses its own tools and instructions; tool allowlists and system prompts are unavailable.",
                     ));
                 }
-                Some(external_executor_record(requested).await?)
+                Some(
+                    external_executor_record(
+                        requested,
+                        req.whale_id.as_deref().is_some_and(|id| id != "default"),
+                    )
+                    .await?,
+                )
             }
             None => None,
         };

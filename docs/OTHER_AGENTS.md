@@ -12,6 +12,8 @@ when no ACP adapter is installed.
 This is not a Codewhale provider or sub-agent. To connect an editor **to**
 Codewhale instead, see [Codewhale as an ACP agent](RUNTIME_API.md#acp-stdio-adapter-codewhale-serve---acp).
 
+An interactive saved whale can set `whale.external_agent_id` and `whale.external_agent_transport = "acp"` in its personal profile. Omit the top-level `model` for the agent default, or save an offered model ID. Codewhale rechecks the model before the first prompt when opening or resuming the session. Fleet workers require enforceable delegated tool permissions, so use a native worker for those tasks.
+
 ## Install and sign in
 
 1. Install an agent on the computer that runs Codewhale, not just on the

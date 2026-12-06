@@ -525,6 +525,8 @@ pub struct ExecutorRecord {
     pub protocol_version: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foreign_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_offered_model: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

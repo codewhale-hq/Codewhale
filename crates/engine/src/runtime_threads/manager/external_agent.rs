@@ -3,7 +3,7 @@ use std::sync::mpsc as std_mpsc;
 use super::*;
 use crate::external_agents::acp::{
     AcpCanceller, AcpClient, AcpError, AcpHandler, AgentIdentity, AgentOptions, AgentTokenUsage,
-    Control, PermissionAnswer, PromptReply, SessionOffer, refusal,
+    Control, ControlWrite, PermissionAnswer, PromptReply, SessionOffer, refusal,
 };
 use crate::external_agents::cli_agent::{CliTurnEvent, CliTurnRequest, run_cli_turn_blocking};
 use crate::fleet::agents::{DirectCliKind, ExternalAgentLaunch, ExternalAgentTransport};
@@ -336,6 +336,7 @@ fn run_session(
                     &session_id,
                     &mut offer,
                     &choices,
+                    false,
                     &mut model_applied,
                 ) {
                     Ok(()) => Ok((!offer.controls.is_empty()).then(|| {
@@ -537,9 +538,29 @@ fn apply_choices(
     session_id: &str,
     offer: &mut SessionOffer,
     choices: &[(&'static str, String)],
+    require_offered_model: bool,
 ) -> Result<()> {
     let mut model_applied = false;
-    apply_choices_tracked(client, session_id, offer, choices, &mut model_applied)
+    apply_choices_tracked(
+        client,
+        session_id,
+        offer,
+        choices,
+        require_offered_model,
+        &mut model_applied,
+    )?;
+    if require_offered_model
+        && let Some((_, value)) = choices.iter().find(|(id, _)| *id == "model")
+        && !offer
+            .control("model")
+            .is_some_and(|control| control.current.as_ref() == Some(value) && control.offers(value))
+    {
+        return Err(refuse(
+            refusal::CHOICE_REJECTED,
+            "The agent changed the saved model during setup. Choose an offered model and retry.",
+        ));
+    }
+    Ok(())
 }
 
 fn apply_choices_tracked(
@@ -547,11 +568,12 @@ fn apply_choices_tracked(
     session_id: &str,
     offer: &mut SessionOffer,
     choices: &[(&'static str, String)],
+    require_offered_model: bool,
     model_applied: &mut bool,
 ) -> Result<()> {
     for (id, value) in choices {
         let shown = label(Some(&Value::String(value.clone())), "");
-        if offer.controls.is_empty() && *id == "model" {
+        if !require_offered_model && offer.controls.is_empty() && *id == "model" {
             client
                 .set_config_option(session_id, "model", value, SETUP_TIMEOUT)
                 .map_err(|error| rejected_choice(id, &shown, error))?;
@@ -583,6 +605,19 @@ fn apply_choices_tracked(
             .map_err(|error| rejected_choice(id, &shown, error))?;
         if *id == "model" {
             *model_applied = true;
+            if require_offered_model
+                && matches!(control.write, Some(ControlWrite::SetConfigOption { .. }))
+            {
+                let updated = SessionOffer::from_session_result(&response);
+                if !updated.control("model").is_some_and(|model| {
+                    model.current.as_ref() == Some(value) && model.offers(value)
+                }) {
+                    return Err(refuse(
+                        refusal::CHOICE_REJECTED,
+                        format!("The agent did not confirm model `{shown}`."),
+                    ));
+                }
+            }
         }
         offer.refresh_config_options(&response);
         set_choice_current(offer, id, value.clone());
@@ -773,7 +808,13 @@ fn start_session_blocking(
                 (started.session_id, started.offer)
             }
         };
-        apply_choices(&mut client, &session_id, &mut offer, &choices)?;
+        apply_choices(
+            &mut client,
+            &session_id,
+            &mut offer,
+            &choices,
+            executor.require_offered_model,
+        )?;
         Ok((identity, session_id, offer))
     })();
     let (identity, session_id, offer) = setup.map_err(|error| sign_in_or(error, &launch, login))?;
@@ -1411,6 +1452,17 @@ impl RuntimeThreadManager {
         cwd: &Path,
         model: Option<&str>,
     ) -> Result<AgentOptions> {
+        self.external_agent_options_for_model_with_transport(agent_id, cwd, model, None)
+            .await
+    }
+
+    pub async fn external_agent_options_for_model_with_transport(
+        &self,
+        agent_id: &str,
+        cwd: &Path,
+        model: Option<&str>,
+        transport: Option<&str>,
+    ) -> Result<AgentOptions> {
         self.ensure_accepting_execution()?;
         let (_, login) = crate::fleet::agents::agent_meta(agent_id).ok_or_else(|| {
             crate::fleet::agents::ExecutorUnavailable::new(
@@ -1432,7 +1484,12 @@ impl RuntimeThreadManager {
             "cwd {} is not a directory",
             workspace.display()
         );
-        let launch = crate::fleet::agents::launch(agent_id).await?;
+        let launch = match transport {
+            Some(transport) => {
+                crate::fleet::agents::launch_with_transport(agent_id, Some(transport)).await?
+            }
+            None => crate::fleet::agents::launch(agent_id).await?,
+        };
         let log_root = self
             .session_store_binding()
             .data_dir

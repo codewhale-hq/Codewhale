@@ -1204,6 +1204,10 @@ fn agent_profile_from_toml(path: &Path, parsed: AgentProfileToml) -> Result<Agen
 
     let whale = parsed.whale.unwrap_or_default();
     whale.validate()?;
+    anyhow::ensure!(
+        whale.external_agent_transport.is_none() || parsed.provider.is_none(),
+        "A saved ACP agent uses its own provider. Clear the native provider before saving."
+    );
     let fallback_id = path
         .file_stem()
         .and_then(|value| value.to_str())
@@ -1226,6 +1230,14 @@ fn agent_profile_from_toml(path: &Path, parsed: AgentProfileToml) -> Result<Agen
     let loadout = first_present([parsed.loadout.as_deref()])
         .map(FleetLoadout::from_name)
         .unwrap_or_default();
+    if whale.external_agent_transport.is_some()
+        && let Some(model) = &parsed.model
+    {
+        anyhow::ensure!(
+            crate::saved_whales::supports_acp_model_pin(model),
+            "This ACP model cannot be represented as an exact saved model"
+        );
+    }
     let model = non_empty_trimmed(parsed.model.as_deref()).map(str::to_string);
     validate_agent_profile_model_hint(path, model.as_deref())?;
 
@@ -1256,7 +1268,7 @@ fn agent_profile_from_toml(path: &Path, parsed: AgentProfileToml) -> Result<Agen
         provider,
         reasoning_effort,
         external_agent: whale.external_agent_id,
-        external_agent_transport: None,
+        external_agent_transport: whale.external_agent_transport,
         permissions: FleetProfilePermissions::default(),
         delegation: FleetDelegationHints::default(),
     };
@@ -1399,7 +1411,7 @@ fn is_agent_profile_token_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.')
 }
 
-fn is_model_hint(value: &str) -> bool {
+pub(crate) fn is_model_hint(value: &str) -> bool {
     let trimmed = value.trim();
     !trimmed.is_empty()
         && trimmed == value

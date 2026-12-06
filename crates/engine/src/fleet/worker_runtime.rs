@@ -1429,6 +1429,13 @@ fn resolve_task_agent_profile<'a>(
 }
 
 fn validate_selected_member_model(task_spec: &FleetTaskSpec, profile: &AgentProfile) -> Result<()> {
+    if matches!(
+        profile.origin,
+        ProfileOrigin::Personal | ProfileOrigin::Workspace
+    ) && profile.profile.external_agent_transport.as_deref() == Some("acp")
+    {
+        bail!("{}", crate::saved_whales::ACP_FLEET_UNAVAILABLE);
+    }
     if let Some(provider) = task_spec
         .worker
         .as_ref()

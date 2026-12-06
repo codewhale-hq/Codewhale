@@ -145,7 +145,9 @@ function handle(message) {
         failure(message.id, -32602, 'value not offered');
         break;
       }
-      state[params.configId] = params.value;
+      state[params.configId] = params.configId === 'model' && plan().keep_current_model
+        ? state.model
+        : params.value;
       result(message.id, { configOptions: offer().configOptions });
       break;
     case 'session/set_mode':

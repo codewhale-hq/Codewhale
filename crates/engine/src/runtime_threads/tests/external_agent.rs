@@ -181,6 +181,7 @@ fn executor_record_round_trips_and_legacy_threads_stay_native() -> Result<()> {
         agent_version: Some("2.5.0".to_string()),
         protocol_version: Some(1),
         foreign_session_id: Some("sess-1".to_string()),
+        require_offered_model: false,
         model: Some("gpt-5".to_string()),
         thought_level: Some("high".to_string()),
     });
@@ -1149,12 +1150,26 @@ async fn a_stale_or_withdrawn_choice_is_refused_before_any_prompt() -> Result<()
         "{error:#}"
     );
 
-    let log = received(&workspace);
-    assert!(log.iter().all(|entry| entry["method"] != "session/prompt"));
     assert!(
-        log.iter()
+        received(&workspace)
+            .iter()
             .all(|entry| entry["method"] != "session/set_config_option")
     );
+    std::fs::write(
+        workspace.join("options-fixture.json"),
+        r#"{"keep_current_model":true}"#,
+    )?;
+    let mut request = options_thread_request(&workspace, "model-b");
+    request.whale_id = Some("specialist".into());
+    request.executor.as_mut().unwrap().transport = Some("acp".into());
+    let unconfirmed = manager.create_thread(request).await?;
+    let error = manager
+        .start_turn(&unconfirmed.id, prompt("never"))
+        .await
+        .unwrap_err();
+    assert_eq!(refusal_code(&error), Some("choice_rejected"), "{error:#}");
+    let log = received(&workspace);
+    assert!(log.iter().all(|entry| entry["method"] != "session/prompt"));
     for pid in log.iter().filter_map(|entry| entry["pid"].as_u64()) {
         assert!(!pid_alive(pid), "a refused setup left agent {pid} running");
     }

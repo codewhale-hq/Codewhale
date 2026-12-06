@@ -110,6 +110,7 @@ fn prepare(
             request.executor = Some(CreateThreadExecutor {
                 kind: "acp".into(),
                 agent_id,
+                transport: whale.settings.external_agent_transport,
                 config: CreateThreadExecutorConfig {
                     model: whale.model,
                     ..Default::default()

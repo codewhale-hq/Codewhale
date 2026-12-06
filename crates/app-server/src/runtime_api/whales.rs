@@ -103,6 +103,36 @@ pub(super) async fn apply_profile(req: &mut CreateThreadRequest) -> Result<(), A
     };
     match owner_work(move || saved_whales::get(&id)).await {
         Ok(whale) => {
+            if let Some(transport) = &whale.settings.external_agent_transport {
+                let agent = whale
+                    .settings
+                    .external_agent_id
+                    .as_deref()
+                    .ok_or_else(|| ApiError::bad_request("Saved ACP agent is missing"))?;
+                let executor = req.executor.get_or_insert_with(|| CreateThreadExecutor {
+                    kind: "acp".into(),
+                    agent_id: agent.into(),
+                    ..Default::default()
+                });
+                if executor.kind != "acp"
+                    || executor.agent_id != agent
+                    || executor
+                        .transport
+                        .as_ref()
+                        .is_some_and(|value| value != transport)
+                    || executor
+                        .config
+                        .model
+                        .as_ref()
+                        .is_some_and(|value| Some(value) != whale.model.as_ref())
+                {
+                    return Err(ApiError::bad_request(
+                        "This request conflicts with the saved whale’s ACP agent or model. Reopen the whale or change its saved route.",
+                    ));
+                }
+                executor.transport = Some(transport.clone());
+                executor.config.model = whale.model.clone();
+            }
             if req.permission_posture.is_none() {
                 req.permission_posture = whale.settings.permission_posture;
             }

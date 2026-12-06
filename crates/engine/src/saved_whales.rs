@@ -18,6 +18,8 @@ pub struct WhaleSettings {
     pub instance_id: Option<uuid::Uuid>,
     pub color: Option<String>,
     pub external_agent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_agent_transport: Option<String>,
     pub permission_posture: Option<String>,
     pub child_posture: Option<String>,
     #[serde(skip_serializing)]
@@ -45,6 +47,14 @@ impl WhaleSettings {
                 .as_deref()
                 .is_none_or(crate::external_agents::valid_agent_id),
             "Invalid external agent ID"
+        );
+        ensure!(
+            self.external_agent_transport
+                .as_deref()
+                .is_none_or(|transport| transport
+                    == crate::runtime_threads::EXECUTOR_TRANSPORT_ACP
+                    && self.external_agent_id.is_some()),
+            "A saved external transport requires an external agent and must be acp"
         );
         for id in [&self.account_agent_id, &self.home_thread_id]
             .into_iter()
@@ -90,6 +100,14 @@ pub struct Missing;
 #[error("The saved profile changed. Reopen it and retry.")]
 pub struct Stale;
 
+pub(crate) const ACP_FLEET_UNAVAILABLE: &str = "Fleet cannot enforce this ACP agent’s delegated tool permissions. Open the whale interactively or choose a native Fleet worker.";
+
+pub fn supports_acp_model_pin(value: &str) -> bool {
+    value.len() <= crate::external_agents::acp::MAX_VALUE_BYTES
+        && !value.eq_ignore_ascii_case("auto")
+        && crate::fleet::profile::is_model_hint(value)
+}
+
 pub fn valid_id(id: &str) -> bool {
     id.len() <= 64
         && id
@@ -123,14 +141,15 @@ fn projection(path: &Path, raw: &str) -> Result<SavedWhale> {
         path.file_stem().and_then(|s| s.to_str()) == Some(profile.id.as_str()),
         "Whale filename and ID differ"
     );
-    let fleet_unavailable_reason =
-        if settings.permission_posture.is_some() || settings.child_posture.is_some() {
-            Some("Saved permission posture requires a session child")
-        } else if settings.instance_id.is_none() {
-            Some("Save the whale again to establish its Fleet identity")
-        } else {
-            None
-        };
+    let fleet_unavailable_reason = if settings.external_agent_transport.is_some() {
+        Some(ACP_FLEET_UNAVAILABLE)
+    } else if settings.permission_posture.is_some() || settings.child_posture.is_some() {
+        Some("Saved permission posture requires a session child")
+    } else if settings.instance_id.is_none() {
+        Some("Save the whale again to establish its Fleet identity")
+    } else {
+        None
+    };
     let fleet_member_selector = settings
         .instance_id
         .filter(|_| fleet_unavailable_reason.is_none())
@@ -207,15 +226,15 @@ pub(crate) fn read_fleet_member(selector: &str) -> Result<AgentProfile> {
     let path = path_for(id)?;
     let raw = read(&path)?.ok_or(Missing)?;
     let whale = projection(&path, &raw)?;
+    if let Some(reason) = whale.fleet_unavailable_reason {
+        anyhow::bail!(reason);
+    }
     ensure!(
         whale.fleet_member_selector.as_deref() == Some(selector),
         "Saved whale Fleet identity or permission posture changed"
     );
     let mut profile = parse_agent_profile_text(&path, &raw)?;
     profile.origin = crate::fleet::roster::ProfileOrigin::Personal;
-    if let Some(external_agent) = whale.settings.external_agent_id {
-        profile.profile.external_agent = Some(external_agent);
-    }
     Ok(profile)
 }
 
@@ -247,7 +266,11 @@ pub fn save(id: &str, fields: Map<String, Value>, revision: Option<&str>) -> Res
             "soul" => (Some("instructions"), "text"),
             "model" => (None, "model"),
             "model_provider_id" => (None, "provider"),
-            "color" | "external_agent_id" | "permission_posture" | "child_posture"
+            "color"
+            | "external_agent_id"
+            | "external_agent_transport"
+            | "permission_posture"
+            | "child_posture"
             | "home_thread_id" => (Some("whale"), field.as_str()),
             _ => anyhow::bail!("Unknown whale field: {field}"),
         };
@@ -261,6 +284,10 @@ pub fn save(id: &str, fields: Map<String, Value>, revision: Option<&str>) -> Res
         } else {
             doc.as_table_mut()
         };
+        if key == "model" {
+            table.remove("model_id");
+            table.remove("model_hint");
+        }
         if input.is_null() {
             table.remove(key);
         } else {
@@ -350,6 +377,52 @@ mod tests {
         let recreated = save("reader", Map::new(), None).unwrap();
         assert_ne!(recreated.fleet_member_selector.as_deref(), Some(selector));
         assert!(read_fleet_member(selector).is_err());
+    }
+
+    #[test]
+    fn explicit_acp_profiles_keep_exact_models_and_clear_legacy_aliases() {
+        let _home = crate::test_support::SealedHome::new();
+        for (id, alias) in [("first", "model_hint"), ("second", "model_id")] {
+            let native = save(id, Map::new(), None).unwrap();
+            let path = path_for(id).unwrap();
+            let raw = format!("{alias} = 'native'\n{}", read(&path).unwrap().unwrap());
+            std::fs::write(&path, raw).unwrap();
+            let old = get(id).unwrap();
+            for invalid in [
+                json!({"external_agent_transport":"acp"}),
+                json!({"external_agent_id":"devin","external_agent_transport":"cli"}),
+            ] {
+                assert!(
+                    save(
+                        id,
+                        invalid.as_object().unwrap().clone(),
+                        Some(&old.revision)
+                    )
+                    .is_err()
+                );
+            }
+            let fields = json!({"external_agent_id":"devin", "external_agent_transport":"acp", "model":"model-b"});
+            let pinned =
+                save(id, fields.as_object().unwrap().clone(), Some(&old.revision)).unwrap();
+            assert_eq!(
+                pinned.settings.external_agent_transport.as_deref(),
+                Some("acp")
+            );
+            assert_eq!(pinned.model.as_deref(), Some("model-b"));
+            assert_eq!(pinned.fleet_unavailable_reason, Some(ACP_FLEET_UNAVAILABLE));
+            assert!(read_fleet_member(native.fleet_member_selector.as_ref().unwrap()).is_err());
+            let cleared = save(
+                id,
+                Map::from_iter([("model".into(), Value::Null)]),
+                Some(&pinned.revision),
+            )
+            .unwrap();
+            assert!(cleared.model.is_none());
+            assert_eq!(
+                cleared.settings.external_agent_transport.as_deref(),
+                Some("acp")
+            );
+        }
     }
 
     #[test]

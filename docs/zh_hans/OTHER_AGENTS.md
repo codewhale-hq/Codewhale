@@ -8,6 +8,8 @@
 外部智能体不是 Codewhale 的模型服务商，也不是子智能体。如果你想让编辑器连接 **到** Codewhale，
 请参阅 [Codewhale 的 ACP 适配器](../RUNTIME_API.md#acp-stdio-adapter-codewhale-serve---acp)。
 
+交互式个人鲸鱼配置可设置 `whale.external_agent_id` 和 `whale.external_agent_transport = "acp"`。省略顶层 `model` 可使用代理的默认模型，也可以保存代理提供的模型 ID。打开或恢复会话后，Codewhale 会在第一条提示前核实模型。Fleet 工作进程需要可强制执行的委派工具权限，请为这些任务选择原生工作进程。
+
 ## 安装与登录
 
 1. 在运行 Codewhale 的电脑上安装智能体，而不是只装在用来连接的设备上。
