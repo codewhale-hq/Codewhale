@@ -1027,11 +1027,29 @@ impl Engine {
             ));
         }
 
+        // Schema-directed argument repair uses the spelling dispatch will
+        // resolve: a Moonshot minted `_<digit>` wire name normalizes against
+        // its unprefixed registry tool's schema. The minted spelling never
+        // sits in the catalog — the request path refuses to advertise a mint
+        // whose encoded name collides with a catalog sibling — so without
+        // this recovery the owner's schema-directed repair would silently
+        // not run while the same call under its registry name would.
+        let moonshot_wire = matches!(self.api_provider, codewhale_config::ProviderKind::Moonshot);
         for tool in &mut tool_uses {
+            let mut repair_name = tool.name.as_str();
+            if moonshot_wire
+                && !progress
+                    .tool_catalog
+                    .iter()
+                    .any(|candidate| candidate.name.as_str() == repair_name)
+                && let Some(unprefixed) = moonshot_digit_led_wire_recovery_name(repair_name)
+            {
+                repair_name = unprefixed;
+            }
             let Some(schema) = progress
                 .tool_catalog
                 .iter()
-                .find(|candidate| candidate.name == tool.name)
+                .find(|candidate| candidate.name.as_str() == repair_name)
                 .map(|candidate| &candidate.input_schema)
             else {
                 continue;
