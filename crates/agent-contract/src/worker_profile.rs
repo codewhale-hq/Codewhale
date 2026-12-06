@@ -706,6 +706,14 @@ pub struct ChildLaunchManifest {
     /// the lineage without inspecting the transcript.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_from_agent_id: Option<String>,
+    /// Canonical worktree root this child's writes are confined to, when
+    /// `worktree`. The durable serialization key for the child's write
+    /// claim: it survives the claim row being swept or evicted, so resumed
+    /// or descendant claims key on the same worktree instead of the child's
+    /// own (possibly cwd-narrowed) workspace. `None` when the child does
+    /// not run in an isolated worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_root: Option<String>,
 }
 
 #[cfg(test)]

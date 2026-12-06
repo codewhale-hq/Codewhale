@@ -219,6 +219,28 @@ real isolated worktree may proceed in parallel. A `custom` role requires
 explicit write-capable authority to claim writes; otherwise it starts
 read-only.
 
+Worktree isolation inherits down the delegation chain: a child spawned by a
+worktree-isolated child without its own `worktree` request runs inside that
+same worktree, and its write claim is registered on the same isolated footing
+(worktree-relative roots) instead of against the shared coordination root. An
+explicit `cwd` inside the parent's worktree inherits the footing too; a
+self-requested worktree keys itself. The claim keys on the containing
+worktree — the nearest ancestor claim that records it, or, once the ledger
+row is swept or evicted, the launch manifest recorded at spawn — never on the
+child's own (possibly `cwd`-narrowed) subdirectory. Within one worktree the
+ledger serializes unrelated writers: a claim may overlap its ancestors' (the
+work was delegated downward), but parallel siblings with overlapping scope
+contend exactly as they would in the shared root, and the exemption runs
+along the new claimant's ancestor chain only. Shell work runs the same
+premise one gate deeper: a command that cannot prove a bounded file target is
+refused while an unrelated live writer holds a claim in the same worktree;
+the ancestor chain stays exempt, and a writer keyed on a different worktree
+is unaffected. Records persisted before claims carried a worktree key keep
+the never-contending footing. Scoped paths for a `cwd`-narrowed child are
+compared in the claim ledger's frame (NFC per path component), so natural
+in-scope spellings validate even when the OS spells the worktree
+subdirectory in a different Unicode form.
+
 A read-only role (`explore`, `planner`, `reviewer`, `test`, `advisor`) that is
 given `deliverables`, `write_roots`, `exact_files` or `coordination_contracts`
 is refused at start, before any model call, with the roles and saved profiles

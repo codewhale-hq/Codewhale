@@ -666,6 +666,7 @@ async fn lifecycle_running_row_reports_declared_vs_observed_writes() {
             resume_identity: None,
             generation: 1,
             resume_from_agent_id: None,
+            worktree_root: None,
         });
         record
             .delivery_evidence
