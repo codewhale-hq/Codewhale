@@ -6167,6 +6167,49 @@ fn descriptor_dashboard_row(
     row
 }
 
+fn unique_ascii_case_insensitive_index(
+    models: &[String],
+    target: &str,
+) -> Result<Option<usize>, ()> {
+    if target.is_empty() {
+        return Ok(None);
+    }
+    let mut matched = None;
+    for (idx, model) in models.iter().enumerate() {
+        if model.eq_ignore_ascii_case(target) {
+            if matched.is_some() {
+                return Err(());
+            }
+            matched = Some(idx);
+        }
+    }
+    Ok(matched)
+}
+
+fn select_preferred_model_option(
+    models: &[String],
+    preferred: &str,
+    preferred_wire: &str,
+) -> (usize, Option<String>) {
+    if let Some(idx) = models.iter().position(|model| model == preferred) {
+        return (idx, models.get(idx).cloned());
+    }
+    if let Some(idx) = models.iter().position(|model| model == preferred_wire) {
+        return (idx, models.get(idx).cloned());
+    }
+    match unique_ascii_case_insensitive_index(models, preferred) {
+        Ok(Some(idx)) => return (idx, models.get(idx).cloned()),
+        Err(()) => return (0, None),
+        Ok(None) => {}
+    }
+    match unique_ascii_case_insensitive_index(models, preferred_wire) {
+        Ok(Some(idx)) => return (idx, models.get(idx).cloned()),
+        Err(()) => return (0, None),
+        Ok(None) => {}
+    }
+    (0, models.first().cloned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -12087,47 +12130,4 @@ api_key = "fixture-moonshot-key"
             (0, None)
         );
     }
-}
-
-fn unique_ascii_case_insensitive_index(
-    models: &[String],
-    target: &str,
-) -> Result<Option<usize>, ()> {
-    if target.is_empty() {
-        return Ok(None);
-    }
-    let mut matched = None;
-    for (idx, model) in models.iter().enumerate() {
-        if model.eq_ignore_ascii_case(target) {
-            if matched.is_some() {
-                return Err(());
-            }
-            matched = Some(idx);
-        }
-    }
-    Ok(matched)
-}
-
-fn select_preferred_model_option(
-    models: &[String],
-    preferred: &str,
-    preferred_wire: &str,
-) -> (usize, Option<String>) {
-    if let Some(idx) = models.iter().position(|model| model == preferred) {
-        return (idx, models.get(idx).cloned());
-    }
-    if let Some(idx) = models.iter().position(|model| model == preferred_wire) {
-        return (idx, models.get(idx).cloned());
-    }
-    match unique_ascii_case_insensitive_index(models, preferred) {
-        Ok(Some(idx)) => return (idx, models.get(idx).cloned()),
-        Err(()) => return (0, None),
-        Ok(None) => {}
-    }
-    match unique_ascii_case_insensitive_index(models, preferred_wire) {
-        Ok(Some(idx)) => return (idx, models.get(idx).cloned()),
-        Err(()) => return (0, None),
-        Ok(None) => {}
-    }
-    (0, models.first().cloned())
 }
