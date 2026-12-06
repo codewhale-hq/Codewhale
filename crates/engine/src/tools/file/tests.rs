@@ -543,6 +543,102 @@ async fn contract_read_uses_magic_not_extension_for_images() {
     assert!(truncated.content.contains("Image omitted"));
 }
 
+/// `read` on a binary container used to decode the bytes lossily and return
+/// the whole read budget as replacement characters (live session: a `.pptx`
+/// zip came back as mojibake with no warning). Binary payloads are refused
+/// with a pointer to the surfaces that can consume them, UTF-16-BOM payloads
+/// with an encoded-text pointer, and text with a stray invalid byte keeps
+/// the lossy tolerance. The NUL guard scans the complete payload — matching
+/// the web extractor's `reject_binary_nul`, neither a BOM nor a late byte
+/// may bypass it — so a NUL past any bounded window is still a refusal.
+#[tokio::test]
+async fn contract_read_refuses_binary_payloads_but_keeps_lossy_text() {
+    let temporary = tempfile::tempdir().expect("tempdir");
+    // A minimal zip local-file header (what .pptx/.docx/.xlsx start with);
+    // its fixed fields already carry NULs.
+    let mut zip = b"PK\x03\x04\x14\x00\x00\x00\x08\x00".to_vec();
+    zip.extend([0xA7u8; 64]);
+    std::fs::write(temporary.path().join("deck.pptx"), &zip).expect("fixture");
+    // A NUL far past any bounded sniff window: the whole-payload scan still
+    // refuses it.
+    let mut late_nul = vec![b'a'; 8192];
+    late_nul.push(0);
+    std::fs::write(temporary.path().join("late-nul.txt"), &late_nul).expect("fixture");
+    // UTF-16LE "你好" with a BOM is not UTF-8 either. Both UTF-16 fixtures are
+    // NUL-free on purpose: ASCII-range code units would carry a NUL and the
+    // NUL scan alone would satisfy the refusal, leaving the BOM arms unpinned.
+    std::fs::write(
+        temporary.path().join("notes.txt"),
+        b"\xFF\xFE\x60\x4F\x7D\x59",
+    )
+    .expect("fixture");
+    // UTF-16BE BOM: the FE FF prefix arm, equally NUL-free.
+    std::fs::write(temporary.path().join("be.txt"), b"\xFE\xFF\x4F\x60\x59\x7D").expect("fixture");
+    // UTF-8 text with one truncated multibyte sequence: still text.
+    std::fs::write(temporary.path().join("caf.txt"), b"caf\xC3\nnext line\n").expect("fixture");
+    // Latin-1 text with a lone `ÿ` (0xFF) mid-stream: still text, not a BOM.
+    std::fs::write(
+        temporary.path().join("latin1.txt"),
+        b"na\xEFve \xFF\nnext line\n",
+    )
+    .expect("fixture");
+    // A UTF-8 BOM is text (it decodes to U+FEFF) and stays a read.
+    std::fs::write(
+        temporary.path().join("utf8bom.txt"),
+        b"\xEF\xBB\xBFplain text\n",
+    )
+    .expect("fixture");
+    let context = ToolContext::new(temporary.path());
+
+    for name in ["deck.pptx", "late-nul.txt"] {
+        let error = ReadFileTool::execute_contract_read(json!({"path": name}), &context)
+            .await
+            .expect_err("binary payloads are refused")
+            .to_string();
+        assert!(
+            error.contains(name)
+                && error.contains("binary file")
+                && error.contains("read_media")
+                && error.contains("bash")
+                && error.contains("unzip")
+                && error.contains("Expand-Archive")
+                && error.contains("ask the user to provide the extracted text"),
+            "{name}: {error}"
+        );
+    }
+
+    for name in ["notes.txt", "be.txt"] {
+        let error = ReadFileTool::execute_contract_read(json!({"path": name}), &context)
+            .await
+            .expect_err("a UTF-16 BOM payload is refused with an encoded-text pointer")
+            .to_string();
+        assert!(
+            error.contains(name)
+                && error.contains("UTF-16")
+                && error.contains("likely encoded text")
+                && error.contains("UTF-8")
+                && error.contains("iconv"),
+            "{name}: {error}"
+        );
+    }
+
+    for name in ["caf.txt", "latin1.txt"] {
+        let result = ReadFileTool::execute_contract_read(json!({"path": name}), &context)
+            .await
+            .expect("lossy text read");
+        assert!(
+            result.content.contains('\u{FFFD}') && result.content.contains("next line"),
+            "{name}: {}",
+            result.content
+        );
+    }
+    for name in ["utf8bom.txt"] {
+        ReadFileTool::execute_contract_read(json!({"path": name}), &context)
+            .await
+            .expect("a UTF-8 BOM is text");
+    }
+}
+
 #[test]
 fn contract_edit_preparation_accepts_string_and_legacy_recovery_forms() {
     let encoded = prepare_contract_edit_input(json!({
