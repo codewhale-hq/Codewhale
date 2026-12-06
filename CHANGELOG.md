@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Pin bundled `agent-teams` text assets (`*.js`, `*.json`, `*.yml`, `LICENSE`) to LF line endings in `.gitattributes` so Windows checkouts preserve the exact `CONVERSION.json` client closure SHA-256 digests.
+### Fixed
+
+- Scheduled automations can once again carry the permissions their owner set. The Runtime API no longer refuses a create or edit that names `allow_shell`, `trust_mode` or `auto_approve`, the dispatcher no longer refuses an unattended run for carrying them, and reading a saved record no longer rewrites it as paused. This restores the explicit per-automation opt-in that shipped in #3467, whose safety floor is its default (`false`) rather than a refusal to store the choice.
 
 ## [0.10.5] - 2026-12-05
 

@@ -776,30 +776,6 @@ mod tests {
     }
 
     #[test]
-    fn list_and_detail_state_why_an_elevated_automation_is_paused() {
-        let mut automation = record(AutomationStatus::Paused);
-        automation.auto_approve = Some(true);
-        let mut view = view_of(automation);
-        view.paused_reason = view.record.elevated_pause_reason();
-        assert!(view.paused_reason.is_some());
-
-        let list = format_list(Locale::En, &[view.clone()]);
-        assert!(list.contains("auto_1  [paused]  Nightly checks"), "{list}");
-        assert!(
-            list.contains("Scheduled automations cannot run with Full Access, trust or shell."),
-            "{list}"
-        );
-        let detail = format_detail(Locale::En, &view, Some(&[]));
-        assert!(
-            detail.contains("Remove those settings, then resume it."),
-            "{detail}"
-        );
-
-        let plain = format_list(Locale::En, &[view_of(record(AutomationStatus::Paused))]);
-        assert!(!plain.contains("Full Access"), "{plain}");
-    }
-
-    #[test]
     fn detail_exposes_configured_execution_contract_and_redacts_prompt() {
         let mut automation = record(AutomationStatus::Active);
         automation.prompt = "Run release checks\napi_key = \"sk-audit-secret-value\"".to_string();

@@ -445,31 +445,31 @@ fn native_real_owner_automation_destination_and_revision_are_preserved() -> Resu
             .unwrap_err(),
             403,
         );
+        // The permissions an owner ticks off are carried through, not refused.
+        // `allow_shell` is absent from the native body schema, so only the two
+        // bits the protocol spells are exercised here; the HTTP route takes all
+        // three. Each fixture is deleted again so the list counts below still
+        // describe the records this test means to keep.
         for (op_key, field) in [
             ("elevated-auto", "auto_approve"),
             ("elevated-trust", "trust_mode"),
-            ("elevated-shell", "allow_shell"),
         ] {
             let mut elevated = body(&id);
             elevated[field] = json!(true);
-            let err = rig
+            let elevated = rig
                 .call(
                     "runtime/automation/create",
                     json!({"operation_key": op_key, "body": elevated}),
                 )
                 .await
-                .unwrap_err();
-            if field == "allow_shell" {
-                assert!(
-                    err.to_string().contains("unknown field")
-                        || err
-                            .to_string()
-                            .contains("automation permissions may not be elevated"),
-                    "{err}"
-                );
-            } else {
-                status(err, 400);
-            }
+                .unwrap_or_else(|error| panic!("native create must accept {field}: {error}"));
+            assert_eq!(elevated[field], json!(true), "{field}");
+            assert_eq!(elevated["status"], json!("paused"), "{field}");
+            rig.state
+                .automations
+                .lock()
+                .await
+                .delete_automation(elevated["id"].as_str().unwrap())?;
         }
         let created = rig
             .call(
@@ -546,6 +546,7 @@ fn native_real_owner_automation_destination_and_revision_are_preserved() -> Resu
                 .revision,
             latest_revision
         );
+
         Ok(())
     })
 }

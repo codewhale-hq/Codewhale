@@ -86,8 +86,6 @@ const DEFAULT_AUTOMATION_ALLOW_SHELL: bool = false;
 const DEFAULT_AUTOMATION_TRUST_MODE: bool = false;
 const DEFAULT_AUTOMATION_AUTO_APPROVE: bool = false;
 const DEFAULT_AUTOMATION_DELIVERY_MODE: AutomationDeliveryMode = AutomationDeliveryMode::Task;
-pub const ELEVATED_AUTOMATION_PAUSE_REASON: &str = "Scheduled automations cannot run with Full Access, trust or shell. Remove those settings, then resume it.";
-const ELEVATED_AUTOMATION_RUN_REFUSAL: &str = "Refused by the scheduler: this automation has Full Access, trust or shell turned on, which scheduled automations cannot use. Remove those settings, then resume it.";
 /// Terminal runs retained in `<root>/archive/<automation_id>/` when an
 /// automation is deleted; older archived runs are removed (newest-first by
 /// `ended_at`, falling back to `created_at`).
@@ -399,16 +397,6 @@ impl AutomationRecord {
     fn delivery_mode(&self) -> AutomationDeliveryMode {
         self.delivery_mode
             .unwrap_or(DEFAULT_AUTOMATION_DELIVERY_MODE)
-    }
-
-    pub fn elevated_pause_reason(&self) -> Option<&'static str> {
-        unattended_elevated(&automation_task_request(self))
-            .then_some(ELEVATED_AUTOMATION_PAUSE_REASON)
-    }
-
-    fn pause_for_elevated_permissions(&mut self) {
-        self.status = AutomationStatus::Paused;
-        self.next_run_at = None;
     }
 }
 
@@ -1398,7 +1386,9 @@ impl AutomationManager {
                 "rrule": record.rrule,
                 "status": record.status,
                 "next_run_at": record.next_run_at,
-                "paused_reason": record.elevated_pause_reason(),
+                // Nothing pauses a schedule for its own permissions now; the
+                // key stays so subscribers keep one event shape.
+                "paused_reason": serde_json::Value::Null,
             }),
         );
     }
@@ -1439,28 +1429,18 @@ impl AutomationManager {
             && self.eligible_scope(record.execution_scope.as_deref())
     }
 
-    pub fn record_view(&self, mut record: AutomationRecord) -> AutomationRecordView {
-        let paused_reason = record.elevated_pause_reason();
-        if paused_reason.is_some() {
-            record.pause_for_elevated_permissions();
-        }
+    pub fn record_view(&self, record: AutomationRecord) -> AutomationRecordView {
         let scheduled_here = self.is_scheduled_here(&record);
         let execution_ownership = self.execution_ownership(&record);
         AutomationRecordView {
             record,
             scheduled_here,
             execution_ownership,
-            paused_reason,
+            // Kept in the shape for clients built against the 0.10.5 surface.
+            // Nothing sets it now: the record's own permissions are the owner's
+            // choice, not a reason to refuse it.
+            paused_reason: None,
         }
-    }
-
-    fn pause_elevated_automation(&self, automation: &mut AutomationRecord) -> Result<()> {
-        automation.pause_for_elevated_permissions();
-        automation.updated_at = Utc::now();
-        automation.revision = automation.revision.saturating_add(1);
-        self.save_automation_unlocked(automation)?;
-        self.emit_automation_event("automation.updated", automation);
-        Ok(())
     }
 
     /// Explicit control may bind an unbound definition; saved admissions never
@@ -1782,7 +1762,6 @@ impl AutomationManager {
             existing.execution_scope = self.execution_scope.clone();
         }
         let schedule_changed = adopting || req.rrule.is_some() || req.status.is_some();
-        let was_elevated = existing.elevated_pause_reason().is_some();
 
         if let Some(name) = req.name {
             if name.trim().is_empty() {
@@ -1833,14 +1812,6 @@ impl AutomationManager {
         }
         if let Some(status) = req.status {
             existing.status = status;
-        }
-        if existing.elevated_pause_reason().is_some() {
-            if req.status == Some(AutomationStatus::Active) {
-                bail!("{ELEVATED_AUTOMATION_PAUSE_REASON}");
-            }
-            existing.pause_for_elevated_permissions();
-        } else if was_elevated && req.status.is_none() {
-            existing.pause_for_elevated_permissions();
         }
         // Evaluate the final status once: editing a schedule and pausing it is
         // one atomic update, and must not first schedule an active run.
@@ -2307,15 +2278,6 @@ impl AutomationManager {
                 if automation.status != AutomationStatus::Active
                     || !self.eligible_scope(automation.execution_scope.as_deref())
                 {
-                    continue;
-                }
-                if automation.elevated_pause_reason().is_some() {
-                    if let Err(error) = self.pause_elevated_automation(&mut automation) {
-                        tracing::warn!(
-                            "Could not pause automation {} that carries elevated permissions: {error:#}",
-                            automation.id
-                        );
-                    }
                     continue;
                 }
                 // An owned definition whose schedule cannot be evaluated is
@@ -3186,45 +3148,6 @@ fn automation_task_request(automation: &AutomationRecord) -> NewTaskRequest {
     }
 }
 
-#[derive(Debug)]
-struct ElevatedDispatchRefused;
-
-impl std::fmt::Display for ElevatedDispatchRefused {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(
-            "Refusing to dispatch unattended automation with elevated permissions without an owner session",
-        )
-    }
-}
-
-impl std::error::Error for ElevatedDispatchRefused {}
-
-fn unattended_elevated(request: &NewTaskRequest) -> bool {
-    let missing_owner = request
-        .owner_session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .is_none();
-    let bypass_posture = request
-        .permission_posture
-        .as_deref()
-        .and_then(codewhale_execpolicy::ApprovalMode::from_config_value)
-        == Some(codewhale_execpolicy::ApprovalMode::Bypass);
-    missing_owner
-        && (request.auto_approve.unwrap_or(false)
-            || request.trust_mode.unwrap_or(false)
-            || request.allow_shell.unwrap_or(false)
-            || bypass_posture)
-}
-
-fn reject_unattended_elevated_request(request: &NewTaskRequest) -> Result<()> {
-    if unattended_elevated(request) {
-        return Err(ElevatedDispatchRefused.into());
-    }
-    Ok(())
-}
-
 fn bind_run_dispatch(
     run: &mut AutomationRunRecord,
     automation: &AutomationRecord,
@@ -3235,7 +3158,6 @@ fn bind_run_dispatch(
         bail!("Automation execution ownership is unverified");
     }
     let request = automation_task_request(automation);
-    reject_unattended_elevated_request(&request)?;
     let min_version = if request.disallowed_tools.is_empty() {
         CURRENT_RUN_SCHEMA_VERSION
     } else {
@@ -3273,9 +3195,6 @@ async fn dispatch_bound_task(
     tasks: &SharedTaskManager,
 ) -> Result<crate::task_manager::TaskRecord> {
     check_dispatch_store(dispatch, tasks)?;
-    if !dispatch.accepted {
-        reject_unattended_elevated_request(&dispatch.request)?;
-    }
     if dispatch.execution_scope.as_deref() != Some(tasks.execution_scope()) {
         bail!(
             "Automation admission execution ownership is unverified or belongs to another Runtime"
@@ -3313,11 +3232,6 @@ async fn enqueue_run_task(run: &mut AutomationRunRecord, tasks: &SharedTaskManag
         Ok(task) => {
             run.error = None;
             apply_task_status(run, &task);
-        }
-        Err(error) if error.downcast_ref::<ElevatedDispatchRefused>().is_some() => {
-            run.status = AutomationRunStatus::Failed;
-            run.ended_at = Some(Utc::now());
-            run.error = Some(ELEVATED_AUTOMATION_RUN_REFUSAL.to_string());
         }
         Err(error) => {
             // Keep the same pending identity after uncertain admission. A later
@@ -5877,7 +5791,7 @@ mod tests {
         assert!(!default_task.auto_approve);
 
         let mut explicit_automation =
-            automation_record_with_settings(Some("plan"), Some(false), Some(false), Some(false));
+            automation_record_with_settings(Some("plan"), Some(true), Some(true), Some(true));
         explicit_automation.model = Some("scheduled-model".to_string());
         let mut explicit_run = queued_run_for(&explicit_automation);
         bind_run_dispatch(
@@ -5892,16 +5806,16 @@ mod tests {
             .await?;
         assert_eq!(explicit_task.model, "scheduled-model");
         assert_eq!(explicit_task.mode, "plan");
-        assert!(!explicit_task.allow_shell);
-        assert!(!explicit_task.trust_mode);
-        assert!(!explicit_task.auto_approve);
+        assert!(explicit_task.allow_shell);
+        assert!(explicit_task.trust_mode);
+        assert!(explicit_task.auto_approve);
 
         task_manager.shutdown();
         Ok(())
     }
 
     #[tokio::test]
-    async fn unattended_elevated_automation_dispatch_is_refused() -> Result<()> {
+    async fn automation_dispatch_carries_the_permissions_the_owner_chose() -> Result<()> {
         let tempdir = tempfile::tempdir().expect("tempdir");
         let task_manager = TaskManager::start_with_executor(
             automation_task_config(tempdir.path().join("tasks")),
@@ -5909,6 +5823,10 @@ mod tests {
         )
         .await?;
 
+        // A schedule an owner explicitly gave shell, trust or unattended
+        // approval runs with exactly those settings. The bits travel from the
+        // record through the dispatch binding into the task, so the choice made
+        // in the form is the choice the run is executed under.
         for (label, allow_shell, trust_mode, auto_approve) in [
             ("auto_approve", Some(false), Some(false), Some(true)),
             ("trust_mode", Some(false), Some(true), Some(false)),
@@ -5922,45 +5840,17 @@ mod tests {
                 auto_approve,
             );
             let mut run = queued_run_for(&automation);
-            let err = bind_run_dispatch(&mut run, &automation, &task_manager.data_dir(), false)
-                .expect_err(&format!("{label} must be refused at bind_run_dispatch"));
-            assert!(
-                err.to_string().contains("elevated permissions"),
-                "{label}: {err}"
-            );
-            assert!(run.dispatch.is_none());
-            assert!(run.task_id.is_none());
+            bind_run_dispatch(&mut run, &automation, &task_manager.data_dir(), false)
+                .unwrap_or_else(|error| panic!("{label} must bind: {error}"));
+            enqueue_run_task(&mut run, &task_manager).await;
+            assert!(run.error.is_none(), "{label}: {:?}", run.error);
+            let task = task_manager
+                .get_task(run.task_id.as_deref().expect("task id"))
+                .await?;
+            assert_eq!(task.allow_shell, allow_shell.unwrap_or(false), "{label}");
+            assert_eq!(task.trust_mode, trust_mode.unwrap_or(false), "{label}");
+            assert_eq!(task.auto_approve, auto_approve.unwrap_or(false), "{label}");
         }
-
-        let safe =
-            automation_record_with_settings(Some("agent"), Some(false), Some(false), Some(false));
-        let mut tampered_run = queued_run_for(&safe);
-        bind_run_dispatch(&mut tampered_run, &safe, &task_manager.data_dir(), false)?;
-        let tampered_task_id = tampered_run.task_id.clone().expect("task id");
-        tampered_run
-            .dispatch
-            .as_mut()
-            .expect("dispatch")
-            .request
-            .permission_posture = Some("FULL-ACCESS".to_string());
-        tampered_run
-            .dispatch
-            .as_mut()
-            .expect("dispatch")
-            .request
-            .owner_session_id = Some("   ".to_string());
-        enqueue_run_task(&mut tampered_run, &task_manager).await;
-        assert_eq!(tampered_run.status, AutomationRunStatus::Failed);
-        assert!(
-            tampered_run
-                .error
-                .as_deref()
-                .is_some_and(|e| e.contains("Full Access, trust or shell")),
-            "{:?}",
-            tampered_run.error
-        );
-        assert!(!tampered_run.dispatch.as_ref().unwrap().accepted);
-        assert!(task_manager.get_task(&tampered_task_id).await.is_err());
 
         task_manager.shutdown();
         Ok(())
@@ -6878,7 +6768,6 @@ model = "private-model"
             std::env::remove_var("CODEWHALE_HOME");
         }
     }
-    mod elevated;
     mod ownership;
     mod recovery;
 

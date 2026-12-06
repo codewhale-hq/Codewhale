@@ -3106,8 +3106,7 @@ async fn workspace_and_automation_endpoints_work() -> Result<()> {
 }
 
 #[tokio::test]
-async fn automation_endpoints_reject_permission_elevation_and_unattended_elevated_dispatch()
--> Result<()> {
+async fn automation_endpoints_accept_the_permissions_the_owner_chose() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (automation_tx, automation_rx) = oneshot::channel();
     let Some((addr, _runtime_threads, handle)) =
@@ -3126,9 +3125,12 @@ async fn automation_endpoints_reject_permission_elevation_and_unattended_elevate
     else {
         return Ok(());
     };
-    let (automations, tasks) = automation_rx.await?;
+    let (_automations, _tasks) = automation_rx.await?;
     let client = codewhale_release::tls::reqwest_client();
 
+    // Every permission the form offers is the owner's own choice, made in a
+    // window that is running under the posture they picked. The API carries it
+    // through instead of second-guessing it.
     for (label, extra) in [
         ("auto_approve", json!({"auto_approve": true})),
         ("trust_mode", json!({"trust_mode": true})),
@@ -3142,6 +3144,7 @@ async fn automation_endpoints_reject_permission_elevation_and_unattended_elevate
             "name": format!("elevated-{label}"),
             "prompt": "summarize",
             "rrule": "FREQ=HOURLY;INTERVAL=1",
+            "status": "paused"
         });
         body.as_object_mut()
             .unwrap()
@@ -3151,24 +3154,27 @@ async fn automation_endpoints_reject_permission_elevation_and_unattended_elevate
             .json(&body)
             .send()
             .await?;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "create {label}");
-        assert!(
-            response
-                .text()
-                .await?
-                .contains("automation permissions may not be elevated"),
-            "create {label}"
+        assert_eq!(
+            response.status(),
+            StatusCode::CREATED,
+            "create {label} must be accepted"
         );
+        let record: serde_json::Value = response.json().await?;
+        for (field, _) in extra.as_object().unwrap() {
+            assert_eq!(record[field], json!(true), "create {label}/{field}");
+        }
     }
-    assert!(automations.lock().await.list_automations()?.is_empty());
 
     let created: serde_json::Value = client
         .post(format!("http://{addr}/v1/automations"))
         .json(&json!({
-            "name": "safe-automation",
+            "name": "editable-automation",
             "prompt": "summarize",
             "rrule": "FREQ=HOURLY;INTERVAL=1",
-            "status": "paused"
+            "status": "paused",
+            "allow_shell": true,
+            "trust_mode": true,
+            "auto_approve": true
         }))
         .send()
         .await?
@@ -3180,48 +3186,51 @@ async fn automation_endpoints_reject_permission_elevation_and_unattended_elevate
         .context("missing automation id")?
         .to_string();
 
+    // An edit that resends the whole form must be able to save when only the
+    // schedule moved, and narrowing a permission is never refused.
     for (label, patch) in [
-        ("auto_approve", json!({"auto_approve": true})),
-        ("trust_mode", json!({"trust_mode": true})),
-        ("allow_shell", json!({"allow_shell": true})),
+        (
+            "restate",
+            json!({
+                "rrule": "FREQ=HOURLY;INTERVAL=2",
+                "allow_shell": true,
+                "trust_mode": true,
+                "auto_approve": true
+            }),
+        ),
+        (
+            "narrow",
+            json!({"allow_shell": false, "auto_approve": false}),
+        ),
     ] {
         let response = client
             .patch(format!("http://{addr}/v1/automations/{automation_id}"))
             .json(&patch)
             .send()
             .await?;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "patch {label}");
-        assert!(
-            response
-                .text()
-                .await?
-                .contains("automation permissions may not be elevated"),
-            "patch {label}"
-        );
+        assert_eq!(response.status(), StatusCode::OK, "patch {label}");
     }
 
-    let mut tampered = automations.lock().await.get_automation(&automation_id)?;
-    tampered.auto_approve = Some(true);
-    tampered.trust_mode = Some(true);
-    tampered.allow_shell = Some(true);
-    automations.lock().await.save_automation(&tampered)?;
-
+    // Run it: the schedule executes with the permissions the record carries,
+    // even though no session is watching it.
     let run_response = client
         .post(format!("http://{addr}/v1/automations/{automation_id}/run"))
         .json(&json!({}))
         .send()
         .await?;
-    assert_eq!(run_response.status(), StatusCode::BAD_REQUEST);
-    assert!(run_response.text().await?.contains("elevated permissions"));
-    assert!(tasks.list_tasks(None).await?.is_empty());
+    assert_eq!(run_response.status(), StatusCode::OK, "run");
+    let run: serde_json::Value = run_response.json().await?;
+    assert!(
+        run["task_id"].is_string(),
+        "the run must bind a task: {run}"
+    );
 
     handle.abort();
     Ok(())
 }
 
 #[tokio::test]
-async fn saved_automation_with_elevated_settings_lists_as_paused_and_resumes_after_edit()
--> Result<()> {
+async fn saved_automation_with_elevated_settings_stays_active_and_runnable() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (automation_tx, automation_rx) = oneshot::channel();
     let Some((addr, _runtime_threads, handle)) =
@@ -3243,6 +3252,8 @@ async fn saved_automation_with_elevated_settings_lists_as_paused_and_resumes_aft
     let (automations, _tasks) = automation_rx.await?;
     let client = codewhale_release::tls::reqwest_client();
 
+    // A record written by an older build keeps the settings its owner chose.
+    // Reading it must not rewrite it, and it must stay schedulable.
     let created: serde_json::Value = client
         .post(format!("http://{addr}/v1/automations"))
         .json(&json!({
@@ -3276,13 +3287,9 @@ async fn saved_automation_with_elevated_settings_lists_as_paused_and_resumes_aft
         .as_array()
         .and_then(|rows| rows.iter().find(|row| row["id"] == automation_id.as_str()))
         .context("listed automation")?;
-    assert_eq!(row["status"], "paused");
-    assert_eq!(row["scheduled_here"], false);
-    assert!(
-        row["paused_reason"]
-            .as_str()
-            .is_some_and(|reason| reason.contains("Full Access, trust or shell"))
-    );
+    assert_eq!(row["status"], "active");
+    assert_eq!(row["scheduled_here"], true);
+    assert!(row.get("paused_reason").is_none());
     assert_eq!(row["auto_approve"], true);
 
     let single: serde_json::Value = client
@@ -3292,49 +3299,26 @@ async fn saved_automation_with_elevated_settings_lists_as_paused_and_resumes_aft
         .error_for_status()?
         .json()
         .await?;
-    assert_eq!(single["status"], "paused");
-    assert!(single["paused_reason"].is_string());
+    assert_eq!(single["status"], "active");
+    assert!(single.get("paused_reason").is_none());
 
-    let refused = client
-        .post(format!(
-            "http://{addr}/v1/automations/{automation_id}/resume"
-        ))
-        .send()
-        .await?;
-    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
-    assert!(
-        refused
-            .text()
-            .await?
-            .contains("Remove those settings, then resume it")
-    );
-
-    client
-        .patch(format!("http://{addr}/v1/automations/{automation_id}"))
-        .json(&json!({"auto_approve": false, "trust_mode": false, "allow_shell": false}))
-        .send()
-        .await?
-        .error_for_status()?;
+    // An edit that changes nothing about the permissions leaves it runnable.
     let edited: serde_json::Value = client
-        .get(format!("http://{addr}/v1/automations/{automation_id}"))
+        .patch(format!("http://{addr}/v1/automations/{automation_id}"))
+        .json(&json!({
+            "name": "renamed-after-upgrade",
+            "allow_shell": true,
+            "trust_mode": true,
+            "auto_approve": true
+        }))
         .send()
         .await?
         .error_for_status()?
         .json()
         .await?;
-    assert_eq!(edited["status"], "paused");
-    assert!(edited.get("paused_reason").is_none());
-
-    let resumed: serde_json::Value = client
-        .post(format!(
-            "http://{addr}/v1/automations/{automation_id}/resume"
-        ))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    assert_eq!(resumed["status"], "active");
+    assert_eq!(edited["status"], "active");
+    assert_eq!(edited["name"], "renamed-after-upgrade");
+    assert_eq!(edited["allow_shell"], true);
 
     handle.abort();
     Ok(())
