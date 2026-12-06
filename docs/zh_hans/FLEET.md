@@ -114,6 +114,8 @@ operator 模型在分配子智能体时读取这份列表（设计文档 `MODEL-
 
 `/fleet setup`（也可以是 `/fleet setup edit` / `new`）打开一个 TUI 内向导，用于编写可复用的智能体团队配置。`/fleet board` 打开任务看板，可以选择任务并查看状态、回执与保存的会话 ID。按 `r` 刷新。`/fleet members` 及 `roster`、`roles`、`profiles` 参数会打开成员名册。`/agents` 或 `/whales` 打开已保存的智能体档案。`/fleet saved` 打开具名的已保存 fleet 选择器。`/fleet workers` 打开当前会话的 worker 视图；`/subagents` 是该视图的兼容快捷方式。要查看持久的运行历史，请使用上文描述的 `/fleet status` 或 shell 命令 `codewhale fleet status`——它们是同一条命令。
 
+使用 `/agents edit <id>`（或 `/whales edit <id>`）创建或编辑个人 ACP 智能体。选择已安装的 ACP 工具（例如 Antigravity 或 Devin），按 Enter 在已信任的工作区启动适配器并读取其提供的模型。可保存工具的默认模型，也可选择列表中的具体模型。适配器使用自己的身份验证。`/subagents` 显示当前会话的子智能体。
+
 该向导是渐进式的：你每次只做一个聚焦的选择——先是 **role**，然后是 **model**（`inherit`，或来自*任何已配置 provider* 的具体模型，不限于父会话当前正在使用的那一个），然后是**配置存放在哪里**，最后是对成员身份与 route 的 **review**。当 review 还预览 thinking、工具、approval 或其他执行控制时，这些行概括的是独立的 Runtime 策略；它们不会成为 fleet 身份或成员选择器。每一步的头部都显示“Saves to: …”——要么是你还需要做出的选择，要么是你做出选择后解析出的确切文件。在 review 步骤激活保存控件之前，什么都不会写入。
 
 **Destination** 步骤是一个聚焦的两选项列表：

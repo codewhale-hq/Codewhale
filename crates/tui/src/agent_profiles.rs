@@ -196,7 +196,7 @@ fn profile_summary(profile: &AgentProfile) -> String {
     )
 }
 
-fn display(text: &str) -> String {
+pub(crate) fn display(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(240).collect()
 }
 

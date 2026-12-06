@@ -45,7 +45,7 @@ impl<A: From<CoreAction>> RegisterCommand<CommandResult<A>> for SubagentsCmd {
 const PROFILES: CommandInfo = CommandInfo {
     name: "agents",
     aliases: &["whales"],
-    usage: "/agents [list | show <id> | route <id> <provider> <model>]",
+    usage: "/agents [list | show <id> | edit <id> | route <id> <provider> <model>]",
     description_key: "cmd_agent_profiles_description",
 };
 

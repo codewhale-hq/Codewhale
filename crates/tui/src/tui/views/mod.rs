@@ -55,6 +55,7 @@ pub mod workflows_manager;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModalKind {
     PetHabitat,
+    SavedAgent,
     Approval,
     Elevation,
     UserInput,

@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - The **Agents** section in `/model` lists external agents such as Antigravity and Devin. Search by agent name or type `agents`. The route column shows whether an installed agent uses ACP or direct CLI.
+- Use `/agents edit <id>` or `/whales edit <id>` to create or update a named personal ACP agent. Choose a runnable harness such as Antigravity or Devin, then its default or a model offered by that harness.
+
 - The `bash` tool’s optional `skill_script` parameter can launch a native skill’s local JavaScript or shell companion and record its path and the SHA-256 of the entry source supplied to the interpreter. Companion checks read from the resolved skill directory.
 - In `/model`, click **Pin** or **Unpin** beside the highlighted model. Press **Enter** to use it for this session, or choose **Set startup** to use it now and save it for future sessions. The actions stay beside the model while searching and in terminals as small as 40 columns by 12 rows.
 - Connecting a provider from `/model` returns you to model selection after setup or sign-in. Codewhale highlights the model you started with if the provider offers it. The model step shows when the provider accepted the key. An empty provider catalog keeps the picker open, and a refreshed account list asks you to confirm your selection.

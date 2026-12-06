@@ -2370,6 +2370,29 @@ async fn apply_command_result_inner(
                 }
             }
             AppAction::AgentProfiles { arguments } => {
+                let mut words = arguments.split_whitespace();
+                if words.next() == Some("edit") {
+                    let result = match (words.next(), words.next()) {
+                        (Some(id), None) => {
+                            crate::tui::saved_agent_picker::SavedAgentPicker::open(
+                                id.to_owned(),
+                                app.workspace.clone(),
+                                config.clone(),
+                                std::sync::Arc::clone(&app.plugin_registry),
+                                app.ui_locale,
+                            )
+                            .await
+                        }
+                        _ => Err(anyhow::anyhow!("/agents edit <id>")),
+                    };
+                    match result {
+                        Ok(picker) => app.view_stack.push(picker),
+                        Err(error) => {
+                            app.show_command_result(error.to_string(), StatusToastLevel::Error)
+                        }
+                    }
+                    return Ok(false);
+                }
                 let result = match crate::agent_profiles::parse_slash(&arguments) {
                     Ok(args) => {
                         let workspace = app.workspace.clone();
@@ -2383,11 +2406,17 @@ async fn apply_command_result_inner(
                     Err(error) => Err(error),
                 };
                 match result {
-                    Ok(text) => app.view_stack.push(crate::tui::pager::PagerView::from_text(
-                        "Agent profiles",
-                        &text,
-                        80,
-                    )),
+                    Ok(mut text) => {
+                        if arguments.trim().is_empty() || arguments.trim() == "list" {
+                            text.push_str("\n\n");
+                            text.push_str(&app.tr(MessageId::SavedAgentEditHint));
+                        }
+                        app.view_stack.push(crate::tui::pager::PagerView::from_text(
+                            "Agent profiles",
+                            &text,
+                            80,
+                        ));
+                    }
                     Err(error) => {
                         app.show_command_result(error.to_string(), StatusToastLevel::Error)
                     }

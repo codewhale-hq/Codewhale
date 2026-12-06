@@ -187,6 +187,8 @@ Use
 `/fleet members` for the saved roster, `/fleet teams` for named teams, and
 `/agents` or `/whales` for saved specialist profiles.
 
+Use `/agents edit <id>` (or `/whales edit <id>`) to create or update a personal ACP agent. Select an installed ACP harness, such as Antigravity or Devin, then press Enter to start its adapter in the trusted workspace and read its offered models. Save the harness default or a listed model. The adapter uses its own authentication. `/subagents` shows children of the current session.
+
 `/fleet status` and `codewhale fleet status` are the **same** command on two
 surfaces. Both read the durable `.codewhale/fleet.jsonl` ledger for the
 workspace, through one shared control-plane contract, and both report the same
