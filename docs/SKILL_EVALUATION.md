@@ -1,5 +1,7 @@
 # Evaluating skill changes
 
+> 阅读简体中文版：[zh_hans/SKILL_EVALUATION.md](zh_hans/SKILL_EVALUATION.md)。
+
 NVIDIA's [NeMo Skills](https://github.com/NVIDIA-NeMo/Skills) primarily supports
 synthetic data generation, model training, and model evaluation. The closer
 fit for Codewhale is NeMo Platform's

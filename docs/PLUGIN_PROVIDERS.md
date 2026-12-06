@@ -1,5 +1,7 @@
 # Plugin-defined AI providers and OAuth
 
+> 阅读简体中文版：[zh_hans/PLUGIN_PROVIDERS.md](zh_hans/PLUGIN_PROVIDERS.md)。
+
 A reviewed plugin can declare named AI providers in
 `extensions.net.codewhale.providers` in `plugin.json` (or `[providers.<name>]`
 in a legacy `plugin.toml`). These declarations extend the existing named
