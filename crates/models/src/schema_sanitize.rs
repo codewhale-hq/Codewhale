@@ -1909,12 +1909,15 @@ pub fn validate_mfjs_parameters(parameters: &Value) -> Result<(), KimiParameterS
     Ok(())
 }
 
-const MFJS_MAX_ANY_OF_ITEMS: usize = 10;
-const MFJS_MAX_OBJECT_DEPTH: usize = 5;
-const MFJS_MAX_TOTAL_PROPERTIES: usize = 100;
-const MFJS_MAX_TOTAL_ENUM_VALUES: usize = 500;
+// Values mirror the walle validator defaults; provenance, scope caveats
+// (document-wide enum total, arming threshold, engine-only depth guard),
+// and the deferred worst-case work-cap follow-up live in the commit message.
+const MFJS_MAX_ANY_OF_ITEMS: usize = 500;
+const MFJS_MAX_OBJECT_DEPTH: usize = 30;
+const MFJS_MAX_TOTAL_PROPERTIES: usize = 3_000;
+const MFJS_MAX_TOTAL_ENUM_VALUES: usize = 1_000;
 const MFJS_ENUM_LENGTH_CHECK_THRESHOLD: usize = 250;
-const MFJS_MAX_ENUM_STRING_LENGTH: usize = 7_500;
+const MFJS_MAX_ENUM_STRING_LENGTH: usize = 75_000;
 const MFJS_MAX_SCHEMA_BYTES: usize = 120_000;
 const MFJS_MAX_STRUCTURAL_DEPTH: usize = 64;
 const MFJS_MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
@@ -3102,40 +3105,57 @@ mod kimi_tests {
 
     #[test]
     fn kimi_parameters_enforces_anyof_and_aggregate_resource_limits() {
-        let mut too_many_branches = json!({
-            "type": "object",
-            "properties": {
-                "choice": {
-                    "anyOf": (0..11)
-                        .map(|_| json!({"type": "string"}))
-                        .collect::<Vec<_>>()
+        // Each boundary mirrors the walle validator's own default (see the
+        // commit message for provenance and scope caveats). The aligned value
+        // itself must ship — the limit exists to drop only what the server's
+        // own validator would also refuse, so an engine-local tightening
+        // cannot silently re-emerge here.
+        let branches_schema = |count: usize| {
+            json!({
+                "type": "object",
+                "properties": {
+                    "choice": {
+                        "anyOf": (0..count)
+                            .map(|_| json!({"type": "string"}))
+                            .collect::<Vec<_>>()
+                    }
                 }
-            }
-        });
+            })
+        };
+        let mut at_any_of_budget = branches_schema(500);
+        sanitize_for_kimi_parameters(&mut at_any_of_budget)
+            .expect("500 anyOf branches is the aligned budget and must ship");
+        let mut too_many_branches = branches_schema(501);
         assert_eq!(
             sanitize_for_kimi_parameters(&mut too_many_branches).unwrap_err(),
             KimiParameterSchemaError::ResourceLimitExceeded
         );
 
         let string_property = || json!({"type": "string"});
-        let mut root_properties = Map::new();
-        for index in 0..51 {
-            root_properties.insert(format!("root_{index}"), string_property());
-        }
-        let mut definition_properties = Map::new();
-        for index in 0..50 {
-            definition_properties.insert(format!("definition_{index}"), string_property());
-        }
-        let mut too_many_properties = json!({
-            "type": "object",
-            "properties": Value::Object(root_properties),
-            "$defs": {
-                "Holder": {
-                    "type": "object",
-                    "properties": Value::Object(definition_properties)
-                }
+        let properties_schema = |root_count: usize, definition_count: usize| {
+            let mut root_properties = Map::new();
+            for index in 0..root_count {
+                root_properties.insert(format!("root_{index}"), string_property());
             }
-        });
+            let mut definition_properties = Map::new();
+            for index in 0..definition_count {
+                definition_properties.insert(format!("definition_{index}"), string_property());
+            }
+            json!({
+                "type": "object",
+                "properties": Value::Object(root_properties),
+                "$defs": {
+                    "Holder": {
+                        "type": "object",
+                        "properties": Value::Object(definition_properties)
+                    }
+                }
+            })
+        };
+        let mut at_property_budget = properties_schema(3000, 0);
+        sanitize_for_kimi_parameters(&mut at_property_budget)
+            .expect("3000 total properties is the aligned budget and must ship");
+        let mut too_many_properties = properties_schema(1501, 1500);
         assert_eq!(
             sanitize_for_kimi_parameters(&mut too_many_properties).unwrap_err(),
             KimiParameterSchemaError::ResourceLimitExceeded
@@ -3144,13 +3164,18 @@ mod kimi_tests {
         let enum_values = |start: usize, count: usize| {
             Value::Array((start..start + count).map(|value| json!(value)).collect())
         };
-        let mut too_many_enum_values = json!({
-            "type": "object",
-            "properties": {
-                "first": {"type": "integer", "enum": enum_values(0, 250)},
-                "second": {"type": "integer", "enum": enum_values(250, 251)}
-            }
-        });
+        let enum_schema = |count: usize| {
+            json!({
+                "type": "object",
+                "properties": {
+                    "choice": {"type": "integer", "enum": enum_values(0, count)}
+                }
+            })
+        };
+        let mut at_enum_budget = enum_schema(1000);
+        sanitize_for_kimi_parameters(&mut at_enum_budget)
+            .expect("1000 enum values is the aligned budget and must ship");
+        let mut too_many_enum_values = enum_schema(1001);
         assert_eq!(
             sanitize_for_kimi_parameters(&mut too_many_enum_values).unwrap_err(),
             KimiParameterSchemaError::ResourceLimitExceeded
@@ -3158,34 +3183,110 @@ mod kimi_tests {
     }
 
     #[test]
-    fn kimi_parameters_enforces_depth_and_enum_text_limits() {
-        let mut too_deep = json!({"type": "string"});
-        for index in (0..6).rev() {
-            let mut properties = Map::new();
-            properties.insert(format!("level_{index}"), too_deep);
-            too_deep = json!({
+    fn kimi_parameters_total_enum_budget_accumulates_across_nodes() {
+        // The enum budget is document-wide (state.total_enum_values), while
+        // walle's MaxEnumItems counts per node — a disclosed scope caveat
+        // (see the commit message). This pins the accumulation itself: two
+        // 500-value nodes ship at the 1000 total, and one extra value
+        // anywhere fails the whole tool.
+        let enum_values =
+            |count: usize| Value::Array((0..count).map(|value| json!(value)).collect());
+        let schema = |left: usize, right: usize| {
+            json!({
                 "type": "object",
-                "properties": Value::Object(properties)
-            });
-        }
+                "properties": {
+                    "left": {"type": "integer", "enum": enum_values(left)},
+                    "right": {"type": "integer", "enum": enum_values(right)}
+                }
+            })
+        };
+        let mut at_total_budget = schema(500, 500);
+        sanitize_for_kimi_parameters(&mut at_total_budget)
+            .expect("1000 total enum values across two nodes ship");
+        let mut over_total_budget = schema(500, 501);
+        assert_eq!(
+            sanitize_for_kimi_parameters(&mut over_total_budget).unwrap_err(),
+            KimiParameterSchemaError::ResourceLimitExceeded
+        );
+    }
+
+    #[test]
+    fn kimi_parameters_enforces_depth_and_enum_text_limits() {
+        let nest_properties = |depth: usize| {
+            let mut nested = json!({"type": "string"});
+            for index in (0..depth).rev() {
+                let mut properties = Map::new();
+                properties.insert(format!("level_{index}"), nested);
+                nested = json!({
+                    "type": "object",
+                    "properties": Value::Object(properties)
+                });
+            }
+            nested
+        };
+        let mut at_depth_budget = nest_properties(30);
+        sanitize_for_kimi_parameters(&mut at_depth_budget)
+            .expect("30 property levels is the aligned budget and must ship");
+        let mut too_deep = nest_properties(31);
         assert_eq!(
             sanitize_for_kimi_parameters(&mut too_deep).unwrap_err(),
             KimiParameterSchemaError::ResourceLimitExceeded
         );
 
-        let long_values = Value::Array(
-            (0..251)
-                .map(|index| Value::String(format!("private-enum-{index:04}-xxxxxxxxxxxxxx")))
-                .collect(),
-        );
+        // The encoded-length budget only arms past the check threshold, so
+        // both probes below carry enough values to reach it: 1000 values of
+        // 74 encoded chars total just under the aligned 75000 budget and
+        // must ship; the same count at 88 chars oversteps it and must not.
+        let long_enum = |padding: usize| {
+            Value::Array(
+                (0..1000)
+                    .map(|index| {
+                        Value::String(format!("private-enum-{index:04}-{}", "x".repeat(padding)))
+                    })
+                    .collect(),
+            )
+        };
+        let mut at_enum_text_budget = json!({
+            "type": "object",
+            "properties": {"choice": {"type": "string", "enum": long_enum(56)}}
+        });
+        sanitize_for_kimi_parameters(&mut at_enum_text_budget)
+            .expect("74000 encoded enum chars sit inside the aligned budget");
         let mut too_much_enum_text = json!({
             "type": "object",
-            "properties": {
-                "choice": {"type": "string", "enum": long_values}
-            }
+            "properties": {"choice": {"type": "string", "enum": long_enum(70)}}
         });
         assert_eq!(
             sanitize_for_kimi_parameters(&mut too_much_enum_text).unwrap_err(),
+            KimiParameterSchemaError::ResourceLimitExceeded
+        );
+
+        // Exactly 75000 encoded chars across 251 values (250 probes of 299
+        // chars plus one of `padding` chars) sits on the budget — the check
+        // refuses only strictly-greater totals — and must ship; a single
+        // extra character tips the total to 75001 and must not.
+        let enum_text_exact = |padding: usize| {
+            Value::Array(
+                (0..250)
+                    .map(|index| {
+                        Value::String(format!("private-enum-{index:04}-{}", "x".repeat(281)))
+                    })
+                    .chain(std::iter::once(Value::String("y".repeat(padding))))
+                    .collect(),
+            )
+        };
+        let mut on_enum_text_budget = json!({
+            "type": "object",
+            "properties": {"choice": {"type": "string", "enum": enum_text_exact(250)}}
+        });
+        sanitize_for_kimi_parameters(&mut on_enum_text_budget)
+            .expect("75000 encoded enum chars is exactly the aligned budget");
+        let mut one_over_enum_text = json!({
+            "type": "object",
+            "properties": {"choice": {"type": "string", "enum": enum_text_exact(251)}}
+        });
+        assert_eq!(
+            sanitize_for_kimi_parameters(&mut one_over_enum_text).unwrap_err(),
             KimiParameterSchemaError::ResourceLimitExceeded
         );
     }
