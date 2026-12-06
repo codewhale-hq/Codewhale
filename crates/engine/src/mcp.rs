@@ -7177,6 +7177,39 @@ impl McpPool {
         self.connections.insert(server.to_string(), conn);
     }
 
+    pub fn all_operator_tools(&self) -> Vec<(String, &McpTool)> {
+        let mut by_name: std::collections::BTreeMap<String, Option<&McpTool>> =
+            std::collections::BTreeMap::new();
+        for (server, conn) in &self.connections {
+            if !self.server_allowed(server) || !conn.catalog_authorized() {
+                continue;
+            }
+            for tool in conn.tools() {
+                if !conn.config().is_tool_enabled(&tool.name)
+                    || (!tool.is_model_visible() && !tool.is_app_visible())
+                {
+                    continue;
+                }
+                let name = Self::mcp_model_tool_name(server, &tool.name);
+                if !self.tool_allowed(&name) {
+                    continue;
+                }
+                match by_name.entry(name) {
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(Some(tool));
+                    }
+                    std::collections::btree_map::Entry::Occupied(mut entry) => {
+                        entry.insert(None);
+                    }
+                }
+            }
+        }
+        by_name
+            .into_iter()
+            .filter_map(|(name, tool)| tool.map(|tool| (name, tool)))
+            .collect()
+    }
+
     /// Get all discovered tools with server-prefixed names
     pub fn all_tools(&self) -> Vec<(String, &McpTool)> {
         let mut by_name: std::collections::BTreeMap<String, Option<&McpTool>> =
@@ -8297,6 +8330,15 @@ impl McpPool {
         }
         let global_timeouts = self.config.timeouts;
         let conn = self.get_or_connect(server_name).await?;
+        if conn.catalog_needs_revalidation()
+            && !conn.call_lane_busy()
+            && let Err(error) = conn.revalidate_catalog().await
+        {
+            conn.state = ConnectionState::Disconnected;
+            return Err(McpAppError::upstream(format!(
+                "Failed to refresh MCP catalog for server '{server_name}': {error}"
+            )));
+        }
         if !conn.catalog_authorized() {
             return Err(McpAppError::forbidden(format!(
                 "MCP server '{server_name}' catalog is not authorized"
@@ -8307,7 +8349,11 @@ impl McpPool {
             .resource_templates()
             .iter()
             .any(|template| resource_uri_matches_template(uri, &template.uri_template));
-        if !advertised_literal && !advertised_template {
+        let advertised_tool_ui = conn.tools().iter().any(|tool| {
+            conn.config().is_tool_enabled(&tool.name)
+                && tool.ui_resource_uri().as_deref() == Some(uri)
+        });
+        if !advertised_literal && !advertised_template && !advertised_tool_ui {
             return Err(McpAppError::not_found(format!(
                 "MCP resource URI '{uri}' was not advertised by server '{server_name}'"
             )));
@@ -8382,6 +8428,15 @@ impl McpPool {
             return Err(McpAppError::forbidden(err.to_string()));
         }
         let conn = self.get_or_connect(server_name).await?;
+        if conn.catalog_needs_revalidation()
+            && !conn.call_lane_busy()
+            && let Err(error) = conn.revalidate_catalog().await
+        {
+            conn.state = ConnectionState::Disconnected;
+            return Err(McpAppError::upstream(format!(
+                "Failed to refresh MCP catalog for server '{server_name}': {error}"
+            )));
+        }
         if !conn.catalog_authorized() {
             return Err(McpAppError::forbidden(format!(
                 "MCP server '{server_name}' catalog is not authorized"

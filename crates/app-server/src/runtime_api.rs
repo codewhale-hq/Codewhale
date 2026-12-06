@@ -9956,7 +9956,16 @@ async fn resolve_mcp_app_pool(
     state: &RuntimeApiState,
     name: &str,
 ) -> Result<std::sync::Arc<tokio::sync::Mutex<codewhale_engine::mcp::McpPool>>, ApiError> {
-    let (config, _) = mcp_management_config(state)?;
+    let current = state.clone();
+    #[cfg(any(test, feature = "test-support"))]
+    let env_ticket = codewhale_engine::test_support::env_scope_ticket();
+    let (config, _) = tokio::task::spawn_blocking(move || {
+        #[cfg(any(test, feature = "test-support"))]
+        let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
+        mcp_management_config(&current)
+    })
+    .await
+    .map_err(|_| ApiError::internal("MCP configuration read failed"))??;
     let runtime_cfg = state
         .workspace_scope
         .dynamic_servers
@@ -9976,17 +9985,33 @@ async fn resolve_mcp_app_pool(
     let handle = mcp_pool_handle(state, true)
         .await?
         .ok_or_else(|| ApiError::internal("MCP pool unavailable"))?;
-    {
+    let needs_reconcile = {
         let pool = handle.lock().await;
         state
             .workspace_scope
             .validate()
             .await
             .map_err(|_| ApiError::conflict("selected workspace identity changed"))?;
-        if !pool.config_matches(&config) {
-            return Err(ApiError::conflict(
-                "MCP configuration changed; reload it before accessing this server",
-            ));
+        !pool.config_matches(&config)
+    };
+    if needs_reconcile {
+        let mut held = handle.clone().lock_owned().await;
+        if !held.config_matches(&config) {
+            let current = state.clone();
+            #[cfg(any(test, feature = "test-support"))]
+            let env_ticket = codewhale_engine::test_support::env_scope_ticket();
+            codewhale_runtime::runtime_control::owner_work(move || {
+                #[cfg(any(test, feature = "test-support"))]
+                let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
+                current.workspace_scope.validate_sync()?;
+                let path = current.config.read().mcp_config_path();
+                let plugins = current
+                    .plugin_discovery
+                    .registry_for_workspace(&current.workspace);
+                held.switch_workspace_config_source(&path, &current.workspace, plugins)
+            })
+            .await
+            .map_err(|error| ApiError::internal(error.to_string()))?;
         }
     }
     Ok(handle)

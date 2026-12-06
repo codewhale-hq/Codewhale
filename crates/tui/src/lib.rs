@@ -14380,7 +14380,7 @@ async fn run_mcp_command(
                         );
                     }
                 }
-                let tools = pool.all_tools();
+                let tools = pool.all_operator_tools();
                 if tools.is_empty() {
                     println!("No MCP tools discovered.");
                 } else {

@@ -12417,6 +12417,12 @@ async fn mcp_apps_ui_meta_visibility_and_app_only_isolation() -> Result<()> {
         assert!(visible.contains(&"mcp_cu_preview".to_string()));
         assert!(visible.contains(&"mcp_cu_secret_model_tool".to_string()));
         assert!(!visible.contains(&"mcp_cu_ui_live_frame".to_string()));
+        let operator_visible: Vec<String> = guard
+            .all_operator_tools()
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        assert!(operator_visible.contains(&"mcp_cu_ui_live_frame".to_string()));
 
         let api_names: Vec<String> = guard.to_api_tools().into_iter().map(|t| t.name).collect();
         assert!(!api_names.contains(&"mcp_cu_ui_live_frame".to_string()));
@@ -12557,6 +12563,33 @@ async fn mcp_apps_ui_meta_visibility_and_app_only_isolation() -> Result<()> {
         non_ui_err.downcast_ref::<McpAppError>().map(|e| e.kind),
         Some(McpAppErrorKind::Forbidden)
     );
+
+    let mut tool_only_ui_conn = test_connection(Box::new(ScriptedValueTransport {
+        sent: Arc::new(Mutex::new(Vec::new())),
+        responses: VecDeque::from([json_frame(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "contents": [{
+                    "uri": "ui://metaonly/panel.html",
+                    "mimeType": "text/html;profile=mcp-app",
+                    "text": "<!doctype html><div>meta-only</div>"
+                }]
+            }
+        }))]),
+    }));
+    tool_only_ui_conn.name = "metaonly".to_string();
+    tool_only_ui_conn.tools = vec![McpTool {
+        name: "open".to_string(),
+        description: None,
+        input_schema: json!({"type": "object"}),
+        annotations: None,
+        meta: Some(json!({ "ui": { "resourceUri": "ui://metaonly/panel.html" } })),
+    }];
+    let meta_only_pool = call_lane_pool(vec![tool_only_ui_conn]);
+    let meta_only_res =
+        read_ui_resource_unlocked(&meta_only_pool, "metaonly", "ui://metaonly/panel.html").await?;
+    assert_eq!(meta_only_res.text, "<!doctype html><div>meta-only</div>");
 
     Ok(())
 }
