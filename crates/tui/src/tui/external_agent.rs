@@ -284,6 +284,7 @@ pub(crate) async fn switch_to_external_agent(
         .tr(MessageId::ExternalAgentSessionStarted)
         .replace("{agent}", &session.agent_name);
     app.external_agent = Some(session);
+    app.fleet_coordination_mode = false;
     app.add_message(HistoryCell::System {
         content: notice.clone(),
     });
@@ -319,7 +320,7 @@ pub(crate) fn dispatch_external_turn(app: &mut App, message: QueuedMessage) -> R
     session.interrupt_pending = false;
 
     app.add_message(HistoryCell::User {
-        content: prompt.clone(),
+        content: message.display,
     });
     app.is_loading = true;
     app.streaming_message_index = None;

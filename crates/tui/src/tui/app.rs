@@ -2801,6 +2801,7 @@ pub struct App {
     /// shown in the composer border and session picker.
     pub window_title: Option<String>,
     pub composer_color: Option<String>,
+    pub fleet_coordination_mode: bool,
     /// Default tab/window title from the `title` config key (or a profile
     /// overlay). Used when the current session has no explicit
     /// [`window_title`](Self::window_title).

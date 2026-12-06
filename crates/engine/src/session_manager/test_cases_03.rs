@@ -1100,11 +1100,13 @@
             messages: vec![QueuedSessionMessage {
                 display: "queued message".to_string(),
                 skill_instruction: Some("Use skill".to_string()),
+                fleet_coordination: false,
                 skill_provenance: None,
             }],
             draft: Some(QueuedSessionMessage {
                 display: "draft message".to_string(),
                 skill_instruction: None,
+                fleet_coordination: false,
                 skill_provenance: None,
             }),
             ..OfflineQueueState::default()
@@ -1142,6 +1144,7 @@
             messages: vec![QueuedSessionMessage {
                 display: text.to_string(),
                 skill_instruction: None,
+                fleet_coordination: false,
                 skill_provenance: None,
             }],
             ..OfflineQueueState::default()

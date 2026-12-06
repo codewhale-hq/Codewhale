@@ -1101,6 +1101,8 @@ pub struct QueuedSessionMessage {
     pub display: String,
     #[serde(default)]
     pub skill_instruction: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fleet_coordination: bool,
     #[serde(default)]
     pub skill_provenance: Option<codewhale_skills::SkillProvenance>,
 }
@@ -2160,6 +2162,8 @@ pub struct SavedSession {
     pub window_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub composer_color: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fleet_coordination_mode: bool,
     /// Most recent accepted/completed Auto decision, when the saved model mode
     /// is `auto`. Optional for backward-compatible session loads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2402,6 +2406,7 @@ impl SavedSession {
             work_state: None,
             window_title: None,
             composer_color: None,
+            fleet_coordination_mode: false,
             last_auto_route: None,
             turn_outcomes: Vec::new(),
             delegated_writes: std::collections::BTreeMap::new(),
@@ -9613,6 +9618,7 @@ fn create_saved_session_inner(
         work_state: None,
         window_title: None,
         composer_color: None,
+        fleet_coordination_mode: false,
         last_auto_route: None,
         turn_outcomes: Vec::new(),
         delegated_writes: std::collections::BTreeMap::new(),

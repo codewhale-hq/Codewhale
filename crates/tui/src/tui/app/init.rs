@@ -1282,6 +1282,7 @@ impl App {
             session_title: None,
             window_title: None,
             composer_color: None,
+            fleet_coordination_mode: false,
             title_default: config
                 .title
                 .as_deref()

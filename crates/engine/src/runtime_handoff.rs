@@ -277,6 +277,52 @@ pub fn mode_notice_display(message: &Message) -> Option<&str> {
     runtime_event_display(message, MODE_EVENT_PREFIX, MODE_EVENT_SUFFIX)
 }
 
+const FLEET_COORDINATION_EVENT_PREFIX: &str =
+    "<codewhale:runtime_event kind=\"fleet_coordination\" visibility=\"internal\">\n";
+const FLEET_COORDINATION_EVENT_SUFFIX: &str = "\n</codewhale:runtime_event>";
+
+fn fleet_coordination_event_body(enabled: bool) -> &'static str {
+    if enabled {
+        concat!(
+            "Fleet mode is active in this conversation. You are the selected coordinator for this chat, ",
+            "keeping the prior conversation, model, and current permissions and approvals. ",
+            "Decide whether to answer a clarification directly or coordinate named workers and an independent verifier ",
+            "with the `agent` tool (`action=\"roster\"` to inspect saved members and models, ",
+            "`action=\"start\"` for scoped briefs and verification ownership, ",
+            "`action=\"status\"` or `action=\"peek\"` to inspect workers, ",
+            "`action=\"message\"` or `action=\"followup\"` to steer running or parked workers, ",
+            "`action=\"wait\"` to collect results, `action=\"claim\"` or `action=\"release\"` for write scopes, ",
+            "and `action=\"interrupt\"` or `action=\"cancel\"` to stop them). ",
+            "Include relevant context in worker briefs, collect real verification evidence before reporting completion, ",
+            "and synthesize one clear answer here. Joining Fleet mode grants no new filesystem, provider, or tool permissions; ",
+            "report unavailable capabilities or missing evidence plainly.",
+        )
+    } else {
+        concat!(
+            "Fleet mode is now off for this conversation. Return to ordinary turns in this chat; ",
+            "any workers already running keep their own lifecycle and approvals.",
+        )
+    }
+}
+
+pub fn fleet_coordination_runtime_message(enabled: bool) -> Message {
+    runtime_handoff_message_with_meta(
+        format!(
+            "{FLEET_COORDINATION_EVENT_PREFIX}{}{FLEET_COORDINATION_EVENT_SUFFIX}",
+            fleet_coordination_event_body(enabled)
+        ),
+        RUNTIME_TURN_META,
+    )
+}
+
+pub fn fleet_coordination_notice_display(message: &Message) -> Option<&str> {
+    runtime_event_display(
+        message,
+        FLEET_COORDINATION_EVENT_PREFIX,
+        FLEET_COORDINATION_EVENT_SUFFIX,
+    )
+}
+
 const CREATOR_EVENT_PREFIX: &str =
     "<codewhale:runtime_event kind=\"creator_mode\" visibility=\"internal\">\n";
 const CREATOR_EVENT_SUFFIX: &str = "\n</codewhale:runtime_event>";
@@ -1473,6 +1519,7 @@ pub fn is_internal_runtime_handoff(message: &Message) -> bool {
         || is_operate_contract_message(message)
         || is_workspace_trust_message(message)
         || mode_notice_display(message).is_some()
+        || fleet_coordination_notice_display(message).is_some()
         || is_mcp_server_instructions_message(message)
         || mcp_configured_servers_display(message).is_some()
         || extension_prompt_contributions_display(message).is_some()
@@ -2871,5 +2918,33 @@ mod tests {
         assert!(body.len() <= MCP_CONFIGURED_SERVERS_NOTE_BYTES, "{body}");
         assert!(body.contains(row), "{body}");
         assert!(body.ends_with("\n- linear: connected"), "{body}");
+    }
+
+    #[test]
+    fn fleet_coordination_runtime_message_roundtrips_and_ignores_user_quotes() {
+        let on = fleet_coordination_runtime_message(true);
+        assert!(is_internal_runtime_handoff(&on));
+        let on_body = fleet_coordination_notice_display(&on).expect("fleet on body");
+        assert!(on_body.contains("Fleet mode is active"), "{on_body}");
+        assert!(on_body.contains("`agent`"), "{on_body}");
+        assert!(!on_body.contains("agents/coordinate"), "{on_body}");
+
+        let off = fleet_coordination_runtime_message(false);
+        assert!(is_internal_runtime_handoff(&off));
+        let off_body = fleet_coordination_notice_display(&off).expect("fleet off body");
+        assert!(off_body.contains("Fleet mode is now off"), "{off_body}");
+
+        let ContentBlock::Text { text, .. } = &on.content[0] else {
+            panic!("expected text block");
+        };
+        let quoted = Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text {
+                text: text.clone(),
+                cache_control: None,
+            }],
+        };
+        assert!(!is_internal_runtime_handoff(&quoted));
+        assert!(fleet_coordination_notice_display(&quoted).is_none());
     }
 }

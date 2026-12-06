@@ -1131,6 +1131,7 @@ pub(crate) fn begin_launch_session(
     app.current_session_metadata = None;
     app.window_title = None;
     app.composer_color = None;
+    app.fleet_coordination_mode = false;
     app.session_title = Some(app.tr(MessageId::SessionsNewSessionTitle).into_owned());
     let motion = app.motion_policy().allows_decorative();
     app.launch
@@ -2314,6 +2315,7 @@ fn commit_fresh_session(app: &mut App, mut pending: PendingFreshSession) -> bool
     app.session_title = Some(codewhale_engine::session_manager::DEFAULT_SESSION_TITLE.to_string());
     app.window_title = None;
     app.composer_color = None;
+    app.fleet_coordination_mode = false;
     app.scroll_to_bottom();
     let message = format!(
         "Started new session {} (New Session). Previous sessions remain available via /resume.",

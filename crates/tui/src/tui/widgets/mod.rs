@@ -3640,8 +3640,12 @@ pub(crate) fn composer_empty_hint_text(app: &App) -> Cow<'static, str> {
         app.tr(MessageId::HistorySearchPlaceholder)
     } else if !app.offline_mode && app.queued_draft.is_none() && !app.queued_messages.is_empty() {
         app.tr(MessageId::ComposerPlaceholderSendNow)
+    } else if app.is_loading && app.fleet_coordination_mode {
+        app.tr(MessageId::ComposerPlaceholderFleetFollowUp)
     } else if app.is_loading {
         app.tr(MessageId::ComposerPlaceholderFollowUp)
+    } else if app.fleet_coordination_mode {
+        app.tr(MessageId::ComposerPlaceholderFleet)
     } else {
         app.tr(MessageId::ComposerPlaceholder)
     }

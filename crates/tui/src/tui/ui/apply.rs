@@ -3121,6 +3121,41 @@ async fn apply_command_result_inner(
                         .push(crate::tui::views::extensions::ExtensionsView::new(app, tab));
                 }
             }
+            AppAction::CoordinateFleet(task) => {
+                if app.external_agent.is_some() {
+                    app.fleet_coordination_mode = false;
+                    app.show_command_result(
+                        app.tr(MessageId::FleetCoordinationExternalUnavailable)
+                            .into_owned(),
+                        StatusToastLevel::Error,
+                    );
+                    return Ok(false);
+                }
+                crate::commands::contract::persist_fleet_coordination_mode(app, true);
+                app.show_command_result(
+                    app.tr(MessageId::FleetCoordinationEnabled).into_owned(),
+                    StatusToastLevel::Info,
+                );
+                if let Some(task) = task {
+                    let queued = build_queued_message(app, task);
+                    dispatch_composer_message(
+                        app,
+                        config,
+                        engine_handle,
+                        queued,
+                        DispatchRecovery::Immediate,
+                        ComposerSubmitAction::Submit(app.decide_submit_disposition()),
+                    )
+                    .await?;
+                }
+            }
+            AppAction::EndFleetCoordination => {
+                crate::commands::contract::persist_fleet_coordination_mode(app, false);
+                app.show_command_result(
+                    app.tr(MessageId::FleetCoordinationDisabled).into_owned(),
+                    StatusToastLevel::Info,
+                );
+            }
             AppAction::OpenFleetMissions => {
                 if app.view_stack.top_kind() != Some(ModalKind::FleetMissions) {
                     app.view_stack
@@ -5556,6 +5591,7 @@ pub(crate) fn apply_loaded_session_with_goal(
         .unwrap_or_default();
     app.window_title = session.window_title;
     app.composer_color = session.composer_color;
+    app.fleet_coordination_mode = session.fleet_coordination_mode && app.external_agent.is_none();
     app.workspace_context = None;
     app.workspace_is_linked_worktree = false;
     app.workspace_context_refreshed_at = None;

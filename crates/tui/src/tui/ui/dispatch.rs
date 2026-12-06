@@ -55,6 +55,7 @@ pub(crate) fn queued_ui_to_session(msg: &QueuedMessage) -> Result<QueuedSessionM
     Ok(QueuedSessionMessage {
         display: msg.display.clone(),
         skill_instruction: msg.skill_instruction.clone(),
+        fleet_coordination: msg.fleet_coordination,
         skill_provenance: msg.skill_provenance.clone(),
     })
 }
@@ -63,6 +64,7 @@ pub(crate) fn queued_session_to_ui(msg: QueuedSessionMessage) -> QueuedMessage {
     QueuedMessage {
         display: msg.display,
         skill_instruction: msg.skill_instruction,
+        fleet_coordination: msg.fleet_coordination,
         skill_provenance: msg.skill_provenance,
         extension_command: None,
         approved_plan: None,
@@ -200,7 +202,10 @@ pub(crate) fn replace_matching_assistant_text(
 pub(crate) fn build_queued_message(app: &mut App, input: String) -> QueuedMessage {
     let skill_instruction = app.active_skill.take();
     let skill_provenance = app.active_skill_provenance.take();
-    QueuedMessage::new(input, skill_instruction).with_skill_provenance(skill_provenance)
+    let mut message =
+        QueuedMessage::new(input, skill_instruction).with_skill_provenance(skill_provenance);
+    message.fleet_coordination = app.fleet_coordination_mode;
+    message
 }
 
 pub(crate) fn allowed_tools_for_message(
@@ -466,13 +471,12 @@ impl MentionContext {
             git_cache,
             self.completion_index.as_deref(),
         );
-        if let Some(skill_instruction) = message.skill_instruction.as_ref() {
-            Ok(format!(
-                "{skill_instruction}\n\n---\n\nUser request: {user_request}"
-            ))
+        let content = if let Some(skill_instruction) = message.skill_instruction.as_ref() {
+            format!("{skill_instruction}\n\n---\n\nUser request: {user_request}")
         } else {
-            Ok(user_request)
-        }
+            user_request
+        };
+        Ok(content)
     }
 }
 
@@ -1156,10 +1160,11 @@ pub(crate) async fn spawned_dispatch_inner(
                 config,
             );
         }
+        let fleet_coordination = prepare.message.fleet_coordination;
         build_dispatch_success_closure(prepare, outcome, recovery)(app, &engine_handle, config)?;
         // Existing Engine admission binds cancellation controls and the Op in
         // one FIFO. No await separates the UI checkpoint from this handoff.
-        engine_handle.send_reserved_op(permit, op);
+        engine_handle.send_reserved_chat_op(permit, op, fleet_coordination);
         drop(usage.batch.take());
         Ok(())
     })
@@ -1757,7 +1762,11 @@ fn commit_prepared_steer(
         None
     };
 
-    permit.send_with_person_text(content.clone(), person_text);
+    permit.send_chat_input(
+        content.clone(),
+        person_text,
+        Some(message.fleet_coordination),
+    );
     app.last_submitted_prompt = Some(message.display.clone());
 
     // #6190: the steer channel accepting the text is not the turn accepting

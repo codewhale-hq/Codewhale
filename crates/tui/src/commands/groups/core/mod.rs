@@ -139,6 +139,8 @@ impl TryFrom<codewhale_command_contract::fleet_lane::FleetAction> for crate::tui
     ) -> Result<Self, String> {
         use codewhale_command_contract::fleet_lane::FleetAction;
         Ok(match action {
+            FleetAction::Coordinate(task) => Self::CoordinateFleet(task),
+            FleetAction::EndCoordination => Self::EndFleetCoordination,
             FleetAction::OpenMissions => Self::OpenFleetMissions,
             FleetAction::OpenRoster => Self::OpenFleetRoster,
             FleetAction::OpenSetup => Self::OpenFleetSetup,

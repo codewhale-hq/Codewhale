@@ -1403,6 +1403,7 @@ async fn user_steer_during_parent_answer_still_gets_a_reply_with_healthy_childre
                     replace_pending: false,
                     turn_id,
                     content: "Also read state.txt and include its evidence.".to_string(),
+                    fleet_coordination: None,
                     person_text: None,
                     outcome: Some(outcome),
                     owner_steer: false,

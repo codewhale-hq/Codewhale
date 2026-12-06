@@ -1925,3 +1925,51 @@ async fn skills_context_invalidates_immediately_when_skill_state_changes() {
         "{after_reenable:?}"
     );
 }
+
+#[tokio::test]
+async fn fleet_coordination_context_records_only_on_transitions_and_preserves_prefix() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let (mut engine, _handle) = Engine::new(
+        EngineConfig {
+            workspace: workspace.path().to_path_buf(),
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    let fleet_notes = |engine: &Engine| {
+        engine
+            .session
+            .messages
+            .iter()
+            .filter_map(crate::runtime_handoff::fleet_coordination_notice_display)
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+
+    let prompt_before = engine.session.system_prompt.clone();
+    assert!(!engine.record_fleet_coordination_context(false));
+    assert!(fleet_notes(&engine).is_empty());
+
+    assert!(engine.record_fleet_coordination_context(true));
+    assert_eq!(engine.session.system_prompt, prompt_before);
+    assert_eq!(fleet_notes(&engine).len(), 1);
+    assert!(fleet_notes(&engine)[0].contains("Fleet mode is active"));
+    assert!(
+        engine
+            .session
+            .messages
+            .iter()
+            .all(crate::runtime_handoff::is_internal_runtime_handoff)
+    );
+
+    assert!(!engine.record_fleet_coordination_context(true));
+    assert_eq!(fleet_notes(&engine).len(), 1);
+
+    assert!(engine.record_fleet_coordination_context(false));
+    let notes = fleet_notes(&engine);
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes[1].contains("Fleet mode is now off"), "{notes:?}");
+
+    assert!(!engine.record_fleet_coordination_context(false));
+    assert_eq!(fleet_notes(&engine).len(), 2);
+}

@@ -52,6 +52,7 @@ fn clear_conversation(
     app.session_title = None;
     app.window_title = None;
     app.composer_color = None;
+    app.fleet_coordination_mode = false;
     Ok(ClearedConversation {
         session_id: new_id,
         model: app.model.clone(),

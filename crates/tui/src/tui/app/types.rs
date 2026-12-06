@@ -263,6 +263,7 @@ impl VimMode {}
 pub struct QueuedMessage {
     pub display: String,
     pub skill_instruction: Option<String>,
+    pub fleet_coordination: bool,
     pub skill_provenance: Option<codewhale_skills::SkillProvenance>,
     pub extension_command: Option<(
         codewhale_engine::extension_host::command::ExtensionCommandRef,
@@ -384,6 +385,7 @@ impl QueuedMessage {
         Self {
             display,
             skill_instruction,
+            fleet_coordination: false,
             skill_provenance: None,
             extension_command: None,
             approved_plan: None,
@@ -579,6 +581,8 @@ pub enum AppAction {
     OpenExtensions {
         tab: crate::tui::views::extensions::ExtensionsTab,
     },
+    CoordinateFleet(Option<String>),
+    EndFleetCoordination,
     OpenFleetMissions,
     OpenFleetList,
     /// Open the `/fleet` roster — the saved-party view of the agent team.

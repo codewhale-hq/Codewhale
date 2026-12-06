@@ -411,6 +411,7 @@ async fn steer_once_entered(handle: &EngineHandle, entered: &tokio::sync::Notify
             turn_id,
             replace_pending: false,
             content: "Follow the new instruction.".to_string(),
+            fleet_coordination: None,
             person_text: None,
             outcome: None,
             owner_steer: false,

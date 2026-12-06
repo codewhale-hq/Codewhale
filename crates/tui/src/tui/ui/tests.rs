@@ -9771,6 +9771,7 @@ fn saved_session_with_messages(messages: Vec<Message>) -> SavedSession {
         work_state: None,
         window_title: None,
         composer_color: None,
+        fleet_coordination_mode: false,
         last_auto_route: None,
         turn_outcomes: Vec::new(),
         delegated_writes: std::collections::BTreeMap::new(),
@@ -9952,6 +9953,7 @@ fn same_session_persisted_draft_restores_exact_composer_text() {
         draft: Some(QueuedSessionMessage {
             display: "real unsent draft\nwith a second line".to_string(),
             skill_instruction: Some("review this draft".to_string()),
+            fleet_coordination: false,
             skill_provenance: None,
         }),
         ..OfflineQueueState::default()
@@ -35684,6 +35686,7 @@ async fn offline_queue_lifecycle_preserves_edits_and_explicit_reset() {
                     messages: vec![QueuedSessionMessage {
                         display: text.into(),
                         skill_instruction: None,
+                        fleet_coordination: false,
                         skill_provenance: None,
                     }],
                     ..OfflineQueueState::default()
@@ -35772,6 +35775,7 @@ async fn offline_queue_lifecycle_preserves_edits_and_explicit_reset() {
     contender.queue_message(queued_session_to_ui(QueuedSessionMessage {
         display: "keep C queue".into(),
         skill_instruction: None,
+        fleet_coordination: false,
         skill_provenance: None,
     }));
     let mut session_b = saved_session_with_messages(vec![text_message("user", "B transcript")]);
@@ -39007,5 +39011,47 @@ async fn provider_switch_keeps_running_engine_and_queues_set_route() {
         ops.iter()
             .any(|op| matches!(op, codewhale_engine::core::ops::Op::SetCompaction { .. })),
         "expected Op::SetCompaction on the existing engine handle"
+    );
+}
+
+#[tokio::test]
+async fn fleet_coordination_mode_roundtrips_queue_and_session_and_resets_on_fork() {
+    let mut app = create_test_app();
+    assert!(!app.fleet_coordination_mode);
+
+    app.fleet_coordination_mode = true;
+    let queued = super::dispatch::build_queued_message(&mut app, "coordinate this".to_string());
+    assert!(queued.fleet_coordination);
+    let session_msg = super::dispatch::queued_ui_to_session(&queued).expect("to session");
+    assert!(session_msg.fleet_coordination);
+    let restored_msg = super::dispatch::queued_session_to_ui(session_msg);
+    assert!(restored_msg.fleet_coordination);
+
+    let mut saved = saved_session_with_messages(vec![text_message("user", "hello")]);
+    saved.fleet_coordination_mode = true;
+    let serialized = serde_json::to_string(&saved).expect("serialize");
+    let loaded: SavedSession = serde_json::from_str(&serialized).expect("deserialize");
+    assert!(loaded.fleet_coordination_mode);
+
+    app.fleet_coordination_mode = false;
+    let mut config = Config::default();
+    let mut engine = mock_engine_handle();
+    super::apply::apply_loaded_session_with_goal(
+        &mut app,
+        &mut config,
+        &engine.handle,
+        loaded,
+        None,
+    );
+    assert!(app.fleet_coordination_mode);
+
+    app.fleet_coordination_mode = true;
+    let placeholder = crate::tui::widgets::composer_empty_hint_text(&app);
+    assert!(placeholder.contains("/fleet off"), "{placeholder}");
+    app.is_loading = true;
+    let loading_placeholder = crate::tui::widgets::composer_empty_hint_text(&app);
+    assert!(
+        loading_placeholder.contains("/fleet off"),
+        "{loading_placeholder}"
     );
 }

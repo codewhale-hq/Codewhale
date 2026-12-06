@@ -1057,6 +1057,7 @@ pub struct Engine {
     turn_owner_present: bool,
     child_host: Option<child_host::ChildHostState>,
     turn_narrowing: TurnNarrowing,
+    turn_fleet_coordination: bool,
     turn_acp_shell_ceiling: Option<bool>,
     active_turn_accounting_origin: Option<crate::cost_status::NativeUsageOrigin>,
     config: EngineConfig,
@@ -1860,6 +1861,7 @@ impl Engine {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = false;
         controls.active = Some(control.clone());
         handle::TurnControlGuard {
+            fleet_coordination: control.fleet_coordination,
             controls: Arc::clone(&self.turn_controls),
             id: control.id,
             narrowing: control.narrowing,
@@ -1922,6 +1924,9 @@ impl Engine {
         &mut self,
         pending: handle::PendingSteer,
     ) -> (String, Option<String>) {
+        if let Some(enabled) = pending.fleet_coordination {
+            self.turn_fleet_coordination = enabled;
+        }
         let (text, owner_steer, person_text) = pending.commit_with_owner_intent();
         if owner_steer
             && self.owner_surface_attached
@@ -2894,6 +2899,7 @@ impl Engine {
             turn_run_origin: RunOrigin::Background,
             turn_owner_present: false,
             turn_narrowing: TurnNarrowing::Inherit,
+            turn_fleet_coordination: false,
             turn_acp_shell_ceiling: None,
             active_turn_accounting_origin: None,
             codewhale_client,
@@ -7294,6 +7300,10 @@ impl Engine {
             self.cancel_token.clone(),
         );
         let _stall_watchdog_guard = turn_heartbeat::AbortOnDrop(stall_watchdog);
+        let previous_fleet = std::mem::replace(
+            &mut self.turn_fleet_coordination,
+            control.fleet_coordination,
+        );
         let previous = std::mem::replace(&mut self.turn_narrowing, control.narrowing);
         let (turn_run_origin, turn_owner_present) =
             self.mint_turn_origin(control.origin, spec.provenance);
@@ -7318,6 +7328,7 @@ impl Engine {
         self.turn_owner_present = previous_owner_present;
         self.turn_run_origin = previous_origin;
         self.turn_narrowing = previous;
+        self.turn_fleet_coordination = previous_fleet;
         drop(control);
         self.clear_turn_meta_git_snapshot();
         outcome
@@ -10779,6 +10790,24 @@ impl Engine {
         if record {
             self.session.add_message(message);
         }
+    }
+
+    fn record_fleet_coordination_context(&mut self, enabled: bool) -> bool {
+        if self.child_host.is_some() || self.rlm_host.is_some() {
+            return false;
+        }
+        let previous = self.session.messages.iter().rev().find(|message| {
+            crate::runtime_handoff::fleet_coordination_notice_display(message).is_some()
+        });
+        let message = crate::runtime_handoff::fleet_coordination_runtime_message(enabled);
+        let record = match previous {
+            None => enabled,
+            Some(previous) => previous != &message,
+        };
+        if record {
+            self.session.add_message(message);
+        }
+        record
     }
 
     /// Record current MCP guidance and observations after the frozen prefix.

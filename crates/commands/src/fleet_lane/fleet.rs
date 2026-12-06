@@ -6,11 +6,7 @@ use codewhale_command_contract::metadata::{CommandInfo, RegisterCommand};
 use codewhale_command_contract::model_setup::resolve_action;
 use codewhale_command_contract::outcome::CommandResult;
 
-const PRIMARY_VERBS: [&str; 7] = [
-    "members", "setup", "teams", "workers", "context", "board", "help",
-];
-
-const PRIMARY_USAGE: &str = "/fleet [members|setup|teams|workers|context|board|help]";
+const PRIMARY_USAGE: &str = "/fleet [<task>|off|members|setup|teams|workers|context|board|help]";
 
 const COMMAND_INFO: CommandInfo = CommandInfo {
     name: "fleet",
@@ -48,8 +44,8 @@ fn split_verb(arg: Option<&str>) -> Option<(&str, Option<&str>)> {
 fn help_text(operations: &[ControlOperationHelp]) -> String {
     let mut out = format!(
         "Usage: {PRIMARY_USAGE}\n\n\
-         The fleet is who is working right now. The primary verbs cover the daily loop:\n\
-         /fleet opens the mission view. /fleet members opens the roster — each member's role, model, and access; \
+         Coordinate work with the selected agent in this conversation:\n\
+         /fleet enters coordination mode. /fleet <task> starts a coordinated request. /fleet off exits the mode. /fleet board opens the mission view. /fleet members opens the roster — each member's role, model, and access; \
          Enter on a member row opens that member's editor. /fleet setup opens the authoring \
          wizard. /fleet teams (or fleets/saved/manage) switches between named saved teams. \
          /fleet workers (and /subagents) shows sub-agents in the current TUI session only, \
@@ -87,7 +83,7 @@ where
     A::Error: std::fmt::Display,
 {
     let Some((verb, target)) = split_verb(arg) else {
-        return resolve_action(FleetAction::OpenMissions, None);
+        return resolve_action(FleetAction::Coordinate(None), None);
     };
     match verb {
         "save" | "update" => {
@@ -146,14 +142,19 @@ where
                 None,
             )
         }
-        "members" | "member" | "roster" | "roles" | "role" | "profiles" | "profile" => {
+        "members" | "member" | "roster" | "roles" | "role" | "profiles" | "profile"
+            if target.is_none() =>
+        {
             resolve_action(FleetAction::OpenRoster, None)
         }
-        "setup" | "edit" | "new" => resolve_action(FleetAction::OpenSetup, None),
-        "teams" | "team" | "fleets" | "saved" | "manage" => {
+        "setup" if target.is_none() || matches!(target, Some("edit" | "new")) => {
+            resolve_action(FleetAction::OpenSetup, None)
+        }
+        "edit" | "new" if target.is_none() => resolve_action(FleetAction::OpenSetup, None),
+        "teams" | "team" | "fleets" | "saved" | "manage" if target.is_none() => {
             resolve_action(FleetAction::OpenList, None)
         }
-        "workers" | "worker" | "agents" | "subagents" => {
+        "workers" | "worker" | "agents" | "subagents" if target.is_none() => {
             let Some(fleet_ctx) = contexts.take_fleet() else {
                 return CommandResult::error("Command capability unavailable: fleet");
             };
@@ -165,12 +166,15 @@ where
                 Err(reason) => CommandResult::error(reason.to_string()),
             }
         }
-        "help" | "?" => {
+        "help" | "?" if target.is_none() => {
             let Some(fleet_ctx) = contexts.take_fleet() else {
                 return CommandResult::error("Command capability unavailable: fleet");
             };
             CommandResult::message(help_text(&fleet_ctx.control_operations()))
         }
+        "pod" | "pods" if target.is_none() => CommandResult::error(
+            "Unknown /fleet target 'pods'. Use /fleet, /fleet <task>, /fleet off, /fleet board, /fleet members, /fleet setup, /fleet teams, /fleet workers, or /fleet help.",
+        ),
         "context" => {
             let Some(fleet_ctx) = contexts.take_fleet() else {
                 return CommandResult::error("Command capability unavailable: fleet");
@@ -182,6 +186,8 @@ where
                 CommandResult::message(outcome.rendered)
             }
         }
+        "off" if target.is_none() => resolve_action(FleetAction::EndCoordination, None),
+        "board" if target.is_none() => resolve_action(FleetAction::OpenMissions, None),
         "board" => {
             let Some(fleet_ctx) = contexts.take_fleet() else {
                 return CommandResult::error("Command capability unavailable: fleet");
@@ -206,10 +212,10 @@ where
                         CommandResult::message(receipt.rendered)
                     }
                 }
-                None => CommandResult::error(format!(
-                    "Unknown /fleet target '{other}'. Use {} — or /fleet help for the full verb list.",
-                    PRIMARY_VERBS[..PRIMARY_VERBS.len() - 1].join(", ")
-                )),
+                None => resolve_action(
+                    FleetAction::Coordinate(arg.map(|value| value.trim().to_owned())),
+                    None,
+                ),
             }
         }
     }

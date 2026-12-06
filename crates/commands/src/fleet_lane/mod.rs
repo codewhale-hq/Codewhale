@@ -190,7 +190,43 @@ mod tests {
             panic!("expected contextual");
         };
         let open = handler(CommandContexts::empty(), None);
-        assert_eq!(open.action, Some(FleetAction::OpenMissions));
+        assert_eq!(open.action, Some(FleetAction::Coordinate(None)));
+
+        let off = handler(CommandContexts::empty(), Some("off"));
+        assert_eq!(off.action, Some(FleetAction::EndCoordination));
+
+        let missions = handler(CommandContexts::empty(), Some("board"));
+        assert_eq!(missions.action, Some(FleetAction::OpenMissions));
+
+        let mut fleet = FakeFleet {
+            workers_prepared: false,
+            last_control: None,
+        };
+        let task = handler(
+            CommandContexts::empty().with_fleet(&mut fleet),
+            Some("investigate auth failure and verify"),
+        );
+        assert_eq!(
+            task.action,
+            Some(FleetAction::Coordinate(Some(
+                "investigate auth failure and verify".into()
+            )))
+        );
+
+        let verb_prefix_task = handler(
+            CommandContexts::empty().with_fleet(&mut fleet),
+            Some("edit auth.rs and run tests"),
+        );
+        assert_eq!(
+            verb_prefix_task.action,
+            Some(FleetAction::Coordinate(Some(
+                "edit auth.rs and run tests".into()
+            )))
+        );
+
+        let retired = handler(CommandContexts::empty(), Some("pods"));
+        assert!(retired.is_error);
+        assert!(retired.action.is_none());
 
         let added = handler(
             CommandContexts::empty(),
@@ -205,10 +241,6 @@ mod tests {
             })
         );
 
-        let mut fleet = FakeFleet {
-            workers_prepared: false,
-            last_control: None,
-        };
         let workers = handler(
             CommandContexts::empty().with_fleet(&mut fleet),
             Some("workers"),

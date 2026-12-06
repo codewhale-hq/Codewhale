@@ -1196,6 +1196,7 @@ pub async fn run_tui(
             .tr(MessageId::ExternalAgentSessionStarted)
             .replace("{agent}", &session.agent_name);
         app.external_agent = Some(*session);
+        app.fleet_coordination_mode = false;
         app.add_message(HistoryCell::System {
             content: notice.clone(),
         });

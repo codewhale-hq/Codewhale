@@ -145,13 +145,20 @@ mod tests {
     }
 
     #[test]
-    fn fleet_command_opens_mission_view() {
+    fn fleet_command_enters_coordination_mode_and_board_opens_missions() {
         let mut app = test_app();
 
         let result = crate::commands::execute("/fleet", &mut app);
-
-        assert_eq!(result.action, Some(AppAction::OpenFleetMissions));
+        assert_eq!(result.action, Some(AppAction::CoordinateFleet(None)));
         assert!(result.message.is_none());
+
+        let board = crate::commands::execute("/fleet board", &mut app);
+        assert_eq!(board.action, Some(AppAction::OpenFleetMissions));
+        assert!(board.message.is_none());
+
+        let off = crate::commands::execute("/fleet off", &mut app);
+        assert_eq!(off.action, Some(AppAction::EndFleetCoordination));
+        assert!(off.message.is_none());
     }
 
     #[test]
@@ -320,24 +327,25 @@ mod tests {
     }
 
     #[test]
-    fn fleet_unknown_arg_reports_error() {
+    fn fleet_task_shorthand_submits_coordinated_request() {
         let mut app = test_app();
 
-        let result = crate::commands::execute("/fleet bogus", &mut app);
-
-        assert!(result.is_error);
-        assert!(result.action.is_none());
-        assert!(
-            result
-                .message
-                .as_deref()
-                .is_some_and(|message| message.contains("Unknown /fleet target 'bogus'"))
+        let result = crate::commands::execute("/fleet investigate failing import", &mut app);
+        assert!(!result.is_error);
+        assert_eq!(
+            result.action,
+            Some(AppAction::CoordinateFleet(Some(
+                "investigate failing import".to_string()
+            )))
         );
-        assert!(
-            result
-                .message
-                .as_deref()
-                .is_some_and(|message| message.contains("Use members, setup, teams"))
+
+        let verb_prefixed = crate::commands::execute("/fleet help debug the login flow", &mut app);
+        assert!(!verb_prefixed.is_error);
+        assert_eq!(
+            verb_prefixed.action,
+            Some(AppAction::CoordinateFleet(Some(
+                "help debug the login flow".to_string()
+            )))
         );
     }
 
@@ -361,7 +369,7 @@ mod tests {
     fn fleet_dispatches_and_retired_pod_does_not() {
         let mut app = test_app();
         let result = crate::commands::execute("/fleet", &mut app);
-        assert_eq!(result.action, Some(AppAction::OpenFleetMissions));
+        assert_eq!(result.action, Some(AppAction::CoordinateFleet(None)));
         assert!(!result.is_error);
 
         assert!(crate::commands::get_command_info("pod").is_none());
@@ -411,7 +419,7 @@ mod tests {
         assert_eq!(
             verbs,
             [
-                "members", "setup", "teams", "workers", "context", "board", "help"
+                "<task>", "off", "members", "setup", "teams", "workers", "context", "board", "help"
             ],
             "the usage line is exactly the primary set"
         );

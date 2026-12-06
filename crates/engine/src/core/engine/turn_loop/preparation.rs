@@ -88,6 +88,9 @@ impl Engine {
             turn.stop_diagnostics
                 .permission_denial_rounds_without_progress = 0;
         }
+        if self.record_fleet_coordination_context(self.turn_fleet_coordination) {
+            self.emit_session_updated().await;
+        }
 
         // Child agents can finish while the parent model is still taking
         // tool steps. Surface queued completions before the next provider

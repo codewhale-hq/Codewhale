@@ -1005,6 +1005,7 @@ pub(crate) fn build_preview_request_inputs(
     let message = QueuedMessage {
         display: prompt.clone(),
         skill_instruction: app.active_skill.clone(),
+        fleet_coordination: app.fleet_coordination_mode,
         skill_provenance: app.active_skill_provenance.clone(),
         extension_command: None,
         approved_plan: None,
@@ -1517,6 +1518,7 @@ pub(crate) fn build_session_snapshot(
     session.last_auto_route = app.auto_route_for_persistence();
     session.window_title.clone_from(&app.window_title);
     session.composer_color.clone_from(&app.composer_color);
+    session.fleet_coordination_mode = app.fleet_coordination_mode;
     app.current_session_metadata = Some(session.metadata.clone());
     // Claim ownership of this session for the process. From here on the
     // Runtime API refuses external renames/archives of it with a typed 409

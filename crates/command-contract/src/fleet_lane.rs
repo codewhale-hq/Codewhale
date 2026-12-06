@@ -70,6 +70,8 @@ pub trait CommandFleetContext {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FleetAction {
+    Coordinate(Option<String>),
+    EndCoordination,
     OpenMissions,
     OpenRoster,
     OpenSetup,

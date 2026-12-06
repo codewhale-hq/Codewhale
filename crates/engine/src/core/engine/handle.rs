@@ -130,6 +130,7 @@ pub(super) struct RustTurnOrigin {
 pub(super) struct TurnControl {
     pub id: u64,
     pub narrowing: super::host_profile::TurnNarrowing,
+    pub fleet_coordination: bool,
     pub origin: Option<RustTurnOrigin>,
     pub cancel: CancellationToken,
     pub reason: Arc<StdMutex<Option<CancelReason>>>,
@@ -152,6 +153,7 @@ impl TurnControls {
             id: self.next_id,
             narrowing: super::host_profile::TurnNarrowing::Inherit,
             origin: None,
+            fleet_coordination: false,
             cancel: CancellationToken::new(),
             reason: Arc::new(StdMutex::new(None)),
         }
@@ -166,6 +168,7 @@ pub(super) struct TurnControlGuard {
     pub controls: Arc<StdMutex<TurnControls>>,
     pub id: u64,
     pub narrowing: super::host_profile::TurnNarrowing,
+    pub fleet_coordination: bool,
     pub origin: Option<RustTurnOrigin>,
 }
 
@@ -191,6 +194,7 @@ pub struct SteerInput {
     pub(super) replace_pending: bool,
     pub content: String,
     pub(super) person_text: Option<String>,
+    pub(super) fleet_coordination: Option<bool>,
     pub(super) outcome: Option<oneshot::Sender<SteerOutcome>>,
     pub(super) owner_steer: bool,
 }
@@ -217,6 +221,7 @@ pub struct PendingSteer {
     pub replace_pending: bool,
     pub content: String,
     person_text: Option<String>,
+    pub(super) fleet_coordination: Option<bool>,
     outcome: Option<oneshot::Sender<SteerOutcome>>,
     owner_steer: bool,
 }
@@ -226,6 +231,7 @@ impl PendingSteer {
         Self {
             content,
             person_text: None,
+            fleet_coordination: None,
             outcome,
             replace_pending: false,
             owner_steer: false,
@@ -275,6 +281,7 @@ impl SteerInput {
         // settle and the verdict travels with the `PendingSteer`.
         let mut pending = PendingSteer::new(std::mem::take(&mut self.content), self.outcome.take());
         pending.replace_pending = self.replace_pending;
+        pending.fleet_coordination = self.fleet_coordination;
         pending.person_text = self.person_text.take();
         pending.owner_steer = self.owner_steer;
         pending
@@ -315,17 +322,28 @@ impl SteerPermit {
             replace_pending: false,
             content,
             person_text: None,
+            fleet_coordination: None,
             outcome: None,
             owner_steer: self.owner_steer,
         });
     }
 
     pub fn send_with_person_text(self, content: String, person_text: Option<String>) {
+        self.send_chat_input(content, person_text, None);
+    }
+
+    pub fn send_chat_input(
+        self,
+        content: String,
+        person_text: Option<String>,
+        fleet_coordination: Option<bool>,
+    ) {
         self.permit.send(SteerInput {
             turn_id: self.turn_id,
             replace_pending: false,
             content,
             person_text,
+            fleet_coordination,
             outcome: None,
             owner_steer: self.owner_steer,
         });
@@ -369,6 +387,7 @@ impl SteerPermit {
             replace_pending,
             content,
             person_text,
+            fleet_coordination: None,
             outcome: Some(outcome_tx),
             owner_steer,
         });
@@ -539,11 +558,21 @@ impl EngineHandle {
     /// Bind controls and enqueue under one lock, preserving the same FIFO as
     /// the operation mailbox even when several senders hold reserved slots.
     pub fn send_reserved_op(&self, permit: mpsc::OwnedPermit<Op>, op: Op) {
+        self.send_reserved_chat_op(permit, op, false);
+    }
+
+    pub fn send_reserved_chat_op(
+        &self,
+        permit: mpsc::OwnedPermit<Op>,
+        op: Op,
+        fleet_coordination: bool,
+    ) {
         self.send_reserved_narrowed_op(
             permit,
             op,
             super::host_profile::TurnNarrowing::Inherit,
             None,
+            fleet_coordination,
         );
     }
 
@@ -558,6 +587,7 @@ impl EngineHandle {
                 run_origin: crate::core::authority::auto_review::RunOrigin::Headless,
                 owner_present: false,
             }),
+            false,
         );
     }
 
@@ -592,7 +622,7 @@ impl EngineHandle {
                 owner_present,
             }
         };
-        self.send_reserved_narrowed_op(permit, op, narrowing, Some(origin));
+        self.send_reserved_narrowed_op(permit, op, narrowing, Some(origin), false);
     }
 
     fn send_reserved_narrowed_op(
@@ -601,6 +631,7 @@ impl EngineHandle {
         op: Op,
         narrowing: super::host_profile::TurnNarrowing,
         origin: Option<RustTurnOrigin>,
+        fleet_coordination: bool,
     ) {
         let mut controls = self
             .turn_controls
@@ -610,6 +641,7 @@ impl EngineHandle {
             let mut control = controls.fresh();
             control.narrowing = narrowing;
             control.origin = origin;
+            control.fleet_coordination = fleet_coordination;
             controls.pending.push_back(control);
         }
         permit.send(op);

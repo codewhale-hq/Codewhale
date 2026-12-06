@@ -708,6 +708,7 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
         forked.approval_receipts.clear();
         forked.window_title = None;
         forked.composer_color = None;
+        forked.fleet_coordination_mode = false;
         forked.metadata.spawn_depth = parent.metadata.spawn_depth.saturating_add(1);
         forked.metadata.mark_forked_from(&parent.metadata);
         if let Some(journal) = forked.journal.as_mut() {
@@ -741,6 +742,7 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
         // A fork starts as its own session: no inherited tab/window title.
         app.window_title = None;
         app.composer_color = None;
+        app.fleet_coordination_mode = false;
         let fork_id = forked.metadata.id.clone();
         let parent_label =
             codewhale_engine::session_manager::truncate_id(&parent.metadata.id).to_string();
@@ -1495,6 +1497,24 @@ fn persist_composer_color(app: &mut App, color: Option<String>) -> Result<(), St
     )
 }
 
+pub(crate) fn persist_fleet_coordination_mode(app: &mut App, enabled: bool) {
+    if app.current_session_id.is_none() {
+        app.fleet_coordination_mode = enabled;
+        return;
+    }
+    if persist_session_display(
+        app,
+        "fleet coordination mode",
+        "Fleet coordination mode",
+        |session| session.fleet_coordination_mode = enabled,
+        |app| app.fleet_coordination_mode = enabled,
+    )
+    .is_err()
+    {
+        app.fleet_coordination_mode = enabled;
+    }
+}
+
 fn persist_session_display(
     app: &mut App,
     setting: &str,
@@ -1751,6 +1771,7 @@ fn import_session_container(
     app.current_session_metadata = Some(imported.metadata.clone());
     app.window_title.clone_from(&imported.window_title);
     app.composer_color.clone_from(&imported.composer_color);
+    app.fleet_coordination_mode = imported.fleet_coordination_mode && app.external_agent.is_none();
     app.restore_api_messages(imported.messages.clone(), &imported);
     let picker = crate::tui::session_picker::SessionPickerView::new_selecting(
         &app.workspace,
@@ -5997,6 +6018,7 @@ mod tests {
         app.queue_message(crate::tui::app::QueuedMessage {
             display: "q".to_string(),
             skill_instruction: None,
+            fleet_coordination: false,
             skill_provenance: None,
             extension_command: None,
             approved_plan: None,
