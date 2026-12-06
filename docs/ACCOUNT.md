@@ -1,5 +1,7 @@
 # Sign in to a Codewhale account
 
+> 阅读简体中文版：[zh_hans/ACCOUNT.md](zh_hans/ACCOUNT.md)
+
 You do not need an account to use Codewhale. Local use with your own provider
 key or a local model works signed out; see [Providers](PROVIDERS.md). An
 account adds things that live outside one machine: cloud computers, account
