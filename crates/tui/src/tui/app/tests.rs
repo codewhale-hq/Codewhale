@@ -1525,6 +1525,76 @@ fn reasoning_effort_normalizes_each_exact_k3_route_without_neighbor_leakage() {
     );
 }
 
+/// The K3.1 family must ride the same normalization ladder as its K3
+/// siblings: membership keeps Low (and the intent-preserving Medium) while
+/// folding Off onto the lowest documented tier; the direct platform
+/// additionally folds Medium onto High. Outside the vendor routes the
+/// generic Moonshot collapse still applies by design.
+#[test]
+fn reasoning_effort_normalizes_each_exact_k31_route_like_its_k3_siblings() {
+    let kimi_bases = [
+        codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+        "https://api.kimi.ai/coding/v1",
+    ];
+    for base in kimi_bases {
+        for model in ["k3.1-pro", "k3.1-pro-highspeed"] {
+            assert_eq!(
+                ReasoningEffort::Off.normalize_for_route(ProviderKind::Moonshot, base, model),
+                ReasoningEffort::Low,
+                "{base} {model}: Off folds to the lowest tier"
+            );
+            assert_eq!(
+                ReasoningEffort::Low.normalize_for_route(ProviderKind::Moonshot, base, model),
+                ReasoningEffort::Low,
+                "{base} {model}: Low must survive on the membership K3.1 route"
+            );
+            assert_eq!(
+                ReasoningEffort::Medium.normalize_for_route(ProviderKind::Moonshot, base, model),
+                ReasoningEffort::Medium,
+                "{base} {model}: membership keeps the Medium intent"
+            );
+            assert_eq!(
+                ReasoningEffort::High.normalize_for_route(ProviderKind::Moonshot, base, model),
+                ReasoningEffort::High,
+                "{base} {model}"
+            );
+        }
+    }
+    let moonshot_bases = [
+        codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+        "https://api.moonshot.cn/v1",
+    ];
+    for base in moonshot_bases {
+        for model in ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"] {
+            assert_eq!(
+                ReasoningEffort::Off.normalize_for_route(ProviderKind::Moonshot, base, model),
+                ReasoningEffort::Low,
+                "{base} {model}: Off folds to the lowest tier"
+            );
+            assert_eq!(
+                ReasoningEffort::Low.normalize_for_route(ProviderKind::Moonshot, base, model),
+                ReasoningEffort::Low,
+                "{base} {model}: Low must survive on the direct K3.1 route"
+            );
+            assert_eq!(
+                ReasoningEffort::Medium.normalize_for_route(ProviderKind::Moonshot, base, model),
+                ReasoningEffort::High,
+                "{base} {model}: direct folds Medium onto High like bare kimi-k3"
+            );
+        }
+    }
+    // A custom gateway with a K3.1 spelling keeps the generic Moonshot
+    // dialect: Low inflates onto High there by design.
+    assert_eq!(
+        ReasoningEffort::Low.normalize_for_route(
+            ProviderKind::Moonshot,
+            "https://gateway.example/v1",
+            "k3.1-pro",
+        ),
+        ReasoningEffort::High,
+    );
+}
+
 #[test]
 fn picker_uses_scenario() {
     // Scenario consolidation of: picker_uses_catalog_reasoning_efforts_for_grok_46, picker_uses_catalog_reasoning_efforts_for_grok_45

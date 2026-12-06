@@ -11833,6 +11833,111 @@ fn k3_and_kimi_k3_never_cross_products_and_fail_visibly() {
     ));
 }
 
+/// The K3.1 family predicates stay route-scoped: the membership spellings
+/// match on both official membership endpoints and the direct spellings on
+/// both official direct endpoints, while custom gateways, lookalike hosts,
+/// near-miss spellings, and the opposite product's roster stay outside. The
+/// family matcher normalizes case and insignificant padding on every roster
+/// id.
+#[test]
+fn k31_family_predicates_scope_to_the_exact_vendor_routes() {
+    for base_url in [DEFAULT_KIMI_CODE_BASE_URL, "https://api.kimi.ai/coding/v1"] {
+        for model in [
+            KIMI_CODE_K31_PRO_MODEL,
+            KIMI_CODE_K31_PRO_HIGHSPEED_MODEL,
+            // The predicate is spelling-family-wide on vendor routes: the
+            // direct spellings on the membership endpoint belong to the same
+            // family gate (config-level cross-pairing validation is a
+            // separate contract).
+            MOONSHOT_KIMI_K31_PRO_MODEL,
+            MOONSHOT_KIMI_K31_PRO_HIGHSPEED_MODEL,
+        ] {
+            assert!(
+                is_kimi_code_k31_route(ProviderKind::Moonshot, base_url, model),
+                "{base_url} / {model} must be a K3.1 membership route"
+            );
+            assert!(
+                !is_kimi_k31_on_direct_platform_route(ProviderKind::Moonshot, base_url, model),
+                "{base_url} / {model} must not classify as a direct-platform K3.1 route"
+            );
+        }
+    }
+    for base_url in [DEFAULT_MOONSHOT_BASE_URL, "https://api.moonshot.cn/v1"] {
+        for model in [
+            MOONSHOT_KIMI_K31_PRO_MODEL,
+            MOONSHOT_KIMI_K31_PRO_HIGHSPEED_MODEL,
+            KIMI_CODE_K31_PRO_MODEL,
+            KIMI_CODE_K31_PRO_HIGHSPEED_MODEL,
+        ] {
+            assert!(
+                is_kimi_k31_on_direct_platform_route(ProviderKind::Moonshot, base_url, model),
+                "{base_url} / {model} must be a direct-platform K3.1 route"
+            );
+            assert!(
+                !is_kimi_code_k31_route(ProviderKind::Moonshot, base_url, model),
+                "{base_url} / {model} must not classify as a membership K3.1 route"
+            );
+        }
+    }
+    for (base_url, model) in [
+        ("https://gateway.example/v1", KIMI_CODE_K31_PRO_MODEL),
+        // A lookalike Kimi host is not the membership endpoint.
+        ("https://api.kimi.cn/coding/v1", KIMI_CODE_K31_PRO_MODEL),
+        ("https://api.kimi.com/coding/v2", KIMI_CODE_K31_PRO_MODEL),
+        (DEFAULT_KIMI_CODE_BASE_URL, "k3.1-pro-preview"),
+        (DEFAULT_KIMI_CODE_BASE_URL, "k3"),
+        (DEFAULT_MOONSHOT_BASE_URL, MOONSHOT_KIMI_K3_MODEL),
+    ] {
+        assert!(
+            !is_kimi_code_k31_route(ProviderKind::Moonshot, base_url, model),
+            "{base_url} / {model} must stay outside the K3.1 membership predicate"
+        );
+        assert!(
+            !is_kimi_k31_on_direct_platform_route(ProviderKind::Moonshot, base_url, model),
+            "{base_url} / {model} must stay outside the direct-platform K3.1 predicate"
+        );
+    }
+    // A non-Moonshot provider pointed at either vendor host keeps its own
+    // dialect.
+    assert!(!is_kimi_code_k31_route(
+        ProviderKind::Openai,
+        DEFAULT_KIMI_CODE_BASE_URL,
+        KIMI_CODE_K31_PRO_MODEL
+    ));
+    // The shared matcher normalizes case and insignificant padding.
+    assert!(is_kimi_k31_model_spelling("KIMI-K3.1-PRO"));
+    assert!(is_kimi_k31_model_spelling("  k3.1-pro-highspeed  "));
+    assert!(!is_kimi_k31_model_spelling("k3.1"));
+    assert!(!is_kimi_k31_model_spelling(" k3 "));
+}
+
+/// The K3.1 family gets its own route-header labels instead of falling off
+/// the display entirely.
+#[test]
+fn k31_routes_get_family_display_labels() {
+    assert_eq!(
+        moonshot_k3_route_display_name(DEFAULT_KIMI_CODE_BASE_URL, KIMI_CODE_K31_PRO_MODEL),
+        Some("Kimi Code membership / k3.1")
+    );
+    assert_eq!(
+        moonshot_k3_route_display_name("https://api.kimi.ai/coding/v1", "K3.1-Pro-Highspeed"),
+        Some("Kimi Code membership / k3.1")
+    );
+    assert_eq!(
+        moonshot_k3_route_display_name(DEFAULT_MOONSHOT_BASE_URL, MOONSHOT_KIMI_K31_PRO_MODEL),
+        Some("Moonshot direct / kimi-k3.1")
+    );
+    assert_eq!(
+        moonshot_k3_route_display_name("https://api.moonshot.cn/v1", "kimi-k3.1-pro-highspeed"),
+        Some("Moonshot direct / kimi-k3.1")
+    );
+    // Gateways keep no K3.1 label.
+    assert_eq!(
+        moonshot_k3_route_display_name("https://gateway.example/v1", KIMI_CODE_K31_PRO_MODEL),
+        None
+    );
+}
+
 #[test]
 fn unknown_models_pass_through_on_canonical_moonshot_endpoints() {
     for base_url in [DEFAULT_KIMI_CODE_BASE_URL, DEFAULT_MOONSHOT_BASE_URL] {

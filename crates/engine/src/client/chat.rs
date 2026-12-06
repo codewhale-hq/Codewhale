@@ -17,9 +17,9 @@ use tokio::time::timeout as tokio_timeout;
 use codewhale_config::catalog::reviewed::constants::TOGETHER_INKLING_MODEL;
 use codewhale_runtime::config::{
     is_exact_direct_moonshot_k3_route, is_exact_kimi_code_k3_route, is_exact_zai_chat_route,
-    is_exact_zai_forced_thinking_route, is_exact_zai_tiered_effort_route,
-    is_kimi_code_membership_model, minimax_m3_route_uses_max_completion_tokens,
-    moonshot_base_url_is_exact_kimi_code,
+    is_exact_zai_forced_thinking_route, is_exact_zai_tiered_effort_route, is_kimi_code_k31_route,
+    is_kimi_code_membership_model, is_kimi_k31_on_direct_platform_route,
+    minimax_m3_route_uses_max_completion_tokens, moonshot_base_url_is_exact_kimi_code,
 };
 
 use crate::llm_client::StreamEventBox;
@@ -195,6 +195,15 @@ fn apply_inkling_reasoning_effort(
 /// generic Moonshot shaping. Other Moonshot and Kimi-compatible routes accept
 /// only the generic enabled/disabled form, so the exact endpoint and bare
 /// model identifier are both part of this guard.
+///
+/// The nested `thinking.effort` dialect predates the current Kimi Code docs,
+/// which now document top-level `reasoning_effort` for the coding endpoint;
+/// the nested form is what the shipped membership models demonstrably accept
+/// in production, so do not switch shapes without a live round-trip.
+///
+/// The K3.1 membership spellings share this dialect: the family is
+/// always-reasoning like K3, so a stale raw `off` maps to the lowest tier
+/// instead of the generic disabled payload the API rejects for this family.
 fn apply_kimi_code_k3_reasoning_effort(
     body: &mut Value,
     provider: ProviderKind,
@@ -202,7 +211,9 @@ fn apply_kimi_code_k3_reasoning_effort(
     model: &str,
     effort: Option<&str>,
 ) {
-    if !is_exact_kimi_code_k3_route(provider, base_url, model) {
+    if !is_exact_kimi_code_k3_route(provider, base_url, model)
+        && !is_kimi_code_k31_route(provider, base_url, model)
+    {
         return;
     }
     let Some(effort) = effort else {
@@ -234,6 +245,9 @@ fn apply_kimi_code_k3_reasoning_effort(
 /// Moonshot `thinking: {type: disabled}` payload is not truthful for this
 /// route. Treat a legacy raw `off` as the lowest supported tier defensively;
 /// route-aware callers normalize it before it reaches this layer.
+///
+/// The K3.1 direct-platform spellings (`kimi-k3.1-pro[-highspeed]`) inherit
+/// the K3 parameter constraints verbatim and share this dialect.
 fn apply_direct_moonshot_k3_reasoning_effort(
     body: &mut Value,
     provider: ProviderKind,
@@ -241,7 +255,9 @@ fn apply_direct_moonshot_k3_reasoning_effort(
     model: &str,
     effort: Option<&str>,
 ) {
-    if !is_exact_direct_moonshot_k3_route(provider, base_url, model) {
+    if !is_exact_direct_moonshot_k3_route(provider, base_url, model)
+        && !is_kimi_k31_on_direct_platform_route(provider, base_url, model)
+    {
         return;
     }
 
@@ -3776,6 +3792,16 @@ fn should_replay_reasoning_content_for_provider(
 /// Moonshot and arbitrary OpenAI-compatible routes can also expose a `k3`
 /// model name, but only Kimi Code's exact membership-plan endpoint has this
 /// replay contract.
+///
+/// The K3.1 family spellings inherit the K3 replay contract verbatim through
+/// their own arm below — always-reasoning, so like bare K3 the arm precedes
+/// the effort check. All four spellings replay on both vendor routes (the
+/// membership and direct-platform endpoints, including the overseas
+/// `api.kimi.ai` alias); models-overview documents the K3-series constraints
+/// as shared with `kimi-k3`, and the API answers HTTP 400 — "thinking is
+/// enabled but reasoning_content is missing in assistant tool call message" —
+/// when a later tool turn's assistant message lost the field
+/// (<https://www.kimi.com/code/docs/kimi-code/error-reference.html>).
 fn should_replay_reasoning_content_for_provider_on_route(
     provider: ProviderKind,
     base_url: &str,
@@ -3789,6 +3815,16 @@ fn should_replay_reasoning_content_for_provider_on_route(
         || is_exact_kimi_code_k3_route(provider, base_url, model)
         || (is_exact_mistral_chat_route(provider, base_url)
             && mistral_model_has_native_reasoning(model))
+    {
+        return true;
+    }
+
+    // The exact-K3 matchers above only learn the bare k3 ids, and the K3.1
+    // spellings carry their own arm. The gate is deliberately narrower than
+    // extending the shared matchers, whose other consumers (effort shaping,
+    // route limits, pickers) carry different K3-only contracts.
+    if is_kimi_code_k31_route(provider, base_url, model)
+        || is_kimi_k31_on_direct_platform_route(provider, base_url, model)
     {
         return true;
     }
@@ -5632,6 +5668,185 @@ mod minimax_reasoning_replay_tests {
             "documented preserve-thinking models keep replaying history"
         );
     }
+
+    /// The K3.1 family inherits the K3 replay contract verbatim: on a tool
+    /// round the assistant message must keep `reasoning_content` on both
+    /// vendor routes (the membership endpoint, including the overseas alias,
+    /// and the direct platform) for every family spelling, even with a stale
+    /// effort `off` — the always-reasoning API answers HTTP 400 ("thinking is
+    /// enabled but reasoning_content is missing in assistant tool call
+    /// message") when the field is lost. Outside the vendor routes the
+    /// generic dialect keeps the field stripped.
+    #[test]
+    fn kimi_k31_tool_rounds_replay_reasoning_content_on_the_vendor_routes() {
+        const TOOL_ROUND_THINKING: &str = "Need to call a tool";
+        let tool_assistant_reasoning = |model: &str,
+                                        effort: Option<&str>,
+                                        provider: ProviderKind,
+                                        base_url: &str|
+         -> Option<String> {
+            let mut request = MessageRequest {
+                model: model.to_string(),
+                messages: vec![
+                    Message {
+                        role: Role::User,
+                        content: vec![ContentBlock::Text {
+                            text: "Need the date".to_string(),
+                            cache_control: None,
+                        }],
+                    },
+                    Message {
+                        role: Role::Assistant,
+                        content: vec![
+                            ContentBlock::Thinking {
+                                thinking: TOOL_ROUND_THINKING.to_string(),
+                                signature: None,
+                                state: None,
+                                redacted_data: None,
+                            },
+                            ContentBlock::ToolUse {
+                                execution_id: None,
+                                id: "tool-1".to_string(),
+                                name: "get_date".to_string(),
+                                input: serde_json::json!({}),
+                                caller: None,
+                                thought_signature: None,
+                            },
+                        ],
+                    },
+                    Message {
+                        role: Role::User,
+                        content: vec![ContentBlock::ToolResult {
+                            execution_id: None,
+                            tool_use_id: "tool-1".to_string(),
+                            content: "2026-04-23".to_string(),
+                            is_error: None,
+                            content_blocks: None,
+                        }],
+                    },
+                ],
+                max_tokens: 16,
+                system: None,
+                tools: None,
+                tool_choice: None,
+                metadata: None,
+                thinking: None,
+                reasoning_effort: effort.map(str::to_string),
+                stream: None,
+                temperature: None,
+                top_p: None,
+                safety_check: None,
+                title: None,
+            };
+            request.model = model.to_string();
+            let messages = build_chat_messages_for_request_and_provider_and_route(
+                &request, provider, base_url,
+            );
+            let assistant = messages
+                .iter()
+                .find(|message| {
+                    message.get("role").and_then(serde_json::Value::as_str) == Some("assistant")
+                })
+                .expect("assistant message");
+            assert!(
+                assistant.get("tool_calls").is_some(),
+                "fixture must stay a tool round: {assistant:?}"
+            );
+            assistant
+                .get("reasoning_content")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        };
+
+        for (label, base_url, model, effort) in [
+            ("membership", DEFAULT_KIMI_CODE_BASE_URL, "k3.1-pro", None),
+            (
+                "membership highspeed",
+                DEFAULT_KIMI_CODE_BASE_URL,
+                "k3.1-pro-highspeed",
+                None,
+            ),
+            // The vendor serves the Kimi Code membership plan on the overseas
+            // alias host and saved settings keep it verbatim: the replay
+            // contract must hold there too.
+            (
+                "membership overseas",
+                "https://api.kimi.ai/coding/v1",
+                "k3.1-pro",
+                None,
+            ),
+            // Always-reasoning: the family arm precedes the effort check,
+            // like bare K3.
+            (
+                "membership ignores a stale effort off",
+                DEFAULT_KIMI_CODE_BASE_URL,
+                "k3.1-pro",
+                Some("off"),
+            ),
+            ("direct", DEFAULT_MOONSHOT_BASE_URL, "kimi-k3.1-pro", None),
+            (
+                "direct cn highspeed",
+                "https://api.moonshot.cn/v1",
+                "kimi-k3.1-pro-highspeed",
+                None,
+            ),
+            (
+                "direct ignores a stale effort off",
+                DEFAULT_MOONSHOT_BASE_URL,
+                "kimi-k3.1-pro",
+                Some("off"),
+            ),
+            // The spelling matcher normalizes case and padding.
+            (
+                "membership is case-insensitive",
+                DEFAULT_KIMI_CODE_BASE_URL,
+                "K3.1-PRO",
+                None,
+            ),
+            (
+                "membership trims padding",
+                DEFAULT_KIMI_CODE_BASE_URL,
+                "  k3.1-pro  ",
+                None,
+            ),
+        ] {
+            assert_eq!(
+                tool_assistant_reasoning(model, effort, ProviderKind::Moonshot, base_url),
+                Some(TOOL_ROUND_THINKING.to_string()),
+                "{label}: the K3.1 replay contract must keep reasoning_content on the tool-round assistant message"
+            );
+        }
+
+        // The arm is pinned to the vendor's own routes: a custom
+        // Moonshot-compatible gateway keeps its own dialect, and so does a
+        // different provider that happens to point at a vendor host.
+        for (label, provider, base_url, model) in [
+            (
+                "custom gateway keeps its own dialect",
+                ProviderKind::Moonshot,
+                "https://gateway.example/v1",
+                "k3.1-pro",
+            ),
+            (
+                "non-moonshot provider keeps its own dialect",
+                ProviderKind::Openai,
+                DEFAULT_KIMI_CODE_BASE_URL,
+                "k3.1-pro",
+            ),
+            (
+                "non-moonshot provider on the direct platform",
+                ProviderKind::Openai,
+                DEFAULT_MOONSHOT_BASE_URL,
+                "kimi-k3.1-pro",
+            ),
+        ] {
+            assert_eq!(
+                tool_assistant_reasoning(model, None, provider, base_url),
+                None,
+                "{label}: reasoning_content must stay stripped outside the vendor routes"
+            );
+        }
+    }
 }
 
 // === #103 Phase 4: SSE decoder behavior on canned chunk sequences ============
@@ -6583,6 +6798,57 @@ mod alias_thinking_detection_tests {
         }
     }
 
+    /// The K3.1 membership spellings ride the same nested `thinking.effort`
+    /// dialect as bare K3 on both official membership endpoints — the family
+    /// is always-reasoning, so a stale raw `off` maps to the lowest tier
+    /// instead of the generic disabled payload the API rejects for this
+    /// family. A custom gateway keeps its own dialect.
+    #[test]
+    fn kimi_k31_membership_uses_the_k3_nested_thinking_dialect() {
+        for base_url in [
+            codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+            "https://api.kimi.ai/coding/v1",
+        ] {
+            for model in ["k3.1-pro", "k3.1-pro-highspeed"] {
+                for (requested, expected) in [
+                    ("off", json!({ "type": "enabled", "effort": "low" })),
+                    ("none", json!({ "type": "enabled", "effort": "low" })),
+                    ("low", json!({ "type": "enabled", "effort": "low" })),
+                    ("medium", json!({ "type": "enabled", "effort": "high" })),
+                    ("high", json!({ "type": "enabled", "effort": "high" })),
+                    ("max", json!({ "type": "enabled", "effort": "max" })),
+                ] {
+                    let mut body = json!({ "reasoning_effort": "stale" });
+                    apply_kimi_code_k3_reasoning_effort(
+                        &mut body,
+                        ProviderKind::Moonshot,
+                        base_url,
+                        model,
+                        Some(requested),
+                    );
+
+                    assert_eq!(
+                        body["thinking"], expected,
+                        "{base_url} {model} requested {requested}"
+                    );
+                    assert!(body.get("reasoning_effort").is_none());
+                }
+            }
+        }
+
+        // A custom gateway keeps its own dialect: no nested effort is
+        // injected there, and a stale disabled payload is left alone.
+        let mut gateway = json!({ "thinking": { "type": "disabled" } });
+        apply_kimi_code_k3_reasoning_effort(
+            &mut gateway,
+            ProviderKind::Moonshot,
+            "https://gateway.example/v1",
+            "k3.1-pro",
+            Some("off"),
+        );
+        assert_eq!(gateway["thinking"], json!({ "type": "disabled" }));
+    }
+
     #[test]
     fn kimi_code_k3_256k_uses_k3_reasoning_and_membership_sampling_contracts() {
         let mut body = json!({
@@ -6676,6 +6942,70 @@ mod alias_thinking_detection_tests {
         );
         assert!(provider_default.get("thinking").is_none());
         assert!(provider_default.get("reasoning_effort").is_none());
+    }
+
+    /// The K3.1 direct-platform spellings inherit the bare `kimi-k3` dialect
+    /// verbatim on both official direct endpoints: always-thinking, the
+    /// top-level ladder, and a stale generic disabled payload replaced —
+    /// never kept alongside. An omitted effort leaves the provider default
+    /// in control (no tier injected), pinning the same shape as bare K3.
+    #[test]
+    fn direct_moonshot_k31_uses_top_level_effort_and_never_disables_thinking() {
+        for base_url in [
+            codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+            "https://api.moonshot.cn/v1",
+        ] {
+            for model in ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"] {
+                for (requested, expected) in [
+                    ("off", "low"),
+                    ("none", "low"),
+                    ("low", "low"),
+                    ("medium", "high"),
+                    ("high", "high"),
+                    ("max", "max"),
+                ] {
+                    let mut body = json!({
+                        "model": model,
+                        "thinking": { "type": "disabled" },
+                    });
+                    apply_route_reasoning_controls(
+                        &mut body,
+                        ProviderKind::Moonshot,
+                        base_url,
+                        model,
+                        Some(requested),
+                    );
+
+                    assert_eq!(body["reasoning_effort"], json!(expected), "{requested}");
+                    assert!(body.get("thinking").is_none(), "{requested}: {body}");
+                }
+            }
+
+            // An omitted effort leaves the provider default in control: a
+            // stale generic `thinking` payload is still stripped, but no
+            // tier is injected.
+            let mut stale = json!({ "thinking": { "type": "disabled" } });
+            apply_route_reasoning_controls(
+                &mut stale,
+                ProviderKind::Moonshot,
+                base_url,
+                "kimi-k3.1-pro",
+                None,
+            );
+            assert_eq!(stale, json!({}), "omitted effort: {stale}");
+        }
+
+        // A custom gateway keeps its own dialect: the generic disabled
+        // payload is left alone there.
+        let mut gateway = json!({ "thinking": { "type": "disabled" } });
+        apply_route_reasoning_controls(
+            &mut gateway,
+            ProviderKind::Moonshot,
+            "https://gateway.example/v1",
+            "kimi-k3.1-pro",
+            Some("off"),
+        );
+        assert_eq!(gateway["thinking"], json!({ "type": "disabled" }));
     }
 
     #[test]

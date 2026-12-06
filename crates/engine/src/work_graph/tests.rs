@@ -1303,3 +1303,41 @@ fn web_citation_evidence_is_typed_inspectable_and_fail_closed() {
     .expect_err("credential-bearing query must fail");
     assert_eq!(query_credential, EvidenceRefError::InvalidWebCitationUrl);
 }
+
+/// The work-graph tier mirror must track `normalize_for_route`: K3.1 keeps
+/// Low on the membership route (both hosts) and folds Medium onto High on
+/// the direct platform, exactly like its K3 siblings.
+#[test]
+fn kimi_k31_routes_mirror_the_k3_work_graph_tiers() {
+    use ReasoningEffortTier::{High, Low, Medium, Off};
+    use codewhale_config::ProviderKind;
+    use codewhale_config::descriptors::defaults::{
+        DEFAULT_KIMI_CODE_BASE_URL, DEFAULT_MOONSHOT_BASE_URL,
+    };
+
+    let membership = super::model::constrained_effective_reasoning_for_route;
+    for base_url in [DEFAULT_KIMI_CODE_BASE_URL, "https://api.kimi.ai/coding/v1"] {
+        assert_eq!(
+            membership(Low, ProviderKind::Moonshot, base_url, "k3.1-pro"),
+            Some(Low)
+        );
+        assert_eq!(
+            membership(Off, ProviderKind::Moonshot, base_url, "k3.1-pro-highspeed"),
+            Some(Low)
+        );
+        assert_eq!(
+            membership(Medium, ProviderKind::Moonshot, base_url, "k3.1-pro"),
+            Some(Medium)
+        );
+    }
+    for base_url in [DEFAULT_MOONSHOT_BASE_URL, "https://api.moonshot.cn/v1"] {
+        assert_eq!(
+            membership(Low, ProviderKind::Moonshot, base_url, "kimi-k3.1-pro"),
+            Some(Low)
+        );
+        assert_eq!(
+            membership(Medium, ProviderKind::Moonshot, base_url, "kimi-k3.1-pro"),
+            Some(High)
+        );
+    }
+}

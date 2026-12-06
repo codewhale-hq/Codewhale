@@ -1360,6 +1360,18 @@
         "max_output": 131072,
         "generation_default": 131072
       },
+      "k3.1-pro": {
+        "source": "Kimi Code K3.1 membership spelling of the always-reasoning K3.1 family; carries bare k3's plan-tier-dependent budget facts (262144 safe baseline, 131072 series default ceiling). Thinking stays route-scoped: the membership contract is served only on the exact Kimi Code endpoints, so no global reasoning flag is published here.",
+        "context_window": 262144,
+        "max_output": 131072,
+        "generation_default": 131072
+      },
+      "k3.1-pro-highspeed": {
+        "source": "Kimi Code K3.1 membership spelling of the always-reasoning K3.1 family; carries bare k3's plan-tier-dependent budget facts (262144 safe baseline, 131072 series default ceiling). Thinking stays route-scoped: the membership contract is served only on the exact Kimi Code endpoints, so no global reasoning flag is published here.",
+        "context_window": 262144,
+        "max_output": 131072,
+        "generation_default": 131072
+      },
       "moonshotai/kimi-k2.7-code-highspeed": {
         "source": "preserved exact cited model lookup; see source_receipts",
         "context_window": 262144,
@@ -4158,8 +4170,12 @@
       "OPENROUTER_GLM_5_TURBO_MODEL": "z-ai/glm-5-turbo",
       "OPENROUTER_NEMOTRON_3_ULTRA_MODEL": "nvidia/nemotron-3-ultra-550b-a55b",
       "MOONSHOT_KIMI_K3_MODEL": "kimi-k3",
+      "MOONSHOT_KIMI_K31_PRO_MODEL": "kimi-k3.1-pro",
+      "MOONSHOT_KIMI_K31_PRO_HIGHSPEED_MODEL": "kimi-k3.1-pro-highspeed",
       "KIMI_CODE_K3_MODEL": "k3",
       "KIMI_CODE_K3_256K_MODEL": "k3-256k",
+      "KIMI_CODE_K31_PRO_MODEL": "k3.1-pro",
+      "KIMI_CODE_K31_PRO_HIGHSPEED_MODEL": "k3.1-pro-highspeed",
       "KIMI_CODE_HIGHSPEED_MODEL": "kimi-for-coding-highspeed",
       "TOGETHER_INKLING_MODEL": "thinkingmachines/inkling",
       "ANTHROPIC_OPUS_MODEL": "claude-opus-4-8",

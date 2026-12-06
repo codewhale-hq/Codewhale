@@ -4082,7 +4082,7 @@
       "acquisition": "api_key",
       "credential_url": "https://www.kimi.com/code/console",
       "docs_url": null,
-      "guidance": "Create a Kimi Code membership-plan API key in the Kimi Code console. This route uses api.kimi.com/coding/v1; Codewhale does not import Kimi CLI credentials."
+      "guidance": "Create a Kimi Code membership-plan API key in the Kimi Code console. This route uses an official Kimi Code coding endpoint (api.kimi.com/coding/v1 or api.kimi.ai/coding/v1); Codewhale does not import Kimi CLI credentials."
     }
   },
   "legacy_tui": {

@@ -6216,10 +6216,13 @@ fn route_picker_efforts(
     base_url: &str,
     wire_model: &str,
 ) -> Vec<ReasoningEffort> {
-    // Exact-route overrides still win over catalog metadata: Kimi Code K3 and
-    // OpenAI Codex have wire dialects the generic Models.dev shape does not
-    // fully describe.
-    if codewhale_runtime::config::is_exact_kimi_code_k3_route(provider, base_url, wire_model) {
+    // Exact-route overrides still win over catalog metadata: Kimi Code K3
+    // (including the K3.1 family spellings, which inherit the K3 contracts on
+    // the same membership endpoints) and OpenAI Codex have wire dialects the
+    // generic Models.dev shape does not fully describe.
+    if codewhale_runtime::config::is_exact_kimi_code_k3_route(provider, base_url, wire_model)
+        || codewhale_runtime::config::is_kimi_code_k31_route(provider, base_url, wire_model)
+    {
         return KIMI_CODE_K3_PICKER_EFFORTS.to_vec();
     }
     if provider == ProviderKind::OpenaiCodex {
@@ -6385,6 +6388,48 @@ fn default_picker_effort_idx(
 mod tests {
     use super::*;
     use codewhale_config::catalog::CatalogRefreshError;
+
+    /// The K3.1 membership route must offer the K3 ladder — without the arm
+    /// the generic default list hides the documented Low/Medium rungs the
+    /// route actually honors, mirroring the bare-k3 treatment. A gateway URL
+    /// keeps the generic ladder: the dialect is vendor-route scoped, not
+    /// spelling scoped.
+    #[test]
+    fn kimi_k31_membership_route_offers_the_k3_effort_ladder() {
+        for base_url in [
+            codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+            "https://api.kimi.ai/coding/v1",
+        ] {
+            for model in ["k3.1-pro", "k3.1-pro-highspeed"] {
+                assert_eq!(
+                    picker_efforts_for_route(ProviderKind::Moonshot, base_url, model, false),
+                    picker_efforts_for_route(
+                        ProviderKind::Moonshot,
+                        base_url,
+                        codewhale_config::catalog::reviewed::constants::KIMI_CODE_K3_MODEL,
+                        false,
+                    ),
+                    "{base_url} {model}: the K3.1 membership route must offer bare k3's ladder"
+                );
+            }
+        }
+        // A gateway spelling keeps the generic dialect, exactly like bare k3
+        // on the same gateway.
+        assert_eq!(
+            picker_efforts_for_route(
+                ProviderKind::Moonshot,
+                "https://gateway.example/v1",
+                "k3.1-pro",
+                false,
+            ),
+            picker_efforts_for_route(
+                ProviderKind::Moonshot,
+                "https://gateway.example/v1",
+                codewhale_config::catalog::reviewed::constants::KIMI_CODE_K3_MODEL,
+                false,
+            ),
+        );
+    }
 
     #[test]
     fn picker_ladder_drops_rungs_that_resolve_to_an_offered_tier() {

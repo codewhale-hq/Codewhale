@@ -6631,7 +6631,7 @@ impl Config {
                     credential_help_for_provider_route(provider, &self.active_route_base_url());
                 if moonshot_base_url_is_exact_kimi_code(&self.active_route_base_url()) {
                     anyhow::bail!(
-                        "Kimi Code membership-plan API key not found. Get a plan key: {}. This route uses api.kimi.com/coding/v1 and does not import Kimi CLI credentials. Run 'codewhale auth set --provider moonshot', set {}, or add [{}] api_key.",
+                        "Kimi Code membership-plan API key not found. Get a plan key: {}. This route uses an official Kimi Code coding endpoint (api.kimi.com/coding/v1 or api.kimi.ai/coding/v1) and does not import Kimi CLI credentials. Run 'codewhale auth set --provider moonshot', set {}, or add [{}] api_key.",
                         credential_help
                             .credential_url
                             .unwrap_or(KIMI_CODE_MEMBERSHIP_PLAN_CONSOLE_URL),
@@ -6643,7 +6643,7 @@ impl Config {
                     "Moonshot/Kimi API key not found. Get a key: {}. Run 'codewhale auth set --provider moonshot', \
                      set {}, or add [{}] api_key. \
                      For a Kimi Code plan key, set [providers.moonshot] base_url = \
-                     \"https://api.kimi.com/coding/v1\" and model = \"kimi-for-coding\".",
+                     \"https://api.kimi.com/coding/v1\" (or api.kimi.ai/coding/v1) and model = \"kimi-for-coding\".",
                     credential_help
                         .credential_url
                         .unwrap_or("https://platform.kimi.ai/console/api-keys"),
@@ -9478,6 +9478,60 @@ pub fn is_exact_kimi_code_bare_k3_route(
         && model.trim().eq_ignore_ascii_case(KIMI_CODE_K3_MODEL)
 }
 
+/// The K3.1 membership spellings as one fact, beside the K3-era
+/// [`KIMI_CODE_MEMBERSHIP_MODELS`] roster: the shared spelling matcher
+/// iterates these instead of restating the ids.
+pub const KIMI_CODE_K31_MODELS: [&str; 2] =
+    [KIMI_CODE_K31_PRO_MODEL, KIMI_CODE_K31_PRO_HIGHSPEED_MODEL];
+
+/// The K3.1 direct-platform spellings as one fact, beside the K3-era
+/// [`MOONSHOT_DIRECT_PLATFORM_MODELS`] roster (same consumers).
+pub const MOONSHOT_KIMI_K31_MODELS: [&str; 2] = [
+    MOONSHOT_KIMI_K31_PRO_MODEL,
+    MOONSHOT_KIMI_K31_PRO_HIGHSPEED_MODEL,
+];
+
+/// Whether `model` is one of the K3.1 family spellings across the Kimi Code
+/// and direct-platform routes, case-insensitive with insignificant padding.
+/// The family inherits the K3 parameter constraints verbatim — the two
+/// direct-platform spellings sit in models-overview's K3-series column, and
+/// the two bare membership spellings inherit the family contract through the
+/// Kimi Code model documentation — so every family-gated wire contract
+/// shares this single spelling list.
+#[must_use]
+pub fn is_kimi_k31_model_spelling(model: &str) -> bool {
+    let model = model.trim();
+    KIMI_CODE_K31_MODELS
+        .iter()
+        .chain(MOONSHOT_KIMI_K31_MODELS.iter())
+        .any(|id| model.eq_ignore_ascii_case(id))
+}
+
+/// Whether a route is the exact Kimi Code membership endpoint carrying any
+/// K3.1 family spelling. Mirrors [`is_exact_kimi_code_k3_route`] for the
+/// K3.1 family: endpoint-sensitive consumers (route pinning, request
+/// shaping) must not let the membership spellings silently fall back to
+/// Moonshot's direct API route.
+#[must_use]
+pub fn is_kimi_code_k31_route(provider: ProviderKind, base_url: &str, model: &str) -> bool {
+    provider == ProviderKind::Moonshot
+        && moonshot_base_url_is_exact_kimi_code(base_url)
+        && is_kimi_k31_model_spelling(model)
+}
+
+/// The direct-platform counterpart of [`is_kimi_code_k31_route`]: the exact
+/// Moonshot direct platform carrying any K3.1 family spelling.
+#[must_use]
+pub fn is_kimi_k31_on_direct_platform_route(
+    provider: ProviderKind,
+    base_url: &str,
+    model: &str,
+) -> bool {
+    provider == ProviderKind::Moonshot
+        && moonshot_base_url_is_exact_direct_platform(base_url)
+        && is_kimi_k31_model_spelling(model)
+}
+
 /// Whether a route is one of Z.ai's exact first-party Chat endpoints.
 #[must_use]
 pub fn is_exact_zai_chat_route(provider: ProviderKind, base_url: &str) -> bool {
@@ -9913,8 +9967,14 @@ pub fn moonshot_k3_route_display_name(base_url: &str, model: &str) -> Option<&'s
     if is_exact_kimi_code_k3_route(ProviderKind::Moonshot, base_url, model) {
         return Some("Kimi Code membership / k3-256k");
     }
+    if is_kimi_code_k31_route(ProviderKind::Moonshot, base_url, model) {
+        return Some("Kimi Code membership / k3.1");
+    }
     if is_exact_direct_moonshot_k3_route(ProviderKind::Moonshot, base_url, model) {
         return Some("Moonshot direct / kimi-k3");
+    }
+    if is_kimi_k31_on_direct_platform_route(ProviderKind::Moonshot, base_url, model) {
+        return Some("Moonshot direct / kimi-k3.1");
     }
     None
 }

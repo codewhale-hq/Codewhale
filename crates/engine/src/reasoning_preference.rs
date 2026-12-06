@@ -253,13 +253,21 @@ impl ReasoningEffort {
         wire_model: &str,
     ) -> Self {
         let normalized = self.normalize_for_provider(provider);
-        if codewhale_runtime::config::is_exact_kimi_code_k3_route(provider, base_url, wire_model) {
+        // The K3.1 family spellings inherit the K3 parameter constraints on
+        // the same vendor routes, so they ride the same two arms: without
+        // them the generic Moonshot tail below silently inflates the
+        // auto-selected Low onto High at dispatch time, not just in display.
+        if codewhale_runtime::config::is_exact_kimi_code_k3_route(provider, base_url, wire_model)
+            || codewhale_runtime::config::is_kimi_code_k31_route(provider, base_url, wire_model)
+        {
             return match normalized {
                 Self::Off => Self::Low,
                 other => other,
             };
         }
         if codewhale_runtime::config::is_exact_direct_moonshot_k3_route(
+            provider, base_url, wire_model,
+        ) || codewhale_runtime::config::is_kimi_k31_on_direct_platform_route(
             provider, base_url, wire_model,
         ) {
             return match normalized {

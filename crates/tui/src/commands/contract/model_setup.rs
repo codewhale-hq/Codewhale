@@ -123,17 +123,23 @@ fn select_model(
             } else {
                 // `/model` normally resolves against the active provider's
                 // catalog-default endpoint so it retains the existing local
-                // provider/model validation. The one endpoint-sensitive model
-                // selection is Kimi Code's bare `k3`: resolve it against the
-                // committed Kimi Code route rather than silently falling back to
-                // Moonshot's direct API route. Do not pass an unrelated stale
-                // endpoint through here; doing so would turn a foreign provider
-                // model into an apparent custom-route selection.
-                let route_base_url = codewhale_runtime::config::is_exact_kimi_code_k3_route(
+                // provider/model validation. The endpoint-sensitive model
+                // selections are Kimi Code's bare `k3` and the K3.1 family
+                // spellings on the committed Kimi Code route: resolve them
+                // against the committed Kimi Code route rather than silently
+                // falling back to Moonshot's direct API route. Do not pass an
+                // unrelated stale endpoint through here; doing so would turn a
+                // foreign provider model into an apparent custom-route
+                // selection.
+                let route_base_url = (codewhale_runtime::config::is_exact_kimi_code_k3_route(
                     app.api_provider,
                     &app.active_route_base_url,
                     &model_id,
-                )
+                ) || codewhale_runtime::config::is_kimi_code_k31_route(
+                    app.api_provider,
+                    &app.active_route_base_url,
+                    &model_id,
+                ))
                 .then(|| app.active_route_base_url.clone());
                 Some(
                     codewhale_engine::route_runtime::resolve_route_candidate_with_context_metadata(

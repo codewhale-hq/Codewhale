@@ -686,14 +686,19 @@ impl ModelInventory {
                             == codewhale_config::route::CapabilityState::Supported;
                     }
                     // Do not promote bare `k3` into the global capability
-                    // catalog. Its thinking trace contract belongs only to
-                    // Kimi Code's exact membership-plan route.
+                    // catalog. Its thinking trace contract — shared by the
+                    // K3.1 family spellings — belongs only to Kimi Code's
+                    // exact membership-plan route.
                     if !user_declared
-                        && codewhale_runtime::config::is_exact_kimi_code_k3_route(
+                        && (codewhale_runtime::config::is_exact_kimi_code_k3_route(
                             provider,
                             &route.candidate.endpoint().base_url,
                             route.candidate.wire_model_id().as_str(),
-                        )
+                        ) || codewhale_runtime::config::is_kimi_code_k31_route(
+                            provider,
+                            &route.candidate.endpoint().base_url,
+                            route.candidate.wire_model_id().as_str(),
+                        ))
                     {
                         capability.thinking_supported = true;
                     }

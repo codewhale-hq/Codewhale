@@ -2596,6 +2596,78 @@ fn moonshot_kimi_code_smoke_config_set_then_resolve() -> Result<()> {
     Ok(())
 }
 
+/// The loose membership recognition (default-model fallback, official-host
+/// scoping) must stay a superset of the exact route gate: both membership
+/// hosts, case- and trailing-slash-insensitively, with insignificant
+/// surrounding whitespace trimmed the same way the exact gate trims it,
+/// while lookalike hosts and neighboring paths stay outside.
+#[test]
+fn kimi_code_loose_route_recognition_covers_both_membership_hosts() {
+    for base_url in [
+        DEFAULT_KIMI_CODE_BASE_URL,
+        "https://api.kimi.com/coding/v1/",
+        "https://api.kimi.ai/coding/v1",
+        "https://api.kimi.ai/coding/v1/",
+        "  https://api.kimi.com/coding/v1/  ",
+        "  HTTPS://API.KIMI.AI/coding/v1/  ",
+    ] {
+        assert!(
+            moonshot_base_url_uses_kimi_code(base_url),
+            "{base_url} must be recognized as a Kimi Code membership route"
+        );
+        assert!(
+            provider_base_url_is_official(ProviderKind::Moonshot, base_url),
+            "{base_url} must be an official Moonshot route"
+        );
+        assert!(
+            provider::is_exact_kimi_code_route(ProviderKind::Moonshot, base_url),
+            "{base_url} must stay an exact Kimi Code membership route"
+        );
+    }
+    // Loose recognition and official-host scoping cover neighboring
+    // Kimi-hosted /coding paths on both hosts, while the exact gate does not
+    // widen with them.
+    for base_url in [
+        "https://api.kimi.com/coding",
+        "https://api.kimi.com/coding/",
+        "https://api.kimi.ai/coding",
+        "https://api.kimi.ai/coding/",
+    ] {
+        assert!(
+            moonshot_base_url_uses_kimi_code(base_url),
+            "{base_url} must stay inside the loose membership recognition"
+        );
+        assert!(
+            provider_base_url_is_official(ProviderKind::Moonshot, base_url),
+            "{base_url} must stay an official Moonshot route"
+        );
+        assert!(
+            !provider::is_exact_kimi_code_route(ProviderKind::Moonshot, base_url),
+            "{base_url} must not become an exact membership route"
+        );
+    }
+    for lookalike in [
+        "https://api.kimi.com/v1",
+        "https://api.kimi.ai/v1",
+        "https://api.kimi.cn/coding/v1",
+        "https://kimi.com/coding/v1",
+        "http://api.kimi.ai/coding/v1",
+        "https://api.example.com/coding/v1",
+    ] {
+        assert!(
+            !moonshot_base_url_uses_kimi_code(lookalike),
+            "{lookalike} must not be recognized as a Kimi Code membership route"
+        );
+    }
+    // The direct platform stays official while remaining outside the
+    // membership family.
+    assert!(provider_base_url_is_official(
+        ProviderKind::Moonshot,
+        DEFAULT_MOONSHOT_BASE_URL
+    ));
+    assert!(!moonshot_base_url_uses_kimi_code(DEFAULT_MOONSHOT_BASE_URL));
+}
+
 #[test]
 fn moonshot_provider_config_values_round_trip() -> Result<()> {
     let mut config = ConfigToml::default();

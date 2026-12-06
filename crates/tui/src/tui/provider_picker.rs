@@ -1420,9 +1420,15 @@ impl ProviderReasoningSummary {
 
         // The bare `k3` ID is deliberately not listed as a generic Moonshot
         // model. Kimi Code owns this reasoning contract only at its exact
-        // membership-plan endpoint, so surface the capability before key
-        // entry without attributing it to neighboring Moonshot routes.
+        // membership-plan endpoints (including the K3.1 family spellings,
+        // which inherit the K3 contracts there), so surface the capability
+        // before key entry without attributing it to neighboring Moonshot
+        // routes.
         if codewhale_runtime::config::is_exact_kimi_code_k3_route(
+            provider,
+            base_url,
+            &route.wire_model,
+        ) || codewhale_runtime::config::is_kimi_code_k31_route(
             provider,
             base_url,
             &route.wire_model,
@@ -3008,15 +3014,21 @@ impl ProviderPickerView {
         self.selected_context_window = None;
         let provider = self.selected_provider();
         let route = &self.rows[self.selected_idx].default_route;
+        let base_url = &self.rows[self.selected_idx].base_url;
         let kimi_code_k3 = codewhale_runtime::config::is_exact_kimi_code_k3_route(
             provider,
-            &self.rows[self.selected_idx].base_url,
+            base_url,
+            &route.wire_model,
+        ) || codewhale_runtime::config::is_kimi_code_k31_route(
+            provider,
+            base_url,
             &route.wire_model,
         );
         // Recovery must restore the configured wire route, not replace bare
-        // K3 with whichever generic Moonshot catalog entry happens to sort
-        // first. Keep this route-local; `k3` is intentionally not added to
-        // the global Moonshot catalog.
+        // K3 (or a K3.1 membership spelling) with whichever generic Moonshot
+        // catalog entry happens to sort first. Keep this route-local; the
+        // membership ids are intentionally not added to the global Moonshot
+        // catalog.
         let preferred = if kimi_code_k3 {
             route.wire_model.clone()
         } else {
@@ -4418,8 +4430,10 @@ impl ProviderPickerView {
                         Style::default().fg(palette::TEXT_MUTED),
                     )),
                     Line::from(Span::styled(
-                        self.tr(MessageId::KimiCodePlanRouteHint)
-                            .replace("{route}", codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL),
+                        self.tr(MessageId::KimiCodePlanRouteHint).replace(
+                            "{route}",
+                            "api.kimi.com/coding/v1 | api.kimi.ai/coding/v1",
+                        ),
                         Style::default().fg(palette::TEXT_MUTED),
                     )),
                     Line::from(Span::styled(
@@ -7336,7 +7350,10 @@ api_key = "fixture-moonshot-key"
         let rendered = render_text(&picker, 120, 24);
 
         assert!(rendered.contains("https://www.kimi.com/code/console"));
-        assert!(rendered.contains("api.kimi.com/coding/v1"));
+        // Both membership hosts are listed with the locale-neutral `|`
+        // separator: the `{route}` replacement must not embed a hard-coded
+        // English connector into translated hints.
+        assert!(rendered.contains("api.kimi.com/coding/v1 | api.kimi.ai/coding/v1"));
         assert!(rendered.contains("does not import Kimi CLI credentials"));
         assert!(!rendered.contains("https://platform.kimi.ai/console/api-keys"));
         assert!(!rendered.contains("OAuth"));
