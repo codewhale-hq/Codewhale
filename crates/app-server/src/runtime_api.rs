@@ -10065,6 +10065,11 @@ async fn call_mcp_app_tool(
             "MCP app tool arguments must be a JSON object",
         ));
     }
+    let prefixed = codewhale_engine::mcp::McpPool::mcp_model_tool_name(&name, tool);
+    state
+        .runtime_threads
+        .check_mcp_app_tool_policy(&state.workspace, &prefixed)
+        .map_err(ApiError::forbidden)?;
     let handle = resolve_mcp_app_pool(&state, &name).await?;
     let result = codewhale_engine::mcp::call_app_tool_unlocked(&handle, &name, tool, req.arguments)
         .await

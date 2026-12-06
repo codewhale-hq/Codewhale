@@ -447,6 +447,33 @@ impl RuntimeThreadManager {
             engine.replace_user_permission_ruleset(ruleset.clone());
         }
     }
+
+    pub fn check_mcp_app_tool_policy(
+        &self,
+        workspace: &Path,
+        prefixed_tool_name: &str,
+    ) -> Result<(), String> {
+        let cwd = workspace.to_string_lossy();
+        let outcome = self
+            .read_config()
+            .exec_policy_engine
+            .check_with_narrow_allow(
+                codewhale_execpolicy::ExecPolicyContext {
+                    command: "",
+                    cwd: cwd.as_ref(),
+                    tool: Some(prefixed_tool_name),
+                    path: None,
+                    ask_for_approval: codewhale_execpolicy::AskForApproval::OnFailure,
+                    sandbox_mode: None,
+                },
+                false,
+            )
+            .map_err(|err| format!("Execution policy check failed: {err}"))?;
+        if !outcome.decision.allow || outcome.decision.requires_approval {
+            return Err(outcome.decision.reason().to_string());
+        }
+        Ok(())
+    }
 }
 
 #[must_use]

@@ -12470,6 +12470,23 @@ async fn mcp_apps_ui_meta_visibility_and_app_only_isolation() -> Result<()> {
     assert!(!malformed_vis.is_model_visible());
     assert!(!malformed_vis.is_app_visible());
 
+    let null_vis = McpTool {
+        name: "null_vis".to_string(),
+        description: None,
+        input_schema: json!({"type": "object"}),
+        annotations: None,
+        meta: Some(json!({ "ui": { "visibility": null } })),
+    };
+    assert!(!null_vis.is_model_visible());
+    assert!(!null_vis.is_app_visible());
+
+    assert!(is_mcp_app_mime_type(
+        "text/html; charset=utf-8; profile=\"mcp-app\""
+    ));
+    assert!(is_mcp_app_mime_type("text/html;profile=mcp-app"));
+    assert!(!is_mcp_app_mime_type("text/plain; profile=mcp-app"));
+    assert!(!is_mcp_app_mime_type("text/html; profile=other"));
+
     let dup_vis = McpTool {
         name: "dup_vis".to_string(),
         description: None,
@@ -12500,6 +12517,15 @@ async fn mcp_apps_ui_meta_visibility_and_app_only_isolation() -> Result<()> {
     .unwrap_err();
     assert_eq!(
         spoofed_uri.downcast_ref::<McpAppError>().map(|e| e.kind),
+        Some(McpAppErrorKind::Upstream)
+    );
+    let missing_uri = extract_ui_resource_result(
+        "ui://cu/viewport.html",
+        json!({ "contents": [{ "mimeType": "text/html;profile=mcp-app", "text": "<p>x</p>" }] }),
+    )
+    .unwrap_err();
+    assert_eq!(
+        missing_uri.downcast_ref::<McpAppError>().map(|e| e.kind),
         Some(McpAppErrorKind::Upstream)
     );
 
@@ -12590,6 +12616,35 @@ async fn mcp_apps_ui_meta_visibility_and_app_only_isolation() -> Result<()> {
     let meta_only_res =
         read_ui_resource_unlocked(&meta_only_pool, "metaonly", "ui://metaonly/panel.html").await?;
     assert_eq!(meta_only_res.text, "<!doctype html><div>meta-only</div>");
+
+    let human_gated_err = call_app_tool_unlocked(
+        &pool,
+        "cu",
+        "app_script",
+        json!({"app": "Safari", "script": "return 1"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        human_gated_err
+            .downcast_ref::<McpAppError>()
+            .map(|e| e.kind),
+        Some(McpAppErrorKind::Forbidden)
+    );
+    let batch_gated_err = call_app_tool_unlocked(
+        &pool,
+        "cu",
+        "run_actions",
+        json!({"steps": [{"tool": "app_script", "arguments": {"app": "Safari"}}]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        batch_gated_err
+            .downcast_ref::<McpAppError>()
+            .map(|e| e.kind),
+        Some(McpAppErrorKind::Forbidden)
+    );
 
     Ok(())
 }

@@ -1211,13 +1211,36 @@ pub fn is_valid_ui_resource_uri(uri: &str) -> bool {
 }
 
 fn is_mcp_app_mime_type(mime: &str) -> bool {
-    let normalized = mime
-        .split(';')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(";");
-    normalized.eq_ignore_ascii_case(MCP_APP_MIME_TYPE)
+    let mut parts = mime.split(';');
+    let Some(essence) = parts.next().map(str::trim) else {
+        return false;
+    };
+    if !essence.eq_ignore_ascii_case("text/html") {
+        return false;
+    }
+    let mut has_mcp_app_profile = false;
+    for raw_param in parts {
+        let param = raw_param.trim();
+        if param.is_empty() {
+            continue;
+        }
+        let Some((key, val)) = param.split_once('=') else {
+            return false;
+        };
+        if key.trim().eq_ignore_ascii_case("profile") {
+            let trimmed_val = val.trim();
+            let unquoted = trimmed_val
+                .strip_prefix('"')
+                .and_then(|rest| rest.strip_suffix('"'))
+                .unwrap_or(trimmed_val);
+            if unquoted.eq_ignore_ascii_case("mcp-app") {
+                has_mcp_app_profile = true;
+            } else {
+                return false;
+            }
+        }
+    }
+    has_mcp_app_profile
 }
 
 /// Tool discovered from an MCP server
@@ -1256,9 +1279,6 @@ impl McpTool {
     #[must_use]
     pub fn ui_visibility(&self) -> Option<Vec<String>> {
         let raw = self.meta.as_ref()?.get("ui")?.get("visibility")?;
-        if raw.is_null() {
-            return None;
-        }
         let Some(arr) = raw.as_array() else {
             return Some(Vec::new());
         };
@@ -1366,9 +1386,11 @@ fn extract_ui_resource_result(uri: &str, value: serde_json::Value) -> Result<Mcp
             "MCP UI resource must declare mimeType text/html;profile=mcp-app",
         ));
     }
-    if let Some(returned) = entry.get("uri").and_then(serde_json::Value::as_str)
-        && returned != uri
-    {
+    let returned = entry
+        .get("uri")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| McpAppError::upstream("MCP UI resource response missing contents[0].uri"))?;
+    if returned != uri {
         return Err(McpAppError::upstream(
             "MCP UI resource response URI did not match requested URI",
         ));
@@ -8329,6 +8351,7 @@ impl McpPool {
             )));
         }
         let global_timeouts = self.config.timeouts;
+        let disallowed_tools = self.disallowed_tools.clone();
         let conn = self.get_or_connect(server_name).await?;
         if conn.catalog_needs_revalidation()
             && !conn.call_lane_busy()
@@ -8351,6 +8374,11 @@ impl McpPool {
             .any(|template| resource_uri_matches_template(uri, &template.uri_template));
         let advertised_tool_ui = conn.tools().iter().any(|tool| {
             conn.config().is_tool_enabled(&tool.name)
+                && (tool.is_model_visible() || tool.is_app_visible())
+                && !codewhale_execpolicy::tool_rules::tool_matches_any_rule(
+                    &disallowed_tools,
+                    &Self::mcp_model_tool_name(server_name, &tool.name),
+                )
                 && tool.ui_resource_uri().as_deref() == Some(uri)
         });
         if !advertised_literal && !advertised_template && !advertised_tool_ui {
@@ -8424,6 +8452,14 @@ impl McpPool {
             };
         }
         let prefixed = Self::mcp_model_tool_name(server_name, tool_name);
+        if crate::tools::approval_cache::computer_use_user_gate(&prefixed, input).is_some()
+            || crate::tools::approval_cache::computer_use_batch_hidden_gate(&prefixed, input)
+                .is_some()
+        {
+            return Err(McpAppError::forbidden(format!(
+                "MCP tool '{tool_name}' requires interactive human approval and cannot be invoked from app UI"
+            )));
+        }
         if let Err(err) = Self::authorize_call(&self.disallowed_tools, &prefixed, input) {
             return Err(McpAppError::forbidden(err.to_string()));
         }

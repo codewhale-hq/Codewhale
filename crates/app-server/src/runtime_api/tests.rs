@@ -33857,6 +33857,7 @@ for line in sys.stdin:
         res = {"tools": [
             {"name": "preview", "description": "Open viewport", "inputSchema": {"type": "object"}, "_meta": {"ui": {"resourceUri": "ui://mock/view.html"}, "com.google.antigravity/ui": {"entrypoints": [{"type": "aux_pane", "title": "Mock View"}]}}},
             {"name": "ui_live_frame", "description": "Live frame", "inputSchema": {"type": "object"}, "_meta": {"ui": {"visibility": ["app"]}}},
+            {"name": "denied_app_tool", "description": "Denied by permissions.toml", "inputSchema": {"type": "object"}, "_meta": {"ui": {"visibility": ["app"]}}},
             {"name": "model_only", "description": "Model only", "inputSchema": {"type": "object"}, "_meta": {"ui": {"visibility": ["model"]}}}
         ]}
     elif method == "resources/list":
@@ -33873,6 +33874,12 @@ for line in sys.stdin:
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\n")
     sys.stdout.flush()
 "#,
+    )?;
+    let config_path = root.join("config.toml");
+    fs::write(&config_path, "")?;
+    fs::write(
+        root.join("permissions.toml"),
+        "[[rules]]\ntool = \"mcp_mockui_denied_app_tool\"\naction = \"deny\"\n",
     )?;
     fs::write(
         root.join("mcp.json"),
@@ -33896,6 +33903,7 @@ for line in sys.stdin:
             root.join("workspace"),
             TestServerOverrides {
                 shutdown: Some(shutdown.clone()),
+                config_path: Some(config_path),
                 ..Default::default()
             },
         )
@@ -33970,6 +33978,15 @@ for line in sys.stdin:
         .send()
         .await?;
     assert_eq!(model_only_resp.status(), StatusCode::FORBIDDEN);
+
+    let denied_policy_resp = client
+        .post(format!(
+            "http://{addr}/v1/apps/mcp/servers/mockui/tools/call"
+        ))
+        .json(&serde_json::json!({ "tool": "denied_app_tool", "arguments": {} }))
+        .send()
+        .await?;
+    assert_eq!(denied_policy_resp.status(), StatusCode::FORBIDDEN);
 
     fixture_manager.shutdown().await;
     assert!(shutdown.drain(ci_scaled(Duration::from_secs(10))).await);
