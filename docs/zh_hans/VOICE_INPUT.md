@@ -3,7 +3,7 @@
 > 英文原文：[VOICE_INPUT.md](../VOICE_INPUT.md)。
 > 最后与英文同步日期（last synced with English revision）：2026-12-06。
 
-用口述代替打字输入到编辑器（composer）。Codewhale 会调用命令行录音工具从麦克风录音，把音频发送给一个语音转文字后端，并将识别结果插入光标位置。在你运行语音命令之前，不会进行任何录音。
+用口述代替打字输入到输入框（composer）。Codewhale 会调用命令行录音工具从麦克风录音，把音频发送给一个语音转文字后端，并将识别结果插入光标位置。在你运行语音命令之前，不会进行任何录音。
 
 本文档介绍终端中的语音输入。关于 Codewhale 自身消息的写作规范，请参见[语气与终端章程](./VOICE.md)；语音合成与其他媒体路由见[语音、翻译与视频模型](./MEDIA_MODELS.md)。
 
@@ -31,7 +31,7 @@
 
 ### 口述
 
-运行 `/voice` 后即可说话。状态栏会显示 `Recording... speak now · pause to finish`，说话过程中编辑器里会实时出现文字预览。停顿 1 秒或录音满 10 秒后自动停止（以先到者为准），没有提前终止按键。最终识别文本会替换预览，发送前你可以继续编辑。
+运行 `/voice` 后即可说话。状态栏会显示 `Recording... speak now · pause to finish`，说话过程中输入框里会实时出现文字预览。停顿 1 秒或录音满 10 秒后自动停止（以先到者为准），没有提前终止按键。最终识别文本会替换预览，发送前你可以继续编辑。
 
 每次 `/voice` 对应一次录音。说下一句时再次运行即可。
 
@@ -40,9 +40,9 @@
 开启自动发送后，如果口述内容以 `send it`、`发送` 或 `發送` 结尾，系统会去掉该触发词并直接提交：
 
 - 说“ship the fix, send it”会提交 `ship the fix`。
-- 只说“send it”会提交编辑器里已有的内容。
+- 只说“send it”会提交输入框里已有的内容。
 
-如果没有这些结尾词，文字会照常插入编辑器，不会自动发送。再次运行 `/voicesend` 可关闭自动发送。
+如果没有这些结尾词，文字会照常插入输入框，不会自动发送。再次运行 `/voicesend` 可关闭自动发送。
 
 ### 语音控制
 
@@ -83,7 +83,7 @@
 | `Voice: no API key configured for the active provider` | 即将运行的后端需要尚未设置的密钥。请配置对应密钥，或通过 `CODEWHALE_ASR_MODEL` 选择其他后端。 |
 | `Voice: no speech detected, recording too short` | 录音工具未检测到高于语音阈值的声音。 |
 | `Voice: transcription request failed` | 后端返回错误，具体原因附在消息之后。 |
-| `Voice: nothing to send` | 转写结果为空，或在编辑器为空时说了“send it”。 |
+| `Voice: nothing to send` | 转写结果为空，或在输入框为空时说了“send it”。 |
 
 ## 从其他客户端使用
 
