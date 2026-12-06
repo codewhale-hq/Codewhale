@@ -839,20 +839,6 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     ),
     // ── work ────────────────────────────────────────────────────────────
     def(
-        "chrome_density",
-        SettingKind::Enum(&[
-            SettingOption::new("comfortable", "ConfigValueComfortableDensity", ""),
-            SettingOption::new("quiet", "ConfigValueQuietDensity", ""),
-        ]),
-        "comfortable",
-        ui(
-            TAB_WORK,
-            "workbar",
-            "ConfigLabelChromeDensity",
-            "ConfigHintChromeDensity",
-        ),
-    ),
-    def(
         "composer_density",
         SettingKind::Enum(DENSITY),
         "comfortable",
@@ -931,6 +917,20 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
             "workbar",
             "ConfigLabelWorkSurfacePlacement",
             "ConfigHintWorkSurfacePlacement",
+        ),
+    ),
+    def(
+        "chrome_density",
+        SettingKind::Enum(&[
+            SettingOption::new("comfortable", "ConfigValueComfortableDensity", ""),
+            SettingOption::new("quiet", "ConfigValueQuietDensity", ""),
+        ]),
+        "comfortable",
+        ui(
+            TAB_WORK,
+            "workbar",
+            "ConfigLabelChromeDensity",
+            "ConfigHintChromeDensity",
         ),
     ),
     def(

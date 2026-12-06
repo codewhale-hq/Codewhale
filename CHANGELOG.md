@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Settings, choice editors and model and provider pickers follow the active chat theme. The Underwater theme carries its ocean lighting into these screens, and a slim scrollbar shows your position in long lists.
-- In **Settings → Work → Footer density**, choose **Quiet** to hide idle readings while keeping model and context controls within reach. **Comfortable** keeps the familiar layout.
+- Open **Settings → Work** and set **Footer density** to **Quiet** to hide idle readings while keeping model and context controls within reach. **Comfortable** keeps the familiar layout.
 - With a preference highlighted in Settings, press **F2** to open its source and storage details. **Ctrl+R** removes the active override, even if you explicitly saved the default value. Resetting thinking restores the inherited profile, project or model setting. Fleet-controlled thinking identifies its owner.
 - The Engine installs six starter skills. Optional guides are available from the marketplace. Upgrades preserve guides you edited.
 

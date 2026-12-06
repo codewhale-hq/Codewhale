@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "46a08997d8f0804d200f7ca3e9089f6d3be3c467cb4cd3d5619adebb5b039bfe"
+    "sha256": "b22a0c0f4a2fcaf58e348fbf94a645f3873d4527667241a4c82c7603bb6bda09"
   },
   "features": [
     {
@@ -941,7 +941,7 @@
     {
       "id": "settings",
       "name": "Settings",
-      "summary": "Inspect a preference’s source with F2 and remove its override with Ctrl+R. Generate an editor schema with codewhale config schema and locate TOML errors with codewhale config doctor.",
+      "summary": "Inspect and reset preference overrides in Settings. The CLI generates an editor schema and locates TOML errors.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -994,7 +994,7 @@
     {
       "id": "localization",
       "name": "Localization",
-      "summary": "Interface text in 15 locales, including settings provenance and reset actions, tool activity, file receipts and language-aware transcript caches.",
+      "summary": "Interface text in 15 locales covers preference sources, reset actions, tool activity and file receipts.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"

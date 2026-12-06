@@ -718,7 +718,7 @@ owner = "crates/engine/src/keybinding_table.rs"
 [[feature]]
 id = "settings"
 name = "Settings"
-summary = "Inspect a preference’s source with F2 and remove its override with Ctrl+R. Generate an editor schema with codewhale config schema and locate TOML errors with codewhale config doctor."
+summary = "Inspect and reset preference overrides in Settings. The CLI generates an editor schema and locates TOML errors."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/CONFIGURATION.md"
@@ -756,7 +756,7 @@ owner = "crates/tui/src/commands/groups/session/color.rs"
 [[feature]]
 id = "localization"
 name = "Localization"
-summary = "Interface text in 15 locales, including settings provenance and reset actions, tool activity, file receipts and language-aware transcript caches."
+summary = "Interface text in 15 locales covers preference sources, reset actions, tool activity and file receipts."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/LOCALIZATION.md"
