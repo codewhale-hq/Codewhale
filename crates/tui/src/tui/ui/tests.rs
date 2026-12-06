@@ -1355,6 +1355,23 @@ fn focus_owner_follows_the_surface_that_owns_the_keys() {
 }
 
 #[test]
+fn f2_routes_to_the_selected_preference_when_settings_has_focus() {
+    let mut app = focus_test_app();
+    let key = KeyEvent::new(KeyCode::F(2), KeyModifiers::NONE);
+    assert_eq!(
+        shell_binding_for_key(&app, &key),
+        Some(ShellBindingId::Settings)
+    );
+    toggle_settings_view(&mut app);
+    assert_eq!(shell_binding_for_key(&app, &key), None);
+    assert!(matches!(
+        app.view_stack.handle_key(key).as_slice(),
+        [ViewEvent::OpenTextPager { .. }]
+    ));
+    assert_eq!(app.view_stack.top_kind(), Some(ModalKind::Config));
+}
+
+#[test]
 fn settings_toggle_opens_and_closes_without_stacking_duplicates() {
     let _lock = crate::test_support::lock_test_env();
     let mut app = create_test_app();

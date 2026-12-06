@@ -252,7 +252,11 @@ pub fn route(focus: Focus, key: &KeyEvent) -> Option<ShellBindingId> {
         .find(|binding| {
             binding.focus.admits(focus)
                 && binding.matches(key)
-                && !(focus == Focus::TerminalPanel && binding.id == ShellBindingId::PermissionCycle)
+                && !matches!(
+                    (focus, binding.id),
+                    (Focus::TerminalPanel, ShellBindingId::PermissionCycle)
+                        | (Focus::Modal(ModalKind::Config), ShellBindingId::Settings)
+                )
         })
         .map(|binding| binding.id)
 }
