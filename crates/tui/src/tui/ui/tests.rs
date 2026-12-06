@@ -39049,3 +39049,71 @@ async fn fleet_coordination_mode_roundtrips_queue_and_session_and_resets_on_fork
         "{loading_placeholder}"
     );
 }
+
+#[test]
+fn turn_end_settles_recorded_steer_without_reclaiming_index_for_repeated_identical_steer() {
+    let mut app = create_test_app();
+    app.is_loading = true;
+    app.set_api_messages(std::sync::Arc::new(vec![text_message(
+        "user",
+        "steer that landed",
+    )]));
+    app.inflight_steers
+        .push_back(crate::tui::app::InflightSteer {
+            message: QueuedMessage::new("steer that landed".to_string(), None),
+            content: "steer that landed".to_string(),
+            sent_after_index: 0,
+            references: Vec::new(),
+        });
+
+    super::dispatch::settle_unaccepted_steers_at_turn_end(&mut app);
+    assert!(app.inflight_steers.is_empty());
+    assert!(app.queued_messages.is_empty());
+    assert_eq!(
+        app.history
+            .iter()
+            .filter(|cell| matches!(cell, HistoryCell::User { .. }))
+            .count(),
+        1
+    );
+
+    let mut repeat_app = create_test_app();
+    repeat_app.is_loading = true;
+    for _ in 0..2 {
+        repeat_app
+            .inflight_steers
+            .push_back(crate::tui::app::InflightSteer {
+                message: QueuedMessage::new("same instruction".to_string(), None),
+                content: "same instruction".to_string(),
+                sent_after_index: 0,
+                references: Vec::new(),
+            });
+    }
+    repeat_app.set_api_messages(std::sync::Arc::new(vec![text_message(
+        "user",
+        "same instruction",
+    )]));
+    super::dispatch::settle_accepted_steers(&mut repeat_app);
+    assert_eq!(repeat_app.inflight_steers.len(), 1);
+    assert_eq!(
+        repeat_app
+            .history
+            .iter()
+            .filter(|cell| matches!(cell, HistoryCell::User { .. }))
+            .count(),
+        1
+    );
+
+    super::dispatch::settle_unaccepted_steers_at_turn_end(&mut repeat_app);
+    assert!(repeat_app.inflight_steers.is_empty());
+    assert_eq!(repeat_app.queued_messages.len(), 1);
+    assert_eq!(repeat_app.queued_messages[0].display, "same instruction");
+    assert_eq!(
+        repeat_app
+            .history
+            .iter()
+            .filter(|cell| matches!(cell, HistoryCell::User { .. }))
+            .count(),
+        1
+    );
+}

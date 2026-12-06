@@ -2545,6 +2545,7 @@ pub struct App {
     /// `apply_engine_session_projection`, or queued as a follow-up by
     /// `TurnComplete` when the turn ended without them (#6190, #6297).
     pub inflight_steers: VecDeque<InflightSteer>,
+    pub claimed_steer_indices: std::collections::BTreeSet<usize>,
     /// Start time for current turn
     pub turn_started_at: Option<Instant>,
     /// Most recent engine event observed for the current turn. This is

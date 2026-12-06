@@ -44,6 +44,7 @@ fn apply_recovery_messages(
         return false;
     }
     app.set_api_messages(messages);
+    crate::tui::ui::dispatch::settle_accepted_steers(app);
     true
 }
 

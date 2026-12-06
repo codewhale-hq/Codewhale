@@ -1806,16 +1806,13 @@ pub(crate) fn settle_accepted_steers(app: &mut App) {
     if app.inflight_steers.is_empty() {
         return;
     }
-    let mut claimed: Vec<usize> = Vec::new();
     let mut unsettled = VecDeque::new();
     for steer in std::mem::take(&mut app.inflight_steers) {
-        let Some(index) = accepted_steer_index(app, &steer, &claimed) else {
+        let Some(index) = accepted_steer_index(app, &steer) else {
             unsettled.push_back(steer);
             continue;
         };
-        claimed.push(index);
-        // Settle the streaming thinking/tool content that chronologically
-        // preceded the steer before the steer's own cell is appended.
+        app.claimed_steer_indices.insert(index);
         app.flush_active_cell();
         let display = format!("+ {}", steer.message.display);
         let history_cell = paint_user_turn_cell(app, &steer.message, display);
@@ -1825,18 +1822,14 @@ pub(crate) fn settle_accepted_steers(app: &mut App) {
     app.inflight_steers = unsettled;
 }
 
-fn accepted_steer_index(
-    app: &App,
-    steer: &crate::tui::app::InflightSteer,
-    claimed: &[usize],
-) -> Option<usize> {
+fn accepted_steer_index(app: &App, steer: &crate::tui::app::InflightSteer) -> Option<usize> {
     let start = steer.sent_after_index.min(app.api_messages.len());
     app.api_messages
         .iter()
         .enumerate()
         .skip(start)
         .find(|(index, message)| {
-            !claimed.contains(index)
+            !app.claimed_steer_indices.contains(index)
                 && message.role == Role::User
                 && matches!(
                     message.content.first(),
@@ -1846,15 +1839,12 @@ fn accepted_steer_index(
         .map(|(index, _)| index)
 }
 
-/// A turn that ended without accepting a steer must not swallow it (#6190,
-/// #6297). The message becomes a queued follow-up — the queue is the one path
-/// that actually drains into a turn, where the engine's context-pressure gate
-/// sees it like any other send — instead of a display-only "rejected" string
-/// that nothing ever dispatches.
 pub(crate) fn settle_unaccepted_steers_at_turn_end(app: &mut App) {
     let preparing = !app.preparing_steers.is_empty();
     restore_preparing_steers(app);
+    settle_accepted_steers(app);
     if app.inflight_steers.is_empty() {
+        app.claimed_steer_indices.clear();
         return;
     }
     let deferred = std::mem::take(&mut app.inflight_steers);
@@ -1866,6 +1856,7 @@ pub(crate) fn settle_unaccepted_steers_at_turn_end(app: &mut App) {
         app.queued_messages
             .extend(deferred.into_iter().map(|steer| steer.message));
     }
+    app.claimed_steer_indices.clear();
     app.needs_redraw = true;
 }
 

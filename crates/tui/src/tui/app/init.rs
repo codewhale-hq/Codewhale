@@ -1198,6 +1198,7 @@ impl App {
             queued_draft: None,
             queued_draft_was_held: false,
             inflight_steers: VecDeque::new(),
+            claimed_steer_indices: std::collections::BTreeSet::new(),
             turn_started_at: None,
             turn_last_activity_at: None,
             cumulative_turn_duration: std::time::Duration::ZERO,
