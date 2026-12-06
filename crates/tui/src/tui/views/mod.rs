@@ -2965,7 +2965,12 @@ impl ConfigView {
                 ),
                 editable: true,
                 scope: ConfigScope::Saved,
-                facts: ConfigRowFacts::saved_setting(),
+                facts: ConfigRowFacts::saved_setting().effective(if app.auto_model {
+                    app.reasoning_effort.as_setting().to_owned()
+                } else {
+                    app.reasoning_effort.normalize_for_route_identity(app.api_provider, app.provider_identity_for_persistence(), &app.active_route_base_url, &app.model)
+                        .as_setting_for_provider(app.api_provider).to_owned()
+                }),
             },
             ConfigRow {
                 key: "approval_mode".to_string(),
@@ -11075,6 +11080,27 @@ context_window = 131072
             .expect("reasoning_effort row");
 
         assert_eq!(row.value, "max");
+    }
+
+    #[test]
+    fn reasoning_row_observes_live_auto_and_fixed_route_tiers_separately_from_saved() {
+        let _guard = ConfigSettingsEnvGuard::new("reasoning_effort = 'high'\n");
+        let mut app = create_test_app();
+        app.api_provider = codewhale_config::ProviderKind::Moonshot;
+        app.active_route_base_url = "https://api.moonshot.ai/v1".into();
+        app.model = "kimi-k3".into();
+        app.reasoning_effort = codewhale_engine::reasoning_preference::ReasoningEffort::Off;
+        for (auto_model, expected) in [(true, "off"), (false, "low")] {
+            app.auto_model = auto_model;
+            let view = ConfigView::new_for_app(&app);
+            let row = view
+                .rows
+                .iter()
+                .find(|row| row.key == "reasoning_effort")
+                .unwrap();
+            assert_eq!(row.facts.effective.as_deref(), Some(expected));
+            assert_eq!(row.value, "high");
+        }
     }
 
     #[test]
