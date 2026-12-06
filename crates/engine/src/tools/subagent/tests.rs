@@ -14998,7 +14998,9 @@ async fn panicked_child_task_terminalizes_and_stops_gating_peers() {
 /// reaches `WaitingForUser` can never be answered — nothing will resume or
 /// finalize it — so it must not count as a live coordination owner, and a
 /// claim leaked by a settled headless worker must still be sweepable by
-/// `release`. A *paired* child waiting on the user is untouched.
+/// `release`. A *paired* child whose loop is still alive is untouched; an
+/// interrupted one follows its agent and stops gating — see
+/// [`interrupted_child_stops_gating_later_writers`].
 #[test]
 fn waiting_for_user_headless_worker_is_not_a_live_coordination_owner() {
     let tmp = tempdir().expect("tempdir");
@@ -15037,14 +15039,10 @@ fn waiting_for_user_headless_worker_is_not_a_live_coordination_owner() {
         "release must actually clear the claim a settled headless worker leaks"
     );
 
-    // The interactive case is preserved: a paired child waiting on the user
-    // keeps its claim — the user can still answer and the child will write.
+    // The interactive case is preserved: a paired child parked on an
+    // approval prompt is still Running — the user can still answer and the
+    // same loop will write again.
     let paired = manager.insert_test_running_agent("paired", &workspace);
-    manager
-        .agents
-        .get_mut(&paired)
-        .expect("paired agent")
-        .status = SubAgentStatus::Interrupted("awaiting user input".to_string());
     manager
         .worker_records
         .get_mut(&paired)
@@ -15052,7 +15050,20 @@ fn waiting_for_user_headless_worker_is_not_a_live_coordination_owner() {
         .status = AgentWorkerStatus::WaitingForUser;
     assert!(
         manager.is_live_coordination_owner(&paired),
-        "an interactive child waiting on the user stays live"
+        "a Running child waiting on an approval stays live"
+    );
+
+    // An interrupted child also parks its record in WaitingForUser, but its
+    // loop is gone and a resume runs under a new id: nothing can write under
+    // this id again, so it must not gate later writers.
+    manager
+        .agents
+        .get_mut(&paired)
+        .expect("paired agent")
+        .status = SubAgentStatus::Interrupted("interrupted by parent".to_string());
+    assert!(
+        !manager.is_live_coordination_owner(&paired),
+        "an interrupted child must not stay live through its parked worker record"
     );
 }
 
@@ -15157,6 +15168,127 @@ async fn a_parked_child_stops_holding_its_write_claim() {
     );
 }
 
+/// A parent interrupt that lands while a child sits on an approval prompt
+/// (or before its terminal commit) leaves the paired worker record parked in
+/// `WaitingForUser` next to an `Interrupted` agent carrying a continuable
+/// checkpoint. Counting that record as a live writer kept the interrupted
+/// child's claim gating every later writer in the session — including the
+/// child's own resume, which contends for the same scope. Nothing can write
+/// under the interrupted id again: a resume (`followup` on an interrupted
+/// child) re-dispatches a fresh loop under a new agent id that registers its
+/// own claim, and approval delivery is rejected once a stop was requested.
+#[tokio::test]
+async fn interrupted_child_stops_gating_later_writers() {
+    let tmp = tempdir().expect("tempdir");
+    let workspace = tmp.path().canonicalize().expect("canonical workspace");
+    std::fs::create_dir_all(workspace.join("src/shared")).expect("claimed tree");
+    let mut manager = SubAgentManager::new(workspace.clone(), 8);
+
+    let first = manager.insert_test_running_agent("writer_a", &workspace);
+    claim_shared_root(&mut manager, &first, "src/shared").expect("initial claim");
+    assert!(
+        manager.is_live_coordination_owner(&first),
+        "a running writer holds its claim"
+    );
+    claim_shared_root(&mut manager, "agent_peer", "src/shared")
+        .expect_err("a live writer's overlapping scope must still contend");
+
+    // The exact pairing a parent interrupt leaves behind: the agent leaves
+    // `Running` with a continuable checkpoint while its worker record stays
+    // parked in `WaitingForUser`.
+    manager.agents.get_mut(&first).expect("agent").status =
+        SubAgentStatus::Interrupted("interrupted by parent".to_string());
+    manager.agents.get_mut(&first).expect("agent").checkpoint = Some(build_subagent_checkpoint(
+        &first,
+        "interrupted by parent",
+        &[text_message("user", "prior work")],
+        1,
+        true,
+    ));
+    manager
+        .worker_records
+        .get_mut(&first)
+        .expect("worker record")
+        .status = AgentWorkerStatus::WaitingForUser;
+    assert!(
+        !manager.is_live_coordination_owner(&first),
+        "an interrupted child cannot write again under its own id"
+    );
+    assert!(
+        !manager.admissible_coordination_owners().contains(&first),
+        "admission and the liveness predicate share one answer"
+    );
+
+    // A later writer overlapping the interrupted claim must be admitted —
+    // the slot the child's own resume takes, since `followup` on an
+    // interrupted child re-dispatches under a new id.
+    claim_shared_root(&mut manager, "agent_resume", "src/shared")
+        .expect("a later writer must not be gated by the interrupted claim");
+    assert!(
+        manager
+            .live_peer_shared_write_claim_owners("agent_resume")
+            .is_empty(),
+        "and the interrupted owner must not gate the resumed child's shell"
+    );
+
+    // The answer is re-evaluated live in both directions: a record that
+    // returns to an active status under an agent that is still `Interrupted`
+    // stays dead, and a re-dispatch that restores the agent to `Running`
+    // re-arms the claim through the same predicate.
+    manager.record_worker_event(&first, AgentWorkerStatus::Running, None, None, None);
+    assert!(
+        !manager.is_live_coordination_owner(&first),
+        "an active record cannot outlive its interrupted agent's liveness"
+    );
+    manager.agents.get_mut(&first).expect("agent").status = SubAgentStatus::Running;
+    assert!(
+        manager.is_live_coordination_owner(&first),
+        "a re-dispatched id is a live writer again"
+    );
+}
+
+/// Negative for the interrupted-child rule: the #5906 park/ask carve-out is
+/// unchanged. A `parked_at_turn_end` record is still excluded by its own
+/// flag even when the interrupted rule does not apply (the paired agent is
+/// not `Interrupted`), and a paired waiting record next to a non-Running,
+/// non-interrupted agent keeps the answer it had before this fix.
+#[test]
+fn parked_at_turn_end_exclusion_unchanged_by_the_interrupted_child_rule() {
+    let tmp = tempdir().expect("tempdir");
+    let workspace = tmp.path().canonicalize().expect("canonical workspace");
+    let mut manager = SubAgentManager::new(workspace.clone(), 8);
+
+    let parked = manager.insert_test_running_agent("parked_flag", &workspace);
+    {
+        let record = manager
+            .worker_records
+            .get_mut(&parked)
+            .expect("worker record");
+        record.status = AgentWorkerStatus::WaitingForUser;
+        record.parked_at_turn_end = true;
+    }
+    manager.agents.get_mut(&parked).expect("agent").status = SubAgentStatus::Completed;
+    assert!(
+        !manager.is_live_coordination_owner(&parked),
+        "the parked carve-out still refuses liveness on its own flag"
+    );
+
+    // Boundary control: the fix is scoped to interrupted agents. The same
+    // pairing without the park flag keeps its pre-fix answer, so the
+    // interrupted rule has not widened into "any settled pairing is dead".
+    {
+        let record = manager
+            .worker_records
+            .get_mut(&parked)
+            .expect("worker record");
+        record.parked_at_turn_end = false;
+    }
+    assert!(
+        manager.is_live_coordination_owner(&parked),
+        "a non-interrupted pairing keeps its prior liveness answer"
+    );
+}
+
 /// #5906: `cancel` is the release path the contention refusal names, and it was
 /// a no-op on exactly the records that leak — `cancel_agent` returned early
 /// because the child had already left `Running`, leaving a non-terminal worker
@@ -15170,8 +15302,10 @@ async fn cancelling_a_settled_waiting_child_terminalizes_it_and_releases_its_cla
 
     let waiting = manager.insert_test_running_agent("waiting", &workspace);
     claim_shared_root(&mut manager, &waiting, "src/shared").expect("initial claim");
-    // A paired child that genuinely asked the user something: still live,
-    // because the user can answer and the child will write again.
+    // A settled child that asked the user something: its agent has already
+    // left `Running`, so the loop that would consume an answer is gone. The
+    // question is answered by resuming under a new agent id, so the claim
+    // must stop gating that resume's scope before any cancel.
     manager.agents.get_mut(&waiting).expect("agent").status =
         SubAgentStatus::Interrupted("awaiting user input".to_string());
     manager.agents.get_mut(&waiting).expect("agent").needs_input = Some(SubAgentNeedsInput {
@@ -15183,11 +15317,11 @@ async fn cancelling_a_settled_waiting_child_terminalizes_it_and_releases_its_cla
         .expect("worker record")
         .status = AgentWorkerStatus::WaitingForUser;
     assert!(
-        manager.is_live_coordination_owner(&waiting),
-        "an unanswered question is not a leak"
+        !manager.is_live_coordination_owner(&waiting),
+        "an interrupted child's question is answered by a resume under a new id"
     );
     claim_shared_root(&mut manager, "agent_peer", "src/shared")
-        .expect_err("its claim legitimately blocks while the question stands");
+        .expect("the interrupted child's claim must stop refusing the peer");
 
     manager.cancel_agent(&waiting).expect("cancel");
 
@@ -15210,10 +15344,8 @@ async fn cancelling_a_settled_waiting_child_terminalizes_it_and_releases_its_cla
     );
     assert!(
         !manager.is_live_coordination_owner(&waiting),
-        "and the claim releases through the one liveness predicate"
+        "and the claim stays released through the one liveness predicate"
     );
-    claim_shared_root(&mut manager, "agent_peer", "src/shared")
-        .expect("the cancelled child's claim must stop refusing the peer");
 }
 
 /// #5906: the reported claim named a worktree that had since been deleted with
