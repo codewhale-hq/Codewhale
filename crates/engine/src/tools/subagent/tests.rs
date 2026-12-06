@@ -31114,7 +31114,8 @@ async fn delegated_subagent_refuses_saved_acp_profile_in_start_and_roster() {
 }
 
 #[test]
-fn compact_durable_store_serialization_shrinks_pretty_payload_and_preserves_last_good_on_overflow() {
+fn compact_durable_store_serialization_shrinks_pretty_payload_and_preserves_last_good_on_overflow()
+{
     let tmp = tempdir().expect("tempdir");
     let state_dir = tmp.path().join(".codewhale").join("state");
     std::fs::create_dir_all(&state_dir).expect("state dir");

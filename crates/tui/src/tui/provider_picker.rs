@@ -12089,7 +12089,10 @@ api_key = "fixture-moonshot-key"
     }
 }
 
-fn unique_ascii_case_insensitive_index(models: &[String], target: &str) -> Result<Option<usize>, ()> {
+fn unique_ascii_case_insensitive_index(
+    models: &[String],
+    target: &str,
+) -> Result<Option<usize>, ()> {
     if target.is_empty() {
         return Ok(None);
     }

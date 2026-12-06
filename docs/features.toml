@@ -134,7 +134,7 @@ name = "Third-party web search consent"
 summary = "Asks once before a search goes to a third-party search service; [search] third_party = ask, on or off."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
-since = "unreleased"
+since = "0.10.5"
 docs = "docs/CONFIGURATION.md#web-search-provider"
 owner = "crates/engine/src/tools/web/consent.rs"
 
@@ -579,7 +579,7 @@ owner = "crates/skills/src"
 [[feature]]
 id = "plugins"
 name = "Plugins"
-summary = "Install, review and trust bundles, preview and import local DSH packages, and restore reviewed snapshots."
+summary = "Install, review and trust bundles, authorize bundled DSH UI on fresh profiles, preview packages, and restore snapshots."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/PLUGINS.md"
@@ -641,7 +641,7 @@ owner = "crates/lsp/src"
 [[feature]]
 id = "runtime-api"
 name = "Runtime API"
-summary = "Local API: replay-safe thread creation, events, approvals, project trust, workspace leases, Unix sockets, device tokens."
+summary = "Local API: replay-safe threads, events, approvals, trust, leases, Fleet route receipts and revision checks, sockets."
 status = "stable"
 surfaces = { api = "stable" }
 docs = "docs/RUNTIME_API.md"
@@ -650,7 +650,7 @@ owner = "crates/app-server/src/runtime_api.rs"
 [[feature]]
 id = "runtime-watch-events"
 name = "Attested watch events"
-summary = "Master-bearer watch turns retain typed non-person provenance, exact replay and read-only operation recovery."
+summary = "Master-bearer watch turns retain typed non-person provenance, exact event replay, and read-only operation recovery."
 status = "experimental"
 surfaces = { api = "preview" }
 since = "0.10.3"

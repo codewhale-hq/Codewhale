@@ -18873,7 +18873,10 @@ fn fleet_receipt_json_exposes_native_and_external_resolved_route() {
     };
     let native_json = fleet_receipt_json(&native_receipt);
     assert_eq!(native_json["resolved_route"]["provider_id"], "deepseek");
-    assert_eq!(native_json["resolved_route"]["wire_model_id"], "deepseek-chat");
+    assert_eq!(
+        native_json["resolved_route"]["wire_model_id"],
+        "deepseek-chat"
+    );
     assert_eq!(native_json["resolved_route"]["reasoning_effort"], "medium");
     assert!(native_json["resolved_route"]["external_agent"].is_null());
 
@@ -18913,7 +18916,10 @@ fn fleet_receipt_json_exposes_native_and_external_resolved_route() {
     };
     let acp_json = fleet_receipt_json(&acp_receipt);
     assert_eq!(acp_json["resolved_route"]["external_agent"], "antigravity");
-    assert_eq!(acp_json["resolved_route"]["external_agent_transport"], "acp");
+    assert_eq!(
+        acp_json["resolved_route"]["external_agent_transport"],
+        "acp"
+    );
     assert_eq!(acp_json["resolved_route"]["wire_model_id"], "model-b");
 }
 

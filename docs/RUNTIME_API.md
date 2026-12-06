@@ -4380,6 +4380,11 @@ unprovable workers return `409 Conflict`. `PATCH /v1/fleet/workers/{worker_id}`
 (capability `fleet_worker_model_hotswitch`) validates `WorkerModelPool` and
 model/route preflight before saving, defers mid-turn switches to the next turn
 boundary, emits `thread.model_changed`, and refuses external/remote workers.
+`POST /v1/fleet/runs` also accepts optional `expected_revision` on saved-whale
+roles and tasks (capability `fleet_saved_whale_revision_check`), returning
+`409 Conflict` (`saved_whale_revision_mismatch`) when the saved whale changed
+before freeze, and Fleet receipt list/detail endpoints include `resolved_route`
+(`null` for legacy receipts without recorded route evidence).
 
 `stopWorker` durably cancels that worker's active task and leaves the rest of
 the Fleet running. `interruptWorker` is the compatibility name for the same

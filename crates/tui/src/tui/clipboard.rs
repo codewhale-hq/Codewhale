@@ -1024,7 +1024,12 @@ fn write_text_with_wlcopy(text: &str) -> Result<()> {
 
 #[cfg(all(target_os = "macos", not(test)))]
 fn read_text_with_pbpaste() -> Result<String> {
-    read_text_from_bounded_command("pbpaste", &[], WAYLAND_CLIPBOARD_TIMEOUT, WL_PASTE_MAX_BYTES)
+    read_text_from_bounded_command(
+        "pbpaste",
+        &[],
+        WAYLAND_CLIPBOARD_TIMEOUT,
+        WL_PASTE_MAX_BYTES,
+    )
 }
 
 #[cfg(all(target_os = "linux", not(target_env = "ohos"), not(test)))]
@@ -2461,9 +2466,6 @@ fi
             64,
         )
         .expect_err("slow clipboard owner must time out");
-        assert!(
-            timed_out.to_string().contains("timed out"),
-            "{timed_out:#}"
-        );
+        assert!(timed_out.to_string().contains("timed out"), "{timed_out:#}");
     }
 }

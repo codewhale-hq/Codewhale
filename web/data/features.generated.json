@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "c5770b39548027a0e3a6392e465f40269c4fc42ee94d2b9830b48a571c4698b1"
+    "sha256": "3a73d80881493000ab802a1c6717ca5697a4cbe3b62c915e607c9a05d89857e4"
   },
   "features": [
     {
@@ -132,7 +132,7 @@
         "tui": "stable",
         "api": "stable"
       },
-      "since": "unreleased",
+      "since": "0.10.5",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#web-search-provider",
       "registryLine": 132
@@ -742,7 +742,7 @@
     {
       "id": "plugins",
       "name": "Plugins",
-      "summary": "Install, review and trust bundles, preview and import local DSH packages, and restore reviewed snapshots.",
+      "summary": "Install, review and trust bundles, authorize bundled DSH UI on fresh profiles, preview packages, and restore snapshots.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -837,7 +837,7 @@
     {
       "id": "runtime-api",
       "name": "Runtime API",
-      "summary": "Local API: replay-safe thread creation, events, approvals, project trust, workspace leases, Unix sockets, device tokens.",
+      "summary": "Local API: replay-safe threads, events, approvals, trust, leases, Fleet route receipts and revision checks, sockets.",
       "status": "stable",
       "surfaces": {
         "api": "stable"
@@ -850,7 +850,7 @@
     {
       "id": "runtime-watch-events",
       "name": "Attested watch events",
-      "summary": "Master-bearer watch turns retain typed non-person provenance, exact replay and read-only operation recovery.",
+      "summary": "Master-bearer watch turns retain typed non-person provenance, exact event replay, and read-only operation recovery.",
       "status": "experimental",
       "surfaces": {
         "api": "preview"

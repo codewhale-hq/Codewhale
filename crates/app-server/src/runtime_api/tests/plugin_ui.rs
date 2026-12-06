@@ -1188,7 +1188,8 @@ async fn bundled_agent_teams_authorizes_workpane_ui_on_fresh_profile_and_revokes
 
     let client = reqwest::Client::builder().no_proxy().build()?;
     let base = format!("http://{addr}/v1/apps/plugins");
-    let (probe_status, probe_body) = ui(&client, &base, "agent-teams", "slot=workpane.panel").await?;
+    let (probe_status, probe_body) =
+        ui(&client, &base, "agent-teams", "slot=workpane.panel").await?;
     assert_eq!(probe_status, 400, "{probe_body}");
     assert_eq!(probe_body["error"]["code"], "plugin_ui_dsh_slot_required");
 
@@ -1207,7 +1208,9 @@ async fn bundled_agent_teams_authorizes_workpane_ui_on_fresh_profile_and_revokes
     let revision = grant["revision"].as_str().context("grant revision")?;
 
     let bootstrap = client
-        .get(format!("{base}/agent-teams/ui/__codewhale_dsh_bootstrap.js"))
+        .get(format!(
+            "{base}/agent-teams/ui/__codewhale_dsh_bootstrap.js"
+        ))
         .header("If-Match", revision)
         .send()
         .await?;
@@ -1216,7 +1219,9 @@ async fn bundled_agent_teams_authorizes_workpane_ui_on_fresh_profile_and_revokes
     assert!(bootstrap_text.contains("@nanmicoder/dsh-agent-teams"));
 
     let asset = client
-        .get(format!("{base}/agent-teams/ui/assets/agent-teams/team-lead-v2.png"))
+        .get(format!(
+            "{base}/agent-teams/ui/assets/agent-teams/team-lead-v2.png"
+        ))
         .header("If-Match", revision)
         .send()
         .await?;
@@ -1230,7 +1235,9 @@ async fn bundled_agent_teams_authorizes_workpane_ui_on_fresh_profile_and_revokes
     .await?;
 
     let after_disable = client
-        .get(format!("{base}/agent-teams/ui/assets/agent-teams/team-lead-v2.png"))
+        .get(format!(
+            "{base}/agent-teams/ui/assets/agent-teams/team-lead-v2.png"
+        ))
         .header("If-Match", revision)
         .send()
         .await?;

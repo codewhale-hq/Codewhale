@@ -21341,8 +21341,7 @@ fn apply_spawn_profile(
     request: &mut SpawnRequest,
     member: &crate::fleet::profile::AgentProfile,
 ) -> Result<(), ToolError> {
-    if member.profile.external_agent.is_some()
-        || member.profile.external_agent_transport.is_some()
+    if member.profile.external_agent.is_some() || member.profile.external_agent_transport.is_some()
     {
         return Err(ToolError::permission_denied(
             crate::saved_whales::ACP_FLEET_UNAVAILABLE,

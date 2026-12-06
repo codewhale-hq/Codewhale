@@ -101,7 +101,7 @@ local resume across sleep or restarts:
 
 ## Public contract: identity, membership, and selection
 
-The Fleet roster records available members and their selected model routes.
+**Fleet** = the user's model inventory: who is in the roster and which member is selected.
 
 A public fleet identity consists only of:
 

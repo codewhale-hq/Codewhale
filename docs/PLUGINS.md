@@ -292,3 +292,4 @@ codewhale plugins restage <name> [--json]
   install.
 - Newly installed bits are always **disabled and untrusted**; enablement only
   ever happens through the explicit trust review above.
+- Bundled first-party plugins (such as `agent-teams`) materialize a read-only staged snapshot with their verified `CONVERSION.json` closure and authorize `GET /v1/apps/plugins/{selector}/ui` on a fresh profile before `plugins/state.json` exists, while honoring managed-policy blocks, `CODEWHALE_DISABLE_BUNDLED_AGENT_TEAMS`, and immediate `412` revocation on disable.

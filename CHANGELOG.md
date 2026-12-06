@@ -7,13 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.5] - 2026-12-05
+
+Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan Mode artifacts (`/view-plan`), `.codewhale/worktrees.toml` and `/worktree` lifecycle management, Fleet project context and task boards, named OS sandbox profiles with `.codewhale/sandbox.toml`, the `PreCompact` hook, and `codewhale review init`. It also upgrades the TUI with `codewhale-ratatui` 0.2.2 and `codewhale-design` 5.5.0 Obsidian/Porcelain Whale Dark/Light palettes, ships `StepFun step-5` as StepFun's default alongside live `models.dev` catalog updates and `/model` context overrides, expands DeepSeek Harness `0.2.2-rc.5` compatibility, adds external ACP multi-agent selection in `/model`, introduces `codewhale docs-manifest`, streamlines first-run onboarding and `/config` search parity across all 15 TUI locales, serves the shared `codewhale-app` build from `codewhale web`, aligns telemetry disclosures to first-party-only collection, and lands community security and reliability hardening PRs.
+
 ### Added
 
 - The **Agents** section in `/model` lists external agents such as Antigravity and Devin. Search by agent name or type `agents`. The route column shows whether an installed agent uses ACP or direct CLI.
 - Use `/agents edit <id>` or `/whales edit <id>` to create or update a named personal ACP agent. Choose a runnable harness such as Antigravity or Devin, then its default or a model offered by that harness. The profile list and `/agents show <id>` display the saved harness, transport and model.
 - Saved whales can use an explicit ACP transport and the agent’s default or an exact offered model. A withdrawn or unconfirmed model stops the session before its first prompt. Open these whales interactively, since Fleet cannot enforce delegated tool permissions in the external agent.
 - In the terminal, enter `/fleet` to coordinate work with the selected agent in this chat, or `/fleet <task>` to start immediately. Follow-ups go to that agent. `/fleet off` returns to ordinary chat and `/fleet board` opens the mission view.
-
 - The `bash` tool’s optional `skill_script` parameter can launch a native skill’s local JavaScript or shell companion and record its path and the SHA-256 of the entry source supplied to the interpreter. Companion checks read from the resolved skill directory.
 - In `/model`, click **Pin** or **Unpin** beside the highlighted model. Press **Enter** to use it for this session, or choose **Set startup** to use it now and save it for future sessions. The actions stay beside the model while searching and in terminals as small as 40 columns by 12 rows.
 - Connecting a provider from `/model` returns you to model selection after setup or sign-in. Codewhale highlights the model you started with if the provider offers it. The model step shows when the provider accepted the key. An empty provider catalog keeps the picker open, and a refreshed account list asks you to confirm your selection.
@@ -24,42 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Codewhale now dispatches direct `google` routes and OpenCode Go/Zen `generate-content` models over Gemini's native Generate Content API (`:streamGenerateContent?alt=sse`), including streamed text and thinking, function calling, `thoughtSignature` replay, `x-goog-api-key` / Bearer auth, usage, and error mapping.
 - Bundle `@nanmicoder/dsh-agent-teams` 0.1.29 (MIT) as a first-party default plugin enabled by default with an off switch, add owner-scoped `subagent/prompt` delivery, continuable child setup, `agent/pre-step` admission, root `systemPrompt.section` for bundled first-party plugins, and failure `reason` on `/v1/apps/plugins/{selector}/service`.
 - Native Fleet workers now support checkpoint revival via `POST /v1/fleet/workers/{worker_id}/revive` (preserving `worker_id` and `runtime_thread_id`, restoring live ledger state, and refusing retired/unprovable workers with `409 Conflict`) and live model/provider hot-switching via `PATCH /v1/fleet/workers/{worker_id}` (`fleet_worker_model_hotswitch`, validating `WorkerModelPool` and route preflight before save, deferring mid-turn switches, and emitting `thread.model_changed`).
-
-### Changed
-
-- Settings, choice editors and model and provider pickers follow the active chat theme. The Underwater theme carries its ocean lighting into these screens, and a slim scrollbar shows your position in long lists.
-- Open **Settings → Work** and set **Footer density** to **Quiet** to hide idle readings while keeping model and context controls within reach. **Comfortable** keeps the familiar layout.
-- With a preference highlighted in Settings, press **F2** to open its source and storage details. **Ctrl+R** removes the active override, even if you explicitly saved the default value. Resetting thinking restores the inherited profile, project or model setting. Fleet-controlled thinking identifies its owner.
-- The Engine installs six starter skills. Optional guides are available from the marketplace. Upgrades preserve guides you edited.
-
-- Deferred tool activation cache (`ToolActivationCache`) now disables LRU eviction by default so previously admitted deferred tools remain append-only up to the 2x ceiling and preserve provider prompt caches; callers can still opt into eviction via `with_eviction(true)` (#6969).
-
-### Fixed
-
-- Settings shows the current thinking tier alongside the saved preference and its source, including after a reset.
-
-- Configuration and settings errors now point to the offending file, line and column with a masked excerpt. `codewhale config doctor` checks the selected settings file and keeps invalid endpoint values private, including under provider table aliases and legacy root keys.
-
-- Upgrades now recognize 27 retired skill packs shipped by older Windows installers and the `fleet-manager` guide shipped in 0.10.4. Locally edited copies stay in place.
-- Windows release checks now recognize the Universal CRT math functions used by the terminal interface.
-
-- Oversized session recovery now explains when the extracted `session.json` fits the TUI’s 256 MiB file limit. Its export and trim commands also accept IDs beginning with a dash. Thanks [@laozidabo](https://github.com/laozidabo) ([#7665](https://github.com/codewhale-hq/CodeWhale/issues/7665)).
-- Native Gemini routes report tools they omit to request preview and deferred tool discovery. Requests that force an omitted tool now fail before dispatch.
-- The website build and VS Code extension packager now use minimatch 11.0.10, which fixes incorrect glob matches caused by shared matcher cache poisoning.
-
-- Opening a native Fleet worker thread now finds its mission before the worker produces a saved-session receipt (#7669).
-- Sending wake-at-safe-boundary Agent Mail over HTTP now always reports the turn it started. Before, the background wake sweeper could claim the same message first, and the sender got `delivering` with no turn. Reviving a Fleet worker right after its turn ends no longer fails with `409 Thread already has an active turn` while the finished turn is still releasing the thread. The browser Runtime client now also accepts `thread.model_changed` events.
-- Workflow journal appends now fsync all recorded entries (including non-snapshot terminal events) via the shared durable append path, and `read_review_receipt` enforces a 4 MiB read ceiling before loading a receipt file (#7461).
-- Timed-out MCP requests now send a bounded best-effort `notifications/cancelled` notification with the abandoned `requestId` before returning the timeout error, disconnecting the transport if the cancellation write itself stalls or fails (#6561).
-- Re-injected `skills_context` runtime reminders now explicitly state that the latest snapshot supersedes earlier skills snapshots in session history, and `docs/SKILLS.md` accurately documents `[skills] always_load` warning events and bundled-policy precedence. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7689](https://github.com/codewhale-hq/Codewhale/pull/7689)).
-
-## [0.10.5] - 2026-11-30
-
-Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan Mode artifacts (`/view-plan`), `.codewhale/worktrees.toml` and `/worktree` lifecycle management, Fleet project context and task boards, named OS sandbox profiles with `.codewhale/sandbox.toml`, the `PreCompact` hook, and `codewhale review init`. It also upgrades the TUI with `codewhale-ratatui` 0.2.2 and `codewhale-design` 5.5.0 Obsidian/Porcelain Whale Dark/Light palettes, ships `StepFun step-5` as StepFun's default alongside live `models.dev` catalog updates and `/model` context overrides, expands DeepSeek Harness `0.2.2-rc.5` compatibility, adds external ACP multi-agent selection in `/model`, introduces `codewhale docs-manifest`, streamlines first-run onboarding and `/config` search parity across all 15 TUI locales, serves the shared `codewhale-app` build from `codewhale web`, aligns telemetry disclosures to first-party-only collection, and lands community security and reliability hardening PRs.
-
-### Added
-
-- The `speech` tool can generate audio on the active MiniMax connection's standard `/v1` route. It defaults to `speech-2.8-hd` and WAV, accepts a MiniMax voice ID, and also writes MP3, FLAC or PCM. A provider error shows MiniMax's own message and leaves an existing output file untouched. Text whose WAV, PCM or FLAC audio could pass the 128 MiB response limit (about 3,500 Chinese, Japanese or Korean characters) is refused before it is sent; MP3 allows about four times as much. Thanks [@octo-patch](https://github.com/octo-patch) ([#7675](https://github.com/codewhale-hq/Codewhale/pull/7675)).
+- Fleet receipt list and detail endpoints now include `resolved_route` (`null` on legacy receipts without recorded route evidence), and `POST /v1/fleet/runs` accepts optional `expected_revision` on saved-whale roles and tasks (advertised via `fleet_saved_whale_revision_check`), returning HTTP `409 Conflict` (`saved_whale_revision_mismatch`) when a saved whale changed before mission freeze ([#7697](https://github.com/codewhale-hq/CodeWhale/issues/7697), [#7698](https://github.com/codewhale-hq/CodeWhale/issues/7698)).
+- The `speech` tool can generate audio on the active MiniMax connection's standard `/v1` route. It defaults to `speech-2.8-hd` and WAV, accepts a MiniMax voice ID, and also writes MP3, FLAC or PCM. A provider error shows MiniMax's own message and leaves an existing output file untouched. Text whose WAV, PCM or FLAC audio could pass the 128 MiB response limit (about 10 KB of UTF-8, roughly 3,500 Chinese characters) is refused before it is sent; MP3 allows about four times as much. Thanks [@octo-patch](https://github.com/octo-patch) ([#7675](https://github.com/codewhale-hq/Codewhale/pull/7675)).
 - Before the first web search that would go to a third-party search service, an interactive session asks once: choose the provider agents use, or turn search off. The choice is saved as `[search] third_party` (`ask`, `on` or `off`); existing search setups count as on, and unattended runs never ask.
 - `agent action=message` now reaches a running worker: the note is applied at the worker's next step without interrupting it, and the receipt says `delivered: "next_step"`. Previously the note sat queued until a later follow-up. A worker whose input channel has closed still gets the note queued.
 - `agent action=peek` on one worker now shows its real recent work: the last 12 tool calls with input and result previews and error flags, its latest assistant text, and a work summary with per-tool counts, edit calls and last activity time. Oldest calls are dropped first to fit the peek budget, and a missing or unreadable transcript is reported without failing the peek.
@@ -69,7 +38,6 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 - Managed Fleet worker preparation now resolves route, model pool admission, write scope, and tool authority into a typed worker runtime contract behind a launcher seam, keeping existing subprocess execution unchanged.
 - Idle worker threads automatically wake on `wake_at_safe_boundary` Agent Mail with bounded delivery retries, and `POST /v1/agent-runs/{id}/followup` and `POST /v1/fleet/workers/{id}/revive` revive stopped or completed workers from checkpoint while keeping their IDs and recording `"continued from checkpoint"` as the turn-input source.
 - Live Runtime threads and the terminal `/provider` switch now hot-switch providers and models without restarting the engine or losing conversation history. Invalid targets are refused before saving, mid-turn requests defer cleanly to the next turn boundary, and thread switches emit a `thread.model_changed` status item and event.
-- The `speech` tool can generate audio on the active MiniMax connection's standard `/v1` route. It defaults to `speech-2.8-hd` and WAV, accepts a MiniMax voice ID, and also writes MP3, FLAC or PCM. A provider error shows MiniMax's own message and leaves an existing output file untouched. Text whose WAV, PCM or FLAC audio could pass the 128 MiB response limit (about 10 KB of UTF-8, roughly 3,500 Chinese characters) is refused before it is sent; MP3 allows about four times as much. Thanks [@octo-patch](https://github.com/octo-patch) ([#7675](https://github.com/codewhale-hq/Codewhale/pull/7675)).
 - Configure All, Selected, or None for a named connection’s worker models. Fleet and session children check the same saved pool before dispatching. Fleet pins the admitted provider and model when starting or restoring a governed worker.
 
 - A credential rejection observed by the Runtime blocks later Fleet and child dispatch on that connection. A successful model-list probe keeps an independently confirmed chat and tool route eligible.
@@ -78,8 +46,6 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 - Fleet missions can replay addressed Agent Mail and its delivery state on a run-scoped board backed by SQLite. Reconnect using the last seen event sequence.
 
 - Start a Fleet mission from Home with its own coordinator thread. Fleet reports a missing write scope before queueing a write-capable worker.
-
-- Open `/fleet` in the terminal to choose a mission and inspect its task and receipt states. `/fleet members` still opens the saved roster.
 
 - Gateway model listings accept nested capability flags, and Fleet board cursors above SQLite’s sequence range return an empty page.
 
@@ -178,6 +144,11 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Changed
 
+- Settings, choice editors and model and provider pickers follow the active chat theme. The Underwater theme carries its ocean lighting into these screens, and a slim scrollbar shows your position in long lists.
+- Open **Settings → Work** and set **Footer density** to **Quiet** to hide idle readings while keeping model and context controls within reach. **Comfortable** keeps the familiar layout.
+- With a preference highlighted in Settings, press **F2** to open its source and storage details. **Ctrl+R** removes the active override, even if you explicitly saved the default value. Resetting thinking restores the inherited profile, project or model setting. Fleet-controlled thinking identifies its owner.
+- The Engine installs six starter skills. Optional guides are available from the marketplace. Upgrades preserve guides you edited.
+- Deferred tool activation cache (`ToolActivationCache`) now disables LRU eviction by default so previously admitted deferred tools remain append-only up to the 2x ceiling and preserve provider prompt caches; callers can still opt into eviction via `with_eviction(true)` (#6969).
 - Personal and trusted workspace agent directories now discover Markdown profiles with YAML frontmatter alongside TOML. Model assignments preserve the Markdown body, and README files can sit beside profile definitions.
 - Individual external-agent sessions and Fleet workers now share the Engine’s external-agent transport module. Existing Fleet transport imports remain available.
 
@@ -256,6 +227,22 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Fixed
 
+- Settings shows the current thinking tier alongside the saved preference and its source, including after a reset.
+- Configuration and settings errors now point to the offending file, line and column with a masked excerpt. `codewhale config doctor` checks the selected settings file and keeps invalid endpoint values private, including under provider table aliases and legacy root keys.
+- Upgrades now recognize 27 retired skill packs shipped by older Windows installers and the `fleet-manager` guide shipped in 0.10.4. Locally edited copies stay in place.
+- Windows release checks now recognize the Universal CRT math functions used by the terminal interface.
+- Oversized session recovery now explains when the extracted `session.json` fits the TUI’s 256 MiB file limit. Its export and trim commands also accept IDs beginning with a dash. Thanks [@laozidabo](https://github.com/laozidabo) ([#7665](https://github.com/codewhale-hq/CodeWhale/issues/7665)).
+- Native Gemini routes report tools they omit to request preview and deferred tool discovery. Requests that force an omitted tool now fail before dispatch.
+- The website build and VS Code extension packager now use minimatch 11.0.10, which fixes incorrect glob matches caused by shared matcher cache poisoning.
+- Opening a native Fleet worker thread now finds its mission before the worker produces a saved-session receipt (#7669).
+- Sending wake-at-safe-boundary Agent Mail over HTTP now always reports the turn it started. Before, the background wake sweeper could claim the same message first, and the sender got `delivering` with no turn. Reviving a Fleet worker right after its turn ends no longer fails with `409 Thread already has an active turn` while the finished turn is still releasing the thread. The browser Runtime client now also accepts `thread.model_changed` events.
+- Workflow journal appends now fsync all recorded entries (including non-snapshot terminal events) via the shared durable append path, and `read_review_receipt` enforces a 4 MiB read ceiling before loading a receipt file (#7461).
+- Timed-out MCP requests now send a bounded best-effort `notifications/cancelled` notification with the abandoned `requestId` before returning the timeout error, disconnecting the transport if the cancellation write itself stalls or fails (#6561).
+- Re-injected `skills_context` runtime reminders now explicitly state that the latest snapshot supersedes earlier skills snapshots in session history, and `docs/SKILLS.md` accurately documents `[skills] always_load` warning events and bundled-policy precedence. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7689](https://github.com/codewhale-hq/Codewhale/pull/7689)).
+- Bundled Agent Teams (`agent-teams`) now materializes a read-only staged snapshot with its verified DSH client closure (`CONVERSION.json`) and authorizes `GET /v1/apps/plugins/agent-teams/ui` on a fresh profile without requiring a pre-existing `plugins/state.json`, while preserving managed-policy blocks and immediate `412` revocation on disable ([#7696](https://github.com/codewhale-hq/CodeWhale/issues/7696)).
+- Accepted TUI steers now settle reliably across mid-turn projections, turn completion, and recovery snapshots without re-queuing accepted messages or reclaiming the same index when a user intentionally sends an identical follow-up steer. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7688](https://github.com/codewhale-hq/CodeWhale/issues/7688), [#7691](https://github.com/codewhale-hq/CodeWhale/pull/7691)).
+- Delegated sub-agent stores now use `O_PATH` ancestor walks on Android/Termux and mount-trusting `PrivateDirectory` handles on HarmonyOS `hmdfs`, and verify compact durable store serialization and write-lock admission ordering ([#7680](https://github.com/codewhale-hq/CodeWhale/issues/7680), [#7673](https://github.com/codewhale-hq/CodeWhale/issues/7673), [#7656](https://github.com/codewhale-hq/CodeWhale/issues/7656) thanks [@laozidabo](https://github.com/laozidabo), [#7692](https://github.com/codewhale-hq/CodeWhale/issues/7692)).
+- Typed bare-object tool schemas with `required` keys now fall back cleanly from strict mode or attach a required-keys note when pruned, `/model` picker selection distinguishes exact, unique case-folded, and ambiguous case-variant model IDs, `codewhale serve --http` warns and starts cleanly when `.codewhale/fleets/selected` is dangling (while CLI keeps a `--model` recovery hint), macOS clipboard text paste uses bounded `pbpaste` with `arboard` fallback, and inherited sub-agents preserve custom `base_url` parent model IDs without racing startup catalog probes ([#7693](https://github.com/codewhale-hq/CodeWhale/issues/7693), [#7694](https://github.com/codewhale-hq/CodeWhale/issues/7694), [#7672](https://github.com/codewhale-hq/CodeWhale/issues/7672), [#7695](https://github.com/codewhale-hq/CodeWhale/issues/7695)).
 - A still-pending row in `GET /v1/approvals` now carries the Runtime `approval_id` that answers it, plus its `thread_id`, and `approval_kind` for a web search consent. It used to carry the Engine call ID, so answering from that row returned 404.
 - With third-party web search off or not yet allowed, a search now gets the short "search is off" or "not enabled yet" result without first asking for its own approval, including inside `execute_tools` and in sub-agents. Sub-agents of an interactive session keep waiting for the person's choice when a background turn starts on the parent. A provider picked on the search card is still applied when the answering client disconnects. A choice that could not be saved also overrides a hand-written `third_party = "ask"` for the rest of the session.
 - The keybindings guide now says a legacy `~/.codewhale/tui.toml` is folded into `settings.toml` and moved aside on load. Only its `theme` carries over; `[keybinds]` and `font_size` are kept in the backup and not applied. Thanks [@kevinWangSheng](https://github.com/kevinWangSheng) ([#7674](https://github.com/codewhale-hq/Codewhale/pull/7674)).
