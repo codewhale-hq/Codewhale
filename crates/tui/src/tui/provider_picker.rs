@@ -5053,7 +5053,13 @@ impl ProviderPickerView {
         let mut spans = vec![
             Span::styled(marker, label_style),
             Span::styled(" ", label_style),
-            Span::styled(format!("{label:<12} "), label_style),
+            Span::styled(
+                format!(
+                    "{} ",
+                    codewhale_tui_kit::ui_text::pad_to_display_width(label, 12)
+                ),
+                label_style,
+            ),
             Span::styled(
                 codewhale_tui_kit::ui_text::truncate_line_to_width(
                     display,
@@ -12128,6 +12134,45 @@ api_key = "fixture-moonshot-key"
         assert_eq!(
             select_preferred_model_option(&models, "ACME-MODEL", "ACME-MODEL"),
             (0, None)
+        );
+    }
+
+    #[test]
+    fn custom_provider_form_aligns_field_values_under_zh_hans_labels() {
+        let config = Config::default();
+        let mut picker =
+            ProviderPickerView::new(ProviderKind::Deepseek, &config).with_locale(Locale::ZhHans);
+        picker.custom_provider_id = "VAL_NAME".to_string();
+        picker.custom_provider_base_url = "VAL_URL".to_string();
+        picker.custom_provider_model = "VAL_MODEL".to_string();
+        picker.custom_provider_api_key_env = "VAL_ENV".to_string();
+
+        let area = Rect::new(0, 0, 60, 12);
+        let mut buf = Buffer::empty(area);
+        picker.render_custom_form(area, &mut buf);
+
+        let find_value_x = |needle: &str| -> u16 {
+            for y in area.y..area.y + area.height {
+                for x in area.x..area.x + area.width {
+                    let end = (x + needle.len() as u16).min(area.x + area.width);
+                    let slice: String = (x..end).map(|cx| buf[(cx, y)].symbol()).collect();
+                    if slice == needle {
+                        return x;
+                    }
+                }
+            }
+            panic!("could not find {needle:?} in rendered custom provider form");
+        };
+
+        let cols = [
+            find_value_x("VAL_NAME"),
+            find_value_x("VAL_URL"),
+            find_value_x("VAL_MODEL"),
+            find_value_x("VAL_ENV"),
+        ];
+        assert!(
+            cols.iter().all(|&col| col == cols[0]),
+            "custom provider form values drifted under zh-Hans labels: {cols:?}"
         );
     }
 }
