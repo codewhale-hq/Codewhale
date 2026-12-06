@@ -2517,10 +2517,20 @@ impl ReadFileTool {
         context.note_file_read(&file_path);
         let mut metadata = json!({
                 "evidence_routing": "inline",
-                // The budget this call actually enforced. The context
-                // compactor honors it so an already-bounded read is never
-                // truncated a second time on its way into the conversation.
-                "read_budget_bytes": max_bytes,
+                // The exact byte size this result was self-bounded to: the
+                // read budget bounds the window body, and the header and the
+                // continuation footer ride on top of it. Declaring the
+                // produced size rather than the nominal budget is what keeps
+                // the context compactor's `raw bytes <= budget` comparison
+                // true for a budget-full read, so an already-bounded read is
+                // never truncated a second time on its way into the
+                // conversation. Known cost: the comparison is a no-op for
+                // contract reads — the budget window bounds the body by
+                // construction, so the declared size always covers the
+                // produced payload. The guard's remaining teeth are the
+                // producers that declare nothing or overrun: every other
+                // tool, and the legacy `read_file` window renderer.
+                "read_budget_bytes": output.len(),
                 // #6283: paging contract. `size` is the whole file in bytes,
                 // `line_count` its total lines, `truncated` whether the file
                 // holds more than this response shows.

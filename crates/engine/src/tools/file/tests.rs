@@ -249,6 +249,98 @@ async fn contract_read_paginates_an_oversized_file_with_an_honest_budget_footer(
     );
 }
 
+/// A budget-full `read` ends with the continuation footer on top of its
+/// budget-bounded window, so the produced payload exceeds the nominal byte
+/// budget the tool used to declare — and the context compactor then
+/// re-truncated exactly the paging hint the budget exists to preserve. The
+/// tool now declares the byte size it actually produced, so the compactor's
+/// `raw bytes <= read_budget_bytes` guard covers the decorated payload.
+#[tokio::test]
+async fn budget_full_read_with_footer_stays_exempt_from_recompaction() {
+    let _workshop_guard = codewhale_runtime::active_workshop::active_workshop_test_guard();
+    let temporary = tempfile::tempdir().expect("tempdir");
+    // 999-byte lines: 51 of them plus their separators land 6 bytes under the
+    // default 51200-byte budget (51,194); line 52 would not fit. The header
+    // and the continuation footer ride on top of that near-full window.
+    let line = "z".repeat(999);
+    let content = std::iter::repeat_n(line.as_str(), 2_000)
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(temporary.path().join("big.txt"), &content).expect("fixture");
+    let context = ToolContext::new(temporary.path());
+
+    let budgeted = ReadFileTool::execute_contract_read(json!({"path": "big.txt"}), &context)
+        .await
+        .expect("budgeted read");
+    assert!(
+        budgeted
+            .content
+            .contains("output cap reached. Continue with offset=52"),
+        "{}",
+        budgeted.content
+    );
+    // Premise: the decorated payload overshoots the nominal budget, so a
+    // nominal `read_budget_bytes` would fail the guard and lose the footer.
+    assert!(
+        budgeted.content.len() > READ_DEFAULT_MAX_BYTES,
+        "fixture must fill the budget: {}",
+        budgeted.content.len()
+    );
+    let budget = budgeted
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get("read_budget_bytes"))
+        .and_then(serde_json::Value::as_u64)
+        .expect("read_budget_bytes metadata on a budget-limited read");
+    assert!(
+        budgeted.content.len() as u64 <= budget,
+        "declared budget {budget} must cover the produced payload {}",
+        budgeted.content.len()
+    );
+
+    // End to end: the compactor passes the budgeted read through untouched.
+    let passed_through = crate::core::engine::compact_tool_result_for_context(
+        "deepseek-v3.2-128k",
+        "read",
+        &budgeted,
+    );
+    assert_eq!(passed_through, budgeted.content);
+    assert!(passed_through.contains("output cap reached. Continue with offset=52"));
+
+    // A genuinely oversized result no budget window bounded still does not
+    // pass: without a declared budget the ordinary compaction path applies.
+    let oversized_body = "r".repeat(READ_DEFAULT_MAX_BYTES * 2);
+    let unbudgeted = ToolResult::success(oversized_body);
+    let compacted = crate::core::engine::compact_tool_result_for_context(
+        "deepseek-v3.2-128k",
+        "read",
+        &unbudgeted,
+    );
+    assert!(compacted.contains(codewhale_tools::names::SPILLOVER_RECOVERY_HINT));
+    assert!(compacted.len() < unbudgeted.content.len());
+    // A result that overruns its declared budget is not exempt either.
+    let overrun =
+        ToolResult::success("r".repeat(READ_DEFAULT_MAX_BYTES * 2)).with_metadata(json!({
+            "read_budget_bytes": 1_000
+        }));
+    let compacted_overrun = crate::core::engine::compact_tool_result_for_context(
+        "deepseek-v3.2-128k",
+        "read",
+        &overrun,
+    );
+    assert!(compacted_overrun.contains(codewhale_tools::names::SPILLOVER_RECOVERY_HINT));
+    assert_ne!(compacted_overrun, overrun.content);
+
+    // A small read stays whole, exactly as before.
+    std::fs::write(temporary.path().join("small.txt"), "a\nb\n").expect("fixture");
+    let small = ReadFileTool::execute_contract_read(json!({"path": "small.txt"}), &context)
+        .await
+        .expect("small read");
+    let small_passed =
+        crate::core::engine::compact_tool_result_for_context("deepseek-v3.2-128k", "read", &small);
+    assert_eq!(small_passed, small.content);
+}
+
 /// #6283 AC1: a >10 MiB file read without paging params returns page one
 /// plus the file's size, line count, and truncated flag — never the whole
 /// file.
