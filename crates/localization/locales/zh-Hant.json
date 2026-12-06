@@ -2817,7 +2817,7 @@
   "CtxMenuCellShown": "已顯示條目",
   "CtxMenuHiddenCellsRestored": "已還原 {count} 個隱藏條目",
   "CtxMenuNoSelectionToCopy": "沒有可複製的所選內容",
-  "ModelPickerSectionExternalAgents": "其他代理 (ACP)",
+  "ModelPickerSectionExternalAgents": "代理",
   "ModelPickerExternalAgentRoute": "ACP 代理",
   "ModelPickerExternalAgentRunnableHint": "透過 ACP 使用其自有帳號執行",
   "ModelPickerExternalAgentSignInHint": "登入: {command}",

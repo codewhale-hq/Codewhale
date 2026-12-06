@@ -2817,7 +2817,7 @@
   "CtxMenuCellShown": "Клітинку показано",
   "CtxMenuHiddenCellsRestored": "Відновлено схованих клітинок: {count}",
   "CtxMenuNoSelectionToCopy": "Немає вибраного для копіювання",
-  "ModelPickerSectionExternalAgents": "Інші агенти (ACP)",
+  "ModelPickerSectionExternalAgents": "Агенти",
   "ModelPickerExternalAgentRoute": "ACP-агент",
   "ModelPickerExternalAgentRunnableHint": "Працює через ACP із власним обліковим записом",
   "ModelPickerExternalAgentSignInHint": "Вхід: {command}",

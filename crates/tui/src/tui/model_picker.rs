@@ -376,6 +376,7 @@ impl std::ops::Index<usize> for VisibleModelRows<'_> {
 struct ExternalAgentRowInfo {
     agent_id: String,
     agent_name: String,
+    transport: Option<String>,
     state: String,
     runnable: bool,
     needs_update: bool,
@@ -962,8 +963,14 @@ impl ModelPickerView {
             .iter()
             .map(|row| (row, pin_for_row(&self.pinned_models, row)))
             .map(|(row, pin)| {
-                let route = if row.external_agent.is_some() {
-                    tr(self.locale, MessageId::ModelPickerExternalAgentRoute).into_owned()
+                let route = if let Some(agent) = &row.external_agent {
+                    match agent.transport.as_deref() {
+                        Some("acp") => {
+                            tr(self.locale, MessageId::ModelPickerExternalAgentRoute).into_owned()
+                        }
+                        Some("cli") => "CLI".to_string(),
+                        _ => tr(self.locale, MessageId::ApprovalCategoryAgent).into_owned(),
+                    }
                 } else {
                     row.provider
                         .map(|provider| {
@@ -3060,6 +3067,7 @@ fn push_external_agent_rows(
             external_agent: Some(ExternalAgentRowInfo {
                 agent_id: agent.id.clone(),
                 agent_name: agent.name.clone(),
+                transport: agent.transport.clone(),
                 state: agent.state.clone(),
                 runnable: agent.runnable,
                 needs_update: agent.needs_update,
@@ -3933,8 +3941,8 @@ fn model_row_matches_single_term(
         return matches(&agent.agent_id)
             || matches(&agent.agent_name)
             || brand.is_some_and(matches)
-            || matches("acp")
-            || matches("external agent")
+            || agent.transport.as_deref().is_some_and(matches)
+            || matches("external agents")
             || agent.reason.as_deref().is_some_and(matches)
             || agent.login.as_deref().is_some_and(matches)
             || agent.thinking_levels.iter().any(|level| matches(level))
@@ -8740,6 +8748,13 @@ model = "gpt-5-codex"
             other => panic!("expected an error notice for blocked external agent, got {other:?}"),
         }
 
+        picker.update_query("agents".to_string());
+        assert!(
+            picker
+                .visible_model_rows()
+                .iter()
+                .any(|row| row.id == "antigravity" && row.external_agent.is_some())
+        );
         picker.update_query("codex".to_string());
         {
             let visible = picker.visible_model_rows();

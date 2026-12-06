@@ -2817,7 +2817,7 @@
   "CtxMenuCellShown": "Cel·la mostrada",
   "CtxMenuHiddenCellsRestored": "{count} cel·la(es) amagada(es) restaurada(es)",
   "CtxMenuNoSelectionToCopy": "Cap selecció per copiar",
-  "ModelPickerSectionExternalAgents": "Altres agents (ACP)",
+  "ModelPickerSectionExternalAgents": "Agents",
   "ModelPickerExternalAgentRoute": "Agent ACP",
   "ModelPickerExternalAgentRunnableHint": "S'executa amb el seu propi compte via ACP",
   "ModelPickerExternalAgentSignInHint": "Inicia sessió: {command}",

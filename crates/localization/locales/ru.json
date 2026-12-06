@@ -2817,7 +2817,7 @@
   "CtxMenuCellShown": "Ячейка показана",
   "CtxMenuHiddenCellsRestored": "Восстановлено скрытых ячеек: {count}",
   "CtxMenuNoSelectionToCopy": "Нет выделения для копирования",
-  "ModelPickerSectionExternalAgents": "Другие агенты (ACP)",
+  "ModelPickerSectionExternalAgents": "Агенты",
   "ModelPickerExternalAgentRoute": "ACP-агент",
   "ModelPickerExternalAgentRunnableHint": "Работает через ACP со своей учётной записью",
   "ModelPickerExternalAgentSignInHint": "Вход: {command}",

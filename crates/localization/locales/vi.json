@@ -2817,7 +2817,7 @@
   "CtxMenuCellShown": "Đã hiện ô",
   "CtxMenuHiddenCellsRestored": "Đã khôi phục {count} ô bị ẩn",
   "CtxMenuNoSelectionToCopy": "Không có vùng chọn để sao chép",
-  "ModelPickerSectionExternalAgents": "Tác nhân khác (ACP)",
+  "ModelPickerSectionExternalAgents": "Tác nhân",
   "ModelPickerExternalAgentRoute": "Tác nhân ACP",
   "ModelPickerExternalAgentRunnableHint": "Chạy bằng tài khoản riêng qua ACP",
   "ModelPickerExternalAgentSignInHint": "Đăng nhập: {command}",

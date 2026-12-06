@@ -2817,7 +2817,7 @@
   "CtxMenuCellShown": "Cellule affichée",
   "CtxMenuHiddenCellsRestored": "{count} cellule(s) masquée(s) restaurée(s)",
   "CtxMenuNoSelectionToCopy": "Aucune sélection à copier",
-  "ModelPickerSectionExternalAgents": "Autres agents (ACP)",
+  "ModelPickerSectionExternalAgents": "Agents",
   "ModelPickerExternalAgentRoute": "Agent ACP",
   "ModelPickerExternalAgentRunnableHint": "S'exécute via ACP avec son propre compte",
   "ModelPickerExternalAgentSignInHint": "Connexion : {command}",

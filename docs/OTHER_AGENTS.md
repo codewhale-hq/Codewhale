@@ -40,12 +40,14 @@ discover an existing installation with supported access. [Google account migrati
 
 ### From the terminal
 
-Open `/model` in the TUI to choose either a Codewhale model or an installed external ACP agent under **Other agents (ACP)**. Agents that are installed but not ready show why (for example, a missing adapter or older version) alongside their sign-in command.
+Open `/model` in the TUI to choose either a Codewhale model or an installed agent under **Agents**. Type `agents`, `Antigravity`, or `Devin` to find one. The route column shows ACP or direct CLI when discovery reports a transport. Sign in through the chosen agent’s own CLI. Agents that are installed but not ready show why (for example, a missing adapter or older version) alongside their sign-in command.
 
 For scripts or direct launch, pass `--agent <id>` (and optionally
 `--agent-transport <acp|cli>` to pin the transport):
 
 ```bash
+codewhale --agent antigravity --agent-transport acp
+codewhale --agent devin --agent-transport acp
 codewhale --agent opencode
 codewhale --agent claude --agent-transport cli
 codewhale exec --agent opencode "Summarize this project without changing files."

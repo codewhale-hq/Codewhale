@@ -2817,7 +2817,7 @@
   "CtxMenuCellShown": "Zelle eingeblendet",
   "CtxMenuHiddenCellsRestored": "{count} ausgeblendete Zelle(n) wiederhergestellt",
   "CtxMenuNoSelectionToCopy": "Keine Auswahl zum Kopieren",
-  "ModelPickerSectionExternalAgents": "Andere Agenten (ACP)",
+  "ModelPickerSectionExternalAgents": "Agenten",
   "ModelPickerExternalAgentRoute": "ACP-Agent",
   "ModelPickerExternalAgentRunnableHint": "Läuft über ACP mit eigenem Konto",
   "ModelPickerExternalAgentSignInHint": "Anmelden: {command}",

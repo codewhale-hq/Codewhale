@@ -2817,7 +2817,7 @@
   "CtxMenuCellShown": "셀을 표시했습니다",
   "CtxMenuHiddenCellsRestored": "숨겨진 셀 {count}개를 복원했습니다",
   "CtxMenuNoSelectionToCopy": "복사할 선택 영역이 없습니다",
-  "ModelPickerSectionExternalAgents": "다른 에이전트 (ACP)",
+  "ModelPickerSectionExternalAgents": "에이전트",
   "ModelPickerExternalAgentRoute": "ACP 에이전트",
   "ModelPickerExternalAgentRunnableHint": "ACP를 통해 자체 계정으로 실행",
   "ModelPickerExternalAgentSignInHint": "로그인: {command}",

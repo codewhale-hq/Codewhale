@@ -330,7 +330,7 @@ fn external_agent_entry(id: &str, name: &str, version: Option<&str>) -> CommandP
     CommandPaletteEntry {
         section: PaletteSection::Action,
         label: format!("agent:{id}"),
-        description: format!("Launch {name} external ACP agent{version_suffix}"),
+        description: format!("Launch {name} external agent{version_suffix}"),
         command: format!("agent {id} {name}"),
         action: CommandPaletteAction::ExecuteCommand {
             command: "/model".to_string(),

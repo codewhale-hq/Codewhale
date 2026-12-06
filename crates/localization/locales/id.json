@@ -2817,7 +2817,7 @@
   "CtxMenuCellShown": "Sel ditampilkan",
   "CtxMenuHiddenCellsRestored": "{count} sel tersembunyi dipulihkan",
   "CtxMenuNoSelectionToCopy": "Tidak ada pilihan untuk disalin",
-  "ModelPickerSectionExternalAgents": "Agen lain (ACP)",
+  "ModelPickerSectionExternalAgents": "Agen",
   "ModelPickerExternalAgentRoute": "Agen ACP",
   "ModelPickerExternalAgentRunnableHint": "Berjalan dengan akunnya sendiri melalui ACP",
   "ModelPickerExternalAgentSignInHint": "Masuk: {command}",

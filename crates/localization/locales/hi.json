@@ -2817,7 +2817,7 @@
   "CtxMenuCellShown": "सेल दिखाया गया",
   "CtxMenuHiddenCellsRestored": "{count} छिपे हुए सेल पुनर्स्थापित किए गए",
   "CtxMenuNoSelectionToCopy": "कॉपी करने के लिए कोई चयन नहीं है",
-  "ModelPickerSectionExternalAgents": "अन्य एजेंट (ACP)",
+  "ModelPickerSectionExternalAgents": "एजेंट",
   "ModelPickerExternalAgentRoute": "ACP एजेंट",
   "ModelPickerExternalAgentRunnableHint": "ACP के माध्यम से अपने खाते पर चलता है",
   "ModelPickerExternalAgentSignInHint": "साइन इन: {command}",

@@ -2817,7 +2817,7 @@
   "CtxMenuCellShown": "已显示条目",
   "CtxMenuHiddenCellsRestored": "已恢复 {count} 个隐藏条目",
   "CtxMenuNoSelectionToCopy": "没有可复制的所选内容",
-  "ModelPickerSectionExternalAgents": "其他代理 (ACP)",
+  "ModelPickerSectionExternalAgents": "智能体",
   "ModelPickerExternalAgentRoute": "ACP 代理",
   "ModelPickerExternalAgentRunnableHint": "通过 ACP 使用其自有账号运行",
   "ModelPickerExternalAgentSignInHint": "登录: {command}",
