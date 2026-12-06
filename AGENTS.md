@@ -71,8 +71,13 @@ resolve their findings and run Linux, macOS and Windows CI on the exact commit.
   reproduction or prototype, use a final-block `Co-authored-by` trailer with
   the GitHub-linked address in [.github/AUTHOR_MAP](.github/AUTHOR_MAP). Add
   missing addresses and an `Integrated from #N by @handle` line per person.
-- Use `Closes #N` only for fully delivered issues. For PRs use
-  `Integrated from PR #N by @handle` and `Refs #N`, then close by hand.
-  Maintainers decide how contributions are handled. Automation must never
-  close a submission, block or reject a contributor or their work, mark either
-  as unapproved, or execute untrusted PR code via `pull_request_target`.
+- Use `Closes #N` only for fully delivered issues. For accepted pull requests,
+  merge the PR branch directly onto `main` (preserving its head commit as a
+  merge parent so GitHub marks the PR `MERGED` with native contributor credit)
+  and post a specific thank-you note linking the merge commit; do not cherry-pick
+  and close accepted PRs by hand. Reserve `Integrated from #N by @handle` for
+  issue-based contributions or adapted patches where the original branch cannot
+  be merged as-is. Maintainers decide how contributions are handled. Automation
+  must never close a submission, block or reject a contributor or their work,
+  mark either as unapproved, or execute untrusted PR code via
+  `pull_request_target`.

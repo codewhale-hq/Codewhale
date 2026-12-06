@@ -362,9 +362,12 @@ us what differs on your setup.
 ### If you open a pull request
 
 It is welcome, and nothing closes it automatically. A maintainer reads it the same
-way and lands accepted work on `main` with the same credit, then closes the pull
-request by hand with a note naming the commit. Pull requests here do not run the
-test suite, so the Contribution form is the quicker path.
+way, runs the platform checks, adds the changelog and credit entries, and merges
+accepted pull requests onto `main` with a thank-you note linking the merge commit
+so GitHub marks the pull request merged and preserves your native contribution
+credit. Manual closure is reserved for declined or already-superseded pull
+requests. Pull requests here do not run the test suite, so the Contribution form
+is also available if you prefer starting from an issue.
 
 ### What helps it land
 
