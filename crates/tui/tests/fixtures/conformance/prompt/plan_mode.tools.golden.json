@@ -299,7 +299,8 @@
                 "type": "string"
               },
               "status": {
-                "description": "Task status",
+                "default": "pending",
+                "description": "Task status. Defaults to pending when omitted.",
                 "enum": [
                   "pending",
                   "in_progress",
@@ -310,8 +311,7 @@
               }
             },
             "required": [
-              "content",
-              "status"
+              "content"
             ],
             "type": "object"
           },

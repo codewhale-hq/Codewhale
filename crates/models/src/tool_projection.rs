@@ -402,7 +402,9 @@ mod tests {
         );
         assert_eq!(
             constraint_note.as_deref(),
-            Some("Exactly one of these parameter groups must be provided: `changes` | `patch`.")
+            Some(
+                "Exactly one of these parameter groups must be provided: `changes` | `patch`. Parameter constraint: object schema without declared `properties` requires field(s) `patch`, `changes`."
+            )
         );
     }
 

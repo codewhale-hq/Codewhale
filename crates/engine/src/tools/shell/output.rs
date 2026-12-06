@@ -931,7 +931,7 @@ thread_local! {
 /// arbitrary encodings selected independently by a child program.
 // Only the Windows `system_legacy_encoding` calls this in production; the
 // mapping table itself is exercised cross-platform by the unit tests.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(any(windows, test))]
 fn legacy_encoding_for_code_page(code_page: u32) -> Option<&'static Encoding> {
     match code_page {
         65001 => None,

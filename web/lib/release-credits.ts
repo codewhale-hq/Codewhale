@@ -30,6 +30,7 @@ export const RELEASE_CONTRIBUTORS: string[] = [
   "@SparkofSpike",
   "@WTFitsmemyself",
   "@ZainnQureshii",
+  "@asto18089",
   "@axobase001",
   "@chuenchen309",
   "@deosiree",
@@ -42,6 +43,7 @@ export const RELEASE_CONTRIBUTORS: string[] = [
   "@laozidabo",
   "@luochen211",
   "@octo-patch",
+  "@raullenchai",
   "@ruanchaves",
   "@zhuowp",
 ];

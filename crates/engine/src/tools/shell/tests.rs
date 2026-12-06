@@ -7369,7 +7369,7 @@ fn delta_decode_stays_lossy_even_when_a_legacy_mapping_is_available() {
     let _mapping = override_system_legacy_encoding(encoding_rs::WINDOWS_1252);
     // Control: the seam is live, and the whole-buffer entry honors the
     // injected mapping on this very host.
-    assert_eq!(decode_shell_bytes(&[0x80]), "\u{20ac}");
+    assert_eq!(decode_shell_bytes(&[0x80], true), "\u{20ac}");
 
     let (
         stdout_delta,

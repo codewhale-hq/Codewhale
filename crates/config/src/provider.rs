@@ -849,6 +849,7 @@ mod tests {
         for base_url in [
             "https://api.kimi.ai/coding/v1",
             "https://api.kimi.ai/coding/v1/",
+            "https://api.kimi.ai/coding/v1//",
             "HTTPS://API.KIMI.AI/coding/v1/",
             "  https://api.kimi.ai/coding/v1  ",
         ] {
@@ -868,7 +869,6 @@ mod tests {
             "http://api.kimi.ai/coding/v1",
             "https://api.kimi.ai:443/coding/v1",
             "https://api.kimi.ai/coding/v1?preview=1",
-            "https://api.kimi.ai/coding/v1//",
             "https://api.kimi.cn/coding/v1",
             "https://api.kimi.ai/v1",
         ] {
