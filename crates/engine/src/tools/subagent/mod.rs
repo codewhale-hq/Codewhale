@@ -1934,6 +1934,15 @@ pub struct SubAgentSpawnOptions {
     /// Checkpoint resume: the claim comes from the coordination ledger and is
     /// already namespaced — skip re-namespacing in the spawn seam.
     pub claim_pre_namespaced: bool,
+    /// Checkpoint resume: the worktree root the restored claim was registered
+    /// under. A root-session resume has no ancestor chain to resolve
+    /// containment from, so the recorded key keeps the claim in its original
+    /// serialization domain instead of falling back to the child's own
+    /// (possibly `cwd`-narrowed) workspace. Honored by the spawn seam for
+    /// ANY isolated child, not only resumed ones — only resume sets it
+    /// today; a future non-resume caller must be sure its recorded key is
+    /// authoritative before setting it.
+    pub write_claim_worktree_root: Option<String>,
     /// Checkpoint resume: preserve the interrupted child's runtime posture
     /// instead of rebuilding it from the caller's role.
     pub preserve_runtime_profile: Option<WorkerRuntimeProfile>,
@@ -5946,7 +5955,19 @@ impl SubAgentManager {
             execution_workspace,
             existing.isolated_worktree,
         )?;
-        self.register_claim_with_presence(claim, existing.isolated_worktree, &workspace)
+        // The owner's own claim is excluded by the ledger (same owner). In
+        // the isolated lane its ancestors stay exempt: growing a claim must
+        // not start contending with the agent the work was delegated from.
+        // The shared lane never consults exemptions — plain overlap alone
+        // decides there, as it always has.
+        let exempt_owners = self.worktree_claim_exemptions(Some(owner));
+        self.register_claim_with_presence(
+            claim,
+            existing.isolated_worktree,
+            &workspace,
+            existing.worktree_root.clone(),
+            &exempt_owners,
+        )
     }
 
     /// Release write claims whose owner is no longer a live claimant.
@@ -6030,11 +6051,16 @@ impl SubAgentManager {
             ));
         };
         self.validate_coordination_claim_root(owner, claim)?;
+        let scoped = if claim.isolated_worktree {
+            self.reanchor_isolated_mutation_paths(owner, claim.worktree_root.as_deref(), paths)
+        } else {
+            paths.to_vec()
+        };
         let (_, paths) = self.namespace_claim_paths_for_owner(
             owner,
             claim.isolated_worktree,
             Vec::new(),
-            paths.to_vec(),
+            scoped,
         )?;
         if let Some(path) = paths.iter().find(|path| !claim.claim.contains_path(path)) {
             return Err(format!(
@@ -6043,6 +6069,65 @@ impl SubAgentManager {
             ));
         }
         Ok(())
+    }
+
+    /// Isolated claims live in the worktree's path frame, but a
+    /// cwd-narrowed child's tool paths resolve against its own workspace:
+    /// map each relative path into the worktree frame by prefixing the
+    /// workspace's offset from the claim's recorded root, so the natural
+    /// spelling of an in-scope file validates (the shared lane re-anchors
+    /// through `coordination_workspace_prefix`). Absolute spellings, legacy
+    /// `None` roots, and undecidable workspace/root drift are kept as-is
+    /// and still judged in the worktree frame.
+    fn reanchor_isolated_mutation_paths(
+        &self,
+        owner: &str,
+        worktree_root: Option<&str>,
+        paths: &[String],
+    ) -> Vec<String> {
+        let Some(root) = worktree_root else {
+            return paths.to_vec();
+        };
+        let workspace = self
+            .worker_records
+            .get(owner)
+            .map(|record| record.spec.workspace.clone())
+            .or_else(|| self.agents.get(owner).map(|agent| agent.workspace.clone()));
+        let Some(workspace) = workspace else {
+            return paths.to_vec();
+        };
+        let normalized = normalize_subagent_workspace(&workspace);
+        // Both sides fold into the ledger's NFC-per-component comparison
+        // frame (`normalize_claim_path` gives every registered root the same
+        // fold), so a differently-normalized on-disk worktree name still
+        // passes the lexical prefix and the joined paths still satisfy the
+        // ledger's string containment.
+        let workspace_frame = nfc_ledger_path_string(&normalized.to_string_lossy());
+        let root_frame = nfc_ledger_path_string(root);
+        let Ok(offset) = Path::new(&workspace_frame).strip_prefix(Path::new(&root_frame)) else {
+            return paths.to_vec();
+        };
+        let offset = offset.to_string_lossy();
+        if offset.is_empty() {
+            return paths.to_vec();
+        }
+        paths
+            .iter()
+            .map(|path| {
+                if path.starts_with('/') {
+                    // Already outside the repo-relative frame; keep it so
+                    // the containment check refuses it unchanged.
+                    return path.clone();
+                }
+                // Lexically resolve rather than plain-prefix: a `..` in the
+                // tool path must land on its true worktree-frame target, not
+                // prefix-match past the scoped root.
+                match lexically_under(&offset, path) {
+                    Some(joined) => nfc_ledger_path_string(&joined),
+                    None => path.clone(),
+                }
+            })
+            .collect()
     }
 
     fn shared_write_claim(&self, owner: &str) -> Option<&PersistedWriteClaim> {
@@ -6082,6 +6167,117 @@ impl SubAgentManager {
             .filter(|record| !self.claim_names_only_missing_paths(record))
             .map(|record| record.claim.owner.clone())
             .collect()
+    }
+
+    /// Whether `parent_id` is a child running in an isolated worktree, so a
+    /// spawn it issues lands inside that worktree rather than the shared
+    /// coordination root. Same precedence as the resume path: the parent's
+    /// registered claim carries the freshest flag; the launch manifest covers
+    /// a released or never-registered claim. The root session has neither and
+    /// is never isolated.
+    fn parent_runs_in_isolated_worktree(&self, parent_id: &str) -> bool {
+        if let Some(record) = self
+            .coordination
+            .write_claims
+            .iter()
+            .find(|record| record.claim.owner == parent_id)
+        {
+            return record.isolated_worktree;
+        }
+        self.worker_records
+            .get(parent_id)
+            .and_then(|record| record.spec.launch_manifest.as_ref())
+            .is_some_and(|manifest| manifest.worktree)
+    }
+
+    /// Ancestor hops the exemption/containment walk may follow. This is a
+    /// cycle/DoS guard, not a delegation limit — the spawn-depth ceiling is
+    /// `u32::MAX`, so nothing in admission bounds chain length. A legal chain
+    /// longer than this bound loses ancestor exemptions: a depth-16+
+    /// descendant is treated as an unrelated same-worktree writer and
+    /// contends like one (fail-closed, never silently exempt). Exhausting the
+    /// limit therefore means a cycle, corrupted records, or a genuinely
+    /// enormous chain; raise it alongside evidence of legal chains that deep.
+    const WORKTREE_ANCESTOR_WALK_LIMIT: usize = 15;
+
+    /// The claim owner `owner`/`start` may overlap inside one worktree: its
+    /// ancestor chain, nearest first. A parent delegates its work downward,
+    /// so a descendant's claim may cover the ancestor's; unrelated owners in
+    /// the same worktree (parallel siblings) still contend, exactly as they
+    /// would in the shared root. Unresolvable references simply end the
+    /// walk; `start` itself is included so callers can pass either the new
+    /// agent's parent id or the expanding owner.
+    fn worktree_claim_exemptions(&self, start: Option<&str>) -> Vec<String> {
+        let Some(start) = start else {
+            return Vec::new();
+        };
+        let Some((start_id, _)) = self.worker_record_by_ref(start) else {
+            return Vec::new();
+        };
+        let mut chain = vec![start_id.clone()];
+        let mut cursor = start_id;
+        for _ in 0..Self::WORKTREE_ANCESTOR_WALK_LIMIT {
+            let Some(record) = self.worker_records.get(&cursor) else {
+                break;
+            };
+            let Some(parent_ref) = worker_parent_ref(record) else {
+                break;
+            };
+            if parent_ref == "root" {
+                break;
+            }
+            let Some((parent_id, _)) = self.worker_record_by_ref(parent_ref) else {
+                break;
+            };
+            if chain.iter().any(|seen| seen == &parent_id) {
+                break;
+            }
+            chain.push(parent_id.clone());
+            cursor = parent_id;
+        }
+        chain
+    }
+
+    /// The serialization key an isolated claim registers under: the worktree
+    /// the child runs in, not the child's own workspace. A `cwd`-narrowed
+    /// child keeps the parent's full root set, so keying on its workspace
+    /// would hand two children of one worktree disjoint keys and let them
+    /// race the checkout unchecked. The nearest ancestor claim whose root
+    /// contains the child's workspace supplies the key; a child that created
+    /// its own worktree (harness worktrees land outside the parent checkout,
+    /// never inside it) or has no isolated ancestor keys on its own
+    /// workspace.
+    fn containing_worktree_root(&self, parent_id: Option<&str>, workspace_root: String) -> String {
+        let workspace = Path::new(&workspace_root);
+        for owner in self.worktree_claim_exemptions(parent_id) {
+            if let Some(record) = self
+                .coordination
+                .write_claims
+                .iter()
+                .find(|record| record.claim.owner == owner)
+                && record.isolated_worktree
+                && let Some(root) = record.worktree_root.as_deref()
+                && workspace.starts_with(root)
+            {
+                return root.to_string();
+            }
+            // A swept or evicted row leaves the ancestor's launch manifest
+            // as the only durable record of its worktree key — a claim-less
+            // worktree child never had a row at all. Without this leg its
+            // own cwd-narrowed descendants would each key on their
+            // individual workspaces and never serialize against each other.
+            if let Some(record) = self.worker_records.get(&owner)
+                && let Some(root) = record
+                    .spec
+                    .launch_manifest
+                    .as_ref()
+                    .and_then(|manifest| manifest.worktree_root.as_deref())
+                && workspace.starts_with(root)
+            {
+                return root.to_string();
+            }
+        }
+        workspace_root
     }
 
     /// Classify an agent by its `session_boot_id`: `true` when the
@@ -7213,6 +7409,12 @@ impl SubAgentManager {
         } else {
             self.coordination_scope_for_workspace(&origin_workspace)?
         };
+        let worktree_root = isolated_worktree.then(|| {
+            normalize_subagent_workspace(&origin_workspace)
+                .to_string_lossy()
+                .into_owned()
+        });
+        let exempt_owners = self.worktree_claim_exemptions(spec.parent_run_id.as_deref());
         let active_owners = self.admissible_coordination_owners();
         let mut probe = self.coordination.clone();
         match probe.register_claim_in_scope(
@@ -7220,6 +7422,8 @@ impl SubAgentManager {
             isolated_worktree,
             scope,
             Some(self.original_coordination_root()),
+            worktree_root.clone(),
+            &exempt_owners,
             |owner| active_owners.contains(owner),
         ) {
             Ok(_) => Ok(()),
@@ -7228,8 +7432,13 @@ impl SubAgentManager {
                 // remains visible after restart. Invalid/schema failures do
                 // not mutate either ledger.
                 let coordination_before = self.coordination.clone();
-                let _ =
-                    self.register_claim_with_presence(claim, isolated_worktree, &origin_workspace);
+                let _ = self.register_claim_with_presence(
+                    claim,
+                    isolated_worktree,
+                    &origin_workspace,
+                    worktree_root,
+                    &exempt_owners,
+                );
                 if let Err(persist_error) = self.persist_state_synchronously() {
                     self.coordination = coordination_before;
                     return Err(format!(
@@ -7293,7 +7502,19 @@ impl SubAgentManager {
             .map(|(claim, isolated_worktree)| {
                 let claim =
                     self.namespace_write_claim(&origin_workspace, isolated_worktree, claim)?;
-                self.register_claim_with_presence(claim, isolated_worktree, &origin_workspace)
+                let worktree_root = isolated_worktree.then(|| {
+                    normalize_subagent_workspace(&origin_workspace)
+                        .to_string_lossy()
+                        .into_owned()
+                });
+                let exempt_owners = self.worktree_claim_exemptions(spec.parent_run_id.as_deref());
+                self.register_claim_with_presence(
+                    claim,
+                    isolated_worktree,
+                    &origin_workspace,
+                    worktree_root,
+                    &exempt_owners,
+                )
             })
             .transpose()?;
 
@@ -7481,11 +7702,17 @@ impl SubAgentManager {
     /// answer and the presence stamp cannot drift apart: the ledger has no
     /// filesystem, and a record registered without the stamp would silently
     /// opt out of vanished-path staleness forever (#5906).
+    ///
+    /// `worktree_root` keys an isolated claim to its containing worktree, and
+    /// `exempt_owners` is the claimant's ancestor chain the ledger must not
+    /// contend it against; both are meaningless in the shared lane.
     fn register_claim_with_presence(
         &mut self,
         claim: WriteScopeClaim,
         isolated_worktree: bool,
         workspace: &Path,
+        worktree_root: Option<String>,
+        exempt_owners: &[String],
     ) -> Result<PersistedWriteClaim, String> {
         let admissible = self.admissible_coordination_owners();
         let scope = if isolated_worktree {
@@ -7499,6 +7726,8 @@ impl SubAgentManager {
             isolated_worktree,
             scope,
             Some(&original_root),
+            worktree_root,
+            exempt_owners,
             |owner| admissible.contains(owner),
         )?;
         let owner = record.claim.owner.clone();
@@ -9482,6 +9711,23 @@ impl SubAgentManager {
                 child_route,
             )
         };
+        // The row's recorded root is the freshest serialization key; the
+        // manifest's is the durable one. A swept or evicted row must not
+        // re-key a cwd-narrowed worktree child on its own subdirectory — the
+        // manifest root keeps the resumed claim in the worktree's
+        // serialization domain.
+        let restored_worktree_root = self
+            .coordination
+            .write_claims
+            .iter()
+            .find(|record| record.claim.owner == agent_id)
+            .and_then(|record| record.worktree_root.clone())
+            .or_else(|| {
+                self.worker_records
+                    .get(&agent_id)
+                    .and_then(|record| record.spec.launch_manifest.as_ref())
+                    .and_then(|manifest| manifest.worktree_root.clone())
+            });
         let mut runtime = runtime.background_runtime();
         if let Some((parent, depth, max_depth)) = saved_identity {
             runtime.parent_agent_id = parent;
@@ -9568,6 +9814,7 @@ impl SubAgentManager {
                 .map(|(_, isolated)| *isolated)
                 .unwrap_or(false),
             claim_pre_namespaced: claim.is_some(),
+            write_claim_worktree_root: restored_worktree_root,
             preserve_runtime_profile: preserved_profile,
             expected_artifact: saved_manifest
                 .and_then(|manifest| manifest.expected_artifact.clone()),
@@ -9976,7 +10223,7 @@ impl SubAgentManager {
                 contracts: Vec::new(),
             },
         )?;
-        self.register_claim_with_presence(claim, false, workspace)?;
+        self.register_claim_with_presence(claim, false, workspace, None, &[])?;
         Ok(())
     }
 
@@ -10283,11 +10530,26 @@ impl SubAgentManager {
                 &origin,
             )?;
         }
+        // Isolation inherits down the delegation chain: a child of a
+        // worktree-isolated parent is confined to that worktree like its
+        // parent. An explicit self-requested worktree keeps its own footing;
+        // an explicit `cwd` inside the parent's worktree inherits it too —
+        // the child's writes land in the worktree, so shared-lane containment
+        // against the coordination root cannot apply. Isolation truth is the
+        // parent's registered claim flag with its launch manifest as the
+        // durable fallback; the claim keys on the containing worktree (not
+        // the child's own workspace) so unrelated writers in one worktree
+        // serialize while the delegated ancestor chain stays exempt.
+        let isolated_worktree = options.isolated_worktree
+            || runtime
+                .parent_agent_id
+                .as_deref()
+                .is_some_and(|parent| self.parent_runs_in_isolated_worktree(parent));
         let coordination_workspace = self
             .coordination_workspace_in_origin(
                 &origin,
                 &runtime.context.workspace,
-                options.isolated_worktree,
+                isolated_worktree,
             )
             .map_err(anyhow::Error::msg)?;
         // Every manager-spawned runtime carries the fleet governor, so the
@@ -10585,7 +10847,7 @@ impl SubAgentManager {
                 .map_err(anyhow::Error::msg)?;
         for path in &delivery_paths {
             delivery::safe_deliverable_path(&agent.workspace, path).map_err(anyhow::Error::msg)?;
-            let claimed_path = if options.claim_pre_namespaced && !options.isolated_worktree {
+            let claimed_path = if options.claim_pre_namespaced && !isolated_worktree {
                 let prefix = self
                     .coordination_prefix(&coordination_workspace)
                     .map_err(anyhow::Error::msg)?;
@@ -10604,7 +10866,7 @@ impl SubAgentManager {
                 ));
             }
         }
-        if write_capable && !options.isolated_worktree {
+        if write_capable && !isolated_worktree {
             self.refuse_live_selected_store_writers(&origin)
                 .map_err(anyhow::Error::msg)?;
         }
@@ -10632,6 +10894,24 @@ impl SubAgentManager {
                 self.worker_origin_schema,
             )
         });
+        // Every isolated child — claim or claim-less — durably records the
+        // serialization key it (or its descendants) must contend under: the
+        // containing worktree, not the child's own (possibly cwd-narrowed)
+        // workspace. The ledger row can be swept or evicted while the child
+        // is parked; the manifest is what survives.
+        let claimed_worktree_root = isolated_worktree.then(|| {
+            options
+                .write_claim_worktree_root
+                .clone()
+                .unwrap_or_else(|| {
+                    self.containing_worktree_root(
+                        runtime.parent_agent_id.as_deref(),
+                        normalize_subagent_workspace(&coordination_workspace)
+                            .to_string_lossy()
+                            .into_owned(),
+                    )
+                })
+        });
         let persisted_claim = if write_capable {
             options
                 .write_claim
@@ -10643,14 +10923,18 @@ impl SubAgentManager {
                     } else {
                         self.namespace_write_claim(
                             &coordination_workspace,
-                            options.isolated_worktree,
+                            isolated_worktree,
                             claim,
                         )?
                     };
+                    let exempt_owners =
+                        self.worktree_claim_exemptions(runtime.parent_agent_id.as_deref());
                     self.register_claim_with_presence(
                         claim,
-                        options.isolated_worktree,
+                        isolated_worktree,
                         &coordination_workspace,
+                        claimed_worktree_root.clone(),
+                        &exempt_owners,
                     )
                 })
                 .transpose()
@@ -10716,8 +11000,15 @@ impl SubAgentManager {
             agent.prompt = prompt.clone();
         }
         if let Some(claim) = persisted_claim.as_ref().map(|record| &record.claim) {
+            // An isolated claim's roots are worktree-relative; the ledger
+            // never namespaces them against the coordination root.
+            let anchor = if isolated_worktree {
+                "worktree-relative"
+            } else {
+                "coordination-root-relative"
+            };
             prompt.push_str(&format!(
-                "\n\nWrite scope (enforced; coordination-root-relative): roots={:?}; exact_files={:?}; contracts={:?}. Expand it with agent action=claim before mutating anything outside this scope.",
+                "\n\nWrite scope (enforced; {anchor}): roots={:?}; exact_files={:?}; contracts={:?}. Expand it with agent action=claim before mutating anything outside this scope.",
                 claim.roots, claim.exact_files, claim.contracts
             ));
             agent.prompt = prompt.clone();
@@ -10775,7 +11066,7 @@ impl SubAgentManager {
                 profile: runtime_profile,
                 prompt: prompt.clone(),
                 cwd: Some(agent.workspace.display().to_string()),
-                worktree: options.isolated_worktree,
+                worktree: isolated_worktree,
                 writable_roots: persisted_claim
                     .as_ref()
                     .map(|record| record.claim.roots.clone())
@@ -10793,6 +11084,7 @@ impl SubAgentManager {
                 resume_identity: Some(agent.session_name.clone()),
                 generation: 1,
                 resume_from_agent_id: options.resume_from_agent_id.clone(),
+                worktree_root: claimed_worktree_root.clone(),
             }),
         };
         agent.work_lifecycle =
@@ -17432,6 +17724,7 @@ async fn spawn_subagent_from_input(
         resume_from_agent_id: resume_from_agent_id.clone(),
         checkpoint_continuation: false,
         claim_pre_namespaced: false,
+        write_claim_worktree_root: None,
         preserve_runtime_profile: None,
         workflow_run_id: workflow_identity.map(|identity| identity.workflow_run_id.clone()),
         reserved_agent_id,
@@ -21146,6 +21439,57 @@ fn normalize_claim_path(path: &str) -> Result<String, String> {
     } else {
         Ok(components.join("/"))
     }
+}
+
+/// The parent reference a worker record records: the live pointer wins, the
+/// launch spec's is the durable fallback. An ancestry walk
+/// (`worktree_claim_exemptions`) must resolve it the same way the records
+/// were linked or the exemption chain disagrees about who delegated to whom.
+fn worker_parent_ref(record: &AgentWorkerRecord) -> Option<&str> {
+    record
+        .parent_run_id
+        .as_deref()
+        .or(record.spec.parent_run_id.as_deref())
+}
+
+/// Join `offset` and `path` under one lexical spelling, resolving `.` and
+/// `..` components. Both sides may carry either separator: the offset comes
+/// from a platform path `Display` (backslashes on Windows) while the ledger
+/// frame is forward-slash, and a mixed-spelling join would produce
+/// `crates\app/main.rs` against forward-slash claim roots and fail closed
+/// for every cwd-narrowed Windows child. Returns `None` when `path` escapes
+/// above `offset` entirely; the caller then keeps the raw spelling and lets
+/// the claim's own containment check refuse it.
+fn lexically_under(offset: &str, path: &str) -> Option<String> {
+    let mut components: Vec<&str> = offset
+        .split(['/', '\\'])
+        .filter(|component| !component.is_empty() && *component != ".")
+        .collect();
+    for component in path.split(['/', '\\']) {
+        match component {
+            "" | "." => {}
+            ".." => {
+                components.pop()?;
+            }
+            other => components.push(other),
+        }
+    }
+    if components.is_empty() {
+        return Some(".".to_string());
+    }
+    Some(components.join("/"))
+}
+
+/// Fold a forward-slash path into the claim ledger's comparison frame: NFC
+/// per component, the same fold `normalize_claim_path` applies to every
+/// registered root, so containment is judged on equal spellings rather than
+/// byte-equal ones. Separator-shaped bytes stay separators; only component
+/// text is normalized.
+fn nfc_ledger_path_string(path: &str) -> String {
+    path.split('/')
+        .map(|component| component.nfc().collect::<String>())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 fn coordination_workspace_prefix(
@@ -25018,6 +25362,7 @@ mod owner_scoped_coordination_tests {
             resume_identity: Some(id.into()),
             generation: 1,
             resume_from_agent_id: None,
+            worktree_root: None,
         });
         spec
     }

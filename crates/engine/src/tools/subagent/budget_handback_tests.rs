@@ -899,6 +899,7 @@ async fn budget_death_checkpoint_commits_uncommitted_work_on_isolated_worktree()
         resume_identity: None,
         generation: 1,
         resume_from_agent_id: None,
+        worktree_root: None,
     });
     manager.write().await.register_worker(spec);
     fs::write(root.join("src.rs"), "baseline\nuncommitted fix\n").unwrap();
@@ -989,6 +990,7 @@ async fn budget_death_checkpoint_reports_worker_committed_tree() {
         resume_identity: None,
         generation: 1,
         resume_from_agent_id: None,
+        worktree_root: None,
     });
     manager.write().await.register_worker(spec);
     fs::write(root.join("src.rs"), "baseline\nworker fix\n").unwrap();

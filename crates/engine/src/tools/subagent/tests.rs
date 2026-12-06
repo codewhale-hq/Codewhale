@@ -246,6 +246,7 @@ fn make_write_worker_spec(worker_id: &str, workspace: PathBuf, root: &str) -> Ag
         resume_identity: Some(worker_id.to_string()),
         generation: 1,
         resume_from_agent_id: None,
+        worktree_root: None,
     });
     spec
 }
@@ -1285,6 +1286,7 @@ fn headless_worker_registration_enforces_live_claims_and_projects_context() {
             resume_identity: Some(format!("fleet-{id}")),
             generation: 1,
             resume_from_agent_id: None,
+            worktree_root: None,
         });
         spec
     };
@@ -4320,6 +4322,733 @@ fn declared_write_scope_is_normalized_and_rejects_traversal() {
     assert!(
         err.contains("repo-relative") || err.contains("traversal"),
         "{err}"
+    );
+}
+
+/// Reproduces a live session (2026-10-24): a `general` child running in an
+/// isolated worktree asked for a write-capable child of its own (no worktree
+/// request, so the grandchild keeps the worktree as its workspace). Worktrees
+/// are created as siblings of the checkout, so namespacing the grandchild's
+/// claim against the shared coordination root failed:
+/// "shared writer workspace '<worktree>' must remain inside coordination
+/// root '<workspace>'". A read-only grandchild from the same worktree was
+/// fine, which is how the refusal was pinned to claim registration.
+#[tokio::test]
+async fn write_capable_grandchild_of_a_worktree_child_inherits_isolation() {
+    let tmp = tempdir().expect("tempdir");
+    let coordination_root = tmp.path().join("workspace");
+    let worktree = tmp
+        .path()
+        .join(".codewhale-worktrees")
+        .join("workspace")
+        .join("agent-wt-parent");
+    for dir in [&coordination_root, &worktree] {
+        std::fs::create_dir_all(dir).expect("mkdir");
+    }
+    let manager = new_shared_subagent_manager(coordination_root.clone(), 4);
+    let claim = || WriteScopeClaim {
+        owner: String::new(),
+        roots: vec![".".into()],
+        exact_files: vec![],
+        contracts: vec![],
+    };
+
+    let mut guard = manager.write().await;
+    // The worktree child itself: spawned with isolation, workspace rebased
+    // to the worktree (as the agent-tool seam does after creating it). Its
+    // origin is captured against the coordination root first, exactly as the
+    // seam captures it before creating the worktree.
+    let mut parent_runtime = stub_runtime();
+    parent_runtime.manager = Arc::clone(&manager);
+    let parent_origin = guard
+        .capture_direct_worker_origin_for_runtime(
+            &coordination_root,
+            parent_runtime.context.state_namespace.as_str(),
+            None,
+        )
+        .expect("worktree parent origin captures against the coordination root");
+    parent_runtime.context = ToolContext::new(&worktree);
+    let parent = guard
+        .spawn_background_with_assignment_options(
+            Arc::clone(&manager),
+            parent_runtime,
+            FleetRole::Builder,
+            "work in the worktree".into(),
+            make_assignment(),
+            Some(vec![]),
+            SubAgentSpawnOptions {
+                name: Some("worktree-parent".into()),
+                origin: Some(parent_origin),
+                write_claim: Some(claim()),
+                isolated_worktree: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .expect("worktree child admitted");
+    // Mark the parent live: a stub-spawned background child never enters
+    // its runtime loop, so without this the parent's claim is inactive, an
+    // inactive owner cannot contend, and the grandchild would be admitted
+    // even with the ancestor exemption removed — leaving the exemption
+    // unpinned. With the parent live, admission succeeds only through the
+    // exemption; breaking it turns this spawn into a contention refusal.
+    if let Some(agent) = guard.agents.get_mut(&parent.agent_id) {
+        agent.status = SubAgentStatus::Running;
+    }
+
+    // Its grandchild: issued from inside the worktree with no worktree/cwd
+    // request of its own, so the runtime carries the worktree as workspace
+    // and the parent's id.
+    let mut child_runtime = stub_runtime();
+    child_runtime.manager = Arc::clone(&manager);
+    child_runtime.context = ToolContext::new(&worktree);
+    child_runtime.parent_agent_id = Some(parent.agent_id.clone());
+    let grandchild = guard
+        .spawn_background_with_assignment_options(
+            Arc::clone(&manager),
+            child_runtime,
+            FleetRole::Builder,
+            "edit inside the worktree".into(),
+            make_assignment(),
+            Some(vec![]),
+            SubAgentSpawnOptions {
+                name: Some("worktree-grandchild".into()),
+                write_claim: Some(claim()),
+                ..Default::default()
+            },
+            None,
+        )
+        .expect("a write-capable grandchild of a worktree child must be admitted");
+
+    let snapshot = guard.coordination_snapshot();
+    let record = snapshot
+        .write_claims
+        .iter()
+        .find(|record| record.claim.owner == grandchild.agent_id)
+        .expect("grandchild claim registered");
+    assert!(
+        record.isolated_worktree,
+        "the grandchild's claim stands on the parent's isolated footing"
+    );
+    assert_eq!(
+        record.claim.roots,
+        vec![".".to_string()],
+        "an isolated claim is worktree-relative, not namespaced against the coordination root"
+    );
+    let manifest = guard
+        .get_worker_record(&grandchild.agent_id)
+        .expect("worker record")
+        .spec
+        .launch_manifest
+        .clone()
+        .expect("launch manifest");
+    assert!(
+        manifest.worktree,
+        "the durable manifest records the inherited isolation for resume"
+    );
+    assert!(
+        manifest
+            .prompt
+            .contains("Write scope (enforced; worktree-relative)"),
+        "an isolated claim is described to the child as worktree-relative: {}",
+        manifest.prompt
+    );
+
+    // A write-capable child of a *shared* parent keeps the old rule: its
+    // workspace must sit inside the coordination root.
+    let mut shared_runtime = stub_runtime();
+    shared_runtime.manager = Arc::clone(&manager);
+    shared_runtime.context = ToolContext::new(&coordination_root);
+    let shared_parent = guard
+        .spawn_background_with_assignment_options(
+            Arc::clone(&manager),
+            shared_runtime,
+            FleetRole::Builder,
+            "work in the checkout".into(),
+            make_assignment(),
+            Some(vec![]),
+            SubAgentSpawnOptions {
+                name: Some("shared-parent".into()),
+                write_claim: Some(WriteScopeClaim {
+                    owner: String::new(),
+                    roots: vec!["docs".into()],
+                    exact_files: vec![],
+                    contracts: vec![],
+                }),
+                ..Default::default()
+            },
+            None,
+        )
+        .expect("shared writer admitted");
+    let mut stray_runtime = stub_runtime();
+    stray_runtime.manager = Arc::clone(&manager);
+    stray_runtime.context = ToolContext::new(&worktree);
+    stray_runtime.parent_agent_id = Some(shared_parent.agent_id.clone());
+    let error = guard
+        .spawn_background_with_assignment_options(
+            Arc::clone(&manager),
+            stray_runtime,
+            FleetRole::Builder,
+            "escape".into(),
+            make_assignment(),
+            Some(vec![]),
+            SubAgentSpawnOptions {
+                name: Some("stray".into()),
+                write_claim: Some(claim()),
+                ..Default::default()
+            },
+            None,
+        )
+        .expect_err("a shared parent does not confer isolation on an out-of-root workspace")
+        .to_string();
+    assert!(
+        error.contains("must remain inside coordination root"),
+        "{error}"
+    );
+}
+
+/// Isolation inherits down the chain, and the ledger still serializes
+/// unrelated writers inside ONE worktree: a worktree child may claim "."
+/// while its parent holds "." (the work was delegated downward), but two
+/// parallel siblings with overlapping scope contend — the same rule the
+/// shared root applies, keyed on the canonical worktree root.
+#[tokio::test]
+async fn worktree_sibling_grandchildren_contend_while_a_descendant_chain_does_not() {
+    let tmp = tempdir().expect("tempdir");
+    let coordination_root = tmp.path().join("workspace");
+    let worktree = tmp
+        .path()
+        .join(".codewhale-worktrees")
+        .join("workspace")
+        .join("agent-wt-parent");
+    for dir in [&coordination_root, &worktree] {
+        std::fs::create_dir_all(dir).expect("mkdir");
+    }
+    let manager = new_shared_subagent_manager(coordination_root.clone(), 4);
+    let claim = || WriteScopeClaim {
+        owner: String::new(),
+        roots: vec![".".into()],
+        exact_files: vec![],
+        contracts: vec![],
+    };
+
+    let mut guard = manager.write().await;
+    let mut parent_runtime = stub_runtime();
+    parent_runtime.manager = Arc::clone(&manager);
+    let parent_origin = guard
+        .capture_direct_worker_origin_for_runtime(
+            &coordination_root,
+            parent_runtime.context.state_namespace.as_str(),
+            None,
+        )
+        .expect("worktree parent origin captures against the coordination root");
+    parent_runtime.context = ToolContext::new(&worktree);
+    let parent = guard
+        .spawn_background_with_assignment_options(
+            Arc::clone(&manager),
+            parent_runtime,
+            FleetRole::Builder,
+            "work in the worktree".into(),
+            make_assignment(),
+            Some(vec![]),
+            SubAgentSpawnOptions {
+                name: Some("worktree-parent".into()),
+                origin: Some(parent_origin),
+                write_claim: Some(claim()),
+                isolated_worktree: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .expect("worktree child admitted");
+    // Mark the parent live: a stub-spawned background child has not entered
+    // its runtime loop, and a nested child's origin capture also demands a
+    // live parent. Without this the exemption chain below would be exercised
+    // only against inactive claims, which cannot contend — breaking the
+    // exemption would not change any outcome in this test.
+    if let Some(agent) = guard.agents.get_mut(&parent.agent_id) {
+        agent.status = SubAgentStatus::Running;
+    }
+
+    let first = {
+        let mut child_runtime = stub_runtime();
+        child_runtime.manager = Arc::clone(&manager);
+        child_runtime.context = ToolContext::new(&worktree);
+        child_runtime.parent_agent_id = Some(parent.agent_id.clone());
+        let first = guard
+            .spawn_background_with_assignment_options(
+                Arc::clone(&manager),
+                child_runtime,
+                FleetRole::Builder,
+                "edit inside the worktree".into(),
+                make_assignment(),
+                Some(vec![]),
+                SubAgentSpawnOptions {
+                    name: Some("sibling-a".into()),
+                    write_claim: Some(claim()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .expect("a descendant of the worktree parent is exempt from its ancestors' claims");
+        // Live for the nested origin capture of its own child below (and so
+        // the sibling refusal names it as a live peer).
+        if let Some(agent) = guard.agents.get_mut(&first.agent_id) {
+            agent.status = SubAgentStatus::Running;
+        }
+        first
+    };
+
+    // A deeper descendant may still overlap the whole chain: parent → child
+    // → grandchild all holding "." in the same worktree is one delegated
+    // work unit, not a contention.
+    let deep = {
+        let mut inner_runtime = stub_runtime();
+        inner_runtime.manager = Arc::clone(&manager);
+        inner_runtime.context = ToolContext::new(&worktree);
+        inner_runtime.parent_agent_id = Some(first.agent_id.clone());
+        guard
+            .spawn_background_with_assignment_options(
+                Arc::clone(&manager),
+                inner_runtime,
+                FleetRole::Builder,
+                "keep editing".into(),
+                make_assignment(),
+                Some(vec![]),
+                SubAgentSpawnOptions {
+                    name: Some("depth-three".into()),
+                    write_claim: Some(claim()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .expect("a depth-3 descendant overlaps its whole ancestor chain, not a peer")
+    };
+
+    // A parallel sibling with overlapping scope is refused, naming the live
+    // sibling it would race — exactly what the shared root refuses.
+    let error = {
+        let mut child_runtime = stub_runtime();
+        child_runtime.manager = Arc::clone(&manager);
+        child_runtime.context = ToolContext::new(&worktree);
+        child_runtime.parent_agent_id = Some(parent.agent_id.clone());
+        guard
+            .spawn_background_with_assignment_options(
+                Arc::clone(&manager),
+                child_runtime,
+                FleetRole::Builder,
+                "edit inside the worktree".into(),
+                make_assignment(),
+                Some(vec![]),
+                SubAgentSpawnOptions {
+                    name: Some("sibling-b".into()),
+                    write_claim: Some(claim()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .expect_err("overlapping siblings in one worktree must contend")
+            .to_string()
+    };
+    assert!(
+        error.contains("write-scope contention with") && error.contains(&first.agent_id),
+        "the refusal names the live sibling: {error}"
+    );
+
+    // The deep descendant's claim is registered isolated against the same
+    // canonical worktree root, and the sibling refusal left the ledger
+    // holding exactly the chain's claims.
+    let snapshot = guard.coordination_snapshot();
+    let deep_record = snapshot
+        .write_claims
+        .iter()
+        .find(|record| record.claim.owner == deep.agent_id)
+        .expect("depth-3 claim registered");
+    assert!(deep_record.isolated_worktree);
+    let expected_root = worktree.canonicalize().expect("canonical worktree");
+    assert_eq!(
+        deep_record.worktree_root.as_deref(),
+        Some(expected_root.to_string_lossy().as_ref()),
+        "same-worktree serialization keys on the canonical worktree root"
+    );
+    let live_owners: Vec<&str> = snapshot
+        .write_claims
+        .iter()
+        .map(|record| record.claim.owner.as_str())
+        .collect();
+    assert_eq!(
+        live_owners.len(),
+        3,
+        "parent, first sibling, and depth-3 hold claims; the refused sibling does not: {live_owners:?}"
+    );
+}
+
+/// An explicit `cwd` inside the parent's worktree inherits the isolated
+/// footing instead of failing shared-lane containment: the child's writes
+/// land in the worktree, so its claim keys on the containing worktree rather
+/// than the child's own subdirectory — keying on the workspace would hand
+/// two children of one worktree disjoint keys and let them race the checkout
+/// unchecked. A root-level sibling of the same worktree covers the whole
+/// checkout exactly like the narrowed child does, so the two contend; a
+/// child that requested its own worktree gets a sibling worktree outside its
+/// parent's root (nesting is forbidden) and keys on that worktree instead.
+#[tokio::test]
+async fn cwd_narrowed_children_of_a_worktree_serialize_against_the_worktree() {
+    let tmp = tempdir().expect("tempdir");
+    let coordination_root = tmp.path().join("workspace");
+    let worktree = tmp
+        .path()
+        .join(".codewhale-worktrees")
+        .join("workspace")
+        .join("agent-wt-parent");
+    let narrowed = worktree.join("crates").join("app");
+    let sibling_worktree = tmp
+        .path()
+        .join(".codewhale-worktrees")
+        .join("workspace")
+        .join("agent-wt-sibling");
+    for dir in [&coordination_root, &worktree, &narrowed, &sibling_worktree] {
+        std::fs::create_dir_all(dir).expect("mkdir");
+    }
+    let manager = new_shared_subagent_manager(coordination_root.clone(), 4);
+    let claim = || WriteScopeClaim {
+        owner: String::new(),
+        roots: vec![".".into()],
+        exact_files: vec![],
+        contracts: vec![],
+    };
+
+    let mut guard = manager.write().await;
+    let mut parent_runtime = stub_runtime();
+    parent_runtime.manager = Arc::clone(&manager);
+    let parent_origin = guard
+        .capture_direct_worker_origin_for_runtime(
+            &coordination_root,
+            parent_runtime.context.state_namespace.as_str(),
+            None,
+        )
+        .expect("worktree parent origin captures against the coordination root");
+    parent_runtime.context = ToolContext::new(&worktree);
+    let parent = guard
+        .spawn_background_with_assignment_options(
+            Arc::clone(&manager),
+            parent_runtime,
+            FleetRole::Builder,
+            "work in the worktree".into(),
+            make_assignment(),
+            Some(vec![]),
+            SubAgentSpawnOptions {
+                name: Some("worktree-parent".into()),
+                origin: Some(parent_origin),
+                write_claim: Some(claim()),
+                isolated_worktree: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .expect("worktree child admitted");
+    // Live parent: admission below must pass through the ancestor exemption
+    // against an active claim, and a nested child's origin capture demands a
+    // live parent.
+    if let Some(agent) = guard.agents.get_mut(&parent.agent_id) {
+        agent.status = SubAgentStatus::Running;
+    }
+
+    // A `cwd: crates/app` child of the worktree parent: admitted into the
+    // isolated lane (no containment error), with its claim keyed on the
+    // containing worktree rather than its subdirectory workspace.
+    let narrowed_child = {
+        let mut child_runtime = stub_runtime();
+        child_runtime.manager = Arc::clone(&manager);
+        child_runtime.context = ToolContext::new(&narrowed);
+        child_runtime.parent_agent_id = Some(parent.agent_id.clone());
+        guard
+            .spawn_background_with_assignment_options(
+                Arc::clone(&manager),
+                child_runtime,
+                FleetRole::Builder,
+                "edit the crate".into(),
+                make_assignment(),
+                Some(vec![]),
+                SubAgentSpawnOptions {
+                    name: Some("cwd-child".into()),
+                    write_claim: Some(claim()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .expect("a cwd-narrowed descendant is admitted and exempt from its ancestors' claims")
+    };
+    let expected_root = worktree.canonicalize().expect("canonical worktree");
+    let snapshot = guard.coordination_snapshot();
+    let narrowed_record = snapshot
+        .write_claims
+        .iter()
+        .find(|record| record.claim.owner == narrowed_child.agent_id)
+        .expect("cwd-narrowed claim registered");
+    assert_eq!(
+        narrowed_record.worktree_root.as_deref(),
+        Some(expected_root.to_string_lossy().as_ref()),
+        "the cwd-narrowed child serializes against the containing worktree"
+    );
+
+    // A root-level sibling of the same worktree covers the whole checkout
+    // exactly like the narrowed child does: the two must contend.
+    let error = {
+        let mut child_runtime = stub_runtime();
+        child_runtime.manager = Arc::clone(&manager);
+        child_runtime.context = ToolContext::new(&worktree);
+        child_runtime.parent_agent_id = Some(parent.agent_id.clone());
+        guard
+            .spawn_background_with_assignment_options(
+                Arc::clone(&manager),
+                child_runtime,
+                FleetRole::Builder,
+                "edit inside the worktree".into(),
+                make_assignment(),
+                Some(vec![]),
+                SubAgentSpawnOptions {
+                    name: Some("root-sibling".into()),
+                    write_claim: Some(claim()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .expect_err("a root sibling overlaps the narrowed child's whole-checkout claim")
+            .to_string()
+    };
+    assert!(
+        error.contains("write-scope contention with") && error.contains(&narrowed_child.agent_id),
+        "the refusal names the narrowed child it would race: {error}"
+    );
+
+    // A child that requested its own worktree keys on that worktree and does
+    // not contend with the parent's claim.
+    let own_worktree_child = {
+        let mut child_runtime = stub_runtime();
+        child_runtime.manager = Arc::clone(&manager);
+        child_runtime.context = ToolContext::new(&sibling_worktree);
+        child_runtime.parent_agent_id = Some(parent.agent_id.clone());
+        guard
+            .spawn_background_with_assignment_options(
+                Arc::clone(&manager),
+                child_runtime,
+                FleetRole::Builder,
+                "work in my own worktree".into(),
+                make_assignment(),
+                Some(vec![]),
+                SubAgentSpawnOptions {
+                    name: Some("own-worktree-child".into()),
+                    write_claim: Some(claim()),
+                    isolated_worktree: true,
+                    ..Default::default()
+                },
+                None,
+            )
+            .expect("a child in its own worktree does not contend with the parent's claim")
+    };
+    let expected_own_root = sibling_worktree
+        .canonicalize()
+        .expect("canonical sibling worktree");
+    let snapshot = guard.coordination_snapshot();
+    let own_record = snapshot
+        .write_claims
+        .iter()
+        .find(|record| record.claim.owner == own_worktree_child.agent_id)
+        .expect("own-worktree claim registered");
+    assert_eq!(
+        own_record.worktree_root.as_deref(),
+        Some(expected_own_root.to_string_lossy().as_ref()),
+        "an own worktree keys itself, not the parent's worktree"
+    );
+}
+
+/// The manifest-fallback leg of isolation inheritance: a worktree child whose
+/// claim was never registered (or has been released) still passes its
+/// isolation to a grandchild through the durable launch manifest.
+#[tokio::test]
+async fn claim_less_worktree_child_still_confers_isolation_through_its_manifest() {
+    let tmp = tempdir().expect("tempdir");
+    let coordination_root = tmp.path().join("workspace");
+    let worktree = tmp
+        .path()
+        .join(".codewhale-worktrees")
+        .join("workspace")
+        .join("agent-wt-parent");
+    for dir in [&coordination_root, &worktree] {
+        std::fs::create_dir_all(dir).expect("mkdir");
+    }
+    let manager = new_shared_subagent_manager(coordination_root.clone(), 4);
+    let mut guard = manager.write().await;
+
+    // The worktree child: write-capable, but spawned without a claim of its
+    // own, so inheritance must resolve through the launch manifest.
+    let mut parent_runtime = stub_runtime();
+    parent_runtime.manager = Arc::clone(&manager);
+    let parent_origin = guard
+        .capture_direct_worker_origin_for_runtime(
+            &coordination_root,
+            parent_runtime.context.state_namespace.as_str(),
+            None,
+        )
+        .expect("worktree parent origin captures against the coordination root");
+    parent_runtime.context = ToolContext::new(&worktree);
+    let parent = guard
+        .spawn_background_with_assignment_options(
+            Arc::clone(&manager),
+            parent_runtime,
+            FleetRole::Builder,
+            "work in the worktree".into(),
+            make_assignment(),
+            Some(vec![]),
+            SubAgentSpawnOptions {
+                name: Some("worktree-parent".into()),
+                origin: Some(parent_origin),
+                isolated_worktree: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .expect("claim-less worktree child admitted");
+    assert!(
+        guard
+            .coordination_snapshot()
+            .write_claims
+            .iter()
+            .all(|record| record.claim.owner != parent.agent_id),
+        "fixture premise: the parent holds no claim"
+    );
+
+    let mut child_runtime = stub_runtime();
+    child_runtime.manager = Arc::clone(&manager);
+    child_runtime.context = ToolContext::new(&worktree);
+    child_runtime.parent_agent_id = Some(parent.agent_id.clone());
+    let grandchild = guard
+        .spawn_background_with_assignment_options(
+            Arc::clone(&manager),
+            child_runtime,
+            FleetRole::Builder,
+            "edit inside the worktree".into(),
+            make_assignment(),
+            Some(vec![]),
+            SubAgentSpawnOptions {
+                name: Some("worktree-grandchild".into()),
+                write_claim: Some(WriteScopeClaim {
+                    owner: String::new(),
+                    roots: vec![".".into()],
+                    exact_files: vec![],
+                    contracts: vec![],
+                }),
+                ..Default::default()
+            },
+            None,
+        )
+        .expect("the manifest's worktree flag confers isolation without a claim");
+
+    let snapshot = guard.coordination_snapshot();
+    let record = snapshot
+        .write_claims
+        .iter()
+        .find(|record| record.claim.owner == grandchild.agent_id)
+        .expect("grandchild claim registered");
+    assert!(
+        record.isolated_worktree,
+        "the manifest fallback still puts the claim on the isolated footing"
+    );
+}
+
+
+/// Liveness and the worktree boundary stay load-bearing in the isolated
+/// gate: a settled sibling's claim cannot block (a terminal owner cannot
+/// write), a peer keyed on a DIFFERENT worktree never shared this checkout,
+/// and a legacy row with no recorded root predates same-worktree
+/// serialization entirely.
+#[test]
+fn same_worktree_gate_ignores_settled_and_foreign_worktree_peers() {
+    run_worker_fixture(same_worktree_gate_ignores_settled_and_foreign_worktree_peers_body);
+}
+
+async fn same_worktree_gate_ignores_settled_and_foreign_worktree_peers_body() {
+    let tmp = tempdir().expect("tempdir");
+    let worktree = tmp.path().join("wt-live");
+    let other_worktree = tmp.path().join("wt-other");
+    std::fs::create_dir_all(worktree.join("a-dir")).expect("worktree layout");
+    std::fs::create_dir_all(worktree.join("d-dir")).expect("legacy writer layout");
+    std::fs::create_dir_all(&other_worktree).expect("other worktree layout");
+    let canonical_worktree = worktree.canonicalize().expect("canonical worktree");
+    let canonical_other = other_worktree.canonicalize().expect("canonical other");
+    let manager = new_shared_subagent_manager(tmp.path().to_path_buf(), 4);
+    {
+        let mut guard = manager.write().await;
+        assert_eq!(guard.insert_test_running_agent("a", &worktree), "agent_a");
+        assert_eq!(guard.insert_test_running_agent("b", &worktree), "agent_b");
+        assert_eq!(guard.insert_test_running_agent("c", &worktree), "agent_c");
+        assert_eq!(guard.insert_test_running_agent("d", &worktree), "agent_d");
+        let live: HashSet<String> = ["agent_a".to_string(), "agent_b".to_string()]
+            .into_iter()
+            .collect();
+        for (owner, scope, root) in [
+            (
+                "agent_a",
+                "a-dir",
+                Some(canonical_worktree.to_string_lossy().into_owned()),
+            ),
+            (
+                "agent_b",
+                "b-dir",
+                Some(canonical_worktree.to_string_lossy().into_owned()),
+            ),
+            (
+                "agent_c",
+                ".",
+                Some(canonical_other.to_string_lossy().into_owned()),
+            ),
+            ("agent_d", "d-dir", None),
+        ] {
+            guard
+                .coordination
+                .register_claim_in_scope(
+                    WriteScopeClaim {
+                        owner: owner.into(),
+                        roots: vec![scope.into()],
+                        exact_files: vec![],
+                        contracts: vec![],
+                    },
+                    true,
+                    None,
+                    None,
+                    root,
+                    &[],
+                    |candidate| live.contains(candidate),
+                )
+                .expect("same-worktree, foreign-worktree, and legacy claims admit");
+        }
+        // Settle the same-worktree sibling completely: a terminal owner
+        // cannot write, so neither its agent nor its worker record may speak
+        // for it.
+        if let Some(agent) = guard.agents.get_mut("agent_b") {
+            agent.status = SubAgentStatus::Completed;
+        }
+        if let Some(record) = guard.worker_records.get_mut("agent_b") {
+            record.status = AgentWorkerStatus::Completed;
+        }
+    }
+    let registry = contended_builder_registry(&manager, &worktree, "agent_a");
+    registry
+        .execute(
+            "agent_a",
+            "bash",
+            json!({"command": "touch a-dir/kept.txt"}),
+        )
+        .await
+        .unwrap_or_else(|err| {
+            panic!(
+                "a settled sibling, a foreign-worktree peer, and a legacy row must not gate the shell: {err}"
+            )
+        });
+    assert!(
+        worktree.join("a-dir/kept.txt").exists(),
+        "the admitted command must actually have run"
     );
 }
 
@@ -15070,6 +15799,8 @@ fn claim_shared_root(manager: &mut SubAgentManager, owner: &str, root: &str) -> 
             },
             false,
             &workspace,
+            None,
+            &[],
         )
         .map(|_| ())
 }
