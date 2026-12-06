@@ -1,6 +1,6 @@
-╭ Settings ──────── Appearance · 22/70 ╮
+╭ Settings ──────── Appearance · 22/71 ╮
 │‹ Appearance  1/6                    ›│
-│ Search: type to filter  (22/70)      │
+│ Search: type to filter  (22/71)      │
 │  Display                            ┃│
 │▸ Theme  terminal               ‹ ›  ┃│
 │  Language  auto                ‹ ›  ││

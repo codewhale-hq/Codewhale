@@ -909,17 +909,6 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
         None,
     ),
     def(
-        "work_surface_placement",
-        SettingKind::Enum(WORK_SURFACE_PLACEMENT),
-        "bottom",
-        ui(
-            TAB_WORK,
-            "workbar",
-            "ConfigLabelWorkSurfacePlacement",
-            "ConfigHintWorkSurfacePlacement",
-        ),
-    ),
-    def(
         "chrome_density",
         SettingKind::Enum(&[
             SettingOption::new("comfortable", "ConfigValueComfortableDensity", ""),
@@ -931,6 +920,17 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
             "workbar",
             "ConfigLabelChromeDensity",
             "ConfigHintChromeDensity",
+        ),
+    ),
+    def(
+        "work_surface_placement",
+        SettingKind::Enum(WORK_SURFACE_PLACEMENT),
+        "bottom",
+        ui(
+            TAB_WORK,
+            "workbar",
+            "ConfigLabelWorkSurfacePlacement",
+            "ConfigHintWorkSurfacePlacement",
         ),
     ),
     def(

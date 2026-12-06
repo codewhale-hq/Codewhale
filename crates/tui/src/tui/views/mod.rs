@@ -11112,13 +11112,14 @@ context_window = 131072
         assert_eq!(
             visible_row_keys(&view),
             vec![
+                "chrome_density",
                 "work_surface_placement",
                 "work_surface_top_height",
                 "work_surface_side_width",
                 "rail_panel",
             ]
         );
-        assert_eq!(view.rows[view.selected].key, "work_surface_placement");
+        assert_eq!(view.rows[view.selected].key, "chrome_density");
     }
 
     #[test]
@@ -11132,6 +11133,7 @@ context_window = 131072
         assert_eq!(
             visible_row_keys(&view),
             vec![
+                "chrome_density",
                 "work_surface_placement",
                 "work_surface_top_height",
                 "work_surface_side_width",
@@ -11556,8 +11558,8 @@ context_window = 131072
         assert!(
             matches!(
                 action,
-                ViewAction::Emit(ViewEvent::ConfigUpdated { ref key, ref value, persist: true })
-                    if key == "pet_mode" && value == "false"
+                ViewAction::Emit(ViewEvent::RemovePreferenceOverride { ref key, target: super::PreferenceOverride::Saved(Some(ref observed)) })
+                    if key == "pet_mode" && observed == "true"
             ),
             "got {action:?}"
         );
@@ -12490,6 +12492,7 @@ context_window = 131072
 
     #[test]
     fn config_shell_uses_strip_and_list_at_80x24_and_rail_list_detail_when_wide() {
+        let _guard = ConfigSettingsEnvGuard::new("");
         let app = create_test_app();
         let view = ConfigView::new_for_app(&app);
         assert_eq!(view.category, ConfigCategory::Appearance);
@@ -12553,8 +12556,9 @@ context_window = 131072
             "detail pane should omit unobserved availability row:\n{dump}"
         );
         assert!(
-            dump.contains(&en(MessageId::ConfigSourceUserSettings)),
-            "source names the store:\n{dump}"
+            dump.lines()
+                .any(|line| line.contains("source    (default) · F2")),
+            "an unset theme identifies its default source:\n{dump}"
         );
         assert!(
             dump.contains(&en(MessageId::ConfigApplyOnSave)),
@@ -13235,6 +13239,7 @@ context_window = 131072
 
     #[test]
     fn setting_detail_values_share_one_column_in_every_locale() {
+        let _guard = ConfigSettingsEnvGuard::new("");
         let app = create_test_app();
         let mut view = ConfigView::new_for_app(&app);
         view.focus_key("theme");
@@ -13246,7 +13251,20 @@ context_window = 131072
                 .filter(|line| line.spans.len() == 2)
                 .map(|line| line.spans[0].content.to_string())
                 .collect();
-            assert_eq!(labels.len(), 5, "{locale:?}: {labels:?}");
+            for id in [
+                MessageId::ConfigFactCurrent,
+                MessageId::ConfigFactSaved,
+                MessageId::ConfigFactSource,
+                MessageId::ConfigFactScope,
+                MessageId::ConfigFactApply,
+            ] {
+                assert!(
+                    labels
+                        .iter()
+                        .any(|label| label.trim_end() == view.tr(id).as_ref()),
+                    "{locale:?}: {labels:?}"
+                );
+            }
             assert!(
                 labels
                     .iter()
