@@ -1,5 +1,7 @@
 # Local model reasoning controls
 
+> 阅读简体中文版：[zh_hans/LOCAL_MODEL_REASONING.md](zh_hans/LOCAL_MODEL_REASONING.md)
+
 The `vllm` Chat Completions route also serves local SGLang deployments. The
 server protocol does not define the model template's reasoning ladder. Reviewed
 template facts in `crates/config/src/local_reasoning.json` refine this route:
