@@ -17716,7 +17716,7 @@ fn spawn_request_is_write_capable(request: &SpawnRequest) -> bool {
 /// `identity` is stamped onto the returned spawn metadata so panel/history
 /// consumers can render workflow children without parsing prompt text (#4119).
 pub async fn spawn_workflow_task(
-    request: codewhale_workflow_js::TaskRequest,
+    request: codewhale_workflow_py::TaskRequest,
     manager: SharedSubAgentManager,
     mut runtime: SubAgentRuntime,
     identity: WorkflowTaskSpawnIdentity,

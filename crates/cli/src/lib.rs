@@ -942,7 +942,7 @@ struct WorkflowArgs {
 enum WorkflowCommand {
     /// Run a checked-in Workflow through a Runtime-backed Lane.
     Run {
-        /// Workflow name or path. `stopship` maps to .codewhale/workflows/stopship.workflow.js.
+        /// Workflow name or path. `stopship` maps to .codewhale/workflows/stopship.workflow.py.
         workflow: String,
         /// Named Fleet roster (e.g. stopship). The flag keeps its compatibility
         /// spelling. Without one, roles resolve against the built-in roster
@@ -1509,19 +1509,19 @@ fn workflow_source_candidates(
 
     let raw = workflow.trim();
     let workflow_path = PathBuf::from(raw);
-    if raw.contains('/') || raw.contains('\\') || raw.ends_with(".js") || raw.ends_with(".ts") {
+    if raw.contains('/') || raw.contains('\\') || raw.ends_with(".py") {
         candidates.push(resolve_against_workspace(&workflow_path, workspace));
         return candidates;
     }
 
     let normalized = raw.replace('-', "_");
     let mut relative = vec![
-        format!("workflows/{raw}.workflow.js"),
-        format!("workflows/{normalized}.workflow.js"),
+        format!("workflows/{raw}.workflow.py"),
+        format!("workflows/{normalized}.workflow.py"),
     ];
     if codewhale_runtime::config::is_workspace_trusted(workspace) {
-        relative.push(format!(".codewhale/workflows/{raw}.workflow.js"));
-        relative.push(format!(".codewhale/workflows/{normalized}.workflow.js"));
+        relative.push(format!(".codewhale/workflows/{raw}.workflow.py"));
+        relative.push(format!(".codewhale/workflows/{normalized}.workflow.py"));
     }
     for rel in relative {
         let path = workspace.join(rel);
@@ -1558,19 +1558,8 @@ fn validate_workflow_source_file(path: &Path) -> Result<()> {
     }
     let source =
         String::from_utf8(bytes).with_context(|| format!("read {} as UTF-8", path.display()))?;
-    if source.trim_start().starts_with("export default workflow(")
-        || source.trim_start().starts_with("workflow(")
-        || source.contains("\nworkflow(")
-    {
-        let identifier = path.display().to_string();
-        if path.extension().and_then(|ext| ext.to_str()) == Some("ts") {
-            codewhale_workflow::compile_typescript_workflow(&identifier, &source)
-                .with_context(|| format!("parse declarative Workflow {}", path.display()))?;
-        } else {
-            codewhale_workflow::compile_javascript_workflow(&identifier, &source)
-                .with_context(|| format!("parse declarative Workflow {}", path.display()))?;
-        }
-    }
+    codewhale_workflow_py::validate_workflow_source(&source)
+        .with_context(|| format!("parse Python Workflow {}", path.display()))?;
     Ok(())
 }
 
@@ -11287,12 +11276,12 @@ verbosity = "concise"
         // An explicit repo-relative path still resolves — checked against a
         // workflow that actually ships.
         let explicit = resolve_workflow_source_path(
-            ".codewhale/workflows/stopship.workflow.js",
+            ".codewhale/workflows/stopship.workflow.py",
             None,
             &workspace,
         )
         .expect("explicit workflow path");
-        assert!(explicit.ends_with(".codewhale/workflows/stopship.workflow.js"));
+        assert!(explicit.ends_with(".codewhale/workflows/stopship.workflow.py"));
     }
 
     #[test]
@@ -11310,13 +11299,13 @@ verbosity = "concise"
     #[test]
     fn workflow_source_validation_refuses_an_oversized_file() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("big.workflow.js");
+        let path = dir.path().join("big.workflow.py");
         std::fs::write(&path, vec![b' '; MAX_WORKFLOW_SOURCE_BYTES as usize + 1]).unwrap();
         let err = validate_workflow_source_file(&path).unwrap_err();
         assert!(err.to_string().contains("exceeds"), "{err}");
 
         // Multi-byte UTF-8 straddling the cap must still report the size limit.
-        let utf8_path = dir.path().join("big-utf8.workflow.js");
+        let utf8_path = dir.path().join("big-utf8.workflow.py");
         let repeated = "中".repeat((MAX_WORKFLOW_SOURCE_BYTES as usize / 3) + 2);
         std::fs::write(&utf8_path, repeated).unwrap();
         let utf8_err = validate_workflow_source_file(&utf8_path).unwrap_err();
@@ -11355,7 +11344,7 @@ verbosity = "concise"
         let resolved = resolved_runtime_for_test(ProviderKind::Deepseek, ProviderSource::Config);
         let source = resolve_workflow_source_path("stopship", None, &workspace)
             .expect("stopship workflow source");
-        assert!(source.ends_with(".codewhale/workflows/stopship.workflow.js"));
+        assert!(source.ends_with(".codewhale/workflows/stopship.workflow.py"));
 
         let process = workflow_exec_command(WorkflowExecSpec {
             cli: &cli,
@@ -11389,7 +11378,7 @@ verbosity = "concise"
                 .any(|pair| pair == ["--profile", "workflow-profile"])
         );
         assert!(!joined.contains("Run the CodeWhale"));
-        assert!(joined.contains("\"source_path\":\".codewhale/workflows/stopship.workflow.js\""));
+        assert!(joined.contains("\"source_path\":\".codewhale/workflows/stopship.workflow.py\""));
         assert!(joined.contains("\"fleet\":\"stopship\""));
         assert!(joined.contains("\"issue\":\"4375\""));
         assert!(joined.contains("\"verify\":true"));

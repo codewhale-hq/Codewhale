@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use codewhale_agent_contract::worker_profile::ShellPolicy;
-use codewhale_workflow_js::ToolCallResponse;
+use codewhale_workflow_py::ToolCallResponse;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 

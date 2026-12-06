@@ -76,7 +76,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use codewhale_workflow_js::ToolCallResponse;
+use codewhale_workflow_py::ToolCallResponse;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 

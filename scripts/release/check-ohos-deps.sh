@@ -5,7 +5,7 @@
 # only asks Cargo to resolve the codewhale-tui dependency graph for the OHOS
 # target and fails if crates known to break or be unsupported on OHOS re-enter
 # that graph. It also proves the OHOS target activates the rquickjs-sys
-# `bindgen` feature for codewhale-workflow-js, which is the only reason the
+# `bindgen` feature for codewhale-tui, which is the only reason the
 # crate compiles for a target with no pre-generated QuickJS bindings.
 set -euo pipefail
 
@@ -13,7 +13,7 @@ cd "$(dirname "$0")/../.."
 
 target="${1:-aarch64-unknown-linux-ohos}"
 package="${CODEWHALE_OHOS_DEP_PACKAGE:-codewhale-tui}"
-workflow_js_package="${CODEWHALE_OHOS_WORKFLOW_JS_PACKAGE:-codewhale-workflow-js}"
+rquickjs_package="${CODEWHALE_OHOS_RQUICKJS_PACKAGE:-codewhale-tui}"
 
 require_literal() {
   local file="$1"
@@ -205,40 +205,40 @@ fi
 
 echo "OHOS dependency graph OK for ${package} on ${target}."
 
-# codewhale-workflow-js only compiles for OHOS because its
+# codewhale-tui only compiles for OHOS because its
 # `cfg(target_env = "ohos")` dependency gate activates rquickjs's `bindgen`
 # feature, which forwards to rquickjs-sys so QuickJS bindings are generated at
 # build time. Resolve the feature graph for the OHOS target (pure metadata, no
 # SDK or target toolchain needed) and fail loudly if either feature edge
 # disappears — for example because the target gate was dropped or an rquickjs
 # upgrade renamed the feature.
-workflow_js_features="$(cargo_tree_with_retry "${workflow_js_package}" --edges features)"
+rquickjs_features="$(cargo_tree_with_retry "${rquickjs_package}" --edges features --depth 4)"
 
-if [[ -z "${workflow_js_features}" ]]; then
-  echo "::error::OHOS feature graph for ${workflow_js_package} on ${target} was empty." >&2
+if [[ -z "${rquickjs_features}" ]]; then
+  echo "::error::OHOS feature graph for ${rquickjs_package} on ${target} was empty." >&2
   exit 1
 fi
 
 rquickjs_status=0
-grep_matches "${workflow_js_features}" -F -- 'rquickjs feature "bindgen"' >/dev/null || rquickjs_status=$?
+grep_matches "${rquickjs_features}" -F -- 'rquickjs feature "bindgen"' >/dev/null || rquickjs_status=$?
 if ((rquickjs_status > 1)); then
-  echo "::error::Failed to inspect OHOS feature graph for ${workflow_js_package} on ${target} (exit ${rquickjs_status})." >&2
+  echo "::error::Failed to inspect OHOS feature graph for ${rquickjs_package} on ${target} (exit ${rquickjs_status})." >&2
   exit "${rquickjs_status}"
 fi
 
 rquickjs_sys_status=0
-grep_matches "${workflow_js_features}" -F -- 'rquickjs-sys feature "bindgen"' >/dev/null || rquickjs_sys_status=$?
+grep_matches "${rquickjs_features}" -F -- 'rquickjs-sys feature "bindgen"' >/dev/null || rquickjs_sys_status=$?
 if ((rquickjs_sys_status > 1)); then
-  echo "::error::Failed to inspect OHOS feature graph for ${workflow_js_package} on ${target} (exit ${rquickjs_sys_status})." >&2
+  echo "::error::Failed to inspect OHOS feature graph for ${rquickjs_package} on ${target} (exit ${rquickjs_sys_status})." >&2
   exit "${rquickjs_sys_status}"
 fi
 
 if ((rquickjs_status != 0)) || ((rquickjs_sys_status != 0)); then
   {
-    echo "::error::OHOS target graph for ${workflow_js_package} lost the rquickjs bindgen feature edges:"
-    grep_matches "${workflow_js_features}" -E '^(rquickjs|rquickjs-sys|rquickjs-core|bindgen)( v| feature)' || true
+    echo "::error::OHOS target graph for ${rquickjs_package} lost the rquickjs bindgen feature edges:"
+    grep_matches "${rquickjs_features}" -E '^(rquickjs|rquickjs-sys|rquickjs-core|bindgen)( v| feature)' || true
     echo
-    echo "crates/workflow-js/Cargo.toml must keep activating rquickjs's \`bindgen\`"
+    echo "crates/tui/Cargo.toml must keep activating rquickjs's \`bindgen\`"
     echo "feature under cfg(target_env = \"ohos\"); rquickjs ships no pre-generated"
     echo "QuickJS bindings for OpenHarmony, so without that edge the crate cannot"
     echo "compile for ${target}."
@@ -246,4 +246,4 @@ if ((rquickjs_status != 0)) || ((rquickjs_sys_status != 0)); then
   exit 1
 fi
 
-echo "OHOS rquickjs-sys bindgen feature edge OK for ${workflow_js_package} on ${target}."
+echo "OHOS rquickjs-sys bindgen feature edge OK for ${rquickjs_package} on ${target}."

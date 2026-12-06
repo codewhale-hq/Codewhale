@@ -50,5 +50,5 @@ fit together is in [Architecture](../ARCHITECTURE.md).
 | `codewhale-tui` | `crates/tui` | Terminal UI for open-source and open-weight coding models |
 | `codewhale-tui-kit` | `crates/tui-kit` | Terminal rendering kit for Codewhale: markdown, diff, text, scrolling, paste and link helpers. |
 | `codewhale-util` | `crates/util` | Codewhale shared utilities, confined workspace files, path identity and file locks |
-| `codewhale-workflow` | `crates/workflow` | Typed Workflow IR and validation for Codewhale |
-| `codewhale-workflow-js` | `crates/workflow-js` | Dynamic Workflow runtime: sandboxed rquickjs scripts that dispatch Codewhale subagents |
+| `codewhale-workflow` | `crates/workflow` | Fleet role, router, and redaction primitives for Codewhale |
+| `codewhale-workflow-py` | `crates/workflow-py` | Pure-Rust sandboxed Monty Python runtime for Dynamic Workflows and `execute_tools` (Code Mode) |

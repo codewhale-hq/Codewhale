@@ -1566,7 +1566,7 @@ async fn plan_never_background_subagent_and_nested_calls_refuse_plugin_changes()
 
     let nested_code = serde_json::json!({
         "code": format!(
-            "return await tools.call('plugin_manager', {{ action: 'install_bundle', target: {} }});",
+            "return await tools.call('plugin_manager', {{'action': 'install_bundle', 'target': {}}})",
             serde_json::to_string(&src_dir.to_string_lossy().as_ref()).expect("json string")
         )
     })

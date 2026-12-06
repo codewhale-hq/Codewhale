@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use codewhale_workflow_js::ToolCallResponse;
+use codewhale_workflow_py::ToolCallResponse;
 use serde::Deserialize;
 use serde_json::{Value, json};
 

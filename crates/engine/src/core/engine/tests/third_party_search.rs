@@ -570,9 +570,7 @@ async fn a_search_that_cannot_run_raises_no_card_of_its_own() {
 #[tokio::test]
 async fn a_nested_search_that_cannot_run_raises_no_card_of_its_own() {
     let program = json!({
-        "code": "const a = await tools.call('Web', { action: 'search', query: 'nested' }); \
-                 const b = await tools.call('web.run', { image_query: [{ q: 'whales' }] }); \
-                 return JSON.stringify([a, b]);"
+        "code": "a = await tools.call('Web', {'action': 'search', 'query': 'nested'})\nb = await tools.call('web.run', {'image_query': [{'q': 'whales'}]})\nreturn json.dumps([a, b])"
     })
     .to_string();
     let calls = [("call-program", "execute_tools", program.as_str())];

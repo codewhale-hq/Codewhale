@@ -214,61 +214,44 @@ run.
 
 ## 4. Author A Workflow
 
-Workflow source is declarative JavaScript or TypeScript that lowers to typed
-Rust `WorkflowSpec`. It is not a general JavaScript runtime: imports, process
-access, filesystem reads/writes, network calls, `eval`, `async`, and `await`
-are rejected.
+Workflow source is Python executed inside an embedded pure-Rust Monty sandbox
+(`codewhale-workflow-py`). It is not a host `python3` process: filesystem access,
+shell execution, network calls, and OS environment access are denied on every
+platform.
 
-Create a checked-in file such as `workflows/docs_readiness.workflow.js`. The
-repo also includes `.codewhale/workflows/issue_audit.workflow.js` as a maintained example.
+Create a checked-in file such as `workflows/docs_readiness.workflow.py`. The
+repo also includes `.codewhale/workflows/issue_audit.workflow.py` as a maintained example.
 
-```js
-export default workflow({
-  "id": "docs-readiness",
-  "goal": "Inspect fleet and Workflow docs, then synthesize a readiness note",
-  "nodes": [
-    {
-      "branch": {
-        "id": "parallel-docs-audit",
-        "parallel": true,
-        "children": [
-          {
-            "agent": {
-              "id": "fleet-docs",
-              "prompt": "Inspect docs/FLEET.md for command and task-spec coverage.",
-              "agent_type": "review",
-              "mode": "read_only",
-              "profile": "reviewer",
-              "file_scope": ["docs/FLEET.md"]
-            }
-          },
-          {
-            "agent": {
-              "id": "workflow-docs",
-              "prompt": "Inspect docs/WORKFLOW_AUTHORING.md for Workflow authoring coverage.",
-              "agent_type": "review",
-              "mode": "read_only",
-              "profile": "reviewer",
-              "file_scope": ["docs/WORKFLOW_AUTHORING.md"]
-            }
-          }
-        ]
-      }
-    },
-    {
-      "reduce": {
-        "id": "readiness-summary",
-        "inputs": ["fleet-docs", "workflow-docs"],
-        "prompt": "Summarize the exact docs gaps and the safest next edit."
-      }
-    }
-  ]
-});
+```python
+async def main(args):
+    fleet_docs, workflow_docs = await parallel([
+        {
+            "label": "fleet-docs",
+            "prompt": "Inspect docs/FLEET.md for command and task-spec coverage.",
+            "agent_type": "review",
+            "profile": "reviewer",
+        },
+        {
+            "label": "workflow-docs",
+            "prompt": "Inspect docs/WORKFLOW_AUTHORING.md for Workflow authoring coverage.",
+            "agent_type": "review",
+            "profile": "reviewer",
+        },
+    ])
+    return await task({
+        "label": "readiness-summary",
+        "prompt": (
+            "Summarize the exact docs gaps and the safest next edit.\n\n"
+            f"Fleet docs:\n{fleet_docs['output']}\n\n"
+            f"Workflow docs:\n{workflow_docs['output']}"
+        ),
+        "agent_type": "review",
+    })
 ```
 
-Current Workflow node wrappers are `agent`, `branch`, `sequence`, and `reduce`.
-`agent.profile` names a fleet roster profile; explicit agent fields override
-profile defaults.
+Workflow scripts use `await task(...)`, `await parallel(...)`, `await pipeline(...)`,
+`phase(title)`, `log(...)`, and `await verify_candidate(...)`. `profile` names a
+fleet roster profile; explicit task fields override profile defaults.
 
 The model-facing `workflow` tool can start, run, inspect, or cancel a workflow
 from inline source or a `source_path`. When Codewhale uses this path, ask it to
@@ -286,7 +269,7 @@ them.
 ```
 
 After reviewing the generated spec, save it as `tasks.json` and run the fleet
-commands above. For workflows, ask Codewhale to draft a `.workflow.js` file,
+commands above. For workflows, ask Codewhale to draft a `.workflow.py` file,
 show the plan, and use the workflow tool path only after approval.
 
 This review step is intentional. It keeps provider routing, DeepSeek or other

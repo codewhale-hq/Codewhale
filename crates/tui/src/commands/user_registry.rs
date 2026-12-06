@@ -1082,7 +1082,7 @@ mod tests {
         let workflow_dir = tmp.path().join("workflows");
         std::fs::create_dir_all(&workflow_dir).expect("workflow dir");
         std::fs::write(
-            workflow_dir.join("pr-review.workflow.js"),
+            workflow_dir.join("pr-review.workflow.py"),
             "// Review a PR across dimensions and verify findings\nphase('scan');\n",
         )
         .expect("write workflow");
@@ -1103,7 +1103,7 @@ mod tests {
             command.body.contains("source_path=")
                 && command.body.contains(
                     &workflow_dir
-                        .join("pr-review.workflow.js")
+                        .join("pr-review.workflow.py")
                         .display()
                         .to_string()
                 ),
@@ -1126,7 +1126,7 @@ mod tests {
         std::fs::create_dir_all(&workflow_dir).expect("workflow dir");
         std::fs::write(md_dir.join("triage.md"), "hand-written triage $ARGUMENTS")
             .expect("write md command");
-        std::fs::write(workflow_dir.join("triage.workflow.js"), "phase('x');\n")
+        std::fs::write(workflow_dir.join("triage.workflow.py"), "phase('x')\n")
             .expect("write workflow");
 
         let registry = UserCommandRegistry::load_with_sources(&[md_dir], &[workflow_dir], &[], &[]);

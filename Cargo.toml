@@ -44,7 +44,7 @@ members = [
     "crates/lsp",
     "crates/repl",
     "crates/workflow",
-    "crates/workflow-js",
+    "crates/workflow-py",
     "vendor/codewhale-ratatui",
     "tests/portable-session",
     "tests/portable-config",
@@ -56,11 +56,8 @@ resolver = "2"
 [workspace.package]
 version = "0.10.5"
 edition = "2024"
-# The floor is what CI's MSRV job builds (1.89): Rust 1.88 stabilized the
-# `let_chains` the codebase relies on, but a locked dependency
-# (serde-saphyr) needs 1.89. Cargo enforces this so users on older toolchains
-# get a clear "package requires rustc 1.89+" error.
-rust-version = "1.89"
+# The floor is what CI's MSRV job builds (1.98), required by monty 1.7.0.
+rust-version = "1.98"
 license = "MIT"
 repository = "https://github.com/codewhale-hq/CodeWhale"
 
@@ -82,14 +79,14 @@ clap = { version = "4.5.54", features = ["derive"] }
 clap_complete = "4.5"
 dirs = "7.0.0"
 encoding_rs = "0.8.35"
-# Users: crates/workflow-js and the extension host in crates/tui (schemaui is
+# Users: crates/workflow-py and the extension host in crates/engine (schemaui is
 # gone); keep the graph on one jsonschema/jsonschema-regex/referencing/
 # fancy-regex stack.
 jsonschema = { version = "0.61", default-features = false }
 libc = "0.2"
+monty = "1.7.0"
+monty-types = "1.7.0"
 reqwest = { version = "0.13.1", default-features = false, features = ["json", "rustls-no-provider", "socks"] }
-# NOT "parallel": the Workflow VM stays single-threaded and bridges to the
-# multi-thread engine over channels (see crates/workflow-js).
 rquickjs = { version = "0.14", features = ["futures"] }
 rustls = { version = "0.23.36", default-features = false, features = ["ring", "std", "tls12"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }

@@ -3101,20 +3101,9 @@ fn workflow_tool_is_agent_category_and_shows_plan_card_fields() {
         "Launch workflow",
         &json!({
             "action": "start",
-            "plan": {
-                "goal": "ship the fix",
-                "risk": "writes",
-                "token_budget": 80_000,
-                "children": [
-                    {
-                        "id": "impl",
-                        "label": "builder",
-                        "prompt": "edit files",
-                        "type": "implementer",
-                        "mode": "read_write"
-                    }
-                ]
-            }
+            "goal": "ship the fix",
+            "token_budget": 80_000,
+            "script": "return await task({'prompt': 'edit files', 'type': 'implementer', 'mode': 'read_write'})"
         }),
         "tool:workflow",
     );

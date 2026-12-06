@@ -81,7 +81,7 @@ repl              cargo test -p codewhale-repl --lib --locked
 tui-integration   cargo test -p codewhale-tui --test integration --locked
 tui-cucumber      cargo test -p codewhale-tui --test cucumber --locked
 workflow          cargo test -p codewhale-workflow --lib --locked
-workflow-js       cargo test -p codewhale-workflow-js --lib --locked
+workflow-py       cargo test -p codewhale-workflow-py --lib --locked
 
 path prefix                         area / extra filter
 -----------                         -------------------
@@ -239,7 +239,7 @@ case $area in
   lsp) pkg=codewhale-lsp ;;
   repl) pkg=codewhale-repl ;;
   workflow) pkg=codewhale-workflow ;;
-  workflow-js) pkg=codewhale-workflow-js ;;
+  workflow-py) pkg=codewhale-workflow-py ;;
   tui-integration)
     pkg=codewhale-tui
     target=--test

@@ -87,7 +87,7 @@ pub mod whale_soul;
 pub mod work_graph;
 pub mod worker_model_pool;
 
-pub use codewhale_workflow_js::{
+pub use codewhale_workflow_py::{
     ReplyDecodeError, compile_schema as compile_response_schema,
     decode_reply as decode_schema_reply, repair_prompt as schema_repair_prompt,
 };

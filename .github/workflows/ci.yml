@@ -636,20 +636,20 @@ jobs:
 
   msrv:
     # The workspace must build on its minimum supported toolchain. A lint
-    # expectation that newer rustc fulfils can be unfulfilled on 1.89 and
+    # expectation that newer rustc fulfils can be unfulfilled on 1.98 and
     # fail the build there while stable stays green (#6543).
-    name: MSRV check (1.89)
+    name: MSRV check (1.98)
     needs: changes
     if: needs.changes.outputs.scoped != 'true'
     timeout-minutes: 45
     runs-on: ubuntu-24.04
     env:
-      RUSTUP_TOOLCHAIN: "1.89"
+      RUSTUP_TOOLCHAIN: "1.98"
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.89"
+          toolchain: "1.98"
       - name: Install Linux system dependencies
         run: |
           bash scripts/ci/ci-apt-install.sh libdbus-1-dev pkg-config
@@ -657,8 +657,8 @@ jobs:
         with:
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: cargo +1.89 check
-        run: cargo +1.89 check --workspace --locked
+      - name: cargo +1.98 check
+        run: cargo +1.98 check --workspace --locked
 
   workflow-rlm-cache:
     name: Workflow RLM cache

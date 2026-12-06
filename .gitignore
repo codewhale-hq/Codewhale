@@ -103,7 +103,7 @@ project_overhaul_prompt.md
 !/.codewhale/fleets/*.toml
 !/.codewhale/workflows/
 /.codewhale/workflows/*
-!/.codewhale/workflows/*.workflow.js
+!/.codewhale/workflows/*.workflow.py
 .deepseek/
 **/session_*.json
 *.db

@@ -475,7 +475,7 @@ mod tests {
         else {
             panic!("expected contextual workflow command");
         };
-        for input in ["confirm", "run checked-in.workflow.js"] {
+        for input in ["confirm", "run checked-in.workflow.py"] {
             let mut host = EmptyWorkspace;
             let result = handler(
                 codewhale_command_contract::handler::CommandContexts::empty()

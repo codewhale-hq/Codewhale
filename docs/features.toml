@@ -429,16 +429,16 @@ owner = "crates/engine/src/fleet/placement.rs"
 [[feature]]
 id = "workflows"
 name = "Workflows"
-summary = "Checked-in .workflow.js scripts coordinate agents step by step."
+summary = "Checked-in .workflow.py scripts coordinate agents step by step in a pure-Rust Monty Python sandbox."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/WORKFLOW_AUTHORING.md"
-owner = "crates/workflow"
+owner = "crates/workflow-py"
 
 [[feature]]
 id = "automatic-workflows"
 name = "Automatic workflows"
-summary = "Turns a broad request into a compact Workflow plan without writing a script."
+summary = "Turns a broad request into a sandboxed Python Workflow script."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/AUTOMATIC_WORKFLOWS.md"

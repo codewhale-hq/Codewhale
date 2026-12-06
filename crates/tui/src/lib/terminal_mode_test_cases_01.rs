@@ -714,7 +714,7 @@ async fn direct_workflow_tool_runs_without_an_operator_model_turn() {
         .execute(
             serde_json::json!({
                 "action": "run",
-                "script": "phase('offline'); return { ok: true };",
+                "script": "phase('offline')\nreturn {'ok': True}",
                 "token_budget": 1_000_000
             }),
             &context,

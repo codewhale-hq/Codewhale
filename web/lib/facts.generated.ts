@@ -42,7 +42,7 @@ export interface RepoFacts {
 }
 
 export const FACTS: RepoFacts = {
-  "generatedAt": "2026-12-02T05:52:48.533Z",
+  "generatedAt": "2026-12-06T08:03:24.307Z",
   "sourceRevision": null,
   "sourceCommittedAt": null,
   "version": "0.10.5",
@@ -91,7 +91,7 @@ export const FACTS: RepoFacts = {
     "tui-kit",
     "util",
     "workflow",
-    "workflow-js"
+    "workflow-py"
   ],
   "sandboxBackends": [
     "seatbelt (macOS, when available)",

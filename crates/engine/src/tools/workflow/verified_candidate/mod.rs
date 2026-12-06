@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 const AUTHORIZED_WORKFLOW_SHA256: &str =
-    "d97de6db9c5526149cbeee843b7fe692e3a37965a040dd948becc5f177a8acc5";
+    "006b720ce2363873a08d4885fef4b5dfec9c4c9f9365efb011f5ee61883cf30f";
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

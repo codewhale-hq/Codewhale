@@ -605,8 +605,7 @@ async fn tool_search_overlaps_its_parallel_siblings() {
 async fn program_discovery_does_not_spend_the_turn_tool_budget() {
     let workspace = tempdir().unwrap();
     let program = json!({
-        "code": "await tools.search('steerable'); \
-                 return (await tools.call('steerable_read', {})).content;"
+        "code": "await tools.search('steerable')\nreturn (await tools.call('steerable_read', {}))['content']"
     })
     .to_string();
     let mock = Arc::new(MockLlmClient::new(vec![

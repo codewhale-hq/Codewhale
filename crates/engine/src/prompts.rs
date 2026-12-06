@@ -3604,6 +3604,7 @@ mod tests {
             "responseSchema",
             "request_user_input",
             ".workflow.js",
+            ".workflow.py",
         ] {
             assert!(!BASE_PROMPT.contains(recipe));
         }

@@ -23672,7 +23672,7 @@ fn the_launched_authority_is_the_one_the_spawn_boundary_accepts() {
 /// send — the real assembled payloads and pin them to measured-current +10%.
 /// Growth past the ceiling must be a deliberate, reviewed act, not drift.
 /// Ceilings are in serialized bytes (deterministic, unlike token estimates);
-/// the stale token figure in .codewhale/workflows/stopship.workflow.js:1-5 is
+/// the stale token figure in .codewhale/workflows/stopship.workflow.py:1-5 is
 /// superseded by these tests.
 /// Measured 80,856B on 2026-08-02; the ceiling includes the display-only bash description.
 const READ_ONLY_CHILD_ENVELOPE_BYTE_CEILING: usize = 89_112;
@@ -27961,12 +27961,8 @@ async fn scout_surface_keeps_tool_search_grep_files_activation_path() {
 // bundled-skills `File` citations stalled real reasoning loops.
 #[test]
 fn workflow_briefs_name_catalog_visible_tools() {
-    const STOPSHIP: &str = include_str!("../../../../../.codewhale/workflows/stopship.workflow.js");
-    // Guard the fixture definition, not the maintainer header comment.
-    let body = STOPSHIP
-        .split_once("export default")
-        .expect("workflow module must export its definition")
-        .1;
+    const STOPSHIP: &str = include_str!("../../../../../.codewhale/workflows/stopship.workflow.py");
+    let body = STOPSHIP;
     assert!(
         body.contains("`grep_files`"),
         "the scout brief must name the eager content-search tool:\n{body}"

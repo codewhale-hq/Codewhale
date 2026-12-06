@@ -1,5 +1,5 @@
-//! `execute_tools` — code mode: run a model-provided JavaScript program that
-//! composes tool calls through `tools.call(name, args)`.
+//! `execute_tools` — code mode: run a model-provided Python program that
+//! composes tool calls through `await tools.call(name, args)`.
 //!
 //! The program handles loops, branching, filtering, and data movement;
 //! intermediate results stay in the VM and only the bounded return value plus
@@ -73,7 +73,7 @@ use tokio::sync::{Mutex as AsyncMutex, RwLock, Semaphore, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use codewhale_models::Tool;
-use codewhale_workflow_js::{
+use codewhale_workflow_py::{
     DriverError, ProgressEvent, SpawnedTask, TaskRequest, ToolCallRequest, ToolCallResponse,
     ToolInvoker, WorkflowDriver, WorkflowRunCancel, WorkflowVm,
 };
@@ -141,16 +141,17 @@ pub fn execute_tools_tool_definition() -> Tool {
     Tool {
         tool_type: Some(EXECUTE_TOOLS_TOOL_TYPE.to_string()),
         name: EXECUTE_TOOLS_TOOL_NAME.to_string(),
-        description: "Run a JavaScript program over tools; only its return value comes back. \
+        description: "Run a Python program over tools; only its return value comes back. \
              Use it for MCP tools, tools not in your list, and dependent or batched calls. \
-             `tools.search(query)`, `tools.list(namespace?)` and `tools.describe(names)` return \
-             names, TypeScript signatures and summaries; `tools.call(name, args)` or \
-             `tools.<server>.<op>(args)` runs one. Entries marked direct_only cannot run in a \
-             program: `tools.load(names)` adds their schemas to your next step. Every nested call \
+             `await tools.search(query)`, `await tools.list(namespace?)` and `await tools.describe(names)` \
+             return names, signatures and summaries; `await tools.call(name, args)` or \
+             `await tools.<server>.<op>(args)` runs one (use `await gather(..., return_exceptions=True)` \
+             for independent parallel batches). Entries marked direct_only cannot run in a \
+             program: `await tools.load(names)` adds their schemas to your next step. Every nested call \
              passes the same permission checks as a direct call; an approval pauses the program \
-             and a denial throws. Results are {content, metadata, truncated}; when truncated is \
-             set, content is partial: page the rest with retrieve_tool_result {ref: \
-             truncated.ref, mode: 'json'}. 4 calls run at once; the return value is capped at \
+             and a denial raises an exception. Results are {'content', 'metadata', 'truncated'}; when \
+             truncated is set, content is partial: page the rest with retrieve_tool_result {'ref': \
+             truncated['ref'], 'mode': 'json'}. 4 calls run at once; the return value is capped at \
              16 KiB."
             .to_string(),
         input_schema: json!({
@@ -158,7 +159,7 @@ pub fn execute_tools_tool_definition() -> Tool {
             "properties": {
                 "code": {
                     "type": "string",
-                    "description": "JavaScript program. The return value (or thrown error) becomes the result; use tools.list/tools.search/tools.describe for discovery and tools.call(name, argsObject) or tools.<namespace>.<op>(argsObject) for tool calls."
+                    "description": "Python program (top-level await and return are supported). The return value (or raised exception) becomes the result; use await tools.list/tools.search/tools.describe for discovery and await tools.call(name, args_dict) or await tools.<namespace>.<op>(args_dict) for tool calls."
                 }
             },
             "required": ["code"]
@@ -1708,7 +1709,7 @@ fn receipt_payload(
         obj.insert(
             "hint".into(),
             Value::String(
-                "Sibling calls remained in_flight when the program threw. Use Promise.allSettled for independent batches so one failure or denial does not abort siblings."
+                "Sibling calls remained in_flight when the program raised an exception. Use gather(..., return_exceptions=True) for independent batches so one failure or denial does not abort siblings."
                     .into(),
             ),
         );
@@ -1810,7 +1811,7 @@ pub async fn execute_tools_tool(
                 ));
             }
             (
-                "return await tools.call(args.tool, args.arguments);",
+                "return await tools.call(args['tool'], args['arguments'])",
                 batch.clone(),
             )
         }
@@ -2113,11 +2114,16 @@ mod tests {
             .with_tool(Arc::new(WriteTool))
             .with_tool(Arc::new(crate::tools::search::GrepFilesTool))
             .build(context.clone());
-        let code = "const listed = (await tools.list()).map((tool) => tool.name); \
-             const found = await tools.grep.files({ pattern: 'alpha' }); \
-             let missing = ''; \
-             try { await tools.grep.filez({}); } catch (err) { missing = err.message; } \
-             return { listed, ran: JSON.stringify(found).includes('alpha'), missing };";
+        let code = "\
+listed = [tool['name'] for tool in await tools.list()]
+found = await tools.grep.files({'pattern': 'alpha'})
+missing = ''
+try:
+    await tools.grep.filez({})
+except Exception as err:
+    missing = str(err)
+return {'listed': listed, 'ran': 'alpha' in json.dumps(found), 'missing': missing}
+";
         let result = execute_tools_tool(&json!({ "code": code }), &registry, &context)
             .await
             .unwrap();
@@ -2153,7 +2159,7 @@ mod tests {
             .build(context.clone());
         let path = note.to_string_lossy().replace('\\', "\\\\");
         let code = format!(
-            "const r = await tools.call('read', {{ path: '{path}' }}); return {{ hasAlpha: JSON.stringify(r).includes('alpha') }};"
+            "r = await tools.call('read', {{'path': '{path}'}})\nreturn {{'hasAlpha': 'alpha' in json.dumps(r)}}"
         );
         let result = execute_tools_tool(&json!({ "code": code }), &registry, &context)
             .await
@@ -2188,10 +2194,11 @@ mod tests {
         let registry = ToolRegistryBuilder::new()
             .with_tool(Arc::new(crate::tools::skill::LoadSkillTool))
             .build(context.clone());
-        let code = "const list = await tools.call('load_skill', { name: 'list' }); \
-             const body = await tools.call('load_skill', { name: 'greet' }); \
-             return { listed: JSON.stringify(list).includes('greet'), \
-             loaded: JSON.stringify(body).includes('warmly') };";
+        let code = "\
+listed = await tools.call('load_skill', {'name': 'list'})
+body = await tools.call('load_skill', {'name': 'greet'})
+return {'listed': 'greet' in json.dumps(listed), 'loaded': 'warmly' in json.dumps(body)}
+";
         let result = execute_tools_tool(&json!({ "code": code }), &registry, &context)
             .await
             .unwrap();
@@ -2333,8 +2340,10 @@ mod tests {
             run_as_asked,
         );
         let registry = ToolRegistryBuilder::new().build(context.clone());
-        let code = "const r = await tools.call('list_mcp_resources', {}); \
-                    return { hasContent: r.content !== undefined, truncated: r.truncated };";
+        let code = "\
+r = await tools.call('list_mcp_resources', {})
+return {'hasContent': 'content' in r, 'truncated': r.get('truncated')}
+";
         let result = execute_tools_tool(&json!({ "code": code }), &registry, &context)
             .await
             .unwrap();
@@ -2380,11 +2389,7 @@ mod tests {
         let note_path = note.to_string_lossy().replace('\\', "\\\\");
         let target_path = target.to_string_lossy().replace('\\', "\\\\");
         let code = format!(
-            "let denied = null; \
-             try {{ await tools.call('write', {{ path: '{target_path}', content: 'x' }}); }} \
-             catch (e) {{ denied = String(e.message || e); }} \
-             const r = await tools.call('read', {{ path: '{note_path}' }}); \
-             return {{ denied, read: JSON.stringify(r).includes('alpha') }};"
+            "denied = None\ntry:\n    await tools.call('write', {{'path': '{target_path}', 'content': 'x'}})\nexcept Exception as e:\n    denied = str(e)\nr = await tools.call('read', {{'path': '{note_path}'}})\nreturn {{'denied': denied, 'read': 'alpha' in json.dumps(r)}}"
         );
         let result = execute_tools_tool(&json!({ "code": code }), &registry, &context)
             .await
@@ -2469,8 +2474,7 @@ mod tests {
             .build(context.clone());
         let note_path = note.to_string_lossy().replace('\\', "\\\\");
         let code = format!(
-            "await tools.call('read', {{ path: '{note_path}' }}); \
-             await tools.call('slow', {{}}); return 'unreachable';"
+            "await tools.call('read', {{'path': '{note_path}'}})\nawait tools.call('slow', {{}})\nreturn 'unreachable'"
         );
         let result = tokio::time::timeout(
             Duration::from_secs(10),
@@ -2507,9 +2511,7 @@ mod tests {
             .build(context.clone());
         let note_path = note.to_string_lossy().replace('\\', "\\\\");
         let code = format!(
-            "const a = await tools.call('read', {{ path: '{note_path}' }}); \
-             const b = await tools.call('read', {{ path: '{note_path}' }}); \
-             return JSON.stringify([a, b]).includes('alpha');"
+            "a = await tools.call('read', {{'path': '{note_path}'}})\nb = await tools.call('read', {{'path': '{note_path}'}})\nreturn 'alpha' in json.dumps([a, b])"
         );
         let result = execute_tools_tool(&json!({ "code": code }), &registry, &context)
             .await
@@ -2558,12 +2560,21 @@ mod tests {
         let registry = ToolRegistryBuilder::new()
             .with_tool(Arc::new(HugeTool))
             .build(context.clone());
-        let code = "const r = await tools.call('huge', {}); \
-                    let failed = null; \
-                    try { await tools.call('huge', { fail: true }); } \
-                    catch (e) { failed = String(e.message || e).length; } \
-                    return { keys: Object.keys(r).sort(), cut: r.truncated, \
-                             head: r.content.length, kind: typeof r.content, failed };";
+        let code = "\
+r = await tools.call('huge', {})
+failed = None
+try:
+    await tools.call('huge', {'fail': True})
+except Exception as e:
+    failed = len(str(e))
+return {
+    'keys': sorted(r.keys()),
+    'cut': r['truncated'],
+    'head': len(r['content']),
+    'kind': 'string' if isinstance(r['content'], str) else type(r['content']).__name__,
+    'failed': failed,
+}
+";
         let result = execute_tools_tool(&json!({ "code": code }), &registry, &context)
             .await
             .unwrap();
@@ -2600,19 +2611,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn console_methods_populate_receipt_log_and_respect_caps() {
+    async fn print_and_log_populate_receipt_log_and_respect_caps() {
         let dir = tempfile::tempdir().unwrap();
         let context = ToolContext::new(dir.path());
         let registry = ToolRegistryBuilder::new().build(context.clone());
 
         let code = r#"
-            console.log("hello", { n: 1 });
-            console.info("step");
-            console.warn("careful");
-            console.error("problem");
-            console.debug("detail");
-            return "ok";
-        "#;
+log("hello", {"n": 1})
+print("step")
+log("[warn]", "careful")
+return "ok"
+"#;
         let result = execute_tools_tool(&json!({ "code": code }), &registry, &context)
             .await
             .unwrap();
@@ -2621,17 +2630,11 @@ mod tests {
         assert_eq!(parsed["body"]["return"], "ok");
         assert_eq!(
             parsed["log"],
-            json!([
-                r#"hello {"n":1}"#,
-                "[info] step",
-                "[warn] careful",
-                "[error] problem",
-                "[debug] detail",
-            ])
+            json!([r#"hello {"n": 1}"#, "step", "[warn] careful"])
         );
 
         let spam_code = format!(
-            "for (let i = 0; i < {}; i++) console.log('line-' + i); return true;",
+            "for i in range({}):\n    log('line-' + str(i))\nreturn True",
             MAX_LOG_LINES + 25
         );
         let spam_result = execute_tools_tool(&json!({ "code": spam_code }), &registry, &context)
@@ -2644,7 +2647,7 @@ mod tests {
         assert_eq!(spam_logs[MAX_LOG_LINES], "... (25 log entries omitted)");
 
         let huge_line_code = format!(
-            "for (let i = 0; i < 20; i++) console.log('x'.repeat({})); return true;",
+            "for i in range(20):\n    log('x' * {})\nreturn True",
             MAX_LOG_LINE_BYTES + 500
         );
         let huge_result =
@@ -2669,32 +2672,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn url_and_search_params_work_inside_execute_tools() {
+    async fn python_stdlib_helpers_work_inside_execute_tools() {
         let dir = tempfile::tempdir().unwrap();
         let context = ToolContext::new(dir.path());
         let registry = ToolRegistryBuilder::new().build(context.clone());
 
         let code = r#"
-            const u = new URL("https://example.com:8443/a/b?b=1&k=v1#frag");
-            u.searchParams.set("b", "2");
-            u.searchParams.append("k", "v2");
-            const p = new URLSearchParams("x=1&y=two+words");
-            p.delete("x");
-            return {
-                protocol: u.protocol,
-                hostname: u.hostname,
-                host: u.host,
-                port: u.port,
-                pathname: u.pathname,
-                search: u.search,
-                hash: u.hash,
-                origin: u.origin,
-                href: u.href,
-                kAll: u.searchParams.getAll("k"),
-                pStr: p.toString(),
-                pY: p.get("y"),
-            };
-        "#;
+import re, math, base64, hashlib
+from collections import Counter
+m = re.findall(r"[a-z]+", "foo-123-bar-baz")
+counts = dict(Counter(["a", "b", "a"]))
+return {
+    "words": m,
+    "sqrt": int(math.sqrt(81)),
+    "b64": base64.b64encode(b"hi").decode("ascii"),
+    "sha": hashlib.sha256(b"hi").hexdigest()[:8],
+    "counts": counts,
+}
+"#;
         let result = execute_tools_tool(&json!({ "code": code }), &registry, &context)
             .await
             .unwrap();
@@ -2702,18 +2697,11 @@ mod tests {
         assert_eq!(
             body(&result)["body"]["return"],
             json!({
-                "protocol": "https:",
-                "hostname": "example.com",
-                "host": "example.com:8443",
-                "port": "8443",
-                "pathname": "/a/b",
-                "search": "?b=2&k=v1&k=v2",
-                "hash": "#frag",
-                "origin": "https://example.com:8443",
-                "href": "https://example.com:8443/a/b?b=2&k=v1&k=v2#frag",
-                "kAll": ["v1", "v2"],
-                "pStr": "y=two+words",
-                "pY": "two words",
+                "words": ["foo", "bar", "baz"],
+                "sqrt": 9,
+                "b64": "aGk=",
+                "sha": "8f434346",
+                "counts": {"a": 2, "b": 1},
             })
         );
     }
@@ -2724,10 +2712,10 @@ mod tests {
         let context = ToolContext::new(dir.path());
         let registry = ToolRegistryBuilder::new().build(context.clone());
 
-        for (code, needle) in [
-            ("return Date.now();", "Date.now()"),
-            ("return new Date();", "new Date()/Date()"),
-            ("return Math.random();", "Math.random()"),
+        for code in [
+            "import datetime\nreturn datetime.datetime.now()",
+            "import time\ntime.sleep(1)",
+            "import os\nreturn os.environ",
         ] {
             let result = execute_tools_tool(&json!({ "code": code }), &registry, &context)
                 .await
@@ -2737,7 +2725,6 @@ mod tests {
                 .as_str()
                 .unwrap_or_default()
                 .to_string();
-            assert!(error.contains(needle), "{error}");
             assert!(error.contains("execute_tools"), "{error}");
             assert!(
                 !error.contains("Workflow") && !error.contains("record/replay"),
@@ -2747,7 +2734,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejected_promise_all_hints_all_settled_when_siblings_remain_in_flight() {
+    async fn rejected_gather_hints_return_exceptions_when_siblings_remain_in_flight() {
         struct SignaledSlowTool(Arc<tokio::sync::Notify>);
         #[async_trait]
         impl ToolSpec for SignaledSlowTool {
@@ -2808,17 +2795,17 @@ mod tests {
             .build(context.clone());
 
         let code = r#"
-            return await Promise.all([
-                tools.call("slow", {}),
-                tools.call("fail_after_start", {}),
-            ]);
-        "#;
+return await asyncio.gather(
+    tools.call("slow", {}),
+    tools.call("fail_after_start", {}),
+)
+"#;
         let result = tokio::time::timeout(
             Duration::from_secs(5),
             execute_tools_tool(&json!({ "code": code }), &registry, &context),
         )
         .await
-        .expect("Promise.all rejection must settle promptly")
+        .expect("asyncio.gather rejection must settle promptly")
         .expect("program rejection returns a receipt");
         assert!(!result.success, "{}", result.content);
         let parsed = body(&result);
@@ -2831,6 +2818,6 @@ mod tests {
             "{parsed}"
         );
         let hint = parsed["body"]["hint"].as_str().unwrap_or_default();
-        assert!(hint.contains("Promise.allSettled"), "{parsed}");
+        assert!(hint.contains("return_exceptions=True"), "{parsed}");
     }
 }

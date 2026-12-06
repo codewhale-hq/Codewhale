@@ -76,7 +76,7 @@ impl RouteFixture {
         let run_id = format!("shortlist-{}", Uuid::new_v4());
         state.runs.lock().expect("runs").insert(
             run_id.clone(),
-            WorkflowRunRecord::new(run_id.clone(), Some("session-test".into()), None, None),
+            WorkflowRunRecord::new(run_id.clone(), Some("session-test".into()), None),
         );
         SubAgentWorkflowDriver::new(
             run_id,
@@ -85,8 +85,8 @@ impl RouteFixture {
             self.runtime.clone(),
             state,
             fleet,
-            Vec::new(),
             workspace,
+            false,
         )
     }
 
@@ -167,11 +167,10 @@ async fn run_script(source: &str, driver: Arc<SubAgentWorkflowDriver>) -> Result
 }
 
 fn native_script(child: Value) -> String {
-    let spec = structured_plan_to_workflow_spec(&json!({
-        "goal": "review the route fixture", "risk": "read_only", "children": [child],
-    }))
-    .expect("valid native plan");
-    lower_declarative_workflow_to_imperative_js(&spec).expect("lower native plan")
+    format!(
+        "import json\nopts = json.loads({:?})\nres = await parallel([task(opts)])\nreturn {{\"plan-child-1\": res[0]}}\n",
+        child.to_string()
+    )
 }
 
 fn select_role(workspace: &Path, model: &str, provider: &str) {
@@ -211,9 +210,13 @@ async fn native_shortlisted_model_reaches_its_configured_provider_request() {
     let source = native_script(json!({
         "prompt": "read-only route check", "type": "reviewer", "model": TARGET_SELECTOR,
     }));
-    run_script(&source, fixture.driver(WorkflowFleetBinding::None))
+    let out = run_script(&source, fixture.driver(WorkflowFleetBinding::None))
         .await
         .expect("shortlisted native child runs");
+    assert!(
+        fixture.target_calls.load(Ordering::SeqCst) > 0,
+        "the child must actually reach the selected provider; script returned: {out}"
+    );
     fixture.assert_target_request();
 }
 
@@ -330,7 +333,7 @@ async fn exact_fleet_model_override_is_rejected_before_router_or_provider() {
         Some(router.clone()),
     );
     let error = run_script(
-        "return await task({description:'read-only check', profile:'auditor', writeAuthority:'read_only', model:'openrouter/outside-fixture'});",
+        "return await task(description='read-only check', profile='auditor', write_authority='read_only', model='openrouter/outside-fixture')",
         fixture.driver(WorkflowFleetBinding::Exact(Arc::new(operation))),
     ).await.expect_err("exact Fleet refuses task route overrides");
     assert!(
@@ -374,7 +377,7 @@ async fn exact_fleet_changed_provider_endpoint_is_rejected_before_dispatch() {
         .unwrap();
     fixture.runtime.api_config = Some(Arc::new(changed));
     let error = run_script(
-        "return await task({description:'read-only check', profile:'auditor', writeAuthority:'read_only'});",
+        "return await task(description='read-only check', profile='auditor', write_authority='read_only')",
         fixture.driver(WorkflowFleetBinding::Exact(Arc::new(operation))),
     )
     .await
@@ -410,8 +413,11 @@ async fn native_exact_fleet_builder_keeps_the_plan_read_only_ceiling() {
         None,
     )
     .expect("capture exact builder");
-    let source =
-        native_script(json!({"prompt": "inspect without changing files", "role": "builder"}));
+    let source = native_script(json!({
+        "prompt": "inspect without changing files",
+        "role": "builder",
+        "write_authority": "read_only",
+    }));
     run_script(
         &source,
         fixture.driver(WorkflowFleetBinding::Exact(Arc::new(operation))),
@@ -459,11 +465,50 @@ async fn exact_fleet_task_cannot_widen_a_read_only_role_before_router_or_provide
         Some(router.clone()),
     );
     let error = run_script(
-        "return await task({description:'attempt widening', profile:'auditor', writeAuthority:'workspace_write', writeRoots:['src']});",
+        "return await task(description='attempt widening', profile='auditor', write_authority='workspace_write', write_roots=['src'])",
         fixture.driver(WorkflowFleetBinding::Exact(Arc::new(operation))),
     ).await.expect_err("task cannot widen the Runtime role");
     assert!(error.contains("cannot request write authority"), "{error}");
     assert!(router.seen.lock().unwrap().is_empty());
     assert_eq!(fixture.parent_calls.load(Ordering::SeqCst), 0);
     assert_eq!(fixture.target_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn read_only_envelope_rejects_write_worktree_and_implementer_tasks() {
+    let _retry = tests::workflow_test_retry_guard();
+    let _env = crate::test_support::lock_test_env();
+    let root = tempfile::tempdir().unwrap();
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path().join("state"));
+    let fixture = RouteFixture::new(root.path()).await;
+    for script in [
+        "return await task({'prompt': 'edit', 'type': 'implementer'})",
+        "return await task({'prompt': 'edit', 'worktree': True})",
+        "return await task({'prompt': 'edit', 'write_authority': 'workspace_write'})",
+    ] {
+        let state = WorkflowWorkspaceState::open(root.path());
+        let run_id = format!("wf-ro-{}", Uuid::new_v4());
+        state.runs.lock().expect("runs").insert(
+            run_id.clone(),
+            WorkflowRunRecord::new(run_id.clone(), Some("session-test".into()), None),
+        );
+        let driver = SubAgentWorkflowDriver::new(
+            run_id,
+            "session-test".into(),
+            fixture.runtime.manager.clone(),
+            fixture.runtime.clone(),
+            state,
+            WorkflowFleetBinding::None,
+            root.path().to_path_buf(),
+            true,
+        );
+        let error = run_script(script, driver)
+            .await
+            .expect_err("read_only_envelope must reject elevated task");
+        assert!(
+            error.contains("read_only workflow cannot spawn"),
+            "unexpected error for {script}: {error}"
+        );
+    }
 }

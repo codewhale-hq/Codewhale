@@ -357,15 +357,15 @@ async fn event_capacity_releases_all_admitted_senders_and_keeps_idle_receipts_lo
 async fn event_capacity_parallel_tool_fanout_is_not_capped_per_turn() {
     struct Counter(std::sync::atomic::AtomicUsize);
     #[async_trait::async_trait]
-    impl codewhale_workflow_js::ToolInvoker for Counter {
+    impl codewhale_workflow_py::ToolInvoker for Counter {
         async fn invoke(
             &self,
-            _: codewhale_workflow_js::ToolCallRequest,
-        ) -> Result<codewhale_workflow_js::ToolCallResponse, codewhale_workflow_js::DriverError>
+            _: codewhale_workflow_py::ToolCallRequest,
+        ) -> Result<codewhale_workflow_py::ToolCallResponse, codewhale_workflow_py::DriverError>
         {
             self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             tokio::task::yield_now().await;
-            Ok(codewhale_workflow_js::ToolCallResponse {
+            Ok(codewhale_workflow_py::ToolCallResponse {
                 ok: true,
                 result: json!(null),
             })
@@ -373,14 +373,20 @@ async fn event_capacity_parallel_tool_fanout_is_not_capped_per_turn() {
     }
     let invoker = Arc::new(Counter(std::sync::atomic::AtomicUsize::new(0)));
     for program in 1..=2 {
-        let result = codewhale_workflow_js::WorkflowVm::new().run_tools_script(
-            r#"const calls = await Promise.allSettled(Array.from({length:256}, () => tools.call('read', {})));
-               return {ok:calls.filter(x=>x.status==='fulfilled').length,
-                       rejected:calls.filter(x=>x.status==='rejected' && x.reason.kind==='admission').length};"#,
-            json!(null),
-            Arc::new(codewhale_workflow_js::testing::FakeDriver::new()),
-            invoker.clone(), codewhale_workflow_js::WorkflowRunCancel::new(),
-        ).await.unwrap();
+        let result = codewhale_workflow_py::WorkflowVm::new()
+            .run_tools_script(
+                r#"calls = await gather(*[tools.call('read', {}) for _ in range(256)], return_exceptions=True)
+return {
+    'ok': sum(1 for x in calls if not isinstance(x, Exception)),
+    'rejected': sum(1 for x in calls if isinstance(x, Exception)),
+}"#,
+                json!(null),
+                Arc::new(codewhale_workflow_py::testing::FakeDriver::new()),
+                invoker.clone(),
+                codewhale_workflow_py::WorkflowRunCancel::new(),
+            )
+            .await
+            .unwrap();
         assert_eq!(result, json!({"ok":256,"rejected":0}));
         assert_eq!(
             invoker.0.load(std::sync::atomic::Ordering::SeqCst),

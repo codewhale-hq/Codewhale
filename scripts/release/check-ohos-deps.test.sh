@@ -24,10 +24,15 @@ cat >"${fixture}/bin/cargo" <<'EOF'
 set -euo pipefail
 mode="${FAKE_CARGO_MODE:-ok}"
 pkg=""
+edges=""
 while [[ "$#" -gt 0 ]]; do
   case "$1" in
     --package)
       pkg="${2:-}"
+      shift 2
+      ;;
+    --edges)
+      edges="${2:-}"
       shift 2
       ;;
     *)
@@ -38,17 +43,17 @@ done
 
 case "${mode}" in
   ok)
-    if [[ "${pkg}" == "codewhale-tui" ]]; then
-      printf 'codewhale-tui v0.10.3\ntokio v1.40.0\n'
+    if [[ "${edges}" == "features" ]]; then
+      printf 'codewhale-tui v0.10.3\nrquickjs feature "bindgen"\nrquickjs-sys feature "bindgen"\n'
     else
-      printf 'codewhale-workflow-js v0.10.3\nrquickjs feature "bindgen"\nrquickjs-sys feature "bindgen"\n'
+      printf 'codewhale-tui v0.10.3\ntokio v1.40.0\n'
     fi
     ;;
   disallowed)
-    if [[ "${pkg}" == "codewhale-tui" ]]; then
-      printf 'codewhale-tui v0.10.3\nportable-pty v0.8.1\n'
+    if [[ "${edges}" == "features" ]]; then
+      printf 'codewhale-tui v0.10.3\nrquickjs feature "bindgen"\nrquickjs-sys feature "bindgen"\n'
     else
-      printf 'codewhale-workflow-js v0.10.3\nrquickjs feature "bindgen"\nrquickjs-sys feature "bindgen"\n'
+      printf 'codewhale-tui v0.10.3\nportable-pty v0.8.1\n'
     fi
     ;;
   empty)
@@ -58,10 +63,10 @@ case "${mode}" in
     printf 'tokio v1.40.0\n'
     ;;
   missing_bindgen)
-    if [[ "${pkg}" == "codewhale-tui" ]]; then
-      printf 'codewhale-tui v0.10.3\ntokio v1.40.0\n'
+    if [[ "${edges}" == "features" ]]; then
+      printf 'codewhale-tui v0.10.3\nrquickjs feature "bindgen"\n'
     else
-      printf 'codewhale-workflow-js v0.10.3\nrquickjs feature "bindgen"\n'
+      printf 'codewhale-tui v0.10.3\ntokio v1.40.0\n'
     fi
     ;;
   *)
@@ -111,7 +116,7 @@ run_case pass clean \
   env PATH="${fixture}/bin:${PATH}" TMPDIR="${fixture}/tmp" CODEWHALE_OHOS_DEP_RETRIES=1 \
   FAKE_CARGO_MODE=ok "${checker}"
 grep -Fq 'OHOS dependency graph OK for codewhale-tui' "${fixture}/clean.out"
-grep -Fq 'OHOS rquickjs-sys bindgen feature edge OK for codewhale-workflow-js' "${fixture}/clean.out"
+grep -Fq 'OHOS rquickjs-sys bindgen feature edge OK for codewhale-tui' "${fixture}/clean.out"
 
 run_case fail disallowed \
   env PATH="${fixture}/bin:${PATH}" TMPDIR="${fixture}/tmp" CODEWHALE_OHOS_DEP_RETRIES=1 \

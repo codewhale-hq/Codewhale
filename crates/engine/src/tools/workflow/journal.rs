@@ -101,6 +101,7 @@ impl WorkflowWorkspaceState {
             .map_err(|err| err.to_string())
     }
 
+    #[cfg(test)]
     pub fn record_snapshot(&self, record: &WorkflowRunRecord) {
         if let Err(err) = self.try_record_snapshot(record) {
             warn!("workflow journal snapshot failed: {err}");
@@ -385,12 +386,10 @@ mod tests {
             dispatch_failure_count: 0,
             dispatch_failures: Vec::new(),
             result: None,
-            execution: None,
             error: None,
             verify_on_complete: false,
             verification: None,
             plan_approval: None,
-            gate_status: Vec::new(),
             usage: None,
             events_total: 0,
             events_dropped: 0,

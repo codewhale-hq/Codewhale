@@ -1,0 +1,24 @@
+[package]
+name = "codewhale-workflow-py"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Dynamic Workflow runtime: pure-Rust sandboxed Monty Python scripts that dispatch Codewhale subagents"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+jsonschema.workspace = true
+monty.workspace = true
+monty-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

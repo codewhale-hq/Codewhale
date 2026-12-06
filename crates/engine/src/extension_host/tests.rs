@@ -1267,7 +1267,7 @@ async fn execute_tools_refuses_extension_tools_before_any_host_call() {
     let context = ToolContext::new(fixture.workspace()).with_plugin_registry(engine.plugin_view());
     let started = Instant::now();
     let result = crate::tools::codemode::execute_tools_tool(
-        &json!({"code": "return await tools.call('slow_wait', { ms: 5000 })"}),
+        &json!({"code": "return await tools.call('slow_wait', {'ms': 5000})"}),
         &registry,
         &context,
     )

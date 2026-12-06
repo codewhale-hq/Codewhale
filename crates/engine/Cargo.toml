@@ -109,7 +109,7 @@ codewhale-util = { path = "../util", version = "0.10.5" }
 codewhale-error-taxonomy = { path = "../error-taxonomy", version = "0.10.5" }
 codewhale-tools = { path = "../tools", version = "0.10.5" }
 codewhale-workflow = { path = "../workflow", version = "0.10.5" }
-codewhale-workflow-js = { path = "../workflow-js", version = "0.10.5" }
+codewhale-workflow-py = { path = "../workflow-py", version = "0.10.5" }
 async-stream = "0.3.6"
 async-trait.workspace = true
 base64 = "0.23.1"
@@ -155,7 +155,7 @@ shlex = "2.0.1"
 globset = "0.4"
 ignore = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
-# Already a regular dependency of codewhale-workflow-js (so already linked into
+# Already a regular dependency of codewhale-workflow-py (so already linked into
 # this binary); the extension host validates tool input against the schema the
 # plugin registered with it.
 jsonschema.workspace = true

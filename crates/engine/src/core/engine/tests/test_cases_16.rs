@@ -667,7 +667,7 @@ async fn execute_tools_dispatches_through_common_executor() {
         .to_string_lossy()
         .replace('\\', "\\\\");
     let code = format!(
-        "const r = await tools.call('read', {{ path: '{path}' }}); return JSON.stringify(r).includes('alpha');"
+        "r = await tools.call('read', {{'path': '{path}'}})\nreturn 'alpha' in json.dumps(r)"
     );
     let (tx_event, _rx_event) = mpsc::channel(8);
     let result = Engine::execute_tool_with_lock(

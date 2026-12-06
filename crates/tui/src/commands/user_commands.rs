@@ -97,7 +97,7 @@ pub(crate) fn is_user_global_command_source(path: &Path) -> bool {
     .any(|dir| path.starts_with(dir))
 }
 
-/// Saved-workflow slash commands (#4121 packaging): `*.workflow.js` files
+/// Saved-workflow slash commands (#4121 packaging): `*.workflow.py` files
 /// under these directories become `/name` commands that start the workflow
 /// through the `workflow` tool with the slash arguments forwarded as the
 /// run's `args`. Workspace definitions shadow the user-global store.
@@ -137,10 +137,10 @@ fn read_command_file(path: &Path) -> Result<String, String> {
 }
 
 /// Canonical saved-workflow source suffix.
-pub(crate) const WORKFLOW_SOURCE_SUFFIX: &str = ".workflow.js";
+pub(crate) const WORKFLOW_SOURCE_SUFFIX: &str = ".workflow.py";
 
 /// Scan one workflow directory and synthesize a markdown command definition
-/// per `*.workflow.js` file. Returns `(name, content, source_path)` tuples;
+/// per `*.workflow.py` file. Returns `(name, content, source_path)` tuples;
 /// unreadable entries are skipped.
 pub(crate) fn load_workflow_commands_from_dir(dir: &Path) -> Vec<(String, String, PathBuf)> {
     let mut commands = Vec::new();

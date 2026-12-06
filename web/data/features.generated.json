@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "36272cd48677a5161604cc449ac020e872a3e933c69b241c46d49bcf945dfb50"
+    "sha256": "3171ea29694825fbfe70e47c21bb4a430df27aad2130be8ba8fec076b3bab865"
   },
   "features": [
     {
@@ -528,7 +528,7 @@
     {
       "id": "workflows",
       "name": "Workflows",
-      "summary": "Checked-in .workflow.js scripts coordinate agents step by step.",
+      "summary": "Checked-in .workflow.py scripts coordinate agents step by step in a pure-Rust Monty Python sandbox.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -541,7 +541,7 @@
     {
       "id": "automatic-workflows",
       "name": "Automatic workflows",
-      "summary": "Turns a broad request into a compact Workflow plan without writing a script.",
+      "summary": "Turns a broad request into a sandboxed Python Workflow script.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"

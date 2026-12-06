@@ -149,12 +149,6 @@ pub(super) fn render_run_report(record: &WorkflowRunRecord) -> String {
             out.push_str(&format!("- {slot}: {}\n", failure.message));
         }
     }
-    if !record.gate_status.is_empty() {
-        out.push_str("\n## Gates\n\n");
-        for line in &record.gate_status {
-            out.push_str(&format!("- {line:?}\n"));
-        }
-    }
     if !record.progress.is_empty() {
         out.push_str("\n## Progress\n\n");
         for line in &record.progress {

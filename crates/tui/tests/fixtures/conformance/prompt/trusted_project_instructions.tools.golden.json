@@ -439,13 +439,13 @@
   {
     "type": "execute_tools_20260918",
     "name": "execute_tools",
-    "description": "Run a JavaScript program over tools; only its return value comes back. Use it for MCP tools, tools not in your list, and dependent or batched calls. `tools.search(query)`, `tools.list(namespace?)` and `tools.describe(names)` return names, TypeScript signatures and summaries; `tools.call(name, args)` or `tools.<server>.<op>(args)` runs one. Entries marked direct_only cannot run in a program: `tools.load(names)` adds their schemas to your next step. Every nested call passes the same permission checks as a direct call; an approval pauses the program and a denial throws. Results are {content, metadata, truncated}; when truncated is set, content is partial: page the rest with retrieve_tool_result {ref: truncated.ref, mode: 'json'}. 4 calls run at once; the return value is capped at 16 KiB.",
+    "description": "Run a Python program over tools; only its return value comes back. Use it for MCP tools, tools not in your list, and dependent or batched calls. `await tools.search(query)`, `await tools.list(namespace?)` and `await tools.describe(names)` return names, signatures and summaries; `await tools.call(name, args)` or `await tools.<server>.<op>(args)` runs one (use `await gather(..., return_exceptions=True)` for independent parallel batches). Entries marked direct_only cannot run in a program: `await tools.load(names)` adds their schemas to your next step. Every nested call passes the same permission checks as a direct call; an approval pauses the program and a denial raises an exception. Results are {'content', 'metadata', 'truncated'}; when truncated is set, content is partial: page the rest with retrieve_tool_result {'ref': truncated['ref'], 'mode': 'json'}. 4 calls run at once; the return value is capped at 16 KiB.",
     "input_schema": {
       "type": "object",
       "properties": {
         "code": {
           "type": "string",
-          "description": "JavaScript program. The return value (or thrown error) becomes the result; use tools.list/tools.search/tools.describe for discovery and tools.call(name, argsObject) or tools.<namespace>.<op>(argsObject) for tool calls."
+          "description": "Python program (top-level await and return are supported). The return value (or raised exception) becomes the result; use await tools.list/tools.search/tools.describe for discovery and await tools.call(name, args_dict) or await tools.<namespace>.<op>(args_dict) for tool calls."
         }
       },
       "required": [

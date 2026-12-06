@@ -384,7 +384,7 @@ fn workflow_status_and_cancel_answer_from_the_host_without_a_model_turn() {
 
     // `/workflow run <path>` now drafts a tool-less review. Only a later
     // explicit confirmation may launch the exact saved source.
-    let result = workflow(&mut app, Some("run workflows/tiny.workflow.js"));
+    let result = workflow(&mut app, Some("run workflows/tiny.workflow.py"));
     let Some(AppAction::WorkflowInstruction {
         display,
         instruction,
@@ -392,12 +392,12 @@ fn workflow_status_and_cancel_answer_from_the_host_without_a_model_turn() {
     else {
         panic!("expected WorkflowInstruction action");
     };
-    assert!(display.contains("workflows/tiny.workflow.js"), "{display}");
+    assert!(display.contains("workflows/tiny.workflow.py"), "{display}");
     let draft = envelope_from_instruction(WORKFLOW_DRAFT_INSTRUCTION_PREFIX, &instruction)
         .expect("typed saved-workflow draft");
     assert_eq!(
         draft.source_path.as_deref(),
-        Some("workflows/tiny.workflow.js")
+        Some("workflows/tiny.workflow.py")
     );
     let queued = crate::tui::app::QueuedMessage::new(display, Some(instruction.clone()));
     assert_eq!(
@@ -425,12 +425,12 @@ fn workflow_status_and_cancel_answer_from_the_host_without_a_model_turn() {
     };
     assert!(instruction.contains("`source_path`"), "{instruction}");
     assert!(
-        instruction.contains("workflows/tiny.workflow.js"),
+        instruction.contains("workflows/tiny.workflow.py"),
         "{instruction}"
     );
 
-    assert!(workflow(&mut app, Some("run ../outside.workflow.js")).is_error);
-    assert!(workflow(&mut app, Some("run /tmp/outside.workflow.js")).is_error);
+    assert!(workflow(&mut app, Some("run ../outside.workflow.py")).is_error);
+    assert!(workflow(&mut app, Some("run /tmp/outside.workflow.py")).is_error);
 }
 
 #[test]
@@ -535,19 +535,14 @@ fn workflow_settings_and_tool_share_a_refreshed_session_table() {
 
     let write_plan = json!({
         "action": "start",
-        "plan": {
-            "goal": "write freely",
-            "risk": "writes",
-            "children": [{ "prompt": "edit", "type": "implementer" }]
-        }
+        "goal": "write freely",
+        "script": "return await task({'prompt': 'edit', 'type': 'implementer'})"
     });
     let read_only = json!({
         "action": "start",
-        "plan": {
-            "goal": "scout crates",
-            "risk": "read_only",
-            "children": [{ "prompt": "look", "type": "explore" }]
-        }
+        "goal": "scout crates",
+        "write_authority": "read_only",
+        "script": "return await task({'prompt': 'look', 'type': 'explore'})"
     });
     assert_eq!(
         tool.approval_requirement_for(&write_plan),
