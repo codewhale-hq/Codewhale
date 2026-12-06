@@ -1,5 +1,7 @@
 # Creator mode
 
+> 阅读简体中文版：[zh_hans/CREATOR_MODE.md](zh_hans/CREATOR_MODE.md)
+
 Creator mode is a conversation mode for building and testing plugins. A
 Creator mode conversation starts with the plugin tools and the plugin-writing
 skills already loaded, so you can describe the plugin you want and have
