@@ -225,7 +225,7 @@ export const FEATURED_CONNECTORS = [
 ] as const;
 
 export const CATALOG_FEATURED: { name: string; title: string; status?: LocalizedText; detail: LocalizedText }[] = [
-  { name: "computer-use", title: "Computer Use", status: { en: "macOS beta", zh: "macOS 测试版" }, detail: { en: "Let an agent work in Mac apps while you keep using your computer. Setup and limits are on the Computer Use page.", zh: "让智能体在 Mac 应用中工作，你继续使用电脑。设置与限制见 Computer Use 页面。" } },
+  { name: "computer-use", title: "Computer Use", status: { en: "macOS beta", zh: "macOS 测试版" }, detail: { en: "Let an agent work in Mac apps while you keep using your computer, with isolated container sharing and a live MCP App viewport in preview on main. Setup and limits are on the Computer Use page.", zh: "让智能体在 Mac 应用中工作，你继续使用电脑；main 分支预览中新增隔离容器共享与实时 MCP App 视口。设置与限制见 Computer Use 页面。" } },
   { name: "chromewhale", title: "Codewhale for Chrome", detail: { en: "Work in signed-in Chrome, one granted site at a time. Needs Node and the separate browser extension.", zh: "在已登录的 Chrome 中逐站点授权后操作。需要 Node 和独立的浏览器扩展。" } },
   { name: "skills-google", title: "Google skills", detail: { en: "Gmail and Calendar workflows through a tool you connect or your own OAuth client. Connects no account by itself.", zh: "通过你连接的工具或你自己的 OAuth 客户端运行 Gmail 与日历工作流。本身不连接任何账号。" } },
   { name: "github-workflow", title: "GitHub Workflow", detail: { en: "Review pull requests and triage issues through GitHub’s remote MCP. Needs your GitHub token; nothing posts without your approval.", zh: "通过 GitHub 远程 MCP 审阅拉取请求并分流问题。需要你的 GitHub 令牌；未经你批准不会发布任何内容。" } },

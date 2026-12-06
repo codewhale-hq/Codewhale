@@ -108,7 +108,7 @@ export const AVAILABILITY_ROWS: ProductAvailabilityRow[] = [
     id: "computer-use",
     surface: { en: "Computer Use (Mac)", zh: "Computer Use（Mac）" },
     pages: ["product"],
-    detail: { en: "Background app control on macOS 13.5 or later. Requires the separate helper and plugin.", zh: "在 macOS 13.5 或更高版本上后台操作应用。需要单独安装辅助应用与插件。" },
+    detail: { en: "Background app control on macOS 13.5 or later (with window-scoped sharing, virtual display parking, and a live MCP App viewport in preview on main). Requires the separate helper and plugin.", zh: "在 macOS 13.5 或更高版本上后台操作应用（main 分支预览中新增按窗口共享、虚拟显示器停靠与实时 MCP App 视口）。需要单独安装辅助应用与插件。" },
     href: "/computer-use",
     linkLabel: { en: "Set up Computer Use", zh: "设置 Computer Use" },
   },

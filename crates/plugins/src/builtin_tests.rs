@@ -127,3 +127,36 @@ fn bundled_agent_teams_verifies_authority_without_persisted_state_and_revokes_on
         "disabled bundled plugin must fail verify_plugin_authority"
     );
 }
+
+#[test]
+fn bundled_agent_teams_embedded_client_closure_matches_conversion_hashes() {
+    let conversion_bytes = AGENT_TEAMS_FILES
+        .iter()
+        .find_map(|(path, bytes)| (*path == "CONVERSION.json").then_some(*bytes))
+        .expect("embedded CONVERSION.json");
+    let conversion: serde_json::Value =
+        serde_json::from_slice(conversion_bytes).expect("valid CONVERSION.json");
+    let closures = conversion["client_closures"]
+        .as_array()
+        .expect("client_closures array");
+    assert!(!closures.is_empty());
+    for closure in closures {
+        let files = closure["files"].as_object().expect("closure files map");
+        for (relative, expected) in files {
+            let expected = expected.as_str().expect("closure hash string");
+            let bytes = AGENT_TEAMS_FILES
+                .iter()
+                .find_map(|(path, bytes)| (*path == relative.as_str()).then_some(*bytes))
+                .unwrap_or_else(|| panic!("missing embedded closure file {relative}"));
+            assert!(
+                !bytes.windows(2).any(|pair| pair == b"\r\n"),
+                "embedded closure file {relative} must use LF line endings"
+            );
+            let actual: String = Sha256::digest(bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            assert_eq!(actual, expected, "hash mismatch for {relative}");
+        }
+    }
+}

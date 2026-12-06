@@ -2548,7 +2548,24 @@ This persisted project decision is separate from a thread’s `trust_mode` / Ful
   characters). `last_error` is omitted when the server is ready or connecting,
   when its configuration changed since the failure, and when its reviewed
   plugin authority no longer holds.
-- `GET /v1/apps/mcp/tools?server=<optional>`
+- `GET /v1/apps/mcp/tools?server=<optional>` — lists model-visible tools, each
+  carrying an optional `ui` object (`resource_uri`, `visibility`, `entrypoints`)
+  when the server declares SEP-1865 MCP Apps metadata (`_meta.ui` or legacy
+  `_meta["ui/resourceUri"]`). Tools with `visibility: ["app"]` stay hidden from
+  this endpoint and model tool lists and are invoked by the owning server's UI
+  frame through `POST /v1/apps/mcp/servers/{name}/tools/call`.
+- `POST /v1/apps/mcp/servers/{name}/resources/read` — reads a validated `ui://`
+  resource from the named enabled MCP server and requires a
+  `text/html;profile=mcp-app` content payload whose URI matches the request.
+- `POST /v1/apps/mcp/servers/{name}/tools/call` — invokes an app-visible tool on
+  the named owning server on behalf of its sandboxed MCP App frame. Calls stay
+  scoped to that server and enforce `enabled_tools` / `disabled_tools`,
+  `permissions.toml` deny and ask rules, and Computer Use user-consent/script
+  gates (including hidden `run_actions` sub-steps).
+- `GET /mcp-app-host.html` (served by `codewhale web`) — dedicated zero-network
+  sandboxed host document with a zero-network Content Security Policy including
+  `sandbox allow-scripts`, isolating rendered MCP App HTML frames from the app
+  origin.
 
 Skill activation toggles are persisted under a cross-process transaction lock.
 Each mutation reloads and merges the latest exact-name state before an atomic

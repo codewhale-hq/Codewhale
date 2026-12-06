@@ -1102,7 +1102,7 @@
               ],
               [
                 "Optional extensions and MCP Apps",
-                "General MCP Apps UI support is not available. Basic MCP transport support does not guarantee support for every optional extension or server."
+                "Codewhale's main candidate supports SEP-1865 MCP Apps (`ui://` resources with `text/html;profile=mcp-app`) in Codewhale Desktop and `codewhale web`, rendered inside a sandboxed iframe. Current published releases do not include MCP Apps host rendering, and basic MCP transport support does not guarantee every optional extension."
               ],
               [
                 "Server requirements",
@@ -1241,6 +1241,26 @@
             ]
           }
         ]
+      },
+      {
+        "id": "mcp-apps",
+        "title": "Render interactive tool views with MCP Apps (preview)",
+        "blocks": [
+          {
+            "note": "This section follows the main candidate's source and can include behavior newer than the latest published release."
+          },
+          {
+            "p": "MCP servers that implement SEP-1865 MCP Apps can attach an interactive HTML view to their tools through `_meta.ui.resourceUri` (or legacy `_meta[\"ui/resourceUri\"]`). Codewhale Desktop and `codewhale web` render `ui://` resources inline in chat and in the side panel inside a dedicated zero-network `sandbox=\"allow-scripts\"` frame (`mcp-app-host.html`)."
+          },
+          {
+            "list": [
+              "App-only tools declared with `visibility: [\"app\"]` stay hidden from the model's tool list while remaining callable by the owning server's UI frame.",
+              "Every UI-initiated tool call runs through `POST /v1/apps/mcp/servers/{name}/tools/call`, stays confined to that server, honors `enabled_tools` / `disabled_tools` and `permissions.toml` deny or ask rules, and refuses user-gated Computer Use consent or script actions.",
+              "Resources must use the `ui://` scheme and return `text/html;profile=mcp-app` matching the requested URI. Codewhale as an outbound MCP server (`codewhale serve --mcp`) does not advertise MCP Apps.",
+              "On `main`, the [Computer Use](/computer-use) plugin uses this surface to stream its isolated macOS background container (`ui://codewhale-cu/viewport.html`) into chat and the side panel with Live, Refresh, Return window, and Stop controls (Pause and Stop Sharing remain in the macOS menu bar)."
+            ]
+          }
+        ]
       }
     ],
     "next": [
@@ -1260,7 +1280,7 @@
         "note": "Drive Codewhale from your own app or script over HTTP."
       }
     ],
-    "sourceNote": "Source documents: docs/MCP.md, crates/engine/src/tools/codemode.rs · Update docs-map.ts when changing."
+    "sourceNote": "Source documents: docs/MCP.md, crates/engine/src/mcp.rs, crates/engine/src/tools/codemode.rs · Update docs-map.ts when changing."
   },
   "docs-modes": {
     "metaTitle": "Set modes and approvals · Codewhale Docs",
@@ -2689,18 +2709,18 @@
       },
       {
         "title": "Connect your agent",
-        "body": "Choose the Codewhale setup below for your CLI version. Other compatible MCP hosts use the repository setup guide."
+        "body": "Choose the Codewhale setup below for your CLI version. Compatible MCP Apps hosts (including Codewhale Desktop and codewhale web on main) can also render the preview live container viewport in chat and the side panel when paired with the main helper build."
       }
     ],
     "controlsTitle": "Stay in control",
-    "controlsBody": "After you grant the macOS permissions, standard mode works without per-app prompts. Apps you deny stay off limits; Pause suspends computer use and Stop computer use ends current sessions. Strict approval is optional. Request a live preview when you want to watch.",
+    "controlsBody": "After you grant the macOS permissions, standard mode works in the background without per-app prompts. Apps you deny stay off limits; Pause suspends computer use and Stop computer use ends current sessions. Strict approval is optional. On main (not yet in the published Mac download), macOS adds window-scoped ScreenCaptureKit sharing with the purple menu-bar indicator and instant Stop Sharing revocation, virtual display parking that restores windows on exit, and a live MCP App viewport in chat and the side panel with Live, Refresh, Return window, and Stop controls.",
     "updateTitle": "Updates when you choose",
     "updateBody": "Choose Check for updates from the app. Before installing an update, it checks the download, Codewhale signature, and Apple notarization, and keeps the previous app for recovery.",
     "help": "Setup and troubleshooting",
     "notes": "Release notes",
     "demo": "See the background check",
     "source": "View on GitHub",
-    "platforms": "The Mac helper is a beta, and the marketplace plugin supports Mac. Published releases also include an unsigned experimental Windows x64 preview; Linux requires experimental source or Docker setup. Windows and Linux input uses the shared desktop.",
+    "platforms": "The Mac helper is a beta, and the marketplace plugin supports Mac. Window-scoped ScreenCaptureKit sharing, virtual display parking, and the live MCP App viewport are macOS-only preview additions on main. Published releases also include an unsigned experimental Windows x64 preview; Linux requires experimental source or Docker setup, and both use the shared desktop.",
     "connectTitle": "Connect Codewhale",
     "connectVersion": "Codewhale 0.10.2 includes an older Computer Use plugin. Installing the catalog entry does not upgrade it. Use the installed Mac helper directly over MCP.",
     "connectLimit": "Direct MCP adds tools without plugin skills. Do not use it alongside the older built-in plugin. If that plugin is enabled, run /plugin disable computer-use first.",

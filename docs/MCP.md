@@ -865,6 +865,34 @@ the listed size and digest; a mismatch is refused and nothing is loaded. MCP
 skills are not yet merged into the native skill catalog, `/skills` or skill
 activation.
 
+### MCP Apps
+
+Codewhale's MCP client and Runtime API support SEP-1865 MCP Apps (`ui://`) for
+interactive tool views in Codewhale Desktop and `codewhale web`:
+
+- **Metadata and visibility:** Tools may carry `_meta.ui` (`resourceUri`,
+  `visibility`, `entrypoints`) or legacy `_meta["ui/resourceUri"]`. Tools with
+  `visibility: ["app"]` stay hidden from the model's tool catalog while
+  remaining callable from the owning server's rendered UI frame.
+- **Sandboxed rendering:** UI resources must use the `ui://` scheme and return
+  `text/html;profile=mcp-app`. Desktop and `codewhale web` render the HTML
+  inside a dedicated `sandbox="allow-scripts"` iframe (`mcp-app-host.html`) with
+  a zero-network Content Security Policy, both inline in chat and in the side
+  panel.
+- **Scoped tool calls:** App-initiated `tools/call` requests through
+  `POST /v1/apps/mcp/servers/{name}/tools/call` stay confined to the owning
+  server, honor `enabled_tools` / `disabled_tools` and `permissions.toml` deny
+  or ask rules, and refuse user-gated Computer Use consent or script actions.
+- **Computer Use viewport:** On `main`, the first-party Computer Use plugin
+  serves its live background container view at
+  `ui://codewhale-cu/viewport.html`, with app-only `ui_live_frame` and
+  `ui_control` tools for live frames and `Return window` (`unpark`) or `Stop`
+  (`stop`) actions alongside viewport `Live` / `Refresh` feed controls (`Pause`
+  and `Stop Sharing` remain in the macOS menu bar).
+
+Codewhale as an outbound MCP *server* (`codewhale serve --mcp`) does not
+advertise MCP Apps.
+
 ## Server Fields
 
 Per-server settings:

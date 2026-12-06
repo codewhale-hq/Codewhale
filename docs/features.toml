@@ -171,6 +171,15 @@ docs = "docs/MCP.md"
 owner = "crates/engine/src/core/engine/tool_preparation.rs"
 
 [[feature]]
+id = "mcp-apps"
+name = "MCP Apps"
+summary = "Sandboxed SEP-1865 ui:// tool views in chat and the side panel with app-only tool isolation."
+status = "experimental"
+surfaces = { desktop = "preview", web = "preview", api = "preview" }
+docs = "docs/MCP.md#mcp-apps"
+owner = "crates/engine/src/mcp.rs"
+
+[[feature]]
 id = "exec-policy"
 name = "Execution policy"
 summary = "Decides allow, ask or deny for each tool call from layered permission rules."
@@ -588,9 +597,9 @@ owner = "crates/plugins/src"
 [[feature]]
 id = "computer-use"
 name = "Computer Use"
-summary = "Reviewed app control: one approval covers background and foreground use, fresh targets, bounded batches."
+summary = "Isolated Mac background container with window-scoped sharing, virtual display parking and a live MCP App viewport."
 status = "experimental"
-surfaces = { tui = "preview", api = "preview" }
+surfaces = { tui = "preview", desktop = "preview", web = "preview", api = "preview" }
 docs = "docs/PLUGIN_BUNDLES.md"
 owner = "crates/plugins/src/marketplace"
 

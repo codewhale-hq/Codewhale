@@ -56,6 +56,8 @@ registration index.
 | POST | `/v1/apps/mcp/servers/{name}/disable` |
 | POST | `/v1/apps/mcp/servers/{name}/enable` |
 | POST | `/v1/apps/mcp/servers/{name}/reconnect` |
+| POST | `/v1/apps/mcp/servers/{name}/resources/read` |
+| POST | `/v1/apps/mcp/servers/{name}/tools/call` |
 | GET | `/v1/apps/mcp/tools` |
 | GET | `/v1/apps/plugin-index` |
 | GET | `/v1/apps/plugins` |
@@ -294,4 +296,4 @@ registration index.
 | GET / POST | `/v1/worktrees` |
 | POST | `/v1/worktrees/remove` |
 
-The source contains 274 distinct literal paths in this table.
+The source contains 276 distinct literal paths in this table.

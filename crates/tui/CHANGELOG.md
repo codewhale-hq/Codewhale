@@ -9,7 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- MCP Apps (`SEP-1865`) host support in the engine and runtime API: preserve tool `_meta.ui` (`resourceUri`, `visibility`, `entrypoints`) on `GET /v1/apps/mcp/tools`, hide `visibility: ["app"]` tools from the model catalog and model execution path, and expose server-scoped `POST /v1/apps/mcp/servers/{name}/resources/read` (`ui://` HTML resources) and `POST /v1/apps/mcp/servers/{name}/tools/call` (app-visible tools) endpoints for Codewhale Desktop.
+- MCP Apps (`SEP-1865`) host support in the engine, runtime API, docs, and website: preserve tool `_meta.ui` (`resourceUri`, `visibility`, `entrypoints`) on `GET /v1/apps/mcp/tools`, hide `visibility: ["app"]` tools from the model catalog and model execution path, expose server-scoped `POST /v1/apps/mcp/servers/{name}/resources/read` (`ui://` HTML resources) and `POST /v1/apps/mcp/servers/{name}/tools/call` (app-visible tools) endpoints plus `/mcp-app-host.html`, and update `/computer-use` and `/docs/mcp` on codewhale.net for isolated macOS Computer Use containers and MCP Apps viewports.
+
+### Fixed
+
+- Pin bundled `agent-teams` text assets (`*.js`, `*.json`, `*.yml`, `LICENSE`) to LF line endings in `.gitattributes` so Windows checkouts preserve the exact `CONVERSION.json` client closure SHA-256 digests.
 
 ## [0.10.5] - 2026-12-05
 

@@ -47,7 +47,7 @@ codewhale mcp tools cloudflare-docs`,
             ["直接配置的远程认证", "你自己的 MCP 配置可以使用环境变量请求头、bearer token 或 OAuth。OAuth 需要服务器提供兼容的认证元数据和客户端注册方式。"],
             ["插件提供的 MCP", "经过审查并启用的插件可以提供 stdio 或远程 MCP 服务器。插件 MCP 支持基于环境变量的认证，但不支持插件提供的 MCP OAuth。"],
             ["工具、资源与提示词", "Codewhale 发现服务器实际声明的能力。只有服务器实现了资源、模板或提示词功能，才能使用这些功能。"],
-            ["可选扩展与 MCP Apps", "尚不提供通用的 MCP Apps 界面支持。支持基本 MCP 传输不等于兼容所有可选扩展或服务器。"],
+            ["可选扩展与 MCP Apps", "Codewhale 的 main 候选版本在桌面应用与 `codewhale web` 中支持 SEP-1865 MCP Apps（`ui://` 资源与 `text/html;profile=mcp-app`），并在沙箱 iframe 中渲染。当前已发布的版本不包含 MCP Apps 宿主渲染，且支持基本 MCP 传输不等于兼容所有可选扩展。"],
             ["服务器要求", "每个服务器都有自己的操作系统、程序、浏览器、依赖和账号要求。本地服务器运行在承载 Codewhale 的电脑上；Computer Use 有其独立的平台限制。"],
           ],
         },
@@ -177,6 +177,26 @@ code_mode = false`,
         },
       ],
     },
+    {
+      id: "mcp-apps",
+      title: "用 MCP Apps 渲染交互式工具视图（预览）",
+      blocks: [
+        {
+          note: "本节依据 main 候选版本的源码，可能包含比最新已发布版本更新的行为。",
+        },
+        {
+          p: "实现 SEP-1865 MCP Apps 的服务器可以通过 `_meta.ui.resourceUri`（或旧版 `_meta[\"ui/resourceUri\"]`）为工具绑定交互式 HTML 视图。Codewhale 桌面应用和 `codewhale web` 会在专用的零网络 `sandbox=\"allow-scripts\"` 帧（`mcp-app-host.html`）中，于对话内联位置和侧边面板中渲染 `ui://` 资源。",
+        },
+        {
+          list: [
+            "声明为 `visibility: [\"app\"]` 的仅限界面工具不会出现在模型的工具列表中，但仍可由所属服务器的界面帧调用。",
+            "界面发起的每次工具调用都经过 `POST /v1/apps/mcp/servers/{name}/tools/call`，严格限定在所属服务器内，遵守 `enabled_tools` / `disabled_tools` 与 `permissions.toml` 的拒绝或询问规则，并拒绝需要人工确认的 Computer Use 同意或脚本操作。",
+            "资源必须使用 `ui://` 协议并返回与请求 URI 匹配的 `text/html;profile=mcp-app`。Codewhale 作为对外 MCP 服务器（`codewhale serve --mcp`）时不声明 MCP Apps。",
+            "在 `main` 分支中，[Computer Use](/computer-use) 插件通过这一能力，将其隔离的 macOS 后台容器画面（`ui://codewhale-cu/viewport.html`）实时呈现在对话和侧边面板中，并提供 Live、Refresh、Return window 和 Stop 控制（Pause 与 Stop Sharing 仍在 macOS 菜单栏中）。",
+          ],
+        },
+      ],
+    },
   ],
   next: [
     {
@@ -196,5 +216,5 @@ code_mode = false`,
     },
   ],
   sourceNote:
-    "来源文档：docs/MCP.md、crates/engine/src/tools/codemode.rs · 修改时同步更新 docs-map.ts。",
+    "来源文档：docs/MCP.md、crates/engine/src/mcp.rs、crates/engine/src/tools/codemode.rs · 修改时同步更新 docs-map.ts。",
 };

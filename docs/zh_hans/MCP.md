@@ -455,6 +455,17 @@ codewhale mcp tools codewhale
 正在运行的 TUI 或 exec 会话附加连接。请使用会话内的发现、明确工具选择，
 或 `/mcp` 连接/重试。
 
+### MCP Apps
+
+Codewhale 的 MCP 客户端与 Runtime API 支持 SEP-1865 MCP Apps（`ui://`），可在 Codewhale 桌面应用和 `codewhale web` 中渲染交互式工具视图：
+
+- **元数据与可见性：** 工具可通过 `_meta.ui`（`resourceUri`、`visibility`、`entrypoints`）或旧版 `_meta["ui/resourceUri"]` 声明界面。标记为 `visibility: ["app"]` 的工具对模型的工具目录隐藏，但仍可由所属服务器的界面帧调用。
+- **沙箱渲染：** 界面资源必须使用 `ui://` 协议并返回 `text/html;profile=mcp-app`。桌面应用和 `codewhale web` 在专用的零网络 `sandbox="allow-scripts"` 宿主页面（`mcp-app-host.html`）中渲染该视图，同时支持对话内联显示与侧边面板展示。
+- **受限工具调用：** 界面通过 `POST /v1/apps/mcp/servers/{name}/tools/call` 发起的调用仅限于所属服务器，遵守 `enabled_tools` / `disabled_tools` 与 `permissions.toml` 的拒绝或询问规则，并拒绝绕过人工确认的 Computer Use 同意或脚本操作。
+- **Computer Use 实时视口：** 在 `main` 分支中，官方 Computer Use 插件通过 `ui://codewhale-cu/viewport.html` 提供隔离后台容器的实时视图，并通过仅限界面调用的 `ui_live_frame` 与 `ui_control` 工具提供画面帧以及 `Return window`（`unpark`）和 `Stop`（`stop`）操作，并配合视口内的 `Live` / `Refresh` 画面控制（`Pause` 与 `Stop Sharing` 仍在 macOS 菜单栏中）。
+
+Codewhale 作为对外 MCP 服务器（`codewhale serve --mcp`）时不会声明 MCP Apps。
+
 ## 服务器字段
 
 每个服务器的设置：

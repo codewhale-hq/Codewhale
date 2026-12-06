@@ -1099,7 +1099,7 @@
               ],
               [
                 "可选扩展与 MCP Apps",
-                "尚不提供通用的 MCP Apps 界面支持。支持基本 MCP 传输不等于兼容所有可选扩展或服务器。"
+                "Codewhale 的 main 候选版本在桌面应用与 `codewhale web` 中支持 SEP-1865 MCP Apps（`ui://` 资源与 `text/html;profile=mcp-app`），并在沙箱 iframe 中渲染。当前已发布的版本不包含 MCP Apps 宿主渲染，且支持基本 MCP 传输不等于兼容所有可选扩展。"
               ],
               [
                 "服务器要求",
@@ -1238,6 +1238,26 @@
             ]
           }
         ]
+      },
+      {
+        "id": "mcp-apps",
+        "title": "用 MCP Apps 渲染交互式工具视图（预览）",
+        "blocks": [
+          {
+            "note": "本节依据 main 候选版本的源码，可能包含比最新已发布版本更新的行为。"
+          },
+          {
+            "p": "实现 SEP-1865 MCP Apps 的服务器可以通过 `_meta.ui.resourceUri`（或旧版 `_meta[\"ui/resourceUri\"]`）为工具绑定交互式 HTML 视图。Codewhale 桌面应用和 `codewhale web` 会在专用的零网络 `sandbox=\"allow-scripts\"` 帧（`mcp-app-host.html`）中，于对话内联位置和侧边面板中渲染 `ui://` 资源。"
+          },
+          {
+            "list": [
+              "声明为 `visibility: [\"app\"]` 的仅限界面工具不会出现在模型的工具列表中，但仍可由所属服务器的界面帧调用。",
+              "界面发起的每次工具调用都经过 `POST /v1/apps/mcp/servers/{name}/tools/call`，严格限定在所属服务器内，遵守 `enabled_tools` / `disabled_tools` 与 `permissions.toml` 的拒绝或询问规则，并拒绝需要人工确认的 Computer Use 同意或脚本操作。",
+              "资源必须使用 `ui://` 协议并返回与请求 URI 匹配的 `text/html;profile=mcp-app`。Codewhale 作为对外 MCP 服务器（`codewhale serve --mcp`）时不声明 MCP Apps。",
+              "在 `main` 分支中，[Computer Use](/computer-use) 插件通过这一能力，将其隔离的 macOS 后台容器画面（`ui://codewhale-cu/viewport.html`）实时呈现在对话和侧边面板中，并提供 Live、Refresh、Return window 和 Stop 控制（Pause 与 Stop Sharing 仍在 macOS 菜单栏中）。"
+            ]
+          }
+        ]
       }
     ],
     "next": [
@@ -1257,7 +1277,7 @@
         "note": "通过 HTTP 从你自己的应用或脚本驱动 Codewhale。"
       }
     ],
-    "sourceNote": "来源文档：docs/MCP.md、crates/engine/src/tools/codemode.rs · 修改时同步更新 docs-map.ts。"
+    "sourceNote": "来源文档：docs/MCP.md、crates/engine/src/mcp.rs、crates/engine/src/tools/codemode.rs · 修改时同步更新 docs-map.ts。"
   },
   "docs-modes": {
     "metaTitle": "设置模式与审批 · Codewhale 文档",
@@ -2686,18 +2706,18 @@
       },
       {
         "title": "连接智能体",
-        "body": "选择下方适用于你的 CLI 版本的 Codewhale 设置方式。其他兼容 MCP 的宿主请参阅仓库中的设置指南。"
+        "body": "选择下方适用于你的 CLI 版本的 Codewhale 设置方式。兼容 MCP Apps 的宿主（包括 main 分支上的 Codewhale 桌面应用和 codewhale web）在搭配 main 分支的助手构建时，还可在对话和侧边面板中渲染预览版实时容器视口。"
       }
     ],
     "controlsTitle": "随时掌握控制权",
-    "controlsBody": "授予 macOS 权限后，标准模式无需逐个应用询问。你禁用的应用仍不可访问；Pause 暂停电脑操作，Stop computer use 结束当前会话。也可选择严格审批模式。想观看操作过程时，再请求打开实时预览。",
+    "controlsBody": "授予 macOS 权限后，标准模式在后台运行，无需逐个应用询问。你禁用的应用仍不可访问；Pause 暂停电脑操作，Stop computer use 结束当前会话。也可选择严格审批模式。在 main 分支中（尚未进入已发布的 Mac 下载包），macOS 新增按窗口范围的 ScreenCaptureKit 共享（带菜单栏紫色共享指示器与即时 Stop Sharing 撤回）、退出时自动恢复窗口位置的虚拟显示器停靠，以及可在对话和侧边面板中显示的实时 MCP App 视口，提供 Live、Refresh、Return window 和 Stop 控制。",
     "updateTitle": "由你决定何时更新",
     "updateBody": "在应用中选择 Check for updates。安装更新前，助手会校验下载文件、Codewhale 签名和 Apple 公证，并保留旧版应用以便恢复。",
     "help": "设置与故障排查",
     "notes": "版本说明",
     "demo": "查看后台检查演示",
     "source": "在 GitHub 上查看",
-    "platforms": "Mac 助手为测试版，市场插件支持 Mac。已发布版本另含未签名的 Windows x64 实验性预览包；Linux 需要实验性源码或 Docker 设置。Windows 和 Linux 的输入使用共享桌面。",
+    "platforms": "Mac 助手为测试版，市场插件支持 Mac。按窗口范围的 ScreenCaptureKit 共享、虚拟显示器停靠和实时 MCP App 视口是仅限 macOS 的 main 分支预览新增功能。已发布版本另含未签名的 Windows x64 实验性预览包；Linux 需要实验性源码或 Docker 设置，两者均使用共享桌面。",
     "connectTitle": "连接 Codewhale",
     "connectVersion": "Codewhale 0.10.2 内置较旧的 Computer Use 插件，安装目录中的同名条目不会将其升级。请通过 MCP 直接连接已安装的 Mac 助手。",
     "connectLimit": "直接连接 MCP 只添加工具，不包含插件技能。请勿与旧版内置插件同时使用；如果该插件已启用，请先运行 /plugin disable computer-use。",

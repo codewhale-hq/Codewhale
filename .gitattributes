@@ -101,3 +101,8 @@ npm/runtime-sdk/generated/** text eol=lf
 /THIRD_PARTY_NOTICES.md text eol=lf
 /docs/THIRD_PARTY_NOTICES.md text eol=lf
 **/codewhale-notices/** text eol=lf
+crates/plugins/assets/agent-teams/**/*.js text eol=lf
+crates/plugins/assets/agent-teams/**/*.json text eol=lf
+crates/plugins/assets/agent-teams/**/*.yml text eol=lf
+crates/plugins/assets/agent-teams/LICENSE text eol=lf
+crates/plugins/assets/agent-teams/**/*.png binary

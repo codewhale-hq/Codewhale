@@ -53,7 +53,7 @@ codewhale mcp tools cloudflare-docs`,
             ["Direct remote authentication", "Your own MCP configuration can use environment-backed headers, bearer tokens or OAuth. OAuth needs compatible server metadata and client registration."],
             ["Plugin-contributed MCP", "A reviewed, enabled plugin can supply stdio or remote MCP servers. Plugin MCP supports environment-backed authentication, but plugin-contributed MCP OAuth is unsupported."],
             ["Tools, resources and prompts", "Codewhale discovers what the server actually advertises. Resources, templates and prompts are available when the server implements them."],
-            ["Optional extensions and MCP Apps", "General MCP Apps UI support is not available. Basic MCP transport support does not guarantee support for every optional extension or server."],
+            ["Optional extensions and MCP Apps", "Codewhale's main candidate supports SEP-1865 MCP Apps (`ui://` resources with `text/html;profile=mcp-app`) in Codewhale Desktop and `codewhale web`, rendered inside a sandboxed iframe. Current published releases do not include MCP Apps host rendering, and basic MCP transport support does not guarantee every optional extension."],
             ["Server requirements", "Each server keeps its own OS, executable, browser, dependency and account requirements. A local server runs on the computer hosting Codewhale; Computer Use has its own platform limits."],
           ],
         },
@@ -183,6 +183,26 @@ code_mode = false`,
         },
       ],
     },
+    {
+      id: "mcp-apps",
+      title: "Render interactive tool views with MCP Apps (preview)",
+      blocks: [
+        {
+          note: "This section follows the main candidate's source and can include behavior newer than the latest published release.",
+        },
+        {
+          p: "MCP servers that implement SEP-1865 MCP Apps can attach an interactive HTML view to their tools through `_meta.ui.resourceUri` (or legacy `_meta[\"ui/resourceUri\"]`). Codewhale Desktop and `codewhale web` render `ui://` resources inline in chat and in the side panel inside a dedicated zero-network `sandbox=\"allow-scripts\"` frame (`mcp-app-host.html`).",
+        },
+        {
+          list: [
+            "App-only tools declared with `visibility: [\"app\"]` stay hidden from the model's tool list while remaining callable by the owning server's UI frame.",
+            "Every UI-initiated tool call runs through `POST /v1/apps/mcp/servers/{name}/tools/call`, stays confined to that server, honors `enabled_tools` / `disabled_tools` and `permissions.toml` deny or ask rules, and refuses user-gated Computer Use consent or script actions.",
+            "Resources must use the `ui://` scheme and return `text/html;profile=mcp-app` matching the requested URI. Codewhale as an outbound MCP server (`codewhale serve --mcp`) does not advertise MCP Apps.",
+            "On `main`, the [Computer Use](/computer-use) plugin uses this surface to stream its isolated macOS background container (`ui://codewhale-cu/viewport.html`) into chat and the side panel with Live, Refresh, Return window, and Stop controls (Pause and Stop Sharing remain in the macOS menu bar).",
+          ],
+        },
+      ],
+    },
   ],
   next: [
     {
@@ -202,5 +222,5 @@ code_mode = false`,
     },
   ],
   sourceNote:
-    "Source documents: docs/MCP.md, crates/engine/src/tools/codemode.rs · Update docs-map.ts when changing.",
+    "Source documents: docs/MCP.md, crates/engine/src/mcp.rs, crates/engine/src/tools/codemode.rs · Update docs-map.ts when changing.",
 };
