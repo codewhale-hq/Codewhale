@@ -3,7 +3,7 @@
 > 英文原文：[ACCOUNT.md](../ACCOUNT.md)。
 > 最后与英文同步日期（last synced with English revision）：2026-12-06。
 
-使用 Codewhale 并不需要账号。未登录状态下，使用你自己的提供商密钥或本地模型即可在本地正常运行；参见[提供商](./PROVIDERS.md)。账号提供跨单台机器之外的能力：云电脑、账号对话、具名智能体、保存在账号中的提供商密钥，以及用于 CI 的机器令牌。你的账号具体包含哪些能力，取决于账号本身以及所部署的服务。
+使用 Codewhale 并不需要账号。未登录状态下，使用你自己的提供商密钥或本地模型即可在本地正常运行；参见[提供商](./PROVIDERS.md)。账号提供跨单台机器之外的能力：云电脑、账号对话、已保存的智能体、保存在账号中的提供商密钥，以及用于 CI 的机器令牌。你的账号具体包含哪些能力，取决于账号本身以及所部署的服务。
 
 ## 登录
 
@@ -92,7 +92,7 @@ GitHub 审查工作流就使用了机器令牌；参见 [GitHub 审查机器人]
 | --- | --- |
 | `codewhale account computers` | 列出、创建、暂停和管理云电脑。 |
 | `codewhale dispatch`、`codewhale account session` | 在云电脑上发起或继续对话。参见[云电脑调度](../CLOUD_DISPATCH.md)。 |
-| `codewhale account agents` | 管理具名智能体及其保存的模型。 |
+| `codewhale account agents` | 管理已保存的智能体及其保存的模型。 |
 | `codewhale account projects`、`codewhale account github` | 列出项目以及该账号可使用的 GitHub 仓库。 |
 
 `codewhale cloud ...` 是 `codewhale account ...` 的旧写法，目前仍可使用。为任意命令加上 `--help` 可查看其选项。
