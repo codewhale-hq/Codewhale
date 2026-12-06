@@ -1186,7 +1186,9 @@ async fn bundled_agent_teams_authorizes_workpane_ui_on_fresh_profile_and_revokes
     .await?
     .context("bundled plugin UI test requires loopback")?;
 
-    let client = reqwest::Client::builder().no_proxy().build()?;
+    let client = codewhale_release::tls::reqwest_client_builder()
+        .no_proxy()
+        .build()?;
     let base = format!("http://{addr}/v1/apps/plugins");
     let (probe_status, probe_body) =
         ui(&client, &base, "agent-teams", "slot=workpane.panel").await?;
