@@ -2076,6 +2076,7 @@ async fn revoked_plugin_mcp_denies_catalog_tool_resource_and_prompt_operations()
         description: None,
         input_schema: serde_json::json!({}),
         annotations: None,
+        meta: None,
     });
     connection.resources.push(McpResource {
         uri: "memory://one".to_string(),
@@ -2183,6 +2184,7 @@ fn cached_reviewed_plugin_catalog_fixture() -> (tempfile::TempDir, PathBuf, Path
         description: None,
         input_schema: serde_json::json!({}),
         annotations: None,
+        meta: None,
     });
     connection.resources.push(McpResource {
         uri: "memory://one".to_string(),
@@ -4070,6 +4072,7 @@ async fn pool_stops_advertising_a_server_whose_write_side_died() {
         description: None,
         input_schema: serde_json::json!({"type": "object"}),
         annotations: None,
+        meta: None,
     });
     pool.connections.insert("mock".to_string(), conn);
     assert_eq!(pool.connected_servers(), vec!["mock"]);
@@ -4135,6 +4138,7 @@ async fn failed_reconnect_restores_last_good_catalog() {
         description: None,
         input_schema: serde_json::json!({"type": "object"}),
         annotations: None,
+        meta: None,
     });
     pool.connections.insert("mock".to_string(), conn);
 
@@ -4887,6 +4891,7 @@ async fn mcp_pool_call_tool_preserves_tool_names_with_dashes() {
         description: None,
         input_schema: serde_json::json!({}),
         annotations: None,
+        meta: None,
     }];
 
     let mut pool = McpPool::new(McpConfig {
@@ -4933,6 +4938,7 @@ async fn mcp_pool_rejects_unadvertised_tool_without_sending_tools_call() {
         description: None,
         input_schema: serde_json::json!({}),
         annotations: None,
+        meta: None,
     }];
     let mut pool = McpPool::new(McpConfig::default()).with_backend(McpBackend::Rust);
     pool.connections.insert("spy".to_string(), conn);
@@ -5013,6 +5019,7 @@ async fn mcp_pool_call_tool_preserves_server_names_with_underscores() {
         description: None,
         input_schema: serde_json::json!({}),
         annotations: None,
+        meta: None,
     }];
 
     let mut pool = McpPool::new(McpConfig {
@@ -5059,6 +5066,7 @@ async fn mcp_pool_hides_and_rejects_ambiguous_model_tool_names() {
         description: None,
         input_schema: serde_json::json!({}),
         annotations: None,
+        meta: None,
     }];
 
     let sent_long = Arc::new(Mutex::new(Vec::new()));
@@ -5077,6 +5085,7 @@ async fn mcp_pool_hides_and_rejects_ambiguous_model_tool_names() {
         description: None,
         input_schema: serde_json::json!({}),
         annotations: None,
+        meta: None,
     }];
 
     let mut pool = McpPool::new(McpConfig {
@@ -7733,6 +7742,7 @@ async fn live_aws_expiry_retires_the_catalog_and_lists_external_recovery() {
             description: None,
             input_schema: serde_json::json!({"type": "object"}),
             annotations: None,
+            meta: None,
         });
         connection.resources.push(McpResource {
             uri: "aws://example".to_string(),
@@ -9365,6 +9375,7 @@ fn ceiling_test_connection(name: &str, sent: Arc<Mutex<Vec<serde_json::Value>>>)
             description: None,
             input_schema: serde_json::json!({}),
             annotations: None,
+            meta: None,
         })
         .collect();
     connection.resources = vec![McpResource {
@@ -12047,6 +12058,7 @@ fn call_lane_connection(name: &str, transport: Box<dyn McpTransport>) -> McpConn
         description: None,
         input_schema: json!({"type": "object"}),
         annotations: None,
+        meta: None,
     }];
     connection
 }
@@ -12281,5 +12293,270 @@ async fn slow_read_mcp_resource_and_get_prompt_do_not_hold_pool_lock() -> Result
     );
     slow_server.gate.add_permits(1);
     let _ = prompt_task.await.expect("mcp_get_prompt task")?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn mcp_apps_ui_meta_visibility_and_app_only_isolation() -> Result<()> {
+    let preview_tool = McpTool {
+        name: "preview".to_string(),
+        description: Some("Show live viewport".to_string()),
+        input_schema: json!({"type": "object"}),
+        annotations: None,
+        meta: Some(json!({
+            "ui": { "resourceUri": "ui://cu/viewport.html" },
+            "com.google.antigravity/ui": {
+                "entrypoints": [{ "type": "aux_pane", "title": "Computer Use" }]
+            }
+        })),
+    };
+    let ui_meta = preview_tool.ui_meta().expect("ui_meta present");
+    assert_eq!(
+        ui_meta.resource_uri.as_deref(),
+        Some("ui://cu/viewport.html")
+    );
+    assert!(preview_tool.is_model_visible());
+    assert!(preview_tool.is_app_visible());
+    assert_eq!(ui_meta.entrypoints.len(), 1);
+    assert_eq!(ui_meta.entrypoints[0].kind, "aux_pane");
+    assert_eq!(
+        ui_meta.entrypoints[0].title.as_deref(),
+        Some("Computer Use")
+    );
+
+    let legacy_tool = McpTool {
+        name: "legacy".to_string(),
+        description: None,
+        input_schema: json!({"type": "object"}),
+        annotations: None,
+        meta: Some(json!({ "ui/resourceUri": "ui://legacy/app.html" })),
+    };
+    assert_eq!(
+        legacy_tool.ui_resource_uri().as_deref(),
+        Some("ui://legacy/app.html")
+    );
+
+    let bad_scheme = McpTool {
+        name: "bad".to_string(),
+        description: None,
+        input_schema: json!({"type": "object"}),
+        annotations: None,
+        meta: Some(json!({ "ui": { "resourceUri": "https://evil.example/app.html" } })),
+    };
+    assert_eq!(bad_scheme.ui_resource_uri(), None);
+
+    let app_only = McpTool {
+        name: "ui_live_frame".to_string(),
+        description: Some("App-only frame".to_string()),
+        input_schema: json!({"type": "object"}),
+        annotations: None,
+        meta: Some(json!({ "ui": { "visibility": ["app"] } })),
+    };
+    assert!(!app_only.is_model_visible());
+    assert!(app_only.is_app_visible());
+
+    let model_only = McpTool {
+        name: "secret_model_tool".to_string(),
+        description: None,
+        input_schema: json!({"type": "object"}),
+        annotations: None,
+        meta: Some(json!({ "ui": { "visibility": ["model"] } })),
+    };
+    assert!(model_only.is_model_visible());
+    assert!(!model_only.is_app_visible());
+
+    let empty_vis = McpTool {
+        name: "hidden".to_string(),
+        description: None,
+        input_schema: json!({"type": "object"}),
+        annotations: None,
+        meta: Some(json!({ "ui": { "visibility": [] } })),
+    };
+    assert!(!empty_vis.is_model_visible());
+    assert!(!empty_vis.is_app_visible());
+
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let transport = ScriptedValueTransport {
+        sent: Arc::clone(&sent),
+        responses: VecDeque::from([
+            json_frame(json!({
+                "jsonrpc": "2.0",
+                "id": "1",
+                "result": {
+                    "contents": [{
+                        "uri": "ui://cu/viewport.html",
+                        "mimeType": "text/html;profile=mcp-app",
+                        "text": "<!doctype html><h1>ok</h1>"
+                    }]
+                }
+            })),
+            json_frame(json!({
+                "jsonrpc": "2.0",
+                "id": "2",
+                "result": {
+                    "content": [{ "type": "text", "text": "{\"ok\":true}" }],
+                    "structuredContent": { "ok": true, "source": "stream" }
+                }
+            })),
+        ]),
+    };
+    let mut conn = test_connection(Box::new(transport));
+    conn.name = "cu".to_string();
+    conn.tools = vec![preview_tool, app_only, model_only];
+    conn.resources = vec![McpResource {
+        uri: "ui://cu/viewport.html".to_string(),
+        name: "Viewport".to_string(),
+        description: None,
+        mime_type: Some("text/html;profile=mcp-app".to_string()),
+    }];
+
+    let pool = call_lane_pool(vec![conn]);
+    {
+        let guard = pool.lock().await;
+        let visible: Vec<String> = guard.all_tools().into_iter().map(|(n, _)| n).collect();
+        assert!(visible.contains(&"mcp_cu_preview".to_string()));
+        assert!(visible.contains(&"mcp_cu_secret_model_tool".to_string()));
+        assert!(!visible.contains(&"mcp_cu_ui_live_frame".to_string()));
+
+        let api_names: Vec<String> = guard.to_api_tools().into_iter().map(|t| t.name).collect();
+        assert!(!api_names.contains(&"mcp_cu_ui_live_frame".to_string()));
+    }
+
+    let model_call_err =
+        call_tool_unlocked(&pool, "mcp_cu_ui_live_frame", json!({}), &[], None, |_| {
+            Ok(())
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        model_call_err.to_string().contains("app UI visibility"),
+        "unexpected error: {model_call_err}"
+    );
+
+    let bad_uri_err = read_ui_resource_unlocked(&pool, "cu", "file:///etc/passwd")
+        .await
+        .unwrap_err();
+    assert!(bad_uri_err.to_string().contains("ui://"));
+
+    let ui_res = read_ui_resource_unlocked(&pool, "cu", "ui://cu/viewport.html").await?;
+    assert_eq!(ui_res.uri, "ui://cu/viewport.html");
+    assert_eq!(ui_res.mime_type, MCP_APP_MIME_TYPE);
+    assert_eq!(ui_res.text, "<!doctype html><h1>ok</h1>");
+
+    let app_call = call_app_tool_unlocked(&pool, "cu", "ui_live_frame", json!({})).await?;
+    assert_eq!(app_call["structuredContent"]["source"], "stream");
+
+    let model_only_err = call_app_tool_unlocked(&pool, "cu", "secret_model_tool", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        model_only_err.downcast_ref::<McpAppError>().map(|e| e.kind),
+        Some(McpAppErrorKind::Forbidden)
+    );
+
+    let malformed_vis = McpTool {
+        name: "bad_vis".to_string(),
+        description: None,
+        input_schema: json!({"type": "object"}),
+        annotations: None,
+        meta: Some(json!({ "ui": { "visibility": "app" } })),
+    };
+    assert!(!malformed_vis.is_model_visible());
+    assert!(!malformed_vis.is_app_visible());
+
+    let dup_vis = McpTool {
+        name: "dup_vis".to_string(),
+        description: None,
+        input_schema: json!({"type": "object"}),
+        annotations: None,
+        meta: Some(json!({ "ui": { "visibility": ["model", "model", "app", "other", "app"] } })),
+    };
+    assert_eq!(
+        dup_vis.ui_visibility(),
+        Some(vec!["model".to_string(), "app".to_string()])
+    );
+    assert!(!is_valid_ui_resource_uri("ui://cu/bad\u{00A0}space"));
+    assert!(!is_valid_ui_resource_uri("ui://cu/bad\u{0085}ctrl"));
+
+    let bad_mime = extract_ui_resource_result(
+        "ui://cu/viewport.html",
+        json!({ "contents": [{ "uri": "ui://cu/viewport.html", "mimeType": "text/html", "text": "<p>x</p>" }] }),
+    )
+    .unwrap_err();
+    assert_eq!(
+        bad_mime.downcast_ref::<McpAppError>().map(|e| e.kind),
+        Some(McpAppErrorKind::Upstream)
+    );
+    let spoofed_uri = extract_ui_resource_result(
+        "ui://cu/viewport.html",
+        json!({ "contents": [{ "uri": "ui://other/evil.html", "mimeType": "text/html;profile=mcp-app", "text": "<p>x</p>" }] }),
+    )
+    .unwrap_err();
+    assert_eq!(
+        spoofed_uri.downcast_ref::<McpAppError>().map(|e| e.kind),
+        Some(McpAppErrorKind::Upstream)
+    );
+
+    let mut coll_a = test_connection(Box::new(ScriptedValueTransport {
+        sent: Arc::new(Mutex::new(Vec::new())),
+        responses: VecDeque::new(),
+    }));
+    coll_a.name = "a".to_string();
+    coll_a.tools = vec![McpTool {
+        name: "b_c".to_string(),
+        description: None,
+        input_schema: json!({"type": "object"}),
+        annotations: None,
+        meta: Some(json!({ "ui": { "visibility": ["app"] } })),
+    }];
+    let mut coll_ab = test_connection(Box::new(ScriptedValueTransport {
+        sent: Arc::new(Mutex::new(Vec::new())),
+        responses: VecDeque::new(),
+    }));
+    coll_ab.name = "a_b".to_string();
+    coll_ab.tools = vec![McpTool {
+        name: "c".to_string(),
+        description: None,
+        input_schema: json!({"type": "object"}),
+        annotations: None,
+        meta: None,
+    }];
+    let coll_pool = call_lane_pool(vec![coll_a, coll_ab]);
+    {
+        let guard = coll_pool.lock().await;
+        assert_eq!(
+            guard.parse_prefixed_name("mcp_a_b_c")?,
+            ("a_b".to_string(), "c".to_string())
+        );
+        assert_eq!(
+            guard
+                .resolved_tool_servers()
+                .get("mcp_a_b_c")
+                .map(String::as_str),
+            Some("a_b")
+        );
+    }
+
+    let mut non_ui_conn = test_connection(Box::new(ScriptedValueTransport {
+        sent: Arc::new(Mutex::new(Vec::new())),
+        responses: VecDeque::new(),
+    }));
+    non_ui_conn.name = "plain".to_string();
+    non_ui_conn.tools = vec![McpTool {
+        name: "ping".to_string(),
+        description: None,
+        input_schema: json!({"type": "object"}),
+        annotations: None,
+        meta: None,
+    }];
+    let plain_pool = call_lane_pool(vec![non_ui_conn]);
+    let non_ui_err = call_app_tool_unlocked(&plain_pool, "plain", "ping", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        non_ui_err.downcast_ref::<McpAppError>().map(|e| e.kind),
+        Some(McpAppErrorKind::Forbidden)
+    );
+
     Ok(())
 }

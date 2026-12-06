@@ -39,6 +39,7 @@ pub(super) const WEB_SESSION_COOKIE_NAME: &str = "codewhale_web_session";
 const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'";
 const APP_WEB_CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; media-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'self'; frame-ancestors 'none'";
 const PLUGIN_HOST_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'self'; sandbox allow-scripts";
+const MCP_APP_HOST_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'self'; sandbox allow-scripts";
 const SVG_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 
 #[derive(Clone)]
@@ -313,24 +314,24 @@ async fn serve_web_dist_request(dist_dir: Arc<PathBuf>, req: Request) -> Respons
         return serve_widget_host(dist_dir).await;
     }
     let rel = raw_path.trim_start_matches('/');
-    if rel.is_empty() || rel.eq_ignore_ascii_case("index.html") {
-        return serve_dist_html_async(dist_dir, "index.html", APP_WEB_CONTENT_SECURITY_POLICY)
-            .await;
-    }
-    if rel.eq_ignore_ascii_case("plugin-host.html") {
-        return serve_dist_html_async(
-            dist_dir,
-            "plugin-host.html",
-            PLUGIN_HOST_CONTENT_SECURITY_POLICY,
-        )
-        .await;
+    let special_html = if raw_path == "/mcp-app-host.html" {
+        Some(("mcp-app-host.html", MCP_APP_HOST_CONTENT_SECURITY_POLICY))
+    } else if rel.is_empty() || rel.eq_ignore_ascii_case("index.html") {
+        Some(("index.html", APP_WEB_CONTENT_SECURITY_POLICY))
+    } else if rel.eq_ignore_ascii_case("plugin-host.html") {
+        Some(("plugin-host.html", PLUGIN_HOST_CONTENT_SECURITY_POLICY))
+    } else {
+        None
+    };
+    if let Some((file_name, csp)) = special_html {
+        return serve_dist_html_async(dist_dir, file_name, csp).await;
     }
     let Some(clean_rel) = sanitize_dist_relative_path(rel) else {
         return not_found();
     };
     // Refuse any other .html file from the generic static-asset branch so
     // case-insensitive filesystems or arbitrary HTML files can never bypass
-    // the exact CSP assigned to index.html / plugin-host.html.
+    // the exact CSP assigned to index.html / plugin-host.html / mcp-app-host.html.
     if clean_rel
         .extension()
         .and_then(|ext| ext.to_str())
@@ -1194,5 +1195,43 @@ mod tests {
         assert!(is_reserved_runtime_path("/health"));
         assert!(!is_reserved_runtime_path("/settings/plugins"));
         assert!(!is_reserved_runtime_path("/plugin-host.html"));
+        assert!(!is_reserved_runtime_path("/mcp-app-host.html"));
+
+        fs::write(
+            dist.join("mcp-app-host.html"),
+            "<!doctype html><script>window.parent.postMessage({type:'codewhale:mcp-app-host-ready'},'*')</script>",
+        )
+        .unwrap();
+        let mcp_app_resp = serve_web_dist_request(
+            Arc::clone(&root),
+            Request::builder()
+                .method(Method::GET)
+                .uri("/mcp-app-host.html")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(mcp_app_resp.status(), StatusCode::OK);
+        assert_eq!(mcp_app_resp.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(
+            mcp_app_resp.headers()[header::CONTENT_SECURITY_POLICY],
+            MCP_APP_HOST_CONTENT_SECURITY_POLICY
+        );
+        for (method, path) in [
+            (Method::GET, "/nested/mcp-app-host.html"),
+            (Method::GET, "/Mcp-App-Host.html"),
+            (Method::POST, "/mcp-app-host.html"),
+        ] {
+            let denied = serve_web_dist_request(
+                Arc::clone(&root),
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(denied.status(), StatusCode::NOT_FOUND, "{path}");
+        }
     }
 }

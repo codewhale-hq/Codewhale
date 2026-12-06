@@ -1869,6 +1869,20 @@ struct McpToolEntry {
     prefixed_name: String,
     description: Option<String>,
     input_schema: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ui: Option<codewhale_engine::mcp::McpToolUiMeta>,
+}
+
+#[derive(Debug, Deserialize)]
+struct McpUiResourceReadRequest {
+    uri: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct McpAppToolCallRequest {
+    tool: String,
+    #[serde(default)]
+    arguments: Value,
 }
 
 #[derive(Debug, Serialize)]
@@ -3657,6 +3671,14 @@ pub fn build_router(state: RuntimeApiState) -> Router {
         .route(
             "/v1/apps/mcp/servers/{name}/reconnect",
             post(reconnect_mcp_server),
+        )
+        .route(
+            "/v1/apps/mcp/servers/{name}/resources/read",
+            post(read_mcp_ui_resource),
+        )
+        .route(
+            "/v1/apps/mcp/servers/{name}/tools/call",
+            post(call_mcp_app_tool),
         )
         .route("/v1/skills/install", post(install_skill_api))
         .route("/v1/skills/{name}/update", post(update_skill_api))
@@ -9536,6 +9558,7 @@ async fn list_mcp_tools(
             prefixed_name,
             description: tool.description.clone(),
             input_schema: tool.input_schema.clone(),
+            ui: tool.ui_meta(),
         });
     }
 
@@ -9927,6 +9950,101 @@ async fn reconnect_mcp_server(
         ok: error.is_none() && connection.connected,
         connection: Some(connection),
     }))
+}
+
+async fn resolve_mcp_app_pool(
+    state: &RuntimeApiState,
+    name: &str,
+) -> Result<std::sync::Arc<tokio::sync::Mutex<codewhale_engine::mcp::McpPool>>, ApiError> {
+    let (config, _) = mcp_management_config(state)?;
+    let runtime_cfg = state
+        .workspace_scope
+        .dynamic_servers
+        .read()
+        .get(name)
+        .cloned();
+    let server_cfg = config
+        .servers
+        .get(name)
+        .or(runtime_cfg.as_ref())
+        .ok_or_else(|| ApiError::not_found(format!("MCP server '{name}' not found")))?;
+    if !server_cfg.is_enabled() {
+        return Err(ApiError::forbidden(format!(
+            "MCP server '{name}' is disabled"
+        )));
+    }
+    let handle = mcp_pool_handle(state, true)
+        .await?
+        .ok_or_else(|| ApiError::internal("MCP pool unavailable"))?;
+    {
+        let pool = handle.lock().await;
+        state
+            .workspace_scope
+            .validate()
+            .await
+            .map_err(|_| ApiError::conflict("selected workspace identity changed"))?;
+        if !pool.config_matches(&config) {
+            return Err(ApiError::conflict(
+                "MCP configuration changed; reload it before accessing this server",
+            ));
+        }
+    }
+    Ok(handle)
+}
+
+fn map_mcp_app_error(err: anyhow::Error) -> ApiError {
+    let message = truncate_text(
+        &codewhale_engine::mcp::format_mcp_error_for_display(&err),
+        2048,
+    );
+    if let Some(typed) = err.downcast_ref::<codewhale_engine::mcp::McpAppError>() {
+        return match typed.kind {
+            codewhale_engine::mcp::McpAppErrorKind::InvalidInput => ApiError::bad_request(message),
+            codewhale_engine::mcp::McpAppErrorKind::Forbidden => ApiError::forbidden(message),
+            codewhale_engine::mcp::McpAppErrorKind::NotFound => ApiError::not_found(message),
+            codewhale_engine::mcp::McpAppErrorKind::Upstream => ApiError::bad_gateway(message),
+        };
+    }
+    ApiError::bad_gateway(message)
+}
+
+async fn read_mcp_ui_resource(
+    State(state): State<RuntimeApiState>,
+    Path(name): Path<String>,
+    Json(req): Json<McpUiResourceReadRequest>,
+) -> Result<Json<codewhale_engine::mcp::McpUiResourceResult>, ApiError> {
+    let uri = req.uri.trim();
+    if !codewhale_engine::mcp::is_valid_ui_resource_uri(uri) {
+        return Err(ApiError::bad_request(
+            "Invalid MCP UI resource URI: must use ui:// scheme",
+        ));
+    }
+    let handle = resolve_mcp_app_pool(&state, &name).await?;
+    let resource = codewhale_engine::mcp::read_ui_resource_unlocked(&handle, &name, uri)
+        .await
+        .map_err(map_mcp_app_error)?;
+    Ok(Json(resource))
+}
+
+async fn call_mcp_app_tool(
+    State(state): State<RuntimeApiState>,
+    Path(name): Path<String>,
+    Json(req): Json<McpAppToolCallRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let tool = req.tool.trim();
+    if tool.is_empty() || tool.len() > 256 {
+        return Err(ApiError::bad_request("Invalid MCP app tool name"));
+    }
+    if !req.arguments.is_null() && !req.arguments.is_object() {
+        return Err(ApiError::bad_request(
+            "MCP app tool arguments must be a JSON object",
+        ));
+    }
+    let handle = resolve_mcp_app_pool(&state, &name).await?;
+    let result = codewhale_engine::mcp::call_app_tool_unlocked(&handle, &name, tool, req.arguments)
+        .await
+        .map_err(map_mcp_app_error)?;
+    Ok(Json(result))
 }
 
 /// Build a fresh [`McpServerConfig`] from a create request.

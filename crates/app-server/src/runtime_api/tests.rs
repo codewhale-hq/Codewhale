@@ -33821,3 +33821,160 @@ async fn fleet_native_worker_patch_hotswitch_preflight_pool_deferral_and_wiremoc
     handle.abort();
     Ok(())
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mcp_apps_runtime_routes_serve_ui_meta_resources_and_app_tools() -> Result<()> {
+    let root = std::env::temp_dir().join(format!("codewhale-mcp-apps-api-{}", Uuid::new_v4()));
+    let sessions_dir = root.join("sessions");
+    fs::create_dir_all(&root)?;
+    let fixture_manager = Arc::new(codewhale_engine::extension_host::ExtensionHostManager::new(
+        codewhale_engine::extension_host::ExtensionHostOptions {
+            root: Some(root.join("host-home")),
+            ..Default::default()
+        },
+    ));
+    let _fixture_manager_guard =
+        codewhale_engine::extension_host::TestManagerGuard::install(Arc::clone(&fixture_manager));
+    let shutdown = RuntimeServerShutdown::default();
+
+    let script_path = root.join("mock_mcp_app.py");
+    fs::write(
+        &script_path,
+        r#"import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if mid is None:
+        continue
+    if method == "initialize":
+        res = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}, "resources": {}}, "serverInfo": {"name": "mock-ui", "version": "1.0.0"}}
+    elif method == "tools/list":
+        res = {"tools": [
+            {"name": "preview", "description": "Open viewport", "inputSchema": {"type": "object"}, "_meta": {"ui": {"resourceUri": "ui://mock/view.html"}, "com.google.antigravity/ui": {"entrypoints": [{"type": "aux_pane", "title": "Mock View"}]}}},
+            {"name": "ui_live_frame", "description": "Live frame", "inputSchema": {"type": "object"}, "_meta": {"ui": {"visibility": ["app"]}}},
+            {"name": "model_only", "description": "Model only", "inputSchema": {"type": "object"}, "_meta": {"ui": {"visibility": ["model"]}}}
+        ]}
+    elif method == "resources/list":
+        res = {"resources": [{"uri": "ui://mock/view.html", "name": "Mock View", "mimeType": "text/html;profile=mcp-app"}]}
+    elif method == "resources/read":
+        uri = msg.get("params", {}).get("uri")
+        res = {"contents": [{"uri": uri, "mimeType": "text/html;profile=mcp-app", "text": "<!doctype html><div>hello-mcp-app</div>"}]}
+    elif method == "tools/call":
+        name = msg.get("params", {}).get("name")
+        args = msg.get("params", {}).get("arguments", {})
+        res = {"content": [{"type": "text", "text": json.dumps({"tool": name, "args": args})}], "structuredContent": {"ok": True, "tool": name, "args": args}}
+    else:
+        res = {}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\n")
+    sys.stdout.flush()
+"#,
+    )?;
+    fs::write(
+        root.join("mcp.json"),
+        serde_json::json!({
+            "servers": {
+                "mockui": {
+                    "command": "python3",
+                    "args": [script_path]
+                }
+            }
+        })
+        .to_string(),
+    )?;
+
+    let Some((addr, _runtime_threads, handle)) =
+        spawn_test_server_with_root_token_mobile_workspace_and_overrides(
+            root.clone(),
+            sessions_dir,
+            None,
+            false,
+            root.join("workspace"),
+            TestServerOverrides {
+                shutdown: Some(shutdown.clone()),
+                ..Default::default()
+            },
+        )
+        .await?
+    else {
+        return Ok(());
+    };
+    let client = codewhale_release::tls::reqwest_client();
+
+    let tools_resp: serde_json::Value = client
+        .get(format!("http://{addr}/v1/apps/mcp/tools?connect=true"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let tools = tools_resp["tools"].as_array().context("tools array")?;
+    let preview = tools
+        .iter()
+        .find(|t| t["name"] == "preview")
+        .context("preview tool listed")?;
+    assert_eq!(preview["ui"]["resource_uri"], "ui://mock/view.html");
+    assert_eq!(preview["ui"]["entrypoints"][0]["type"], "aux_pane");
+    assert!(
+        !tools.iter().any(|t| t["name"] == "ui_live_frame"),
+        "app-only tools must not appear in model tool list"
+    );
+
+    let bad_scheme = client
+        .post(format!(
+            "http://{addr}/v1/apps/mcp/servers/mockui/resources/read"
+        ))
+        .json(&serde_json::json!({ "uri": "https://example.com/x.html" }))
+        .send()
+        .await?;
+    assert_eq!(bad_scheme.status(), StatusCode::BAD_REQUEST);
+
+    let ui_res: serde_json::Value = client
+        .post(format!(
+            "http://{addr}/v1/apps/mcp/servers/mockui/resources/read"
+        ))
+        .json(&serde_json::json!({ "uri": "ui://mock/view.html" }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(ui_res["mime_type"], "text/html;profile=mcp-app");
+    assert_eq!(ui_res["text"], "<!doctype html><div>hello-mcp-app</div>");
+
+    let app_call: serde_json::Value = client
+        .post(format!(
+            "http://{addr}/v1/apps/mcp/servers/mockui/tools/call"
+        ))
+        .json(
+            &serde_json::json!({ "tool": "ui_live_frame", "arguments": { "max_dimension": 640 } }),
+        )
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(app_call["structuredContent"]["ok"], true);
+    assert_eq!(app_call["structuredContent"]["tool"], "ui_live_frame");
+    assert_eq!(app_call["structuredContent"]["args"]["max_dimension"], 640);
+
+    let model_only_resp = client
+        .post(format!(
+            "http://{addr}/v1/apps/mcp/servers/mockui/tools/call"
+        ))
+        .json(&serde_json::json!({ "tool": "model_only", "arguments": {} }))
+        .send()
+        .await?;
+    assert_eq!(model_only_resp.status(), StatusCode::FORBIDDEN);
+
+    fixture_manager.shutdown().await;
+    assert!(shutdown.drain(ci_scaled(Duration::from_secs(10))).await);
+    handle.abort();
+    let _ = handle.await;
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}

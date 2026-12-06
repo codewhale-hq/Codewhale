@@ -2309,6 +2309,7 @@ fn registration_adapter_origins_are_bounded_and_exclude_execution_payloads() {
                     description: Some(command.into()),
                     input_schema: json!({"description":schema_payload}),
                     annotations: None,
+                    meta: None,
                 },
                 pool: Arc::new(tokio::sync::Mutex::new(crate::mcp::McpPool::new(
                     codewhale_mcp::config::McpConfig::default(),

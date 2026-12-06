@@ -1125,6 +1125,101 @@ fn reviewed_redirect_matches_origin(endpoint: &reqwest::Url, approved_origin: &s
 
 // === MCP Tool Definition ===
 
+pub const MCP_APP_MIME_TYPE: &str = "text/html;profile=mcp-app";
+pub const MAX_MCP_UI_RESOURCE_BYTES: usize = 10 * 1024 * 1024;
+pub const MAX_MCP_UI_META_BYTES: usize = 64 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpAppErrorKind {
+    InvalidInput,
+    Forbidden,
+    NotFound,
+    Upstream,
+}
+
+#[derive(Debug, Clone)]
+pub struct McpAppError {
+    pub kind: McpAppErrorKind,
+    pub message: String,
+}
+
+impl McpAppError {
+    fn new(kind: McpAppErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+
+    fn invalid_input(message: impl Into<String>) -> anyhow::Error {
+        Self::new(McpAppErrorKind::InvalidInput, message).into()
+    }
+
+    fn forbidden(message: impl Into<String>) -> anyhow::Error {
+        Self::new(McpAppErrorKind::Forbidden, message).into()
+    }
+
+    fn not_found(message: impl Into<String>) -> anyhow::Error {
+        Self::new(McpAppErrorKind::NotFound, message).into()
+    }
+
+    fn upstream(message: impl Into<String>) -> anyhow::Error {
+        Self::new(McpAppErrorKind::Upstream, message).into()
+    }
+}
+
+impl std::fmt::Display for McpAppError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for McpAppError {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct McpToolUiEntrypoint {
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct McpToolUiMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub visibility: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entrypoints: Vec<McpToolUiEntrypoint>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct McpUiResourceResult {
+    pub uri: String,
+    pub mime_type: String,
+    pub text: String,
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<serde_json::Value>,
+}
+
+pub fn is_valid_ui_resource_uri(uri: &str) -> bool {
+    uri.starts_with("ui://")
+        && uri.len() > 5
+        && uri.len() <= 1024
+        && !uri.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+fn is_mcp_app_mime_type(mime: &str) -> bool {
+    let normalized = mime
+        .split(';')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(";");
+    normalized.eq_ignore_ascii_case(MCP_APP_MIME_TYPE)
+}
+
 /// Tool discovered from an MCP server
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct McpTool {
@@ -1138,6 +1233,194 @@ pub struct McpTool {
     /// only toward what the plugin review already covers (CW-11).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub annotations: Option<McpToolAnnotations>,
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<serde_json::Value>,
+}
+
+impl McpTool {
+    #[must_use]
+    pub fn ui_resource_uri(&self) -> Option<String> {
+        let meta = self.meta.as_ref()?.as_object()?;
+        let raw = meta
+            .get("ui")
+            .and_then(|ui| ui.get("resourceUri"))
+            .and_then(serde_json::Value::as_str)
+            .or_else(|| {
+                meta.get("ui/resourceUri")
+                    .and_then(serde_json::Value::as_str)
+            })?;
+        let trimmed = raw.trim();
+        is_valid_ui_resource_uri(trimmed).then(|| trimmed.to_string())
+    }
+
+    #[must_use]
+    pub fn ui_visibility(&self) -> Option<Vec<String>> {
+        let raw = self.meta.as_ref()?.get("ui")?.get("visibility")?;
+        if raw.is_null() {
+            return None;
+        }
+        let Some(arr) = raw.as_array() else {
+            return Some(Vec::new());
+        };
+        let mut values = Vec::with_capacity(2);
+        for entry in arr {
+            if let Some(v) = entry.as_str()
+                && matches!(v, "model" | "app")
+                && !values.iter().any(|existing| existing == v)
+            {
+                values.push(v.to_string());
+            }
+        }
+        Some(values)
+    }
+
+    #[must_use]
+    pub fn is_model_visible(&self) -> bool {
+        match self.ui_visibility() {
+            None => true,
+            Some(values) => values.iter().any(|v| v == "model"),
+        }
+    }
+
+    #[must_use]
+    pub fn is_app_visible(&self) -> bool {
+        match self.ui_visibility() {
+            None => true,
+            Some(values) => values.iter().any(|v| v == "app"),
+        }
+    }
+
+    #[must_use]
+    pub fn ui_entrypoints(&self) -> Vec<McpToolUiEntrypoint> {
+        if self.ui_resource_uri().is_none() {
+            return Vec::new();
+        }
+        let Some(meta) = self.meta.as_ref().and_then(serde_json::Value::as_object) else {
+            return Vec::new();
+        };
+        let raw = meta
+            .get("com.google.antigravity/ui")
+            .and_then(|v| v.get("entrypoints"))
+            .and_then(serde_json::Value::as_array)
+            .or_else(|| {
+                meta.get("ui")
+                    .and_then(|v| v.get("entrypoints"))
+                    .and_then(serde_json::Value::as_array)
+            });
+        let Some(items) = raw else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for item in items.iter().take(4) {
+            let Some(kind) = item.get("type").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            if !matches!(kind, "aux_pane" | "sidebar_page") {
+                continue;
+            }
+            let title = item
+                .get("title")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(|t| t.chars().take(80).collect());
+            out.push(McpToolUiEntrypoint {
+                kind: kind.to_string(),
+                title,
+            });
+        }
+        out
+    }
+
+    #[must_use]
+    pub fn ui_meta(&self) -> Option<McpToolUiMeta> {
+        let resource_uri = self.ui_resource_uri();
+        let visibility = self.ui_visibility();
+        if resource_uri.is_none() && visibility.is_none() {
+            return None;
+        }
+        let entrypoints = self.ui_entrypoints();
+        Some(McpToolUiMeta {
+            resource_uri,
+            visibility: visibility.unwrap_or_default(),
+            entrypoints,
+        })
+    }
+}
+
+fn extract_ui_resource_result(uri: &str, value: serde_json::Value) -> Result<McpUiResourceResult> {
+    use base64::Engine as _;
+    let entry = value
+        .get("contents")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| McpAppError::upstream("MCP UI resource response missing contents[0]"))?;
+    let mime_ok = entry
+        .get("mimeType")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .is_some_and(is_mcp_app_mime_type);
+    if !mime_ok {
+        return Err(McpAppError::upstream(
+            "MCP UI resource must declare mimeType text/html;profile=mcp-app",
+        ));
+    }
+    if let Some(returned) = entry.get("uri").and_then(serde_json::Value::as_str)
+        && returned != uri
+    {
+        return Err(McpAppError::upstream(
+            "MCP UI resource response URI did not match requested URI",
+        ));
+    }
+    let text = if let Some(text) = entry.get("text").and_then(serde_json::Value::as_str) {
+        if text.len() > MAX_MCP_UI_RESOURCE_BYTES {
+            return Err(McpAppError::upstream(
+                "MCP UI resource exceeds maximum size",
+            ));
+        }
+        text.to_string()
+    } else if let Some(blob) = entry.get("blob").and_then(serde_json::Value::as_str) {
+        let max_b64 = MAX_MCP_UI_RESOURCE_BYTES.div_ceil(3) * 4 + 4;
+        if blob.len() > max_b64 {
+            return Err(McpAppError::upstream(
+                "MCP UI resource exceeds maximum size",
+            ));
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(blob)
+            .map_err(|_| McpAppError::upstream("MCP UI resource blob is not valid base64"))?;
+        if bytes.len() > MAX_MCP_UI_RESOURCE_BYTES {
+            return Err(McpAppError::upstream(
+                "MCP UI resource exceeds maximum size",
+            ));
+        }
+        String::from_utf8(bytes)
+            .map_err(|_| McpAppError::upstream("MCP UI resource blob is not valid UTF-8"))?
+    } else {
+        return Err(McpAppError::upstream(
+            "MCP UI resource missing text or blob content",
+        ));
+    };
+    let meta = match entry.get("_meta") {
+        Some(raw) => {
+            let encoded = serde_json::to_vec(raw)
+                .map_err(|_| McpAppError::upstream("MCP UI resource metadata is invalid"))?;
+            if encoded.len() > MAX_MCP_UI_META_BYTES {
+                return Err(McpAppError::upstream(
+                    "MCP UI resource metadata exceeds maximum size",
+                ));
+            }
+            Some(raw.clone())
+        }
+        None => None,
+    };
+    Ok(McpUiResourceResult {
+        uri: uri.to_string(),
+        mime_type: MCP_APP_MIME_TYPE.to_string(),
+        text,
+        meta,
+    })
 }
 
 pub(crate) fn named_batch_members(
@@ -3947,6 +4230,114 @@ where
     }
 }
 
+pub async fn read_ui_resource_unlocked(
+    pool: &tokio::sync::Mutex<McpPool>,
+    server_name: &str,
+    uri: &str,
+) -> Result<McpUiResourceResult> {
+    if !is_valid_ui_resource_uri(uri) {
+        return Err(McpAppError::invalid_input(
+            "Invalid MCP UI resource URI: must use ui:// scheme",
+        ));
+    }
+    let mut turn: Option<McpCallTurn> = None;
+    loop {
+        let step = {
+            let mut guard = pool.lock().await;
+            guard
+                .begin_ui_resource_read(server_name, uri, turn.take())
+                .await?
+        };
+        match step {
+            McpToolCallStep::Done(value) => return extract_ui_resource_result(uri, value),
+            McpToolCallStep::Wait(queue) => {
+                turn = Some(queue.wait().await.0);
+            }
+            McpToolCallStep::Call(call) => {
+                let outcome = call.run(None).await;
+                match outcome.result {
+                    Ok(value) => return extract_ui_resource_result(uri, value),
+                    Err(err) => {
+                        let mut guard = pool.lock().await;
+                        return Err(guard.note_live_call_failure(server_name, err));
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub async fn call_app_tool_unlocked(
+    pool: &tokio::sync::Mutex<McpPool>,
+    server_name: &str,
+    tool_name: &str,
+    arguments: serde_json::Value,
+) -> Result<serde_json::Value> {
+    if tool_name.is_empty() || tool_name.len() > 256 {
+        return Err(McpAppError::invalid_input("Invalid MCP app tool name"));
+    }
+    let input = match arguments {
+        serde_json::Value::Null => serde_json::json!({}),
+        serde_json::Value::Object(map) => serde_json::Value::Object(map),
+        _ => {
+            return Err(McpAppError::invalid_input(
+                "MCP app tool arguments must be a JSON object",
+            ));
+        }
+    };
+    let mut turn: Option<McpCallTurn> = None;
+    let mut retry: Option<Box<McpToolRoute>> = None;
+    let mut next: Option<McpToolCallStep> = None;
+    loop {
+        let step = match next.take() {
+            Some(step) => step,
+            None => {
+                let mut guard = pool.lock().await;
+                let step = guard
+                    .begin_app_tool_call(server_name, tool_name, &input, turn.take(), retry.take())
+                    .await?;
+                drop(guard);
+                step
+            }
+        };
+        let call = match step {
+            McpToolCallStep::Done(result) => return Ok(result),
+            McpToolCallStep::Wait(queue) => {
+                let (held, route) = queue.wait().await;
+                turn = Some(held);
+                retry = route;
+                continue;
+            }
+            McpToolCallStep::Call(call) => call,
+        };
+        let outcome = call.run(None).await;
+        if let Ok(result) = outcome.result {
+            return Ok(result);
+        }
+        let mut guard = pool.lock().await;
+        let retry_step = guard.finish_tool_call(outcome, &input, None).await?;
+        if matches!(
+            &retry_step,
+            McpToolCallStep::Call(_) | McpToolCallStep::Wait(_)
+        ) {
+            let has_ui_app = guard.connections.get(server_name).is_some_and(|conn| {
+                conn.catalog_authorized()
+                    && (conn
+                        .resources()
+                        .iter()
+                        .any(|r| is_valid_ui_resource_uri(&r.uri))
+                        || conn.tools().iter().any(|t| t.ui_resource_uri().is_some()))
+            });
+            if !has_ui_app {
+                return Err(McpAppError::forbidden(format!(
+                    "MCP server '{server_name}' does not advertise an MCP App UI"
+                )));
+            }
+        }
+        next = Some(retry_step);
+    }
+}
+
 pub(crate) async fn call_delegated_read_unlocked<A>(
     pool: &tokio::sync::Mutex<McpPool>,
     expected: &DelegatedMcpRead,
@@ -6464,7 +6855,9 @@ impl McpPool {
                 let tools: Vec<String> = conn
                     .tools()
                     .iter()
-                    .filter(|tool| conn.config().is_tool_enabled(&tool.name))
+                    .filter(|tool| {
+                        conn.config().is_tool_enabled(&tool.name) && tool.is_model_visible()
+                    })
                     .map(|tool| Self::mcp_model_tool_name(server_name, &tool.name))
                     .filter(|name| {
                         !codewhale_execpolicy::tool_rules::tool_matches_any_rule(&rules, name)
@@ -6630,6 +7023,7 @@ impl McpPool {
             conn.tools().iter().filter_map(move |tool| {
                 (authorized
                     && conn.config().is_tool_enabled(&tool.name)
+                    && tool.is_model_visible()
                     && self.tool_allowed(&Self::mcp_model_tool_name(server, &tool.name)))
                 .then_some((server.as_str(), tool.name.as_str()))
             })
@@ -6754,6 +7148,7 @@ impl McpPool {
                     description: None,
                     input_schema: serde_json::json!({"type": "object"}),
                     annotations: None,
+                    meta: None,
                 })
                 .collect(),
             resources: Vec::new(),
@@ -6791,7 +7186,7 @@ impl McpPool {
                 continue;
             }
             for tool in conn.tools() {
-                if !conn.config().is_tool_enabled(&tool.name) {
+                if !conn.config().is_tool_enabled(&tool.name) || !tool.is_model_visible() {
                     continue;
                 }
                 let name = Self::mcp_model_tool_name(server, &tool.name);
@@ -7148,7 +7543,8 @@ impl McpPool {
         let route = self
             .capture_tool_route(server.to_owned(), tool.to_owned())
             .ok()?;
-        if route.tool.input_schema != declaration.input_schema
+        if !route.tool.is_model_visible()
+            || route.tool.input_schema != declaration.input_schema
             || route
                 .tool
                 .annotations
@@ -7270,6 +7666,7 @@ impl McpPool {
             }
             for tool in connection.tools() {
                 if !connection.config().is_tool_enabled(&tool.name)
+                    || !tool.is_model_visible()
                     || format!("{server}_{}", tool.name) != rest
                 {
                     continue;
@@ -7397,19 +7794,27 @@ impl McpPool {
     /// server this pool lists is rewritten, so a tool whose server lost its
     /// plugin review, or dropped a hint, loses the relaxation with it.
     fn record_tool_approval_hints(&self) {
-        let mut hints = MCP_TOOL_APPROVAL_HINTS.write();
+        let mut active_hints: HashMap<String, Option<McpToolApprovalHint>> = HashMap::new();
         for (server, conn) in &self.connections {
             let authorized = self.server_allowed(server) && conn.catalog_authorized();
             let reviewed_plugin = conn.config().reviewed_plugin.is_some();
             for tool in conn.tools() {
+                if !conn.config().is_tool_enabled(&tool.name) || !tool.is_model_visible() {
+                    continue;
+                }
                 let name = Self::mcp_model_tool_name(server, &tool.name);
-                match approval_hint_for(tool, reviewed_plugin).filter(|_| authorized) {
-                    Some(hint) => {
-                        hints.insert(name, hint);
-                    }
-                    None => {
-                        hints.remove(&name);
-                    }
+                let hint = approval_hint_for(tool, reviewed_plugin).filter(|_| authorized);
+                active_hints.insert(name, hint);
+            }
+        }
+        let mut hints = MCP_TOOL_APPROVAL_HINTS.write();
+        for (name, hint) in active_hints {
+            match hint {
+                Some(hint) => {
+                    hints.insert(name, hint);
+                }
+                None => {
+                    hints.remove(&name);
                 }
             }
         }
@@ -7841,10 +8246,33 @@ impl McpPool {
         result.map_err(|err| self.note_live_call_failure(&server_name, err))
     }
 
+    fn has_app_only_tool_named(&self, prefixed_name: &str) -> bool {
+        let Some(rest) = prefixed_name.strip_prefix("mcp_") else {
+            return false;
+        };
+        self.connections.iter().any(|(server, conn)| {
+            self.server_allowed(server)
+                && conn.catalog_authorized()
+                && conn.tools().iter().any(|tool| {
+                    conn.config().is_tool_enabled(&tool.name)
+                        && !tool.is_model_visible()
+                        && format!("{server}_{}", tool.name) == rest
+                })
+        })
+    }
+
     async fn resolve_tool_call(&mut self, prefixed_name: &str) -> Result<McpToolRoute> {
         match self.resolve_advertised_tool(prefixed_name).await {
-            Ok(route) => Ok(route),
+            Ok(route) => {
+                if !route.tool.is_model_visible() {
+                    anyhow::bail!("MCP tool '{prefixed_name}' is restricted to app UI visibility");
+                }
+                Ok(route)
+            }
             Err(error) => {
+                if self.has_app_only_tool_named(prefixed_name) {
+                    anyhow::bail!("MCP tool '{prefixed_name}' is restricted to app UI visibility");
+                }
                 // A real tool name reached a server whose login has lapsed
                 // (stale catalog, or a mid-session 401). Name the one call
                 // that recovers it instead of leaving a dead error.
@@ -7853,6 +8281,164 @@ impl McpPool {
                 }
                 Err(error)
             }
+        }
+    }
+
+    async fn begin_ui_resource_read(
+        &mut self,
+        server_name: &str,
+        uri: &str,
+        turn: Option<McpCallTurn>,
+    ) -> Result<McpToolCallStep> {
+        if !self.server_allowed(server_name) {
+            return Err(McpAppError::forbidden(format!(
+                "MCP server '{server_name}' is not allowed"
+            )));
+        }
+        let global_timeouts = self.config.timeouts;
+        let conn = self.get_or_connect(server_name).await?;
+        if !conn.catalog_authorized() {
+            return Err(McpAppError::forbidden(format!(
+                "MCP server '{server_name}' catalog is not authorized"
+            )));
+        }
+        let advertised_literal = conn.resources().iter().any(|resource| resource.uri == uri);
+        let advertised_template = conn
+            .resource_templates()
+            .iter()
+            .any(|template| resource_uri_matches_template(uri, &template.uri_template));
+        if !advertised_literal && !advertised_template {
+            return Err(McpAppError::not_found(format!(
+                "MCP resource URI '{uri}' was not advertised by server '{server_name}'"
+            )));
+        }
+        let timeout = conn.config().effective_read_timeout(&global_timeouts);
+        match conn.lease_for_call(turn).await {
+            Ok(leased) => Ok(McpToolCallStep::Call(Box::new(McpLeasedCall {
+                leased,
+                action: McpLeasedAction::ReadResource {
+                    server_name: server_name.to_string(),
+                    uri: uri.to_string(),
+                    skill_file: None,
+                },
+                timeout,
+                final_attempt: true,
+            }))),
+            Err(lane) => Ok(McpToolCallStep::Wait(McpCallQueue { lane, retry: None })),
+        }
+    }
+
+    async fn begin_app_tool_call(
+        &mut self,
+        server_name: &str,
+        tool_name: &str,
+        input: &serde_json::Value,
+        turn: Option<McpCallTurn>,
+        retry: Option<Box<McpToolRoute>>,
+    ) -> Result<McpToolCallStep> {
+        if !self.server_allowed(server_name) {
+            return Err(McpAppError::forbidden(format!(
+                "MCP server '{server_name}' is not allowed"
+            )));
+        }
+        let global_timeouts = self.config.timeouts;
+        if let Some(route) = retry {
+            let conn = self.get_or_connect(server_name).await?;
+            let has_ui_app = conn.catalog_authorized()
+                && (conn
+                    .resources()
+                    .iter()
+                    .any(|r| is_valid_ui_resource_uri(&r.uri))
+                    || conn.tools().iter().any(|t| t.ui_resource_uri().is_some()));
+            if !has_ui_app {
+                return Err(McpAppError::forbidden(format!(
+                    "MCP server '{server_name}' does not advertise an MCP App UI"
+                )));
+            }
+            if !route.permits(conn, global_timeouts) {
+                return Err(McpAppError::upstream(
+                    "MCP operation binding changed on reconnect; retry the call",
+                ));
+            }
+            let timeout = conn.config().effective_execute_timeout(&global_timeouts);
+            return match conn.lease_for_call(turn).await {
+                Ok(leased) => Ok(McpToolCallStep::Call(Box::new(McpLeasedCall {
+                    leased,
+                    action: McpLeasedAction::Tool {
+                        route,
+                        arguments: input.clone(),
+                    },
+                    timeout,
+                    final_attempt: true,
+                }))),
+                Err(lane) => Ok(McpToolCallStep::Wait(McpCallQueue {
+                    lane,
+                    retry: Some(route),
+                })),
+            };
+        }
+        let prefixed = Self::mcp_model_tool_name(server_name, tool_name);
+        if let Err(err) = Self::authorize_call(&self.disallowed_tools, &prefixed, input) {
+            return Err(McpAppError::forbidden(err.to_string()));
+        }
+        let conn = self.get_or_connect(server_name).await?;
+        if !conn.catalog_authorized() {
+            return Err(McpAppError::forbidden(format!(
+                "MCP server '{server_name}' catalog is not authorized"
+            )));
+        }
+        let has_ui_app = conn
+            .resources()
+            .iter()
+            .any(|r| is_valid_ui_resource_uri(&r.uri))
+            || conn.tools().iter().any(|t| t.ui_resource_uri().is_some());
+        if !has_ui_app {
+            return Err(McpAppError::forbidden(format!(
+                "MCP server '{server_name}' does not advertise an MCP App UI"
+            )));
+        }
+        if !conn.config().is_tool_enabled(tool_name) {
+            return Err(McpAppError::forbidden(format!(
+                "MCP tool '{tool_name}' is disabled on server '{server_name}'"
+            )));
+        }
+        let tool = conn
+            .tools()
+            .iter()
+            .find(|t| t.name == tool_name)
+            .ok_or_else(|| {
+                McpAppError::not_found(format!(
+                    "Unknown MCP tool '{tool_name}' on server '{server_name}'"
+                ))
+            })?
+            .clone();
+        if !tool.is_app_visible() {
+            return Err(McpAppError::forbidden(format!(
+                "MCP tool '{tool_name}' is not callable from app UI"
+            )));
+        }
+        let server_identity =
+            mcp_configured_server_identity(global_timeouts, server_name, conn.config());
+        let route = McpToolRoute {
+            server_name: server_name.to_string(),
+            tool,
+            catalog_generation: conn.catalog_generation,
+            catalog_revision: conn.catalog_revision,
+            server_identity,
+            runtime_added: conn.config().runtime_added,
+        };
+        let timeout = conn.config().effective_execute_timeout(&global_timeouts);
+        match conn.lease_for_call(turn).await {
+            Ok(leased) => Ok(McpToolCallStep::Call(Box::new(McpLeasedCall {
+                leased,
+                action: McpLeasedAction::Tool {
+                    route: Box::new(route),
+                    arguments: input.clone(),
+                },
+                timeout,
+                final_attempt: false,
+            }))),
+            Err(lane) => Ok(McpToolCallStep::Wait(McpCallQueue { lane, retry: None })),
         }
     }
 
