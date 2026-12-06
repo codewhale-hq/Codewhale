@@ -241,6 +241,7 @@ pub struct ProviderPickerView {
     search_mode: bool,
     api_key_input: String,
     validating_key: bool,
+    model_pick_connection_checked: bool,
     /// An error surfaced after a failed key verification, shown inline
     /// in the key-entry stage. Cleared when the user edits the input.
     key_entry_error: Option<String>,
@@ -2277,6 +2278,7 @@ impl ProviderPickerView {
             search_mode: false,
             api_key_input: String::new(),
             validating_key: false,
+            model_pick_connection_checked: false,
             key_entry_error: None,
             locale: Locale::En,
             subscription_auth_choice: SubscriptionAuthChoice::ApiKey,
@@ -2978,7 +2980,9 @@ impl ProviderPickerView {
         &mut self,
         preferred: Option<&str>,
         verified: Option<&std::collections::BTreeSet<String>>,
+        connection_checked: bool,
     ) {
+        self.model_pick_connection_checked = connection_checked;
         if let Some(listed) = verified {
             self.model_options.retain(|model| listed.contains(model));
         }
@@ -2999,6 +3003,7 @@ impl ProviderPickerView {
     }
 
     fn enter_model_pick(&mut self) {
+        self.model_pick_connection_checked = false;
         self.stage = Stage::ModelPick;
         self.selected_context_window = None;
         let provider = self.selected_provider();
@@ -4734,7 +4739,11 @@ impl ProviderPickerView {
         );
 
         let header = Paragraph::new(Line::from(Span::styled(
-            self.tr(MessageId::ProviderCustomFormModel),
+            self.tr(if self.model_pick_connection_checked {
+                MessageId::ProviderConnectionCheckedPickModel
+            } else {
+                MessageId::ProviderCustomFormModel
+            }),
             Style::default().fg(palette::TEXT_MUTED),
         )));
         let layout = Layout::default()
@@ -10042,13 +10051,15 @@ api_key = "fixture-moonshot-key"
                 .any(|model| model == "requested")
         );
         assert!(picker.model_options.iter().any(|model| model == "first"));
-        picker.select_verified_model(Some("requested"), None);
+        picker.select_verified_model(Some("requested"), None, false);
+        assert!(!render_text(&picker, 90, 16).contains("The provider accepted the key"));
         assert_eq!(picker.selected_model.as_deref(), Some("requested"));
         let live = std::collections::BTreeSet::from(["first".to_owned()]);
-        picker.select_verified_model(Some("requested"), Some(&live));
+        picker.select_verified_model(Some("requested"), Some(&live), true);
+        assert!(render_text(&picker, 90, 16).contains("The provider accepted the key"));
         assert_eq!(picker.model_options, ["first"]);
         assert_eq!(picker.selected_model.as_deref(), Some("first"));
-        picker.select_verified_model(Some("requested"), Some(&Default::default()));
+        picker.select_verified_model(Some("requested"), Some(&Default::default()), true);
         assert!(matches!(picker.advance_from_model_pick(), ViewAction::None));
         let screen = render_text(&picker, 80, 20);
         assert!(

@@ -4685,7 +4685,7 @@ pub(crate) async fn apply_provider_picker_api_key_with_verifier(
                     base_url_override,
                 )
                 .map(|mut picker| {
-                    picker.select_verified_model(preferred.as_deref(), verified.as_ref());
+                    picker.select_verified_model(preferred.as_deref(), verified.as_ref(), observed);
                     picker
                         .with_locale(app.ui_locale)
                         .with_provider_health(&app.provider_health)
