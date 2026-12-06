@@ -1900,15 +1900,9 @@ struct McpToolAdapter {
     pool: std::sync::Arc<tokio::sync::Mutex<crate::mcp::McpPool>>,
 }
 
-fn is_mcp_read_helper(name: &str) -> bool {
-    matches!(
-        name,
-        "list_mcp_resources"
-            | "list_mcp_resource_templates"
-            | "mcp_read_resource"
-            | "read_mcp_resource"
-            | "mcp_get_prompt"
-    )
+/// Registry-path classification, on [`crate::mcp::MCP_READ_HELPER_TOOLS`].
+pub(crate) fn is_mcp_read_helper(name: &str) -> bool {
+    crate::mcp::is_mcp_read_helper(name)
 }
 
 #[async_trait::async_trait]

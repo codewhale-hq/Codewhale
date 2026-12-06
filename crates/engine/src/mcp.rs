@@ -1585,6 +1585,23 @@ pub fn set_mcp_tool_approval_hint_for_test(
     };
 }
 
+/// MCP tool names classified as read-only discovery helpers. Shared by the
+/// three approval-posture classification paths; same-roster copies encoding
+/// other policy (server validation, pool routing, hooks) are out of scope.
+pub(crate) const MCP_READ_HELPER_TOOLS: &[&str] = &[
+    "list_mcp_resources",
+    "list_mcp_resource_templates",
+    "mcp_read_resource",
+    "read_mcp_resource",
+    "mcp_get_prompt",
+];
+
+/// Whether `name` is one of the generic read-only MCP discovery helpers.
+#[must_use]
+pub(crate) fn is_mcp_read_helper(name: &str) -> bool {
+    MCP_READ_HELPER_TOOLS.contains(&name)
+}
+
 fn approval_hint_for(tool: &McpTool, reviewed_plugin: bool) -> Option<McpToolApprovalHint> {
     let annotations = tool.annotations.unwrap_or_default();
     // An absent destructiveHint defaults to true in the MCP spec, but only
