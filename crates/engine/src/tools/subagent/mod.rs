@@ -14178,7 +14178,8 @@ fn open_store_private_file(root: &Path, path: &Path) -> Result<fs::File> {
         .file_name()
         .and_then(std::ffi::OsStr::to_str)
         .ok_or_else(|| anyhow!("delegated store lock has no UTF-8 name"))?;
-    let directory = codewhale_config::private_directory::PrivateDirectory::open(parent)?;
+    let directory =
+        codewhale_config::private_directory::PrivateDirectory::open_trusting_mount(parent)?;
     let file = directory.open_internal_file(name)?;
     anyhow::ensure!(
         directory.is_at_selected_path()?,
@@ -14290,14 +14291,16 @@ fn ensure_subagent_store_cutover(root: &Path, path: &Path) -> Result<()> {
             legacy.is_dir(),
             "delegated v3 store lost its legacy-write tombstone; inspect retained data before continuing"
         );
-        let _ = codewhale_config::private_directory::PrivateDirectory::inspect(&legacy)?;
+        let _ =
+            codewhale_config::private_directory::PrivateDirectory::inspect_trusting_mount(&legacy)?;
         return Ok(());
     }
     let staging = parent.join("subagents.v1.cutover");
     let backup_name = "legacy.json";
     let original_name = "original.json";
     if !legacy.is_dir() {
-        let staged = codewhale_config::private_directory::PrivateDirectory::open(&staging)?;
+        let staged =
+            codewhale_config::private_directory::PrivateDirectory::open_trusting_mount(&staging)?;
         let original = staging.join(original_name);
         let backup = staging.join(backup_name);
         let source = if legacy.is_file() {
@@ -14350,7 +14353,8 @@ fn ensure_subagent_store_cutover(root: &Path, path: &Path) -> Result<()> {
         fs::rename(&staging, &legacy)?;
         sync_subagent_store_directory(parent)?;
     }
-    let tombstone = codewhale_config::private_directory::PrivateDirectory::inspect(&legacy)?;
+    let tombstone =
+        codewhale_config::private_directory::PrivateDirectory::inspect_trusting_mount(&legacy)?;
     let raw = read_subagent_state_file(root, &legacy.join(backup_name))?;
     let state = decode_subagent_store(&raw, true)?.state;
     anyhow::ensure!(
@@ -14391,7 +14395,8 @@ fn store_writer_is_live(path: &Path, writer: &str) -> bool {
     let Some(directory) = path.parent() else {
         return true;
     };
-    let Ok(parent) = codewhale_config::private_directory::PrivateDirectory::inspect(directory)
+    let Ok(parent) =
+        codewhale_config::private_directory::PrivateDirectory::inspect_trusting_mount(directory)
     else {
         return true;
     };

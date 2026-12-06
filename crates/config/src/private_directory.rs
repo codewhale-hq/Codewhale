@@ -607,9 +607,9 @@ fn open_owned_directory(
     let resolved = resolve_ancestors(directory);
     let directory = resolved.as_path();
     let directory_flags = libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     let ancestor_flags = directory_flags | libc::O_PATH;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     let ancestor_flags = directory_flags | libc::O_RDONLY;
     // SAFETY: the literal root path contains no interior NUL and the returned
     // descriptor is immediately owned by `File`.

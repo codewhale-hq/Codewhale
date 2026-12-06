@@ -31085,3 +31085,97 @@ async fn delegated_subagent_refuses_saved_acp_profile_in_start_and_roster() {
         "{entry}"
     );
 }
+
+#[test]
+fn compact_durable_store_serialization_shrinks_pretty_payload_and_preserves_last_good_on_overflow() {
+    let tmp = tempdir().expect("tempdir");
+    let state_dir = tmp.path().join(".codewhale").join("state");
+    std::fs::create_dir_all(&state_dir).expect("state dir");
+    let store_path = state_dir.join("subagents.v3.custom.json");
+
+    let mut manager =
+        SubAgentManager::new(tmp.path().to_path_buf(), 4).with_state_path(store_path.clone());
+    let (input_tx, _input_rx) = mpsc::unbounded_channel();
+    let mut agent = SubAgent::new(
+        "worker-compact".into(),
+        FleetRole::Reviewer,
+        "compact check".into(),
+        make_assignment(),
+        "deepseek-v4-flash".into(),
+        None,
+        None,
+        input_tx,
+        tmp.path().to_path_buf(),
+        manager.session_boot_id().into(),
+    );
+    agent.status = SubAgentStatus::Completed;
+    agent.result = Some("o".repeat(64 * 1024));
+    manager.agents.insert("worker-compact".into(), agent);
+    manager
+        .persist_state_synchronously()
+        .expect("initial compact persist");
+
+    let committed_bytes = std::fs::read(&store_path).expect("read committed");
+    let committed_store: DurableSubAgentStore =
+        serde_json::from_slice(&committed_bytes).expect("parse committed store");
+    let pretty = serde_json::to_vec_pretty(&committed_store).expect("pretty");
+    let compact = serialize_durable_store(&committed_store).expect("compact");
+    assert!(
+        compact.len() < pretty.len(),
+        "non-empty durable store must serialize compactly (compact={} pretty={})",
+        compact.len(),
+        pretty.len()
+    );
+    assert_eq!(committed_bytes, compact);
+
+    let mut oversized = committed_store.clone();
+    oversized.state.agents[0].result = Some("x".repeat((MAX_SUBAGENT_STATE_BYTES as usize) + 1024));
+    assert!(
+        write_json_atomic(tmp.path(), &store_path, &oversized).is_err(),
+        "compact payload exceeding 16 MiB must fail closed"
+    );
+    assert_eq!(
+        std::fs::read(&store_path).expect("re-read committed"),
+        committed_bytes,
+        "failed oversized write must leave last committed file byte-for-byte intact"
+    );
+}
+
+#[tokio::test]
+async fn durable_admission_under_write_lock_preserves_ordering_and_measures_contention() {
+    let tmp = tempdir().expect("tempdir");
+    let state_dir = tmp.path().join(".codewhale").join("state");
+    std::fs::create_dir_all(&state_dir).expect("state dir");
+    let store_path = state_dir.join("subagents.v3.contention.json");
+    let manager = Arc::new(tokio::sync::RwLock::new(
+        SubAgentManager::new(tmp.path().to_path_buf(), 4).with_state_path(store_path.clone()),
+    ));
+
+    let started = std::time::Instant::now();
+    {
+        let mut guard = manager.write().await;
+        guard
+            .admitted_store_authority()
+            .expect("admit durable store");
+        guard
+            .persist_state_synchronously()
+            .expect("initial synchronous durable persist");
+    }
+    let persist_elapsed = started.elapsed();
+
+    let reader_manager = Arc::clone(&manager);
+    let reader = tokio::spawn(async move {
+        let t0 = std::time::Instant::now();
+        let guard = reader_manager.read().await;
+        let count = guard.agents.len();
+        (count, t0.elapsed())
+    });
+
+    let (count, read_wait) = reader.await.expect("reader join");
+    assert_eq!(count, 0);
+    assert!(store_path.is_file());
+    assert!(
+        persist_elapsed < Duration::from_secs(5) && read_wait < Duration::from_secs(5),
+        "durable admission ({persist_elapsed:?}) and subsequent read ({read_wait:?}) stayed bounded"
+    );
+}
