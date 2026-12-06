@@ -1,5 +1,7 @@
 # Voice input
 
+> 阅读简体中文版：[zh_hans/VOICE_INPUT.md](zh_hans/VOICE_INPUT.md)。
+
 Dictate into the composer instead of typing. Codewhale records from your
 microphone with a command-line recorder, sends the audio to one speech-to-text
 backend, and puts the text at the cursor. Nothing is recorded until you run a

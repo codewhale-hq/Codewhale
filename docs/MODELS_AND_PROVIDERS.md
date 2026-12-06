@@ -1,5 +1,7 @@
 # Models and providers
 
+> 阅读简体中文版：[zh_hans/MODELS_AND_PROVIDERS.md](zh_hans/MODELS_AND_PROVIDERS.md)。
+
 This document is the single owner for how Codewhale knows providers and models:
 where bundled provider and model data lives, how model IDs are resolved, how
 limits, capabilities and prices follow the resolved route, how signed
