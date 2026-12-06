@@ -622,6 +622,7 @@ mod tests {
             ("approval_policy", "auto-review", true),
             ("approval_policy", "full-access", false),
             ("verbosity", " CONCISE ", true),
+            ("verbosity", "lean", true),
             ("verbosity", "quiet", false),
             ("sandbox_mode", " WORKSPACE-WRITE ", true),
             ("sandbox_mode", "full", false),

@@ -214,19 +214,17 @@ pub const CORE_EXECUTION_PROFILE_PROMPT: &str = r#"## Core Execution
 
 Read applicable repository instructions, inspect the narrow owner, make the smallest
 coherent change, verify it, and inspect the diff. Preserve unrelated work.
-Report changed files, checks, unresolved risks, and pending work. Never infer
-permission from urgency; approval, sandbox, network, and publication authority
-remain independent.
+Report changed files, checks, unresolved risks, and pending work.
 
 Calling a gated write tool is the proposal, not the execution — the change runs
 only after approval is granted. If a write call is rejected because approval
 has not been granted yet, do not retry it: present the change in your plan and
 wait for approval before calling the write tool again.
 
-This system context is pinned for the session. When workspace files,
-instructions, skills, memory, or the goal change after that, the delta arrives
-as a `<context_update>` user message; treat it as the current truth for what it
-lists.
+This system context is pinned for the session. Mid-session deltas arrive as
+`<context_update>` messages, and later steps include a request-scoped `[harness]`
+meter; when context grows large, call `prune_context` to offload or drop stale
+outputs before compaction.
 "#;
 /// Sub-agent final-message output contract — injected into every sub-agent
 /// brief by the runner in `tools/subagent/mod.rs` so the parent's parser can

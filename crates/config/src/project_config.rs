@@ -32,7 +32,7 @@ pub const CONFIG_TOML_SANDBOX_MODES: &[&str] = &[
 ];
 
 /// Values config.toml's root `verbosity` accepts.
-pub const CONFIG_TOML_VERBOSITIES: &[&str] = &["normal", "concise"];
+pub const CONFIG_TOML_VERBOSITIES: &[&str] = &["normal", "concise", "lean"];
 
 /// The closed vocabulary of a config.toml root key, if it has one.
 #[must_use]
