@@ -3059,28 +3059,11 @@ impl ProviderPickerView {
             target == model.trim() || !listed.contains(&target)
         });
         let preferred_wire = wire(&preferred);
-        let selected = models
-            .iter()
-            .position(|model| model == preferred.trim())
-            .or_else(|| {
-                models
-                    .iter()
-                    .position(|model| model == preferred_wire.trim())
-            })
-            .or_else(|| {
-                models
-                    .iter()
-                    .position(|model| model.eq_ignore_ascii_case(preferred.trim()))
-            })
-            .or_else(|| {
-                models
-                    .iter()
-                    .position(|model| model.eq_ignore_ascii_case(preferred_wire.trim()))
-            })
-            .unwrap_or(0);
+        let (selected, selected_model) =
+            select_preferred_model_option(&models, preferred.trim(), preferred_wire.trim());
         self.model_options = models;
         self.model_selected_idx = selected.min(self.model_options.len().saturating_sub(1));
-        self.selected_model = self.model_options.get(self.model_selected_idx).cloned();
+        self.selected_model = selected_model;
     }
 
     fn selected_kimi_code_k3(&self) -> bool {
@@ -12078,4 +12061,70 @@ api_key = "fixture-moonshot-key"
         assert!(picker.handle_paste("anthropic\r\n"));
         assert_eq!(picker.query, "anthropic");
     }
+
+    #[test]
+    fn preferred_model_selection_distinguishes_exact_unique_and_ambiguous_case_matches() {
+        let models = vec![
+            "Acme-Model".to_string(),
+            "acme-model".to_string(),
+            "Unique-Model".to_string(),
+        ];
+
+        assert_eq!(
+            select_preferred_model_option(&models, "acme-model", "acme-model"),
+            (1, Some("acme-model".to_string()))
+        );
+        assert_eq!(
+            select_preferred_model_option(&models, "Acme-Model", "Acme-Model"),
+            (0, Some("Acme-Model".to_string()))
+        );
+        assert_eq!(
+            select_preferred_model_option(&models, "unique-model", "unique-model"),
+            (2, Some("Unique-Model".to_string()))
+        );
+        assert_eq!(
+            select_preferred_model_option(&models, "ACME-MODEL", "ACME-MODEL"),
+            (0, None)
+        );
+    }
+}
+
+fn unique_ascii_case_insensitive_index(models: &[String], target: &str) -> Result<Option<usize>, ()> {
+    if target.is_empty() {
+        return Ok(None);
+    }
+    let mut matched = None;
+    for (idx, model) in models.iter().enumerate() {
+        if model.eq_ignore_ascii_case(target) {
+            if matched.is_some() {
+                return Err(());
+            }
+            matched = Some(idx);
+        }
+    }
+    Ok(matched)
+}
+
+fn select_preferred_model_option(
+    models: &[String],
+    preferred: &str,
+    preferred_wire: &str,
+) -> (usize, Option<String>) {
+    if let Some(idx) = models.iter().position(|model| model == preferred) {
+        return (idx, models.get(idx).cloned());
+    }
+    if let Some(idx) = models.iter().position(|model| model == preferred_wire) {
+        return (idx, models.get(idx).cloned());
+    }
+    match unique_ascii_case_insensitive_index(models, preferred) {
+        Ok(Some(idx)) => return (idx, models.get(idx).cloned()),
+        Err(()) => return (0, None),
+        Ok(None) => {}
+    }
+    match unique_ascii_case_insensitive_index(models, preferred_wire) {
+        Ok(Some(idx)) => return (idx, models.get(idx).cloned()),
+        Err(()) => return (0, None),
+        Ok(None) => {}
+    }
+    (0, models.first().cloned())
 }

@@ -69,9 +69,17 @@ const MAX_CLIPBOARD_HTML_BYTES: usize = 1024 * 1024;
     all(target_os = "linux", not(target_env = "ohos"))
 ))]
 const MAX_CLIPBOARD_TEXT_BYTES: usize = 16 * 1024 * 1024;
-#[cfg(any(all(test, unix), all(target_os = "linux", not(target_env = "ohos"))))]
+#[cfg(any(
+    all(test, unix),
+    target_os = "macos",
+    all(target_os = "linux", not(target_env = "ohos"))
+))]
 const WAYLAND_CLIPBOARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
-#[cfg(any(all(test, unix), all(target_os = "linux", not(target_env = "ohos"))))]
+#[cfg(any(
+    all(test, unix),
+    target_os = "macos",
+    all(target_os = "linux", not(target_env = "ohos"))
+))]
 const WL_PASTE_MAX_BYTES: u64 = MAX_CLIPBOARD_TEXT_BYTES as u64;
 #[cfg(any(not(test), all(test, unix)))]
 const TMUX_CLIPBOARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
@@ -903,6 +911,24 @@ fn read_native_clipboard(workspace: &Path, prefer_markdown: bool) -> Option<Clip
         return Some(ClipboardContent::Text(text));
     }
 
+    #[cfg(all(target_os = "macos", not(test)))]
+    if !prefer_markdown {
+        match read_text_with_pbpaste() {
+            Ok(text) if !text.is_empty() => return Some(ClipboardContent::Text(text)),
+            Ok(_) => {}
+            Err(error) => {
+                let message = error.to_string();
+                if message.contains("returned more than") {
+                    tracing::warn!(
+                        target: "codewhale_tui::clipboard",
+                        "read: {message}"
+                    );
+                    return None;
+                }
+            }
+        }
+    }
+
     #[cfg(any(
         target_os = "macos",
         target_os = "windows",
@@ -996,6 +1022,11 @@ fn write_text_with_wlcopy(text: &str) -> Result<()> {
     write_text_with_wlcopy_using_argv("wl-copy", text)
 }
 
+#[cfg(all(target_os = "macos", not(test)))]
+fn read_text_with_pbpaste() -> Result<String> {
+    read_text_from_bounded_command("pbpaste", &[], WAYLAND_CLIPBOARD_TIMEOUT, WL_PASTE_MAX_BYTES)
+}
+
 #[cfg(all(target_os = "linux", not(target_env = "ohos"), not(test)))]
 fn read_text_with_wlpaste() -> Result<String> {
     read_text_with_wlpaste_using_argv("wl-paste")
@@ -1027,7 +1058,7 @@ fn wait_bounded_clipboard_child(
     }
 }
 
-#[cfg(any(all(test, unix), all(target_os = "linux", not(target_env = "ohos"))))]
+#[cfg(all(target_os = "linux", not(target_env = "ohos"), not(test)))]
 fn wait_wayland_clipboard_child(
     child: std::process::Child,
     program: &str,
@@ -1035,13 +1066,20 @@ fn wait_wayland_clipboard_child(
     wait_bounded_clipboard_child(child, program, WAYLAND_CLIPBOARD_TIMEOUT)
 }
 
-#[cfg(any(all(test, unix), all(target_os = "linux", not(target_env = "ohos"))))]
-fn read_text_with_wlpaste_using_argv(program: &str) -> Result<String> {
+#[cfg(any(
+    all(test, unix),
+    target_os = "macos",
+    all(target_os = "linux", not(target_env = "ohos"))
+))]
+fn read_text_from_bounded_command(
+    program: &str,
+    args: &[&str],
+    timeout: std::time::Duration,
+    max_bytes: u64,
+) -> Result<String> {
     use std::io::Read;
     let mut child = Command::new(program)
-        .arg("--no-newline")
-        .arg("--type")
-        .arg("text/plain")
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -1050,11 +1088,11 @@ fn read_text_with_wlpaste_using_argv(program: &str) -> Result<String> {
     let stdout = child.stdout.take();
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     if let Err(error) = std::thread::Builder::new()
-        .name("wl-paste-output".to_string())
+        .name("clipboard-cmd-output".to_string())
         .spawn(move || {
             let mut bytes = Vec::new();
             let read = match stdout {
-                Some(stdout) => stdout.take(WL_PASTE_MAX_BYTES + 1).read_to_end(&mut bytes),
+                Some(stdout) => stdout.take(max_bytes + 1).read_to_end(&mut bytes),
                 None => Ok(0),
             };
             let _ = tx.send(read.map(|_| bytes));
@@ -1064,18 +1102,28 @@ fn read_text_with_wlpaste_using_argv(program: &str) -> Result<String> {
         let _ = child.wait();
         bail!("Failed to spawn {program} output reader thread: {error}");
     }
-    let status = wait_wayland_clipboard_child(child, program)?;
+    let status = wait_bounded_clipboard_child(child, program, timeout)?;
     let bytes = rx
-        .recv_timeout(WAYLAND_CLIPBOARD_TIMEOUT)
+        .recv_timeout(timeout)
         .map_err(|_| anyhow::anyhow!("{program} output did not close"))?
         .map_err(|e| anyhow::anyhow!("Failed to read {program} output: {e}"))?;
-    if bytes.len() as u64 > WL_PASTE_MAX_BYTES {
-        bail!("{program} returned more than {WL_PASTE_MAX_BYTES} bytes");
+    if bytes.len() as u64 > max_bytes {
+        bail!("{program} returned more than {max_bytes} bytes");
     }
     if !status.success() {
         bail!("{program} exited with {status}");
     }
-    String::from_utf8(bytes).context("wl-paste returned non-UTF-8 text")
+    String::from_utf8(bytes).with_context(|| format!("{program} returned non-UTF-8 text"))
+}
+
+#[cfg(any(all(test, unix), all(target_os = "linux", not(target_env = "ohos"))))]
+fn read_text_with_wlpaste_using_argv(program: &str) -> Result<String> {
+    read_text_from_bounded_command(
+        program,
+        &["--no-newline", "--type", "text/plain"],
+        WAYLAND_CLIPBOARD_TIMEOUT,
+        WL_PASTE_MAX_BYTES,
+    )
 }
 
 #[cfg(all(target_os = "linux", not(target_env = "ohos"), not(test)))]
@@ -2389,5 +2437,33 @@ fi
         };
 
         assert_eq!(text, "from-wayland");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_clipboard_command_rejects_oversized_and_slow_outputs() {
+        let oversized = read_text_from_bounded_command(
+            "/bin/sh",
+            &["-c", "printf '0123456789abcdef'"],
+            std::time::Duration::from_secs(2),
+            8,
+        )
+        .expect_err("oversized clipboard output must fail before unbounded allocation");
+        assert!(
+            oversized.to_string().contains("returned more than 8 bytes"),
+            "{oversized:#}"
+        );
+
+        let timed_out = read_text_from_bounded_command(
+            "/bin/sh",
+            &["-c", "sleep 2"],
+            std::time::Duration::from_millis(50),
+            64,
+        )
+        .expect_err("slow clipboard owner must time out");
+        assert!(
+            timed_out.to_string().contains("timed out"),
+            "{timed_out:#}"
+        );
     }
 }

@@ -160,6 +160,7 @@ pub fn sanitize_for_responses(schema: &mut Value) -> Option<String> {
     let constraint_note = schema
         .as_object()
         .and_then(root_composition_constraint_note);
+    let bare_required_note = bare_object_required_constraint_note(schema);
     let dependent_note = drop_dependent_keywords(schema);
 
     sanitize(schema);
@@ -169,7 +170,10 @@ pub fn sanitize_for_responses(schema: &mut Value) -> Option<String> {
     }
 
     let Some(obj) = schema.as_object_mut() else {
-        return combine_constraint_notes(constraint_note, dependent_note);
+        return combine_constraint_notes(
+            combine_constraint_notes(constraint_note, bare_required_note),
+            dependent_note,
+        );
     };
 
     merge_root_composition_properties(obj);
@@ -181,13 +185,93 @@ pub fn sanitize_for_responses(schema: &mut Value) -> Option<String> {
     obj.remove("not");
     ensure_properties_object(obj);
     prune_dangling_required(schema);
-    combine_constraint_notes(constraint_note, dependent_note)
+    combine_constraint_notes(
+        combine_constraint_notes(constraint_note, bare_required_note),
+        dependent_note,
+    )
 }
 
 pub fn strict_schema_supported(schema: &Value) -> bool {
+    if has_bare_object_required(schema) {
+        return false;
+    }
     let mut normalized = schema.clone();
     sanitize(&mut normalized);
     !has_strict_incompatible_composition(&normalized, true)
+}
+
+fn has_bare_object_required(schema: &Value) -> bool {
+    let Some(obj) = schema.as_object() else {
+        return false;
+    };
+    let is_bare_object_with_required = obj.get("type").and_then(Value::as_str) == Some("object")
+        && !obj.contains_key("properties")
+        && obj
+            .get("required")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| arr.iter().any(|v| v.as_str().is_some()));
+    if is_bare_object_with_required {
+        return true;
+    }
+    any_schema_child(obj, has_bare_object_required)
+}
+
+fn collect_bare_object_required_names(schema: &Value, out: &mut Vec<String>) {
+    let Some(obj) = schema.as_object() else {
+        return;
+    };
+    if obj.get("type").and_then(Value::as_str) == Some("object")
+        && !obj.contains_key("properties")
+        && let Some(required) = obj.get("required").and_then(Value::as_array)
+    {
+        for entry in required {
+            if let Some(name) = entry.as_str()
+                && !out.iter().any(|existing| existing == name)
+            {
+                out.push(name.to_string());
+            }
+        }
+    }
+    for key in SCHEMA_MAP_KEYWORDS {
+        if let Some(map) = obj.get(key).and_then(Value::as_object) {
+            for child in map.values() {
+                collect_bare_object_required_names(child, out);
+            }
+        }
+    }
+    for key in SCHEMA_VALUE_KEYWORDS {
+        if let Some(child) = obj.get(key)
+            && child.is_object()
+        {
+            collect_bare_object_required_names(child, out);
+        }
+    }
+    for key in SCHEMA_ARRAY_KEYWORDS {
+        if let Some(arr) = obj.get(key).and_then(Value::as_array) {
+            for child in arr {
+                if child.is_object() {
+                    collect_bare_object_required_names(child, out);
+                }
+            }
+        }
+    }
+}
+
+fn bare_object_required_constraint_note(schema: &Value) -> Option<String> {
+    let mut names = Vec::new();
+    collect_bare_object_required_names(schema, &mut names);
+    if names.is_empty() {
+        return None;
+    }
+    let formatted = names
+        .iter()
+        .take(12)
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!(
+        "Parameter constraint: object schema without declared `properties` requires field(s) {formatted}."
+    ))
 }
 
 fn has_strict_incompatible_composition(schema: &Value, is_root: bool) -> bool {
@@ -3213,5 +3297,71 @@ mod kimi_tests {
         assert_eq!(error, KimiParameterSchemaError::ReferencedRootMustBeObject);
         assert!(!error.to_string().contains("private-scalar-name-4831"));
         assert_eq!(schema, original, "a rejected schema must never be emitted");
+    }
+
+    #[test]
+    fn typed_bare_object_required_is_preserved_on_exact_and_reported_when_relaxed() {
+        use crate::tool_projection::{
+            RouteToolProjection, ToolSchemaProjection, project_tool_schema,
+        };
+
+        let typed_bare = json!({
+            "type": "object",
+            "required": ["patch", "target"]
+        });
+        assert!(!strict_schema_supported(&typed_bare));
+
+        match project_tool_schema(
+            RouteToolProjection::Exact {
+                strict_honored: true,
+            },
+            &typed_bare,
+            Some(true),
+        ) {
+            ToolSchemaProjection::Exact { parameters, .. }
+            | ToolSchemaProjection::Relaxed { parameters, .. } => {
+                assert_eq!(parameters["required"], json!(["patch", "target"]));
+            }
+            ToolSchemaProjection::Omitted { reason } => {
+                panic!("exact route should not omit typed bare object: {reason:?}");
+            }
+        }
+
+        let relaxed = project_tool_schema(
+            RouteToolProjection::Relaxed {
+                strict_honored: true,
+            },
+            &typed_bare,
+            Some(true),
+        );
+        match relaxed {
+            ToolSchemaProjection::Relaxed {
+                strict,
+                constraint_note,
+                ..
+            } => {
+                assert_ne!(strict, Some(true));
+                let note = constraint_note.expect("relaxed route must report dropped required");
+                assert!(note.contains("`patch`"), "{note}");
+                assert!(note.contains("`target`"), "{note}");
+            }
+            other => panic!("expected Relaxed with constraint_note, got {other:?}"),
+        }
+
+        let untyped_branch = json!({
+            "type": "object",
+            "properties": {
+                "patch": { "type": "string" },
+                "file": { "type": "string" }
+            },
+            "oneOf": [
+                { "required": ["patch"] },
+                { "required": ["file"] }
+            ]
+        });
+        let mut sanitized = untyped_branch.clone();
+        sanitize(&mut sanitized);
+        assert_eq!(sanitized["oneOf"][0]["required"], json!(["patch"]));
+        assert_eq!(sanitized["oneOf"][1]["required"], json!(["file"]));
     }
 }

@@ -3288,12 +3288,18 @@ async fn run_async_main_dispatch(
                         codewhale_runtime::config::explicit_launch_provider_override().is_some()
                             || codewhale_runtime::config::explicit_launch_model_override()
                                 .is_some();
-                    apply_selected_fleet_operator_for_launch(
+                    if let Err(error) = apply_selected_fleet_operator_for_launch(
                         &mut config,
                         &workspace,
                         explicit_route_override,
                         false,
-                    )?;
+                    ) {
+                        tracing::warn!(
+                            target: "codewhale_tui::serve",
+                            error = %codewhale_runtime::safe_label::safe_error_text(&error.to_string()),
+                            "skipping unreadable selected Fleet operator during Runtime HTTP server startup"
+                        );
+                    }
                     let cors_origins = resolve_cors_origins(&config, &args.cors_origin);
                     let bind_host = resolve_serve_bind_host(args.mobile, args.host);
                     if args.web && bind_host.host != "127.0.0.1" {
@@ -11757,7 +11763,7 @@ fn apply_selected_fleet_operator_for_launch(
     }
     let Some(selected) = codewhale_engine::fleet::store::resolve_selected_fleet(workspace).map_err(|_| {
         anyhow!(
-            "Selected Fleet is missing or unreadable; inspect /fleet and repair or clear the selection."
+            "Selected Fleet is missing or unreadable; inspect /fleet and repair or clear the selection, or launch with --model to bypass it."
         )
     })?
     else {
