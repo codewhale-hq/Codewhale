@@ -422,10 +422,12 @@ Common commands for first-time users:
 | `/mode` | Open the mode picker or switch with `/mode agent` |
 | `/model` | Select a model or use `/model auto` |
 | `/provider` | Pick the active API provider |
-| `/fleet` | Open the selected fleet's member roster |
+| `/fleet [task]` | Have the current agent coordinate work in this conversation. Use `/fleet off` to leave Fleet mode |
+| `/agents` | Manage individual saved agents |
+| `/fleet members` | Inspect the Fleet roster |
 | `/fleet saved` | Pick or switch among named saved fleets |
 | `/fleet context` | List shared project notes or read one with `/fleet context read <name>` |
-| `/fleet board` | List shared tasks or use `add`, `claim`, and `done` to update them |
+| `/fleet board` | Inspect missions. Use `/fleet board list` for the shared task list and `add`, `claim`, or `done` to update it |
 | `/view-plan` | Open the session plan. Use `save`, `edit`, or `build` for that plan |
 | `/worktree` | Open the Git worktree manager. `/workspace worktrees` opens the same view |
 | `/context limit <tokens>` | Set the model’s context window. `/context limit reset` restores automatic sizing |

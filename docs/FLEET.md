@@ -13,6 +13,12 @@ fleet-backed workers converge on one runtime. In product language, a user may
 still "open a sub-agent"; in architecture language, durable nested work uses a
 fleet member identity with delegated runtime execution.
 
+## Coordinate the current conversation
+
+Type `/fleet` and continue talking to the agent you already selected. You can also start with a task, for example `/fleet Investigate the failing import, fix it, and have a second worker verify the result.` Your current agent receives the prompt with the conversation history. It decides who should investigate, implement, and verify the work, then brings the results back to you. Send corrections and follow-up questions in the same chat.
+
+Use `/fleet board` to inspect missions and `/subagents` to inspect live children. Use `/agents` to manage individual agent profiles and `/fleet members` for the team roster. `/fleet off` returns this chat to ordinary turns. Workers already running keep their own lifecycle and approvals.
+
 ## Naming and compatibility boundary
 
 **Fleet** is the public product noun. The durable ledger, saved rosters, config
@@ -90,12 +96,12 @@ local resume across sleep or restarts:
   sanitized sender attributes and neutralized embedded tag sequences so peer
   output can never impersonate owner instructions.
 - **Slash commands:** `/fleet context [list|read <name>]` inspects shared
-  project notes, and `/fleet board [list|add <title>|claim <id> <owner>|done <id>]` manages the
+  project notes, and `/fleet board list` and `/fleet board [add <title>|claim <id> <owner>|done <id>]` manages the
   shared task board.
 
 ## Public contract: identity, membership, and selection
 
-**Fleet** = the user's model inventory: who is in the roster and which member is selected.
+The Fleet roster records available members and their selected model routes.
 
 A public fleet identity consists only of:
 
@@ -174,7 +180,7 @@ independently of any role pin.
 
 ### Interactive and persistent status
 
-Open `/fleet` to select a mission and see its task states, receipts, and saved
+Open `/fleet board` to select a mission and see its task states, receipts, and saved
 session IDs where available. Press `r` to refresh the mission list or `b` to
 read the latest 50 board events for the selected mission from the local Runtime.
 Use
@@ -219,8 +225,8 @@ Agents: the durable artifact is the profile TOML described below; the
 key-by-key walkthrough is the human interactive path.
 
 `/fleet setup` (also `/fleet setup edit` / `new`) opens an in-TUI wizard for
-authoring a reusable agent-team profile. Bare `/fleet` and the
-`roster`/`roles`/`profiles`/`party` aliases open the selected fleet's member
+authoring a reusable agent-team profile. `/fleet members` and the
+`roster`/`roles`/`profiles`/`party` subcommands open the selected fleet's member
 roster. `/fleet saved` opens the named saved-fleet picker. `/fleet workers` opens the
 current-session worker view; `/subagents` is a
 compatibility shortcut for that view. For durable run history, use
@@ -322,7 +328,7 @@ fan-in.
 
 The short public vocabulary is:
 
-- **Fleet** is the durable roster and deterministic member-selection surface.
+- **The Fleet roster** is the durable member-selection surface.
   It records member ids and names, semantic roles, provider/model identities,
   and roster state. Fleet is also the name used by storage and wire formats.
 - **Workflow** = what order the work follows: phases, gates, budgets, replay,
@@ -338,7 +344,7 @@ The short public vocabulary is:
   intermediate results out of the main conversation, and can be inspected or
   rerun. A Workflow run should have a visible progress view and a clear active
   header state instead of feeling like a hidden background task.
-- **Fleet** is the durable roster and deterministic member-selection surface:
+- **The Fleet roster** is the durable member-selection surface:
   member ids and names, semantic roles, pinned or inherited provider/model
   identities, and roster state. The delegated
   coordinator and Runtime own launch concurrency, leases, heartbeats, logs,

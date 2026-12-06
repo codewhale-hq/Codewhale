@@ -251,7 +251,9 @@ Operate 已退役；`/mode operate` 会切到 Work 并说明这一点。多智�
 | `/mode` | 打开模式选择器，或用 `/mode agent` 切换 |
 | `/model` | 选择模型，或用 `/model auto` |
 | `/provider` | 选择活动的 API 提供商|
-| `/fleet` | 打开当前所选 fleet 的成员花名册 |
+| `/fleet [任务]` | 让当前智能体在本次对话中协调工作。用 `/fleet off` 退出 |
+| `/agents` | 管理已保存的单个智能体 |
+| `/fleet members` | 查看 Fleet 成员名册 |
 | `/fleet saved` | 选择或切换已命名保存的 fleet |
 | `/fleet context` | 列出共享项目笔记，用 `/fleet context read <name>` 阅读指定笔记 |
 | `/fleet board` | 列出共享任务，用 `add`、`claim` 和 `done` 更新任务 |

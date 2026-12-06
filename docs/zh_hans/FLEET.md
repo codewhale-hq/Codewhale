@@ -5,6 +5,12 @@
 
 Agent Fleet 是面向持久化多 worker 运行的本地优先名册（roster）与成员选择层。它**不会**执行或授权任何工作。Fleet 确定谁应当参与之后，由受委派的协调者（coordinator）启动一次无头的 `codewhale exec` 运行，再由 Runtime 持久地跟踪它。关于子智能体、`exec` 与 fleet 支撑的 worker 如何汇聚到同一个运行时，请参阅 [AGENT_RUNTIME.md](./AGENT_RUNTIME.md)。在产品语言里，用户仍然可以“打开一个子智能体”；在架构语言里，持久的嵌套工作使用的是带委派运行时执行的 fleet 成员身份。
 
+## 在当前对话中协调工作
+
+输入 `/fleet` 后，继续给当前选定的智能体发消息，也可以直接输入 `/fleet <任务>`。这个智能体保留当前对话，分配工作，请其他成员验证结果，并在同一对话中向你汇报。后续要求也发给它。`/fleet off` 退出当前对话的协作模式，已经运行的成员仍可继续工作。
+
+`/fleet board` 查看任务运行情况，`/subagents` 查看活动子智能体，`/agents` 管理单个已保存的智能体，`/fleet members` 查看团队名册。
+
 ## 命名与兼容边界
 
 **Fleet** 是面向公众的产品名词。持久账本、已保存的名册、配置表和 `--fleet` 标志都使用这个名字：
@@ -57,7 +63,7 @@ Fleet 在持久化的 `.codewhale/fleet.jsonl` 账本之外，还支持本地优
 
 ## 公共契约：身份、成员与选择
 
-**Fleet** = 用户的模型清单：名册里有谁，以及选中了哪个成员。
+**Fleet 名册**记录用户的模型清单：名册里有谁，以及选中了哪个成员。
 
 一个公开的 fleet 身份只包含：
 
@@ -90,13 +96,13 @@ operator 模型在分配子智能体时读取这份列表（设计文档 `MODEL-
 
 ### 交互式与持久状态
 
-在 `/fleet` 中选择任务后，可以查看状态、回执和可用的会话标识。按 `r` 刷新任务列表，按 `b` 从本地 Runtime 读取该任务看板最近的 50 条事件。
+在 `/fleet board` 中选择任务后，可以查看状态、回执和可用的会话标识。按 `r` 刷新任务列表，按 `b` 从本地 Runtime 读取该任务看板最近的 50 条事件。
 
 `/fleet status` 与 `codewhale fleet status` 是同一条命令在两个表面（surface）上的体现。两者都通过一份共享的控制平面契约读取工作区持久的 `.codewhale/fleet.jsonl` 账本，并报告相同的动词 id（`fleet.status`）、读/写权限、持久化范围与回执。当工作区没有账本时，它们会用带类型的理由（`no_fleet_ledger`）说明这一点，而不是渲染出看似“一切正常”的空状态——而且两者都不会因为读取而顺带创建账本。
 
 当前交互会话的子智能体是**另一组**对象，现在它们有自己的名字：
 
-- `/fleet workers`（或 `/subagents`，或在 `/fleet` 名册中按 Tab / `w`）显示附着在当前 TUI 会话上的子智能体。它不读取持久账本。
+- `/fleet workers`（或 `/subagents`，或在 `/fleet members` 名册中按 Tab / `w`）显示附着在当前 TUI 会话上的子智能体。它不读取持久账本。
 - `/fleet list|status|interrupt|resume` 与 `codewhale fleet list|status|interrupt|resume` 作用于持久账本。
 - `codewhale fleet restart <worker-id>` 仅限 CLI：它重新租用该任务，然后驱动 manager 循环直至完成。`/fleet restart` 不会默默做一个更小的动作——它会报告 `surface_not_supported` 并指出对应的 CLI 命令。
 
@@ -106,7 +112,7 @@ operator 模型在分配子智能体时读取这份列表（设计文档 `MODEL-
 
 给智能体的说明：持久的产物是下文描述的配置 TOML；逐项键的演练是面向人的交互路径。
 
-`/fleet setup`（也可以是 `/fleet setup edit` / `new`）打开一个 TUI 内向导，用于编写可复用的智能体团队配置。裸 `/fleet` 打开任务看板，可以选择任务并查看状态、回执与保存的会话 ID。按 `r` 刷新。`/fleet members` 及 `roster`、`roles`、`profiles` 参数会打开成员名册。`/agents` 或 `/whales` 打开已保存的智能体档案。`/fleet saved` 打开具名的已保存 fleet 选择器。`/fleet workers` 打开当前会话的 worker 视图；`/subagents` 是该视图的兼容快捷方式。要查看持久的运行历史，请使用上文描述的 `/fleet status` 或 shell 命令 `codewhale fleet status`——它们是同一条命令。
+`/fleet setup`（也可以是 `/fleet setup edit` / `new`）打开一个 TUI 内向导，用于编写可复用的智能体团队配置。`/fleet board` 打开任务看板，可以选择任务并查看状态、回执与保存的会话 ID。按 `r` 刷新。`/fleet members` 及 `roster`、`roles`、`profiles` 参数会打开成员名册。`/agents` 或 `/whales` 打开已保存的智能体档案。`/fleet saved` 打开具名的已保存 fleet 选择器。`/fleet workers` 打开当前会话的 worker 视图；`/subagents` 是该视图的兼容快捷方式。要查看持久的运行历史，请使用上文描述的 `/fleet status` 或 shell 命令 `codewhale fleet status`——它们是同一条命令。
 
 该向导是渐进式的：你每次只做一个聚焦的选择——先是 **role**，然后是 **model**（`inherit`，或来自*任何已配置 provider* 的具体模型，不限于父会话当前正在使用的那一个），然后是**配置存放在哪里**，最后是对成员身份与 route 的 **review**。当 review 还预览 thinking、工具、approval 或其他执行控制时，这些行概括的是独立的 Runtime 策略；它们不会成为 fleet 身份或成员选择器。每一步的头部都显示“Saves to: …”——要么是你还需要做出的选择，要么是你做出选择后解析出的确切文件。在 review 步骤激活保存控件之前，什么都不会写入。
 
