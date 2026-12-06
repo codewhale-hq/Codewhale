@@ -10927,10 +10927,11 @@ impl Engine {
             crate::runtime_handoff::mcp_configured_servers_display(message).is_some()
         });
         if !servers.is_empty() || previous.is_some() {
-            let message = crate::runtime_handoff::mcp_server_summaries_runtime_message_with_cli_hint(
-                &servers,
-                self.session.allow_shell,
-            );
+            let message =
+                crate::runtime_handoff::mcp_server_summaries_runtime_message_with_cli_hint(
+                    &servers,
+                    self.session.allow_shell,
+                );
             if previous != Some(&message) {
                 self.add_session_message(message).await;
             }

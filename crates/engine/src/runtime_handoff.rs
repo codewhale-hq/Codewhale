@@ -601,7 +601,10 @@ pub fn mcp_server_summaries_runtime_message_with_cli_hint(
         };
         let mut body = MCP_CONFIGURED_SERVERS_PREAMBLE.to_string();
         let mut spare = MCP_CONFIGURED_SERVERS_NOTE_BYTES.saturating_sub(
-            body.len() + omission.len() + cli_line.len() + rows.iter().map(String::len).sum::<usize>(),
+            body.len()
+                + omission.len()
+                + cli_line.len()
+                + rows.iter().map(String::len).sum::<usize>(),
         );
         for (row, summary) in rows.iter().zip(servers) {
             body.push_str(row);

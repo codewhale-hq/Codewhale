@@ -4381,10 +4381,7 @@ pub(crate) async fn run_event_loop(
                         ..
                     } => {
                         app.is_purging = false;
-                        app.context_token_cache
-                            .borrow_mut()
-                            .message_tokens
-                            .clear();
+                        app.context_token_cache.borrow_mut().message_tokens.clear();
                         if let Some(after) = tokens_after {
                             app.last_billed_input_tokens = u32::try_from(after).ok();
                         }

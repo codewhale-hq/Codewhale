@@ -4287,10 +4287,7 @@ impl Engine {
                         tools_cancelled = true;
                         break;
                     }
-                    settled.push(
-                        self.execute_prune_context_plan(plan, nested_gate_env)
-                            .await,
-                    );
+                    settled.push(self.execute_prune_context_plan(plan, nested_gate_env).await);
                 }
                 let (searched, searches_cancelled) = if tool_searches.is_empty() {
                     (Vec::new(), false)
@@ -4394,9 +4391,7 @@ impl Engine {
 
                     if tool_name == codewhale_tools::names::PRUNE_CONTEXT_NAME {
                         let index = plan.index;
-                        let outcome = self
-                            .execute_prune_context_plan(plan, nested_gate_env)
-                            .await;
+                        let outcome = self.execute_prune_context_plan(plan, nested_gate_env).await;
                         outcomes[index] = Some(outcome);
                         continue;
                     }
@@ -8978,12 +8973,16 @@ fn active_turn_protected_start(messages: &[Message]) -> usize {
         .unwrap_or(messages.len())
 }
 
-fn parse_prune_context_ops(input: &serde_json::Value) -> Result<Vec<crate::purge::PurgeOp>, ToolError> {
+fn parse_prune_context_ops(
+    input: &serde_json::Value,
+) -> Result<Vec<crate::purge::PurgeOp>, ToolError> {
     let raw_ops = input
         .get("ops")
         .and_then(serde_json::Value::as_array)
         .ok_or_else(|| {
-            ToolError::invalid_input("prune_context action='apply' requires a non-empty 'ops' array")
+            ToolError::invalid_input(
+                "prune_context action='apply' requires a non-empty 'ops' array",
+            )
         })?;
     if raw_ops.is_empty() {
         return Err(ToolError::invalid_input(

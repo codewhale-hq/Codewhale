@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-pub(crate) fn parse_mcp_call_arguments<R: Read>(
+pub(crate) async fn parse_mcp_call_arguments<R: Read>(
     arguments: Option<&str>,
     args_file: Option<&Path>,
     mut stdin_reader: R,
@@ -21,7 +21,7 @@ pub(crate) fn parse_mcp_call_arguments<R: Read>(
                 .context("Failed to read MCP tool arguments from stdin")?;
             buf
         } else {
-            std::fs::read_to_string(path).with_context(|| {
+            tokio::fs::read_to_string(path).await.with_context(|| {
                 format!("Failed to read MCP tool arguments from {}", path.display())
             })?
         }
@@ -44,7 +44,7 @@ pub(crate) fn parse_mcp_call_arguments<R: Read>(
     Ok(parsed)
 }
 
-pub(crate) fn render_mcp_call_result(
+pub(crate) async fn render_mcp_call_result(
     result: &Value,
     json_mode: bool,
     temp_dir: &Path,
@@ -61,8 +61,8 @@ pub(crate) fn render_mcp_call_result(
     }
 
     let Some(blocks) = result.get("content").and_then(Value::as_array) else {
-        let rendered = serde_json::to_string_pretty(result)
-            .context("Failed to serialize MCP tool result")?;
+        let rendered =
+            serde_json::to_string_pretty(result).context("Failed to serialize MCP tool result")?;
         return Ok((rendered, is_error));
     };
 
@@ -82,7 +82,7 @@ pub(crate) fn render_mcp_call_result(
                     .and_then(Value::as_str)
                     .unwrap_or("application/octet-stream");
                 if let Some(encoded) = block.get("data").and_then(Value::as_str) {
-                    let path = save_binary_attachment(temp_dir, kind, idx, mime, encoded)?;
+                    let path = save_binary_attachment(temp_dir, kind, idx, mime, encoded).await?;
                     lines.push(format!("[saved {mime} -> {}]", path.display()));
                 } else {
                     lines.push(format!("[{kind} {mime} (no data)]"));
@@ -98,7 +98,8 @@ pub(crate) fn render_mcp_call_result(
                             .or_else(|| resource.get("mime_type"))
                             .and_then(Value::as_str)
                             .unwrap_or("application/octet-stream");
-                        let path = save_binary_attachment(temp_dir, "resource", idx, mime, blob)?;
+                        let path =
+                            save_binary_attachment(temp_dir, "resource", idx, mime, blob).await?;
                         lines.push(format!("[saved {mime} -> {}]", path.display()));
                     } else if let Some(uri) = resource.get("uri").and_then(Value::as_str) {
                         lines.push(format!("[resource {uri}]"));
@@ -138,18 +139,23 @@ fn extension_for_mime(mime: &str) -> &'static str {
     }
 }
 
-fn save_binary_attachment(
+async fn save_binary_attachment(
     temp_dir: &Path,
     kind: &str,
     index: usize,
     mime: &str,
     base64_data: &str,
 ) -> Result<PathBuf> {
+    let compact: Vec<u8> = base64_data
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
     let bytes = base64::engine::general_purpose::STANDARD
-        .decode(base64_data.trim())
+        .decode(&compact)
         .with_context(|| format!("Failed to decode base64 {kind} attachment"))?;
     let out_dir = temp_dir.join("codewhale-mcp");
-    std::fs::create_dir_all(&out_dir)
+    tokio::fs::create_dir_all(&out_dir)
+        .await
         .with_context(|| format!("Failed to create {}", out_dir.display()))?;
     let safe_kind: String = kind
         .chars()
@@ -163,7 +169,8 @@ fn save_binary_attachment(
     let ext = extension_for_mime(mime);
     let filename = format!("{prefix}-{}-{index}.{ext}", uuid::Uuid::new_v4().simple());
     let path = out_dir.join(filename);
-    std::fs::write(&path, &bytes)
+    tokio::fs::write(&path, &bytes)
+        .await
         .with_context(|| format!("Failed to write {}", path.display()))?;
     Ok(path)
 }
@@ -173,49 +180,53 @@ mod tests {
     use super::*;
     use std::io::Cursor;
 
-    #[test]
-    fn parse_arguments_defaults_to_empty_object() {
+    #[tokio::test]
+    async fn parse_arguments_defaults_to_empty_object() {
         let parsed = parse_mcp_call_arguments(None, None, Cursor::new(Vec::<u8>::new()))
+            .await
             .expect("default args");
         assert_eq!(parsed, serde_json::json!({}));
     }
 
-    #[test]
-    fn parse_arguments_rejects_inline_and_file_together() {
+    #[tokio::test]
+    async fn parse_arguments_rejects_inline_and_file_together() {
         let err = parse_mcp_call_arguments(
             Some("{}"),
             Some(Path::new("-")),
             Cursor::new(Vec::<u8>::new()),
         )
+        .await
         .expect_err("must reject both");
         assert!(err.to_string().contains("not both"), "{err}");
     }
 
-    #[test]
-    fn parse_arguments_reads_stdin_and_file_and_rejects_non_object() {
+    #[tokio::test]
+    async fn parse_arguments_reads_stdin_and_file_and_rejects_non_object() {
         let from_stdin = parse_mcp_call_arguments(
             None,
             Some(Path::new("-")),
             Cursor::new(br#"{"query":"rust"}"#.to_vec()),
         )
+        .await
         .expect("stdin json");
         assert_eq!(from_stdin, serde_json::json!({"query": "rust"}));
 
         let dir = tempfile::tempdir().expect("tempdir");
         let file = dir.path().join("args.json");
         std::fs::write(&file, r#"{"limit":5}"#).expect("write args");
-        let from_file =
-            parse_mcp_call_arguments(None, Some(&file), Cursor::new(Vec::<u8>::new()))
-                .expect("file json");
+        let from_file = parse_mcp_call_arguments(None, Some(&file), Cursor::new(Vec::<u8>::new()))
+            .await
+            .expect("file json");
         assert_eq!(from_file, serde_json::json!({"limit": 5}));
 
         let err = parse_mcp_call_arguments(Some("[1, 2]"), None, Cursor::new(Vec::<u8>::new()))
+            .await
             .expect_err("non-object must fail");
         assert!(err.to_string().contains("JSON object"), "{err}");
     }
 
-    #[test]
-    fn render_result_writes_binary_attachments_and_propagates_is_error() {
+    #[tokio::test]
+    async fn render_result_writes_binary_attachments_and_propagates_is_error() {
         let dir = tempfile::tempdir().expect("tempdir");
         let payload = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n");
         let result = serde_json::json!({
@@ -226,8 +237,9 @@ mod tests {
             ]
         });
 
-        let (rendered, is_error) =
-            render_mcp_call_result(&result, false, dir.path()).expect("render");
+        let (rendered, is_error) = render_mcp_call_result(&result, false, dir.path())
+            .await
+            .expect("render");
         assert!(is_error);
         assert!(rendered.contains("boom"), "{rendered}");
         assert!(rendered.contains("[saved image/png -> "), "{rendered}");

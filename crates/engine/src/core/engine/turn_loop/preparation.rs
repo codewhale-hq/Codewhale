@@ -606,7 +606,8 @@ impl Engine {
                     turn,
                     estimated_input,
                     route_window_tokens,
-                    !zero_tool_turn,
+                    !zero_tool_turn
+                        && tool_policy.allows_tool(codewhale_tools::names::PRUNE_CONTEXT_NAME),
                 ) {
                     append_harness_meter_to_messages(&mut messages, meter);
                 }

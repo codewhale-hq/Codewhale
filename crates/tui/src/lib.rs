@@ -14442,10 +14442,7 @@ async fn run_mcp_command(
                         {
                             println!("{desc}");
                         }
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(&found.input_schema)?
-                        );
+                        println!("{}", serde_json::to_string_pretty(&found.input_schema)?);
                     }
                     return Ok(());
                 }
@@ -14539,7 +14536,8 @@ async fn run_mcp_command(
                 arguments.as_deref(),
                 args_file.as_deref(),
                 io::stdin().lock(),
-            )?;
+            )
+            .await?;
             let mut pool = McpPool::from_config_path_with_workspace_and_plugins(
                 &config_path,
                 workspace,
@@ -14575,7 +14573,8 @@ async fn run_mcp_command(
                 .call_tool_with_decision(&prefixed_name, args, None)
                 .await?;
             let temp_dir = std::env::temp_dir();
-            let (rendered, is_error) = mcp_cli::render_mcp_call_result(&result, json, &temp_dir)?;
+            let (rendered, is_error) =
+                mcp_cli::render_mcp_call_result(&result, json, &temp_dir).await?;
             if !rendered.is_empty() {
                 println!("{rendered}");
             }
@@ -23668,8 +23667,9 @@ mod mcp_add_arg_tests {
             })
         ));
 
-        let inspect = Cli::try_parse_from(["codewhale", "mcp", "tools", "github", "search", "--json"])
-            .expect("mcp tools server tool --json");
+        let inspect =
+            Cli::try_parse_from(["codewhale", "mcp", "tools", "github", "search", "--json"])
+                .expect("mcp tools server tool --json");
         assert!(matches!(
             inspect.command,
             Some(Commands::Mcp {
