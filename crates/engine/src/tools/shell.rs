@@ -2004,6 +2004,15 @@ impl BackgroundShell {
             self.last_observed_output_len = stdout_total.saturating_add(stderr_total);
         }
 
+        // Deltas deliberately stay per-poll lossy. A stateless strict-first
+        // ACP decision per chunk re-introduces the "independently lossy
+        // decoding per poll" pattern the #5602 review named as the bug: GBK
+        // lead bytes in the 0xC2-0xDF range are adjacent to valid UTF-8
+        // continuations, so chunks alternate between correctly decoded GBK
+        // and misread Latin as lead bytes straddle polls — worse than
+        // uniform replacement characters. ACP fallback for deltas requires
+        // the shared stateful decoder (#5602 design: buffered across pipe
+        // reads, sticky once engaged) and is not attempted here.
         (
             stdout_delta,
             stderr_delta,
