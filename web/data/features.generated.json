@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "b22a0c0f4a2fcaf58e348fbf94a645f3873d4527667241a4c82c7603bb6bda09"
+    "sha256": "c5770b39548027a0e3a6392e465f40269c4fc42ee94d2b9830b48a571c4698b1"
   },
   "features": [
     {
@@ -485,7 +485,7 @@
     {
       "id": "fleet",
       "name": "Fleet",
-      "summary": "Runs and supervises groups of worker agents with receipts and a pre-spend check.",
+      "summary": "The current agent coordinates workers in Fleet mode. Inspect missions, receipts and the team roster separately.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -994,7 +994,7 @@
     {
       "id": "localization",
       "name": "Localization",
-      "summary": "Interface text in 15 locales covers preference sources, reset actions, tool activity and file receipts.",
+      "summary": "15 locales cover preference sources, saved ACP agent selection, tool activity and file receipts.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"

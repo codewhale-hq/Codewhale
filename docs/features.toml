@@ -402,7 +402,7 @@ owner = "crates/tui/src/commands/traits.rs"
 [[feature]]
 id = "fleet"
 name = "Fleet"
-summary = "Runs and supervises groups of worker agents with receipts and a pre-spend check."
+summary = "The current agent coordinates workers in Fleet mode. Inspect missions, receipts and the team roster separately."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/FLEET.md"
@@ -756,7 +756,7 @@ owner = "crates/tui/src/commands/groups/session/color.rs"
 [[feature]]
 id = "localization"
 name = "Localization"
-summary = "Interface text in 15 locales covers preference sources, reset actions, tool activity and file receipts."
+summary = "15 locales cover preference sources, saved ACP agent selection, tool activity and file receipts."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/LOCALIZATION.md"
