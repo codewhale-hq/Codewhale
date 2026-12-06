@@ -452,6 +452,7 @@ impl Engine {
                     routed_usage_dropped_records: 0,
                     status: TurnOutcomeStatus::Interrupted,
                     error: None,
+                    error_source: None,
                     tool_catalog: None,
                     base_url: None,
                 })
@@ -492,6 +493,8 @@ impl Engine {
                     routed_usage_dropped_records: 0,
                     status: TurnOutcomeStatus::Failed,
                     error: Some(message),
+                    // Route preparation failed before any model dispatch.
+                    error_source: Some(TurnErrorSource::Runtime),
                     tool_catalog: None,
                     base_url: None,
                 })
@@ -574,6 +577,8 @@ impl Engine {
                     routed_usage_dropped_records: 0,
                     status: TurnOutcomeStatus::Failed,
                     error: Some(message),
+                    // No client was configured; local setup failed.
+                    error_source: Some(TurnErrorSource::Runtime),
                     tool_catalog: None,
                     base_url: None,
                 })
@@ -656,6 +661,7 @@ impl Engine {
                     routed_usage_dropped_records: 0,
                     status: TurnOutcomeStatus::Interrupted,
                     error: None,
+                    error_source: None,
                     tool_catalog: None,
                     base_url: None,
                 })
@@ -690,6 +696,7 @@ impl Engine {
                                 routed_usage_dropped_records: 0,
                                 status: TurnOutcomeStatus::Interrupted,
                                 error: None,
+                                error_source: None,
                                 tool_catalog: None,
                                 base_url: None,
                             })
@@ -777,6 +784,9 @@ impl Engine {
                 routed_usage_dropped_records: 0,
                 status: turn_status,
                 error: turn_error,
+                // Compaction terminals mix provider-side summary requests with
+                // local recovery: the producer does not classify here.
+                error_source: None,
                 tool_catalog: None,
                 base_url: None,
             })
@@ -1109,6 +1119,13 @@ impl Engine {
         turn: &mut TurnContext,
     ) -> Option<String> {
         let rejection = turn.context_recovery_rejection.take()?;
+        // The rejection's producer classified it where it was stored: a
+        // provider rejection of the recovery request is a model failure,
+        // while the local compaction-disabled and compaction-thrash refusals
+        // are runtime decisions that only borrow the rejection slot.
+        if let Some(source) = turn.context_recovery_source.take() {
+            turn.latch_terminal_error_source(source);
+        }
         let message =
             self.decorate_auth_error_message(super::turn_loop::initial_stream_error_user_message(
                 &self.config.locale_tag,
@@ -1131,6 +1148,9 @@ impl Engine {
             let message = "Automatic compaction is disabled. The request exceeds the context budget; the conversation was preserved. Choose a larger context route, shorten the new input, or compact explicitly before retrying.".to_string();
             turn.context_recovery_rejection =
                 Some(crate::llm_client::LlmError::ContextLengthError(message).into());
+            // A local configuration refusal, not a provider answer; it only
+            // borrows the rejection slot to reach the user.
+            turn.context_recovery_source = Some(TurnErrorSource::Runtime);
             self.record_compaction_event(
                 "compaction.refused",
                 serde_json::json!({
@@ -1154,6 +1174,8 @@ impl Engine {
         };
         if let Some(message) = turn.compaction_thrash_message() {
             turn.context_recovery_rejection = Some(anyhow::anyhow!(message));
+            // Repeated local compaction is an engine-side refusal.
+            turn.context_recovery_source = Some(TurnErrorSource::Runtime);
             return false;
         }
         // Nothing to summarize or prune: a pass cannot help, so do not make
@@ -1322,6 +1344,7 @@ impl Engine {
                 };
                 if is_provider_rejection(&err) {
                     turn.context_recovery_rejection = Some(err);
+                    turn.context_recovery_source = Some(TurnErrorSource::Model);
                 }
                 self.emit_compaction_failed(
                     id.clone(),

@@ -671,6 +671,13 @@ async fn emergency_recovery_preserves_history_when_disabled_or_unnecessary() {
                         Some(crate::llm_client::LlmError::ContextLengthError(_))
                     ))
             );
+            // The disabled-compaction refusal is a local configuration stop,
+            // not a provider answer: it must carry Runtime all the way from
+            // the setter to the terminal latch.
+            assert_eq!(
+                turn.context_recovery_source,
+                Some(crate::core::events::TurnErrorSource::Runtime)
+            );
             let message = engine
                 .report_context_recovery_failure(&mut turn)
                 .await
@@ -678,6 +685,11 @@ async fn emergency_recovery_preserves_history_when_disabled_or_unnecessary() {
             assert!(
                 message.contains("Automatic compaction is disabled"),
                 "{message}"
+            );
+            assert_eq!(
+                turn.terminal_error_source,
+                Some(crate::core::events::TurnErrorSource::Runtime),
+                "the disabled-setting refusal must latch Runtime, not Model"
             );
             assert!(
                 engine
@@ -705,6 +717,74 @@ async fn emergency_recovery_preserves_history_when_disabled_or_unnecessary() {
             usize::from(!automatic)
         );
     }
+}
+
+/// The compaction-thrash refusal also borrows the recovery-rejection slot,
+/// and like the disabled-setting refusal it is a local engine decision: it
+/// must carry a Runtime source from the setter to the terminal latch, never
+/// Model.
+#[tokio::test]
+async fn thrash_refusal_reports_a_runtime_recovery_source() {
+    use crate::llm_client::mock::MockLlmClient;
+    let _env_lock = lock_test_env();
+    let workspace = tempdir().unwrap();
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", workspace.path());
+    let mut config = deterministic_engine_config(workspace.path());
+    config.compaction.enabled = true;
+    let (mut engine, _handle) = Engine::new(config, &Config::default());
+    engine.session.messages = (0..8)
+        .map(|index| Message {
+            role: if index % 2 == 0 {
+                Role::User
+            } else {
+                Role::Assistant
+            },
+            content: vec![ContentBlock::Text {
+                text: format!("Original conversation step {index}"),
+                cache_control: None,
+            }],
+        })
+        .collect::<Vec<_>>()
+        .into();
+    assert!(crate::compaction::has_compactable_history(
+        &engine.session.messages
+    ));
+    let client = MockLlmClient::new(Vec::new());
+    let mut turn = TurnContext::new(u32::MAX);
+    // Thrash fixture: repeated compaction attempts inside the last two steps.
+    turn.stop_diagnostics.automatic_compaction_attempts = 2;
+    turn.last_compaction_step = Some(turn.step);
+    assert!(
+        turn.compaction_thrash_message().is_some(),
+        "the fixture must trip the thrash detector"
+    );
+    assert!(
+        !engine
+            .recover_context_overflow(&client, None, "preflight token budget", &mut turn)
+            .await
+    );
+    assert_eq!(client.call_count(), 0);
+    assert!(
+        turn.context_recovery_rejection.is_some(),
+        "the thrash refusal borrows the recovery-rejection slot"
+    );
+    assert_eq!(
+        turn.context_recovery_source,
+        Some(crate::core::events::TurnErrorSource::Runtime)
+    );
+    let message = engine
+        .report_context_recovery_failure(&mut turn)
+        .await
+        .expect("thrash explanation");
+    assert!(
+        message.contains("Context filled again within two model steps"),
+        "{message}"
+    );
+    assert_eq!(
+        turn.terminal_error_source,
+        Some(crate::core::events::TurnErrorSource::Runtime),
+        "the thrash refusal must latch Runtime, not Model"
+    );
 }
 
 #[test]

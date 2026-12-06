@@ -1172,6 +1172,7 @@ async fn headless_host_drains_existing_engine_completion_inbox_before_exit() {
     engine
         .tx_event
         .send(Event::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,

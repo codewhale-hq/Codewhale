@@ -246,6 +246,7 @@ impl Engine {
                     .send_retry_status(format!("Retry attempt: {body}"))
                     .await;
                 progress.turn_error = None;
+                progress.turn_error_source = None;
                 return PhaseResult::Retry;
             }
 
@@ -348,7 +349,11 @@ impl Engine {
                     "Model stream ended with no answer or tool call.".to_string()
                 };
                 codewhale_runtime::logging::warn(&message);
+                // The provider response carried no sendable content; the
+                // terminal decision happens at the turn-loop funnel, so keep
+                // the source paired with the error.
                 progress.turn_error = Some(message.clone());
+                progress.turn_error_source = Some(TurnErrorSource::Model);
                 let _ = self
                     .send_event(Event::error(ErrorEnvelope::classify(message, true)))
                     .await;

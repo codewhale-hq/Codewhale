@@ -1534,6 +1534,137 @@ async fn model_step_ceiling_fires_and_reports_the_limit() {
     );
 }
 
+/// A stream that never opens is the provider/model transport failing: the
+/// terminal `TurnComplete` names that source so a host can retry the turn or
+/// re-derive its route instead of reporting a local engine bug.
+#[tokio::test]
+async fn model_transport_failure_is_model_terminal_error() {
+    use crate::llm_client::mock::MockLlmClient;
+
+    let workspace = tempdir().expect("tempdir");
+    let mock = std::sync::Arc::new(MockLlmClient::new(Vec::new()));
+    mock.push_error("connection refused: provider unreachable");
+    let client: crate::core::model_client::SharedModelClient = mock.clone();
+    let (engine, handle) = Engine::new_with_model_client(
+        deterministic_engine_config(workspace.path()),
+        &Config::default(),
+        client,
+    );
+    let task = tokio::spawn(engine.run());
+
+    handle
+        .send(external_user_message_op(
+            "Answer this question.",
+            AppMode::Agent,
+            &Config::default(),
+        ))
+        .await
+        .expect("send turn");
+
+    let mut rx = handle.rx_event.write().await;
+    loop {
+        let event = tokio::time::timeout(model_turn_event_timeout(), rx.recv())
+            .await
+            .expect("timed out waiting for turn")
+            .expect("engine event stream closed");
+        if let Event::TurnComplete {
+            status,
+            error,
+            error_source,
+            ..
+        } = event
+        {
+            assert_eq!(status, TurnOutcomeStatus::Failed, "{error:?}");
+            assert_eq!(
+                error_source,
+                Some(crate::core::events::TurnErrorSource::Model),
+                "a stream-open failure must classify as a model transport failure"
+            );
+            let error = error.expect("the terminal carries the provider failure");
+            assert!(
+                error.contains("connection refused"),
+                "the provider's own failure must stay first: {error}"
+            );
+            break;
+        }
+    }
+    drop(rx);
+    task.abort();
+}
+
+/// The step ceiling is local engine policy, not a provider failure: the
+/// terminal `TurnComplete` names `Runtime` so a host reports the budget stop
+/// instead of retrying the model route.
+#[tokio::test]
+async fn step_budget_exhaustion_is_a_runtime_terminal_error() {
+    use crate::llm_client::mock::{MockLlmClient, canned};
+
+    let workspace = tempdir().expect("tempdir");
+    let mock = std::sync::Arc::new(MockLlmClient::new(
+        (0..8)
+            .map(|index| {
+                canned::tool_call_turn(&format!("call_{index}"), "definitely_not_a_real_tool", "{}")
+            })
+            .collect(),
+    ));
+    let client: crate::core::model_client::SharedModelClient = mock.clone();
+    let engine_config = EngineConfig {
+        max_steps: 2,
+        ..deterministic_engine_config(workspace.path())
+    };
+    let (engine, handle) =
+        Engine::new_with_model_client(engine_config, &Config::default(), client);
+    let task = tokio::spawn(engine.run());
+
+    handle
+        .send(external_user_message_op(
+            "Keep working until stopped.",
+            AppMode::Agent,
+            &Config::default(),
+        ))
+        .await
+        .expect("send turn");
+
+    let mut rx = handle.rx_event.write().await;
+    loop {
+        let event = tokio::time::timeout(model_turn_event_timeout(), rx.recv())
+            .await
+            .expect("timed out waiting for turn")
+            .expect("engine event stream closed");
+        if let Event::TurnComplete {
+            status,
+            error,
+            error_source,
+            ..
+        } = event
+        {
+            assert_eq!(
+                status,
+                TurnOutcomeStatus::Failed,
+                "a model that never stops must not report success: {error:?}"
+            );
+            assert_eq!(
+                error_source,
+                Some(crate::core::events::TurnErrorSource::Runtime),
+                "step-budget exhaustion is local engine policy, not a model failure"
+            );
+            let error = error.expect("the ceiling must carry a reason");
+            assert!(
+                error.contains("Maximum model steps reached"),
+                "the stop must name the limit: {error}"
+            );
+            break;
+        }
+    }
+    drop(rx);
+    task.abort();
+    assert!(
+        mock.call_count() <= 4,
+        "the ceiling must bound requests, saw {}",
+        mock.call_count()
+    );
+}
+
 /// R1: the per-step stream cap is overridable, and a tiny cap actually cuts
 /// the stream off instead of accumulating without bound.
 #[tokio::test]

@@ -215,6 +215,9 @@ impl Engine {
             } else {
                 let _ = self.send_event(Event::status(error.clone())).await;
             }
+            // Both arms are local engine policy: a step ceiling, or the
+            // no-progress guard giving up on the response pattern.
+            turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
         } else {
             let notice = match denial_action {
