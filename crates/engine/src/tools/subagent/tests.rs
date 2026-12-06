@@ -31037,3 +31037,56 @@ fn unprunable_oversized_store_emits_non_transient_state_error_envelope() {
     assert_ne!(envelope.code, "transient");
     assert!(envelope.message.contains(SUBAGENT_STORE_SIZE_LIMIT_MARKER));
 }
+
+#[tokio::test]
+async fn delegated_subagent_refuses_saved_acp_profile_in_start_and_roster() {
+    let _home = crate::test_support::SealedHome::new();
+    let agents_dir = codewhale_runtime::config::user_config_dir()
+        .expect("user config dir")
+        .join("agents");
+    std::fs::create_dir_all(&agents_dir).expect("agents dir");
+    std::fs::write(
+        agents_dir.join("acp-devin.toml"),
+        "id = \"acp-devin\"\nmodel = \"model-b\"\n[whale]\nexternal_agent_id = \"devin\"\nexternal_agent_transport = \"acp\"\n",
+    )
+    .expect("write acp profile");
+
+    let tmp = tempdir().expect("tempdir");
+    let manager = new_shared_subagent_manager(tmp.path().to_path_buf(), 1);
+    let mut runtime = stub_runtime();
+    runtime.context.workspace = tmp.path().to_path_buf();
+    let tool = AgentTool::new(manager, runtime);
+
+    let err = tool
+        .execute(
+            json!({"action": "start", "profile": "acp-devin", "prompt": "check"}),
+            &ToolContext::new(tmp.path()),
+        )
+        .await
+        .expect_err("delegated start of saved ACP profile must fail closed");
+    assert!(
+        matches!(err, ToolError::PermissionDenied(_)),
+        "expected PermissionDenied, got {err:?}"
+    );
+    assert!(
+        err.to_string()
+            .contains(crate::saved_whales::ACP_FLEET_UNAVAILABLE),
+        "{err}"
+    );
+
+    let roster_result = tool
+        .execute(json!({"action": "roster"}), &ToolContext::new(tmp.path()))
+        .await
+        .expect("roster action");
+    let payload: Value = serde_json::from_str(&roster_result.content).expect("roster JSON");
+    let entry = payload["profiles"]
+        .as_array()
+        .expect("profiles array")
+        .iter()
+        .find(|row| row["member_id"] == "acp-devin")
+        .expect("acp-devin entry in roster");
+    assert!(
+        entry.to_string().contains(crate::saved_whales::ACP_FLEET_UNAVAILABLE),
+        "{entry}"
+    );
+}

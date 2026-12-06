@@ -10,9 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - The **Agents** section in `/model` lists external agents such as Antigravity and Devin. Search by agent name or type `agents`. The route column shows whether an installed agent uses ACP or direct CLI.
-- Use `/agents edit <id>` or `/whales edit <id>` to create or update a named personal ACP agent. Choose a runnable harness such as Antigravity or Devin, then its default or a model offered by that harness.
-- Saved whales can use an explicit ACP transport and the agent’s default or an exact offered model. A withdrawn or unconfirmed model stops the session before its first prompt. Open these whales interactively, since Fleet cannot enforce delegated tool permissions in the external agent.
 - Use `/agents edit <id>` or `/whales edit <id>` to create or update a named personal ACP agent. Choose a runnable harness such as Antigravity or Devin, then its default or a model offered by that harness. The profile list and `/agents show <id>` display the saved harness, transport and model.
+- Saved whales can use an explicit ACP transport and the agent’s default or an exact offered model. A withdrawn or unconfirmed model stops the session before its first prompt. Open these whales interactively, since Fleet cannot enforce delegated tool permissions in the external agent.
 
 - The `bash` tool’s optional `skill_script` parameter can launch a native skill’s local JavaScript or shell companion and record its path and the SHA-256 of the entry source supplied to the interpreter. Companion checks read from the resolved skill directory.
 - In `/model`, click **Pin** or **Unpin** beside the highlighted model. Press **Enter** to use it for this session, or choose **Set startup** to use it now and save it for future sessions. The actions stay beside the model while searching and in terminals as small as 40 columns by 12 rows.
