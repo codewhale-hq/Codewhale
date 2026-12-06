@@ -8796,7 +8796,9 @@ mod tests {
         let store = ConfigStore::load(Some(config.clone())).unwrap();
         let error = run_config_doctor(&store).unwrap_err().to_string();
         assert!(
-            error.contains(selected.to_str().unwrap()) && error.contains(config.to_str().unwrap()),
+            error.contains(&codewhale_config::quote_os_path(
+                &selected.canonicalize().unwrap()
+            )) && error.contains(&codewhale_config::quote_os_path(store.path())),
             "{error}"
         );
         assert!(
