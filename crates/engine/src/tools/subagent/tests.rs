@@ -19217,6 +19217,33 @@ fn operator_model_for_subagent_enumerates_from_catalog_facade() {
 }
 
 #[test]
+fn operator_model_for_subagent_preserves_custom_base_url_model_without_live_catalog() {
+    let _env = crate::test_support::lock_test_env();
+    let _live = crate::provider_lake::lock_live_snapshot();
+    crate::provider_lake::clear_live_snapshot();
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut config = codewhale_runtime::config::Config::default().with_legacy_root(
+        Some("test-key".to_string()),
+        Some("http://127.0.0.1:8080/v1".to_string()),
+    );
+    config.default_text_model = Some("mock-fleet-model".to_string());
+    let client = CodewhaleClient::new(&config).expect("custom base_url client");
+    let mut runtime = stub_runtime();
+    runtime.client = client;
+    runtime.api_config = Some(std::sync::Arc::new(config));
+    runtime.model = "mock-fleet-model".to_string();
+
+    assert_eq!(operator_model_for_subagent(&runtime), "mock-fleet-model");
+    let inherited = ensure_subagent_model_for_provider(
+        &runtime,
+        &ModelRoute::Inherit,
+        "mock-fleet-model".to_string(),
+    )
+    .expect("inherit on custom base_url should preserve parent model");
+    assert_eq!(inherited, "mock-fleet-model");
+}
+
+#[test]
 fn normalize_requested_subagent_model_is_provider_aware() {
     assert_eq!(
         normalize_requested_subagent_model(

@@ -23121,6 +23121,11 @@ fn fallback_subagent_assignment_route(
 fn operator_model_for_subagent(runtime: &SubAgentRuntime) -> String {
     let provider = runtime.client.api_provider();
     if is_declared_subagent_model(&runtime.client, &runtime.model)
+        || (!runtime.model.trim().is_empty()
+            && codewhale_config::provider_preserves_custom_base_url_model(
+                provider,
+                runtime.client.base_url(),
+            ))
         || codewhale_runtime::config::validate_route(provider, &runtime.model).is_ok()
     {
         return runtime.model.clone();
