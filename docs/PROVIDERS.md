@@ -824,6 +824,34 @@ codewhale --provider sglang --model <model>
 
 SGLang's default port 30000 matches Codewhale's `SGLANG_BASE_URL`.
 
+### Rapid-MLX (Apple Silicon)
+
+Rapid-MLX is an OpenAI-compatible MLX server for Apple Silicon Macs.
+
+```bash
+pip install rapid-mlx
+rapid-mlx serve mlx-community/Qwen3.5-4B-MLX-4bit --port 8000
+```
+
+Rapid-MLX has no bundled provider row, so pin it as a named OpenAI-compatible
+route in `config.toml`, as in the Tinker example above.
+
+```toml
+provider = "rapid-mlx"
+
+[providers.rapid-mlx]
+kind = "openai-compatible"
+base_url = "http://127.0.0.1:8000/v1"
+model = "mlx-community/Qwen3.5-4B-MLX-4bit"
+auth_mode = "none"
+```
+
+Use `127.0.0.1` for the local server. Port 8000 is also vLLM's default. If
+both servers run, choose another `--port` for Rapid-MLX and update `base_url`
+to match. Set `model` to the ID the server lists at `GET /v1/models`. If you
+start Rapid-MLX with `--api-key`, remove `auth_mode = "none"` and set
+`api_key_env` to the name of the environment variable that holds the key.
+
 ### Pinning a local route in config
 
 ```toml
