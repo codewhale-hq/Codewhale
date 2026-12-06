@@ -121,6 +121,8 @@ allow = [
     "CC0-1.0",
     "BSL-1.0",
     "CDLA-Permissive-2.0",
+    "BlueOak-1.0.0",
+    "Python-2.0.1",
 ]
 # License exceptions for specific crates if needed
 exceptions = []

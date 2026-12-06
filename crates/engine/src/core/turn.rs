@@ -125,9 +125,9 @@ pub struct TurnContext {
     /// cause, not on the context budget the recovery was trying to fix.
     pub context_recovery_rejection: Option<anyhow::Error>,
     /// Producer of [`Self::context_recovery_rejection`], stored where the
-    /// rejection is: a provider rejection is [`TurnErrorSource::Model`];
+    /// rejection is: a provider rejection is [`crate::core::events::TurnErrorSource::Model`];
     /// the local compaction-disabled and compaction-thrash refusals are
-    /// [`TurnErrorSource::Runtime`]. Consumed together with the rejection.
+    /// [`crate::core::events::TurnErrorSource::Runtime`]. Consumed together with the rejection.
     pub context_recovery_source: Option<super::events::TurnErrorSource>,
     pub recent_actions: Vec<RecentReviewAction>,
 

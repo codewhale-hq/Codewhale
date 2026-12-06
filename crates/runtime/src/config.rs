@@ -9485,7 +9485,7 @@ pub const KIMI_CODE_K31_MODELS: [&str; 2] =
     [KIMI_CODE_K31_PRO_MODEL, KIMI_CODE_K31_PRO_HIGHSPEED_MODEL];
 
 /// The K3.1 direct-platform spellings as one fact, beside the K3-era
-/// [`MOONSHOT_DIRECT_PLATFORM_MODELS`] roster (same consumers).
+/// `MOONSHOT_DIRECT_PLATFORM_MODELS` roster (same consumers).
 pub const MOONSHOT_KIMI_K31_MODELS: [&str; 2] = [
     MOONSHOT_KIMI_K31_PRO_MODEL,
     MOONSHOT_KIMI_K31_PRO_HIGHSPEED_MODEL,

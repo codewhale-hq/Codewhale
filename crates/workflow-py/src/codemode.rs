@@ -560,19 +560,19 @@ fn extract_name_list(arg: Option<ObjectRef<'_>>) -> Vec<String> {
 
 fn extract_input_object(args: &CallArgs, pos: usize) -> Result<Value, MontyException> {
     let mut map = Map::new();
-    if let Some(first) = args.arg(pos) {
-        if first.type_name() != "NoneType" {
-            let json_val = monty_ref_to_json(first).map_err(|err| {
-                MontyException::new(ExcType::TypeError, Some(format!("tools.call(): {err}")))
-            })?;
-            match json_val {
-                Value::Object(obj) => map = obj,
-                _ => {
-                    return Err(MontyException::new(
-                        ExcType::TypeError,
-                        Some("tools.call(): `input` must be a dict".to_string()),
-                    ));
-                }
+    if let Some(first) = args.arg(pos)
+        && first.type_name() != "NoneType"
+    {
+        let json_val = monty_ref_to_json(first).map_err(|err| {
+            MontyException::new(ExcType::TypeError, Some(format!("tools.call(): {err}")))
+        })?;
+        match json_val {
+            Value::Object(obj) => map = obj,
+            _ => {
+                return Err(MontyException::new(
+                    ExcType::TypeError,
+                    Some("tools.call(): `input` must be a dict".to_string()),
+                ));
             }
         }
     }
