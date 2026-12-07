@@ -116,7 +116,7 @@ describe("Computer Use download qualification", () => {
   });
   it("qualifies the download from the receipt when the API is unreachable", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const fetcher = stub(status(403), redirect(OBJECT_URL), Response.json(receipt()), redirect(OBJECT_URL));
+    const fetcher = stub(status(403), redirect(OBJECT_URL), Response.json(receipt()), redirect(OBJECT_URL), status(404));
     expect(await getComputerUseRelease()).toEqual({
       status: "ready", version: "0.3.0", sha256, size: 80000000, verification: "receipt",
       url: `${COMPUTER_USE_REPO}/releases/tag/v0.3.0`,
@@ -126,12 +126,13 @@ describe("Computer Use download qualification", () => {
     expect(fetcher.mock.calls.map(c => [c[0], c[1].method ?? "GET", c[1].redirect])).toEqual([
       [API_LATEST, "GET", undefined], [WEB_RECEIPT, "GET", "manual"], [OBJECT_URL, "GET", "manual"],
       [`${COMPUTER_USE_REPO}/releases/download/v0.3.0/${archive}`, "HEAD", "manual"],
+      [`${COMPUTER_USE_REPO}/releases/download/v0.3.0/windows-preview.json`, "GET", "manual"],
     ]);
     expect(fetcher.mock.calls.every(c => !("Authorization" in (c[1].headers ?? {})))).toBe(true);
   });
   it("accepts a directly served archive and a permanent redirect for the receipt", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    stub(status(403), new Response(null, { status: 301, headers: { location: OBJECT_URL } }), Response.json(receipt()), status(200));
+    stub(status(403), new Response(null, { status: 301, headers: { location: OBJECT_URL } }), Response.json(receipt()), status(200), status(404));
     expect(await getComputerUseRelease()).toMatchObject({ status: "ready", verification: "receipt" });
   });
   it.each([
@@ -178,18 +179,65 @@ describe("Computer Use download qualification", () => {
   });
   it("confirms the disk image is served before offering it from the receipt fallback", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    let fetcher = stub(status(403), redirect(OBJECT_URL), Response.json(imageReceipt()), redirect(OBJECT_URL), redirect(OBJECT_URL));
+    let fetcher = stub(status(403), redirect(OBJECT_URL), Response.json(imageReceipt()), redirect(OBJECT_URL), redirect(OBJECT_URL), status(404));
     expect(await getComputerUseRelease()).toMatchObject({
       status: "ready", verification: "receipt",
       dmg: { downloadUrl: `${COMPUTER_USE_REPO}/releases/download/v0.3.0/${image}`, size: 81000000, sha256: imageSha },
     });
     expect(fetcher.mock.calls[4][0]).toBe(`${COMPUTER_USE_REPO}/releases/download/v0.3.0/${image}`);
     expect(fetcher.mock.calls[4][1].method).toBe("HEAD");
-    fetcher = stub(status(403), redirect(OBJECT_URL), Response.json(imageReceipt()), redirect(OBJECT_URL), status(404));
+    fetcher = stub(status(403), redirect(OBJECT_URL), Response.json(imageReceipt()), redirect(OBJECT_URL), status(404), status(404));
     const withoutImage = await getComputerUseRelease();
     expect(withoutImage).toMatchObject({ status: "ready", verification: "receipt" });
     expect(withoutImage).not.toHaveProperty("dmg");
-    expect(fetcher).toHaveBeenCalledTimes(5);
+    expect(fetcher).toHaveBeenCalledTimes(6);
+  });
+  it("qualifies the Windows x64 preview through the receipt fallback when the GitHub API is rate-limited", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const winHeadOk = new Response(null, { status: 200, headers: { "content-length": "33871500" } });
+    const sums = new Response(`${windowsSha}  ${windowsZip}\r\n`, { status: 200 });
+    const fetcher = stub(
+      status(403),
+      redirect(OBJECT_URL),
+      Response.json(imageReceipt()),
+      redirect(OBJECT_URL),
+      redirect(OBJECT_URL),
+      redirect(OBJECT_URL),
+      Response.json(windowsReceipt()),
+      redirect(OBJECT_URL),
+      sums,
+      redirect(OBJECT_URL),
+      winHeadOk,
+    );
+    expect(await getComputerUseRelease()).toMatchObject({
+      status: "ready",
+      verification: "receipt",
+      dmg: { downloadUrl: `${COMPUTER_USE_REPO}/releases/download/v0.3.0/${image}`, size: 81000000, sha256: imageSha },
+      windows: {
+        downloadUrl: `${COMPUTER_USE_REPO}/releases/download/v0.3.0/${windowsZip}`,
+        size: 33871500,
+        sha256: windowsSha,
+        signed: false,
+        receiptUrl: `${COMPUTER_USE_REPO}/releases/download/v0.3.0/windows-preview.json`,
+        checksumsUrl: `${COMPUTER_USE_REPO}/releases/download/v0.3.0/SHA256SUMS-windows.txt`,
+      },
+    });
+    expect(fetcher.mock.calls[9]).toEqual([
+      `${COMPUTER_USE_REPO}/releases/download/v0.3.0/${windowsZip}`,
+      expect.objectContaining({ method: "HEAD", redirect: "manual" }),
+    ]);
+    stub(
+      status(403),
+      redirect(OBJECT_URL),
+      Response.json(receipt()),
+      redirect(OBJECT_URL),
+      redirect(OBJECT_URL),
+      Response.json(windowsReceipt()),
+      status(404),
+    );
+    const macOnly = await getComputerUseRelease();
+    expect(macOnly).toMatchObject({ status: "ready", verification: "receipt" });
+    expect(macOnly).not.toHaveProperty("windows");
   });
   it("offers the Windows x64 preview only when the uploaded archive and windows-preview.json agree", () => {
     const withWin = {

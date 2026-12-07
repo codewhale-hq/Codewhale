@@ -13,6 +13,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Added
 
+- Qualified Windows x64 Computer Use preview downloads (`windows-preview.json`, `SHA256SUMS-windows.txt`, and `HEAD` asset size verification) in the `/computer-use` receipt-fallback path so the Windows download button and checksum links appear reliably even when unauthenticated GitHub API lookups are rate-limited.
 - Updated `/computer-use`, `/plugins`, and product availability on `codewhale.net` for Computer Use `v0.17.4` with macOS + Windows x64 parity, direct Windows x64 preview download qualification (`windows-preview.json` + SHA-256 verification), Windows PowerShell MCP setup commands, and refreshed marketplace catalog version metadata.
 - Request-scoped per-turn `[harness]` telemetry meter (step, context window usage, cumulative input/cached/output tokens, estimated cost, elapsed time, and `>=50%` `prune_context` hint) injected after step 0 without mutating session history or invalidating the frozen KV prefix (`CODEWHALE_HARNESS_METER=0` opts out), plus `"lean"` verbosity support and a tighter `CORE_EXECUTION_PROFILE_PROMPT`.
 - Model-assisted `prune_context` deferred tool (`inspect` / `apply` with `offload` and `remove`, auto-activated at `>=50%` context with active-turn and tool-pair protection), `DEFAULT_COMPACTION_TRIGGER_PERCENT` raised to `85%` (keeping the `75%` high-pressure warning boundary), and calm wall-clock context-drop feedback in the TUI metrics line honoring `Hold still` and `ascii_safe`.
