@@ -4580,6 +4580,12 @@ impl Engine {
                             let event = if due {
                                 let manager = self.subagent_manager.clone();
                                 let session_id = active_session_id.clone();
+                                let coordinator_busy = self
+                                    .turn_controls
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .active
+                                    .is_some();
                                 match codewhale_runtime::runtime_control::owner_work(move || {
                                     let mut manager = manager.blocking_write();
                                     let degraded = match manager.cleanup_for_session(
@@ -4598,11 +4604,38 @@ impl Engine {
                                             None => return Err(error),
                                         },
                                     };
-                                    Ok((agent_list_event(&manager, &session_id), degraded))
+                                    let now_ms = std::time::SystemTime::now()
+                                        .duration_since(std::time::UNIX_EPOCH)
+                                        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+                                        .unwrap_or(0);
+                                    let stall_post = manager.check_and_nudge_fleet_stall(
+                                        &session_id,
+                                        coordinator_busy,
+                                        now_ms,
+                                    );
+                                    Ok((
+                                        agent_list_event(&manager, &session_id),
+                                        degraded,
+                                        stall_post,
+                                    ))
                                 })
                                 .await
                                 {
-                                    Ok((event, degraded)) => {
+                                    Ok((event, degraded, stall_post)) => {
+                                        if let Some(post) = stall_post {
+                                            let seq = post.seq;
+                                            let _ = self
+                                                .send_event(Event::SubAgentMailbox {
+                                                    owner_session_id: active_session_id.clone(),
+                                                    turn_id: "fleet_board".to_string(),
+                                                    seq,
+                                                    message: crate::tools::subagent::MailboxMessage::FleetBoardPost {
+                                                        agent_id: "monitor".to_string(),
+                                                        post,
+                                                    },
+                                                })
+                                                .await;
+                                        }
                                         if let Some((reason, first, path)) = &degraded {
                                             let path =
                                                 path.as_deref().unwrap_or(".codewhale/state");

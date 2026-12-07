@@ -12,6 +12,15 @@ pub const DEFAULT_BOARD_READ_LIMIT: usize = 50;
 pub const MAX_BOARD_READ_LIMIT: usize = 100;
 pub const DEFAULT_BOARD_WAIT_TIMEOUT_SECS: u64 = 30;
 pub const MAX_BOARD_WAIT_TIMEOUT_SECS: u64 = 120;
+pub const STALL_GRACE_MS: u64 = 20_000;
+pub const STALL_COOLDOWN_MS: u64 = 60_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FleetStallNudge {
+    pub target: String,
+    pub head_seq: u64,
+    pub reason: String,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -258,7 +267,7 @@ impl FleetBoardState {
         self.posts.push_back(post.clone());
 
         let author_key = normalize_member_key(&author);
-        if !author_key.is_empty() {
+        if !author_key.is_empty() && author_key != "monitor" && author_key != "user" {
             let entry = self
                 .members
                 .entry(author_key)
@@ -448,6 +457,119 @@ impl FleetBoardState {
     }
 }
 
+fn post_contains_done_marker(body: &str) -> bool {
+    body.to_ascii_lowercase().contains("[done]")
+}
+
+fn is_worker_member_key(key: &str) -> bool {
+    key != "coordinator" && key != "monitor" && key != "user"
+}
+
+#[must_use]
+pub fn evaluate_fleet_stall(
+    board: &FleetBoardState,
+    coordinator_busy: bool,
+    now_ms: u64,
+) -> Option<FleetStallNudge> {
+    let latest_activity_post = board
+        .posts
+        .iter()
+        .rev()
+        .find(|p| p.kind != FleetBoardPostKind::Stall)?;
+    let head_seq = latest_activity_post.seq;
+    let has_non_killed_worker = board
+        .members
+        .iter()
+        .any(|(key, m)| is_worker_member_key(key) && m.state != FleetBoardMemberState::Killed);
+    if !has_non_killed_worker {
+        return None;
+    }
+    if coordinator_busy {
+        return None;
+    }
+    let any_worker_working = board
+        .members
+        .iter()
+        .any(|(key, m)| is_worker_member_key(key) && m.state == FleetBoardMemberState::Working);
+    if any_worker_working {
+        return None;
+    }
+    if now_ms.saturating_sub(latest_activity_post.created_at_ms) < STALL_GRACE_MS {
+        return None;
+    }
+    let latest_worker_post_seq = board
+        .posts
+        .iter()
+        .rev()
+        .find(|p| {
+            let author = normalize_member_key(&p.author);
+            is_worker_member_key(&author) && p.kind != FleetBoardPostKind::Stall
+        })
+        .map_or(0, |p| p.seq);
+    let latest_coordinator_done_seq = board
+        .posts
+        .iter()
+        .rev()
+        .find(|p| {
+            normalize_member_key(&p.author) == "coordinator" && post_contains_done_marker(&p.body)
+        })
+        .map_or(0, |p| p.seq);
+    if latest_coordinator_done_seq > 0 && latest_coordinator_done_seq >= latest_worker_post_seq {
+        return None;
+    }
+    let cooldown_active = |target: &str| -> bool {
+        let Some((last_seq, last_target, last_at)) = board.last_stall_nudge.as_ref() else {
+            return false;
+        };
+        if *last_seq == head_seq && last_target.eq_ignore_ascii_case(target) {
+            return true;
+        }
+        now_ms.saturating_sub(*last_at) < STALL_COOLDOWN_MS
+    };
+
+    for (key, member) in &board.members {
+        if !is_worker_member_key(key) || member.state != FleetBoardMemberState::Waiting {
+            continue;
+        }
+        let has_unread_mention = board.posts.iter().any(|p| {
+            p.seq > member.last_read_seq
+                && p.kind != FleetBoardPostKind::Stall
+                && normalize_member_key(&p.author) != *key
+                && p.mentions.iter().any(|m| m == key || m == "all")
+        });
+        if has_unread_mention {
+            if cooldown_active(&member.name) {
+                return None;
+            }
+            return Some(FleetStallNudge {
+                target: member.name.clone(),
+                head_seq,
+                reason: "unread @mention while waiting".to_string(),
+            });
+        }
+    }
+
+    let coord_read_seq = board
+        .members
+        .get("coordinator")
+        .map_or(0, |m| m.last_read_seq);
+    let coord_post_seq = board
+        .members
+        .get("coordinator")
+        .map_or(0, |m| m.last_post_seq);
+    if latest_worker_post_seq > coord_read_seq && latest_worker_post_seq > coord_post_seq {
+        if cooldown_active("coordinator") {
+            return None;
+        }
+        return Some(FleetStallNudge {
+            target: "coordinator".to_string(),
+            head_seq,
+            reason: "unread worker updates while idle".to_string(),
+        });
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -506,5 +628,94 @@ mod tests {
         assert_eq!(board.posts.len(), MAX_BOARD_POSTS);
         assert_eq!(board.head_seq(), (MAX_BOARD_POSTS + 25) as u64);
         assert_eq!(board.posts.front().expect("front").seq, 26);
+    }
+
+    #[test]
+    fn evaluate_fleet_stall_detects_waiting_mentions_idle_coordinator_done_and_cooldown() {
+        let mut board = FleetBoardState::default();
+        board.upsert_member_state(
+            "scout-1",
+            Some("a1".into()),
+            Some("explore".into()),
+            Some("step-5".into()),
+            Some("shared".into()),
+            FleetBoardMemberState::Working,
+            None,
+        );
+        let p1 = board.append_post(
+            "coordinator".into(),
+            None,
+            vec![],
+            "@scout-1 check crates".into(),
+            FleetBoardPostKind::Brief,
+        );
+        let after_grace = p1.created_at_ms + STALL_GRACE_MS + 1_000;
+        assert!(evaluate_fleet_stall(&board, false, after_grace).is_none());
+
+        board.upsert_member_state(
+            "scout-1",
+            Some("a1".into()),
+            None,
+            None,
+            None,
+            FleetBoardMemberState::Waiting,
+            Some("@mentions".into()),
+        );
+        assert!(evaluate_fleet_stall(&board, true, after_grace).is_none());
+        assert!(evaluate_fleet_stall(&board, false, p1.created_at_ms + 1_000).is_none());
+
+        let nudge = evaluate_fleet_stall(&board, false, after_grace).expect("mention stall");
+        assert_eq!(nudge.target, "scout-1");
+        assert_eq!(nudge.head_seq, 1);
+
+        board.last_stall_nudge = Some((nudge.head_seq, nudge.target.clone(), after_grace));
+        let _ = board.append_post(
+            "monitor".into(),
+            None,
+            vec!["scout-1".into()],
+            "@scout-1 [stall] unread #1".into(),
+            FleetBoardPostKind::Stall,
+        );
+        assert!(evaluate_fleet_stall(&board, false, after_grace + 5_000).is_none());
+        assert!(
+            evaluate_fleet_stall(&board, false, after_grace + STALL_COOLDOWN_MS + 10_000).is_none()
+        );
+
+        board.last_stall_nudge = None;
+        let _ = board.read_for("scout-1", 0, None, 10, false);
+        let p2 = board.append_post(
+            "scout-1".into(),
+            None,
+            vec![],
+            "@coordinator [done] checked crates".into(),
+            FleetBoardPostKind::Message,
+        );
+        board.upsert_member_state(
+            "scout-1",
+            Some("a1".into()),
+            None,
+            None,
+            None,
+            FleetBoardMemberState::Done,
+            None,
+        );
+        let after_p2 = p2.created_at_ms + STALL_GRACE_MS + 1_000;
+        let coord_nudge = evaluate_fleet_stall(&board, false, after_p2).expect("coord stall");
+        assert_eq!(coord_nudge.target, "coordinator");
+
+        let _ = board.read_for("coordinator", 0, None, 10, false);
+        assert!(evaluate_fleet_stall(&board, false, after_p2 + STALL_COOLDOWN_MS).is_none());
+
+        let p3 = board.append_post(
+            "coordinator".into(),
+            None,
+            vec![],
+            "[done] All checks complete.".into(),
+            FleetBoardPostKind::Message,
+        );
+        assert!(
+            evaluate_fleet_stall(&board, false, p3.created_at_ms + STALL_GRACE_MS + 1_000)
+                .is_none()
+        );
     }
 }

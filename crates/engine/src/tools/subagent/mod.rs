@@ -119,6 +119,7 @@ pub use advisor::{
 pub use board::{
     FleetBoardMemberCursor, FleetBoardMemberState, FleetBoardPost, FleetBoardPostKind,
     FleetBoardSnapshot, FleetBoardState, FleetPlan, FleetPlanGoal, FleetPlanThread,
+    FleetStallNudge, evaluate_fleet_stall,
 };
 use codewhale_models::Role;
 #[allow(unused_imports)]
@@ -9807,6 +9808,35 @@ impl SubAgentManager {
         routed
     }
 
+    pub fn check_and_nudge_fleet_stall(
+        &mut self,
+        session: &str,
+        coordinator_busy: bool,
+        now_ms: u64,
+    ) -> Option<board::FleetBoardPost> {
+        let nudge = {
+            let board = self.fleet_boards.get(session)?;
+            board::evaluate_fleet_stall(board, coordinator_busy, now_ms)?
+        };
+        if let Some(board) = self.fleet_boards.get_mut(session) {
+            board.last_stall_nudge = Some((nudge.head_seq, nudge.target.clone(), now_ms));
+        }
+        let body = format!(
+            "@{} [stall] unread #{} — {}",
+            nudge.target, nudge.head_seq, nudge.reason
+        );
+        let post = self.fleet_board_post(
+            session,
+            "monitor".to_string(),
+            None,
+            vec![nudge.target],
+            body,
+            board::FleetBoardPostKind::Stall,
+        );
+        let _ = self.fleet_board_route_mentions(session, &post);
+        Some(post)
+    }
+
     fn resume_from_checkpoint_with_policy_and_override(
         &mut self,
         manager_handle: SharedSubAgentManager,
@@ -16256,6 +16286,103 @@ fn emit_fleet_mailbox_event(
     });
 }
 
+fn normalize_fork_start_input(input: &mut Value) -> Result<(), ToolError> {
+    let Some(fork_raw) = optional_input_str(input, &["fork"])?
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+    else {
+        return Ok(());
+    };
+    let explicit_fork_context =
+        parse_optional_bool(input, &["fork_context", "forkContext", "inherit_context"])?;
+    let explicit_resume_from = optional_input_str(input, &["resume_from", "resumeFrom"])?
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if explicit_fork_context == Some(false) {
+        return Err(ToolError::invalid_input(
+            "fork cannot be combined with fork_context=false".to_string(),
+        ));
+    }
+    let Some(obj) = input.as_object_mut() else {
+        return Ok(());
+    };
+    if fork_raw.eq_ignore_ascii_case("coordinator") {
+        if explicit_resume_from.is_some() {
+            return Err(ToolError::invalid_input(
+                "fork=\"coordinator\" cannot be combined with resume_from".to_string(),
+            ));
+        }
+        obj.insert("fork_context".to_string(), json!(true));
+    } else {
+        if let Some(existing) = explicit_resume_from.as_deref()
+            && existing != fork_raw
+        {
+            return Err(ToolError::invalid_input(format!(
+                "fork=\"{fork_raw}\" conflicts with resume_from=\"{existing}\""
+            )));
+        }
+        obj.insert("resume_from".to_string(), json!(fork_raw));
+    }
+    Ok(())
+}
+
+fn parse_start_fanout(input: &Value) -> Result<Option<Vec<Option<String>>>, ToolError> {
+    let shards_val = input
+        .get("shards")
+        .filter(|v| !v.is_null())
+        .or_else(|| input.get("tasks").filter(|v| !v.is_null()));
+    let count_val = input
+        .get("count")
+        .filter(|v| !v.is_null())
+        .or_else(|| input.get("n").filter(|v| !v.is_null()));
+    if shards_val.is_some() && count_val.is_some() {
+        return Err(ToolError::invalid_input(
+            "shards/tasks and count/n are mutually exclusive on action=start".to_string(),
+        ));
+    }
+    if let Some(raw_shards) = shards_val {
+        let Some(arr) = raw_shards.as_array() else {
+            return Err(ToolError::invalid_input(
+                "shards/tasks must be a non-empty array of strings (1..=16)".to_string(),
+            ));
+        };
+        if arr.is_empty() || arr.len() > 16 {
+            return Err(ToolError::invalid_input(format!(
+                "shards/tasks length {} out of bounds (allowed 1..=16)",
+                arr.len()
+            )));
+        }
+        let mut out = Vec::with_capacity(arr.len());
+        for item in arr {
+            let text = item
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    ToolError::invalid_input(
+                        "each shards/tasks entry must be a non-empty string".to_string(),
+                    )
+                })?;
+            out.push(Some(text.to_string()));
+        }
+        return Ok(Some(out));
+    }
+    if let Some(raw_count) = count_val {
+        let count = raw_count.as_u64().ok_or_else(|| {
+            ToolError::invalid_input("count/n must be an integer between 2 and 16".to_string())
+        })?;
+        if !(2..=16).contains(&count) {
+            return Err(ToolError::invalid_input(format!(
+                "count/n value {count} out of bounds (allowed 2..=16)"
+            )));
+        }
+        return Ok(Some(vec![None; count as usize]));
+    }
+    Ok(None)
+}
+
 fn parse_agent_tool_action(input: &Value) -> Result<AgentToolAction, ToolError> {
     let Some(action) = optional_input_str(input, &["action", "op"])? else {
         return Ok(AgentToolAction::Start);
@@ -16569,6 +16696,23 @@ impl ToolSpec for AgentTool {
                 "resume_from": {
                     "type": "string",
                     "description": "Settled child agent_id or session name to fork into a new independent worker; each start makes another, so use action=followup to continue parked work. Its full transcript becomes the new child's context, continuing the lineage under a new role or profile (e.g. explore → implementer → verifier). Refused with fork_context=false, or for cross-workspace or missing sources."
+                },
+                "fork": {
+                    "type": "string",
+                    "description": "For start: \"coordinator\" forks your conversation prefix (fork_context=true), or a settled worker name/id forks from that worker's transcript (resume_from)."
+                },
+                "shards": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 16,
+                    "items": {"type": "string", "minLength": 1},
+                    "description": "For start: spawn <name>-1..k workers in one call, each with its slice appended to prompt."
+                },
+                "count": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 16,
+                    "description": "For start: spawn <name>-1..k homogeneous workers sharing prompt (mutually exclusive with shards)."
                 },
                 "body": {
                     "type": "string",
@@ -17516,6 +17660,148 @@ impl ToolSpec for AgentTool {
         .into_iter()
         .filter(|key| input.get(key).is_some())
         .collect();
+        let mut input = input;
+        normalize_fork_start_input(&mut input)?;
+        if let Some(fanout) = parse_start_fanout(&input)? {
+            let base_name = optional_input_str(&input, &["name", "session_name"])?
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    optional_input_str(&input, &["type", "agent_type", "role"])
+                        .ok()
+                        .flatten()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                })
+                .unwrap_or_else(|| "worker".to_string());
+            let base_prompt = optional_input_str(&input, &["prompt"])?
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ToolError::missing_field("prompt"))?
+                .to_string();
+            let requested_worktree = input
+                .get("worktree")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let fleet_mode_active = self.runtime.fleet_coordination;
+            let mut workers = Vec::new();
+            let mut errors = Vec::new();
+            for (idx, slice_opt) in fanout.into_iter().enumerate() {
+                let worker_name = format!("{base_name}-{}", idx + 1);
+                let worker_prompt = match slice_opt {
+                    Some(slice) => format!("{base_prompt}\n\nAssigned slice:\n{slice}"),
+                    None => base_prompt.clone(),
+                };
+                let mut shard_input = input.clone();
+                if let Some(obj) = shard_input.as_object_mut() {
+                    obj.remove("shards");
+                    obj.remove("tasks");
+                    obj.remove("count");
+                    obj.remove("n");
+                    obj.insert("name".to_string(), json!(worker_name));
+                    obj.insert("prompt".to_string(), json!(worker_prompt));
+                }
+                let mut shard_runtime = self.runtime.clone();
+                shard_runtime.context.execution.child_activation =
+                    context.execution.child_activation.clone();
+                match spawn_subagent_from_input(
+                    shard_input,
+                    self.manager.clone(),
+                    shard_runtime,
+                    false,
+                    None,
+                    None,
+                    None,
+                )
+                .await
+                {
+                    Ok((snapshot, _)) => {
+                        let resolved_name = subagent_result_display_name(&snapshot);
+                        if fleet_mode_active {
+                            let role_name = snapshot.agent_type.as_str().to_string();
+                            let model_name = snapshot.model.clone();
+                            let workspace_kind = if requested_worktree {
+                                "worktree".to_string()
+                            } else {
+                                "shared".to_string()
+                            };
+                            let brief_body = format!(
+                                "@{resolved_name} {}",
+                                board::truncate_utf8_bytes(worker_prompt.trim(), 600)
+                            );
+                            let (member, post) = {
+                                let mut manager = self.manager.write().await;
+                                let caller = manager.fleet_board_resolve_caller_name(
+                                    self.runtime.parent_agent_id.as_deref(),
+                                );
+                                let member = manager.fleet_board_set_member_state(
+                                    &context.state_namespace,
+                                    &resolved_name,
+                                    Some(snapshot.agent_id.clone()),
+                                    Some(role_name),
+                                    Some(model_name),
+                                    Some(workspace_kind),
+                                    board::FleetBoardMemberState::Working,
+                                    None,
+                                );
+                                let post = manager.fleet_board_post(
+                                    &context.state_namespace,
+                                    caller,
+                                    None,
+                                    vec![resolved_name.clone()],
+                                    brief_body,
+                                    board::FleetBoardPostKind::Brief,
+                                );
+                                (member, post)
+                            };
+                            emit_fleet_mailbox_event(
+                                self.runtime.event_tx.as_ref(),
+                                &context.state_namespace,
+                                MailboxMessage::FleetMemberState {
+                                    agent_id: snapshot.agent_id.clone(),
+                                    member,
+                                },
+                            );
+                            emit_fleet_mailbox_event(
+                                self.runtime.event_tx.as_ref(),
+                                &context.state_namespace,
+                                MailboxMessage::FleetBoardPost {
+                                    agent_id: self
+                                        .runtime
+                                        .parent_agent_id
+                                        .clone()
+                                        .unwrap_or_else(|| "coordinator".to_string()),
+                                    post,
+                                },
+                            );
+                        }
+                        workers.push(json!({
+                            "name": resolved_name,
+                            "agent_id": snapshot.agent_id,
+                            "role": snapshot.agent_type.as_str(),
+                            "model": snapshot.model,
+                            "status": subagent_status_name(&snapshot.status),
+                        }));
+                    }
+                    Err(err) => {
+                        errors.push(json!({
+                            "name": worker_name,
+                            "error": err.to_string(),
+                        }));
+                    }
+                }
+            }
+            let payload = json!({
+                "action": "start",
+                "batch": true,
+                "count": workers.len(),
+                "workers": workers,
+                "errors": errors,
+            });
+            return ToolResult::json(&payload)
+                .map_err(|e| ToolError::execution_failed(e.to_string()));
+        }
         let mut runtime = self.runtime.clone();
         runtime.context.execution.child_activation = context.execution.child_activation.clone();
         let raw_prompt_for_board = input

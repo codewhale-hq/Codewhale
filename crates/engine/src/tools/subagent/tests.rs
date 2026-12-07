@@ -7306,12 +7306,14 @@ fn subagent_tool_schemas_advertise_real_type_and_role_vocabulary() {
         "body",
         "channel",
         "coordination_contracts",
+        "count",
         "cwd",
         "deliverables",
         "detail",
         "detached",
         "exact_files",
         "expected_artifact",
+        "fork",
         "fork_context",
         "goal",
         "include_status",
@@ -7325,6 +7327,7 @@ fn subagent_tool_schemas_advertise_real_type_and_role_vocabulary() {
         "profile",
         "prompt",
         "resume_from",
+        "shards",
         "since",
         "thinking",
         "threads",
@@ -32591,6 +32594,54 @@ async fn fleet_board_switch_model_refuses_unknown_provider_route() {
         .await
         .expect_err("switch_model on missing worker must fail closed");
     assert!(!err.to_string().is_empty());
+}
+
+#[test]
+fn fleet_board_fork_alias_and_sharded_fanout_parsers_validate_inputs() {
+    let mut coord = json!({"action": "start", "prompt": "audit", "fork": "coordinator"});
+    normalize_fork_start_input(&mut coord).expect("coordinator fork");
+    assert_eq!(coord["fork_context"], true);
+
+    let mut peer = json!({"action": "start", "prompt": "audit", "fork": "scout-1"});
+    normalize_fork_start_input(&mut peer).expect("peer fork");
+    assert_eq!(peer["resume_from"], "scout-1");
+
+    let mut conflict =
+        json!({"action": "start", "prompt": "audit", "fork": "coordinator", "fork_context": false});
+    assert!(normalize_fork_start_input(&mut conflict).is_err());
+
+    let mut conflict_camel =
+        json!({"action": "start", "prompt": "audit", "fork": "coordinator", "forkContext": false});
+    assert!(normalize_fork_start_input(&mut conflict_camel).is_err());
+
+    let mut conflict_resume =
+        json!({"action": "start", "prompt": "audit", "fork": "scout-1", "resume_from": "scout-2"});
+    assert!(normalize_fork_start_input(&mut conflict_resume).is_err());
+
+    let mut conflict_resume_camel = json!({"action": "start", "prompt": "audit", "fork": "coordinator", "resumeFrom": "scout-1"});
+    assert!(normalize_fork_start_input(&mut conflict_resume_camel).is_err());
+
+    assert_eq!(
+        parse_start_fanout(&json!({"shards": null, "count": null})).expect("nulls ignored"),
+        None
+    );
+
+    let shards = parse_start_fanout(&json!({"shards": ["crates/a", "crates/b"]}))
+        .expect("valid shards")
+        .expect("some fanout");
+    assert_eq!(
+        shards,
+        vec![Some("crates/a".to_string()), Some("crates/b".to_string())]
+    );
+
+    let count = parse_start_fanout(&json!({"n": 3}))
+        .expect("valid count")
+        .expect("some fanout");
+    assert_eq!(count, vec![None, None, None]);
+
+    assert!(parse_start_fanout(&json!({"shards": ["a"], "count": 2})).is_err());
+    assert!(parse_start_fanout(&json!({"count": 17})).is_err());
+    assert!(parse_start_fanout(&json!({"shards": []})).is_err());
 }
 
 #[test]
