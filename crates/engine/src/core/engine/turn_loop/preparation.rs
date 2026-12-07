@@ -1070,8 +1070,12 @@ impl Engine {
                 .map(|v| u32::try_from(v).unwrap_or(u32::MAX)),
             ..Default::default()
         };
-        let cost_usd =
-            crate::pricing::calculate_turn_cost_from_usage(&self.session.model, &pricing_usage);
+        let cost_usd = crate::pricing::calculate_turn_cost_estimate_for_provider(
+            self.api_provider,
+            &self.session.model,
+            &pricing_usage,
+        )
+        .map(|estimate| estimate.usd);
         let pct = window_tokens
             .filter(|&w| w > 0)
             .map(|w| ((estimated_input as u64).saturating_mul(100) / w).min(100));

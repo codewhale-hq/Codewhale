@@ -59,11 +59,6 @@ pub(super) enum IrWorkflowRunStatus {
     BudgetExceeded,
 }
 
-/// Keep promoted artifacts compact without clipping ordinary evidence reports.
-/// A 900-character cap cut six-line source receipts in half during live Fleet
-/// acceptance, so downstream roles could not evaluate evidence the host had
-/// already approved.
-
 /// Model-facing run-record payloads carry only the newest events; the full
 /// stream persists per-event in `.codewhale/workflow-runs.jsonl` (#2974).
 const WORKFLOW_RESULT_EVENTS_TAIL: usize = 50;
@@ -4684,7 +4679,9 @@ mod tests {
 
     #[tokio::test]
     async fn workflow_tool_runs_python_script_end_to_end() {
-        let _retry = workflow_test_retry_guard();
+        {
+            let _retry = workflow_test_retry_guard();
+        }
         let tmp = tempfile::tempdir().unwrap();
         let (client, calls, _, config) = fake_chat_client_capturing("worker-ok").await;
         let manager = new_shared_subagent_manager(tmp.path().to_path_buf(), 4);
