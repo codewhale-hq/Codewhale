@@ -24,43 +24,43 @@
     "fixture_id": "representative-v1",
     "stages": {
       "base": {
-        "bytes": 5761,
-        "identity_sha256": "df227bb2b66a04a0770271cb9e65b2331a7ec1fbe23c5dca694fc8e08f48d975"
+        "bytes": 5679,
+        "identity_sha256": "0910dbf71264edd706a563150c637fbb500cd6f3d9b06d769b636809138cfb47"
       },
       "goal": {
-        "bytes": 6805,
+        "bytes": 6723,
         "delta_bytes": 81,
-        "identity_sha256": "55e8c340d2aa16350595a2695cab1e79627908c488ab4d24c667afdb330c0dc2"
+        "identity_sha256": "ea4433ae8750e947ea841ee55ce1a43a5a7ed75829da838bbf400dde60dfcc44"
       },
       "handoff": {
-        "bytes": 7194,
+        "bytes": 7112,
         "delta_bytes": 389,
-        "identity_sha256": "83600739b1e12117872006cced0c34360b22748f350b74ede3d2f9e7a5442bf0"
+        "identity_sha256": "3e3ab6ae98d9420919cb34d6097eb3e9d01c3f776dd24edfe96738069aaf763e"
       },
       "instructions": {
-        "bytes": 5761,
+        "bytes": 5679,
         "delta_bytes": 0,
-        "identity_sha256": "df227bb2b66a04a0770271cb9e65b2331a7ec1fbe23c5dca694fc8e08f48d975"
+        "identity_sha256": "0910dbf71264edd706a563150c637fbb500cd6f3d9b06d769b636809138cfb47"
       },
       "memory": {
-        "bytes": 6724,
+        "bytes": 6642,
         "delta_bytes": 963,
-        "identity_sha256": "519972b308bbba8d115764387de04d2631a80475e868ba0dad0d90857abfbbbe"
+        "identity_sha256": "34cbb30a3524659bb9350643dabf66fcc9045fad28516cc92f6ba5098b0a35e1"
       },
       "project": {
-        "bytes": 5761,
+        "bytes": 5679,
         "delta_bytes": 0,
-        "identity_sha256": "df227bb2b66a04a0770271cb9e65b2331a7ec1fbe23c5dca694fc8e08f48d975"
+        "identity_sha256": "0910dbf71264edd706a563150c637fbb500cd6f3d9b06d769b636809138cfb47"
       },
       "skill": {
-        "bytes": 5761,
+        "bytes": 5679,
         "delta_bytes": 0,
-        "identity_sha256": "df227bb2b66a04a0770271cb9e65b2331a7ec1fbe23c5dca694fc8e08f48d975"
+        "identity_sha256": "0910dbf71264edd706a563150c637fbb500cd6f3d9b06d769b636809138cfb47"
       }
     },
     "system_prompt_blocks": 5,
-    "total_bytes": 7194,
-    "total_tokens_est": 1799
+    "total_bytes": 7112,
+    "total_tokens_est": 1778
   },
   "schema_version": 1,
   "skill_discovery": {
@@ -81,22 +81,22 @@
         "mode_instructions_bytes": 0,
         "mode_instructions_tokens_est": 0,
         "system_prompt_blocks": 4,
-        "system_prompt_bytes": 5756,
-        "system_prompt_tokens_est": 1439
+        "system_prompt_bytes": 5674,
+        "system_prompt_tokens_est": 1419
       },
       "operate": {
         "mode_instructions_bytes": 0,
         "mode_instructions_tokens_est": 0,
         "system_prompt_blocks": 4,
-        "system_prompt_bytes": 5756,
-        "system_prompt_tokens_est": 1439
+        "system_prompt_bytes": 5674,
+        "system_prompt_tokens_est": 1419
       },
       "plan": {
         "mode_instructions_bytes": 0,
         "mode_instructions_tokens_est": 0,
         "system_prompt_blocks": 4,
-        "system_prompt_bytes": 5756,
-        "system_prompt_tokens_est": 1439
+        "system_prompt_bytes": 5674,
+        "system_prompt_tokens_est": 1419
       }
     }
   },
@@ -105,9 +105,9 @@
     "modes": {
       "act": {
         "active": {
-          "bytes": 26737,
+          "bytes": 27175,
           "identity_sha256": "cde66c25ad4a63e3fb21489a41483598b9ecb8a07ac4e546fa9b4f17f515821e",
-          "tokens_est": 6685,
+          "tokens_est": 6794,
           "tool_names": [
             "agent",
             "bash",
@@ -126,9 +126,9 @@
           "tools": 13
         },
         "full": {
-          "bytes": 85851,
-          "identity_sha256": "e7f1bf5e750b0c06196fd0bdcf6cf010cc672efb91d0eb6a5f6a2d08eb529ad3",
-          "tokens_est": 21463,
+          "bytes": 81315,
+          "identity_sha256": "efd6943c0b77373b873b46ee001801dfe49e2a2a0aa0bc0b2c9b0f4182945972",
+          "tokens_est": 20329,
           "tool_names": [
             "Git",
             "Run",
@@ -150,6 +150,7 @@
             "load_skill",
             "notify",
             "present",
+            "prune_context",
             "read",
             "read_media",
             "request_plugin_install",
@@ -177,14 +178,14 @@
             "workflow",
             "write"
           ],
-          "tools": 46
+          "tools": 47
         }
       },
       "operate": {
         "active": {
-          "bytes": 26737,
+          "bytes": 27175,
           "identity_sha256": "cde66c25ad4a63e3fb21489a41483598b9ecb8a07ac4e546fa9b4f17f515821e",
-          "tokens_est": 6685,
+          "tokens_est": 6794,
           "tool_names": [
             "agent",
             "bash",
@@ -203,9 +204,9 @@
           "tools": 13
         },
         "full": {
-          "bytes": 85851,
-          "identity_sha256": "e7f1bf5e750b0c06196fd0bdcf6cf010cc672efb91d0eb6a5f6a2d08eb529ad3",
-          "tokens_est": 21463,
+          "bytes": 81315,
+          "identity_sha256": "efd6943c0b77373b873b46ee001801dfe49e2a2a0aa0bc0b2c9b0f4182945972",
+          "tokens_est": 20329,
           "tool_names": [
             "Git",
             "Run",
@@ -227,6 +228,7 @@
             "load_skill",
             "notify",
             "present",
+            "prune_context",
             "read",
             "read_media",
             "request_plugin_install",
@@ -254,14 +256,14 @@
             "workflow",
             "write"
           ],
-          "tools": 46
+          "tools": 47
         }
       },
       "plan": {
         "active": {
-          "bytes": 23234,
+          "bytes": 23469,
           "identity_sha256": "49492065e7e3ed0fdf4edf8e0d8965846e25d72c949d86c6509a7357fdc3f5a5",
-          "tokens_est": 5809,
+          "tokens_est": 5868,
           "tool_names": [
             "agent",
             "create_goal",
@@ -279,9 +281,9 @@
           "tools": 12
         },
         "full": {
-          "bytes": 56619,
-          "identity_sha256": "51e7d1b206641306703e893afdea97cf8661ecbd0d3f2f8f908e820dfd100fdb",
-          "tokens_est": 14155,
+          "bytes": 51880,
+          "identity_sha256": "cc942bd115589d67b01fe6a7a6fe5a6c3f811d6fcc5b2478a268395f2f53eec9",
+          "tokens_est": 12970,
           "tool_names": [
             "Git",
             "Web",
@@ -300,6 +302,7 @@
             "load_skill",
             "notify",
             "present",
+            "prune_context",
             "read",
             "read_media",
             "request_plugin_install",
@@ -315,7 +318,7 @@
             "workflow",
             "write"
           ],
-          "tools": 31
+          "tools": 32
         }
       }
     },
