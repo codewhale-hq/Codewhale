@@ -1183,11 +1183,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Run actionlint
-        uses: docker://rhysd/actionlint:1.7.12
-        with:
-          # SC2129 (grouped redirects) is style-only and endemic to the
-          # existing GITHUB_ENV/GITHUB_OUTPUT append pattern.
-          args: -color -ignore SC2129
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz" -o "$tmp/actionlint.tar.gz"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $tmp/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp/actionlint.tar.gz" -C "$tmp" actionlint
+          "$tmp/actionlint" -color -ignore SC2129
 
   # Check documentation builds without warnings
   docs:
