@@ -285,6 +285,7 @@ pub(crate) async fn switch_to_external_agent(
         .replace("{agent}", &session.agent_name);
     app.external_agent = Some(session);
     app.fleet_coordination_mode = false;
+    app.fleet_board.clear();
     app.add_message(HistoryCell::System {
         content: notice.clone(),
     });

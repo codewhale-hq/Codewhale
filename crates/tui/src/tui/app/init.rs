@@ -1290,6 +1290,7 @@ impl App {
             window_title: None,
             composer_color: None,
             fleet_coordination_mode: false,
+            fleet_board: LiveFleetBoardState::default(),
             title_default: config
                 .title
                 .as_deref()

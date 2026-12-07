@@ -39112,6 +39112,57 @@ fn inline_fleet_trigger_matches_standalone_tokens_and_ignores_code_paths_and_off
 }
 
 #[test]
+fn fleet_worker_mention_routes_known_workers_and_ignores_files_and_unknown_handles() {
+    use super::dispatch::parse_fleet_worker_mention;
+
+    let workers = vec![
+        ("agent-1".to_string(), "scout-a".to_string()),
+        ("agent-2".to_string(), "verifier-b".to_string()),
+    ];
+
+    assert_eq!(
+        parse_fleet_worker_mention("@scout-a check the Cargo.toml", &workers),
+        Some((
+            "agent-1".to_string(),
+            "scout-a".to_string(),
+            "check the Cargo.toml".to_string()
+        ))
+    );
+    assert_eq!(
+        parse_fleet_worker_mention("@VERIFIER-B   run cargo test", &workers),
+        Some((
+            "agent-2".to_string(),
+            "verifier-b".to_string(),
+            "run cargo test".to_string()
+        ))
+    );
+    assert_eq!(
+        parse_fleet_worker_mention("@src/main.rs inspect this file", &workers),
+        None
+    );
+    assert_eq!(
+        parse_fleet_worker_mention("@nobody hello there", &workers),
+        None
+    );
+    assert_eq!(parse_fleet_worker_mention("@scout-a", &workers), None);
+
+    let mut app = create_test_app();
+    app.fleet_board
+        .apply_post(codewhale_engine::tools::subagent::FleetBoardPost {
+            seq: 1,
+            author: "coordinator".to_string(),
+            mentions: Vec::new(),
+            channel: None,
+            body: "session A".to_string(),
+            kind: codewhale_engine::tools::subagent::FleetBoardPostKind::Message,
+            created_at_ms: 1,
+        });
+    assert!(!app.fleet_board.is_empty());
+    app.set_current_session_id(Some("session-b".to_string()));
+    assert!(app.fleet_board.is_empty());
+}
+
+#[test]
 fn turn_end_settles_recorded_steer_without_reclaiming_index_for_repeated_identical_steer() {
     let mut app = create_test_app();
     app.is_loading = true;

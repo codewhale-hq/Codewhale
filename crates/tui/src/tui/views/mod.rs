@@ -2143,6 +2143,15 @@ impl ViewStack {
             .as_any_mut()
             .downcast_mut::<crate::tui::pager::PagerView>()
     }
+
+    pub(crate) fn top_fleet_missions_mut(
+        &mut self,
+    ) -> Option<&mut crate::tui::views::fleet_missions::FleetMissionsView> {
+        self.views
+            .last_mut()?
+            .as_any_mut()
+            .downcast_mut::<crate::tui::views::fleet_missions::FleetMissionsView>()
+    }
 }
 
 impl fmt::Debug for ViewStack {

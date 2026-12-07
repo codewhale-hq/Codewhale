@@ -1132,6 +1132,7 @@ pub(crate) fn begin_launch_session(
     app.window_title = None;
     app.composer_color = None;
     app.fleet_coordination_mode = false;
+    app.fleet_board.clear();
     app.session_title = Some(app.tr(MessageId::SessionsNewSessionTitle).into_owned());
     let motion = app.motion_policy().allows_decorative();
     app.launch
@@ -2316,6 +2317,7 @@ fn commit_fresh_session(app: &mut App, mut pending: PendingFreshSession) -> bool
     app.window_title = None;
     app.composer_color = None;
     app.fleet_coordination_mode = false;
+    app.fleet_board.clear();
     app.scroll_to_bottom();
     let message = format!(
         "Started new session {} (New Session). Previous sessions remain available via /resume.",

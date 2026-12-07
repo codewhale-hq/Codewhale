@@ -272,11 +272,7 @@ pub(crate) fn contains_inline_fleet_trigger(input: &str) -> bool {
             }
         }
         if in_fenced_code {
-            if bytes[i] == b'\n' {
-                line_start = true;
-            } else {
-                line_start = false;
-            }
+            line_start = bytes[i] == b'\n';
             i += 1;
             continue;
         }
@@ -288,11 +284,7 @@ pub(crate) fn contains_inline_fleet_trigger(input: &str) -> bool {
             i += ticks;
             line_start = false;
             while i < len {
-                if bytes[i] == b'\n' {
-                    line_start = true;
-                } else {
-                    line_start = false;
-                }
+                line_start = bytes[i] == b'\n';
                 if bytes[i] == b'`' {
                     let mut close_ticks = 0;
                     while i + close_ticks < len && bytes[i + close_ticks] == b'`' {
@@ -356,6 +348,29 @@ pub(crate) fn apply_inline_fleet_trigger_with_external(
         );
     }
     InlineFleetTrigger::Activated
+}
+
+pub(crate) fn parse_fleet_worker_mention(
+    input: &str,
+    known_workers: &[(String, String)],
+) -> Option<(String, String, String)> {
+    let trimmed = input.trim_start();
+    let rest = trimmed.strip_prefix('@')?;
+    let split_idx = rest.find(char::is_whitespace)?;
+    let handle = rest[..split_idx].trim();
+    if handle.is_empty() || handle.contains('/') || handle.contains('\\') || handle.contains('.') {
+        return None;
+    }
+    let body = rest[split_idx..].trim();
+    if body.is_empty() {
+        return None;
+    }
+    let handle_key = codewhale_engine::tools::subagent::board::normalize_member_key(handle);
+    let (agent_id, display_name) = known_workers.iter().find(|(id, name)| {
+        codewhale_engine::tools::subagent::board::normalize_member_key(name) == handle_key
+            || codewhale_engine::tools::subagent::board::normalize_member_key(id) == handle_key
+    })?;
+    Some((agent_id.clone(), display_name.clone(), body.to_string()))
 }
 
 pub(crate) fn build_queued_message(app: &mut App, input: String) -> QueuedMessage {
@@ -2112,6 +2127,52 @@ pub(crate) async fn dispatch_composer_message(
             app.push_status_toast(failed, StatusToastLevel::Warning, Some(5_000));
         }
         return Ok(());
+    }
+
+    if app.fleet_coordination_mode || !app.fleet_board.is_empty() {
+        let mut known_workers: Vec<(String, String)> = Vec::new();
+        for member in app.fleet_board.members.values() {
+            if let Some(id) = member.agent_id.as_ref() {
+                known_workers.push((id.clone(), member.name.clone()));
+            }
+        }
+        for row in app.current_agent_roster() {
+            let display = app
+                .agent_label_map
+                .get(&row.worker_id)
+                .cloned()
+                .unwrap_or_else(|| row.display_name.clone());
+            known_workers.push((row.worker_id.clone(), display));
+        }
+        if let Some((agent_id, label, body)) =
+            parse_fleet_worker_mention(&message.display, &known_workers)
+        {
+            app.push_history_cell(crate::tui::history::HistoryCell::System {
+                content: format!("Sent to @{label}: {body}"),
+            });
+            if let Err(err) =
+                engine_handle.try_send(codewhale_engine::core::ops::Op::FollowUpSubAgent {
+                    agent_id,
+                    text: body,
+                })
+            {
+                let reason = if err
+                    .downcast_ref::<tokio::sync::mpsc::error::TrySendError<codewhale_engine::core::ops::Op>>()
+                    .is_some_and(|e| matches!(e, tokio::sync::mpsc::error::TrySendError::Full(_)))
+                {
+                    "engine busy"
+                } else {
+                    "engine unavailable"
+                };
+                let failed = app
+                    .tr(codewhale_localization::MessageId::AgentFocusFollowUpFailed)
+                    .replace("{agent}", &label)
+                    .replace("{reason}", reason);
+                app.push_status_toast(failed, StatusToastLevel::Warning, Some(5_000));
+            }
+            app.needs_redraw = true;
+            return Ok(());
+        }
     }
     let disposition = match action {
         _ if is_stop_word(&message.display, &config.stop_words()).is_some() => {

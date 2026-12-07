@@ -1198,6 +1198,7 @@ pub async fn run_tui(
             .replace("{agent}", &session.agent_name);
         app.external_agent = Some(*session);
         app.fleet_coordination_mode = false;
+        app.fleet_board.clear();
         app.add_message(HistoryCell::System {
             content: notice.clone(),
         });
@@ -4916,6 +4917,39 @@ pub(crate) async fn run_event_loop(
                         &owner_session_id,
                     ) =>
                     {
+                        let fleet_board_updated = match &message {
+                            codewhale_engine::tools::subagent::MailboxMessage::FleetBoardPost {
+                                post,
+                                ..
+                            } => {
+                                app.fleet_board.apply_post(post.clone());
+                                true
+                            }
+                            codewhale_engine::tools::subagent::MailboxMessage::FleetPlanUpdated {
+                                plan,
+                                ..
+                            } => {
+                                app.fleet_board.apply_plan(plan.clone());
+                                true
+                            }
+                            codewhale_engine::tools::subagent::MailboxMessage::FleetMemberState {
+                                member,
+                                ..
+                            } => {
+                                app.fleet_board.apply_member(member.clone());
+                                true
+                            }
+                            _ => false,
+                        };
+                        if fleet_board_updated {
+                            if let Some(missions_view) = app.view_stack.top_fleet_missions_mut() {
+                                missions_view.sync_live_board(
+                                    app.fleet_board.clone(),
+                                    app.fleet_coordination_mode,
+                                );
+                            }
+                            received_engine_event = true;
+                        }
                         let should_refresh_subagents =
                             subagent_message_refreshes_workspace_context(&message);
                         let updated_transcript =

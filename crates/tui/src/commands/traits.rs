@@ -478,7 +478,7 @@ mod usage_subcommand_tests {
             (
                 "fleet",
                 vec![
-                    "off", "members", "setup", "teams", "workers", "context", "board", "help",
+                    "on", "off", "board", "members", "setup", "teams", "workers", "context", "help",
                 ],
             ),
             (

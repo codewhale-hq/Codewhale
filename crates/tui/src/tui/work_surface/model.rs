@@ -907,13 +907,61 @@ fn agents_view_rows(app: &mut App) -> Vec<WorkRow> {
         }
     }
     let agents = retained;
-    let mut out = Vec::with_capacity(agents.len() + 1);
+    let mut out = Vec::with_capacity(agents.len() + 8);
+    if let Some(plan) = app.fleet_board.plan.as_ref()
+        && let Some(goal) = plan.goal.as_ref()
+        && !goal.title.trim().is_empty()
+    {
+        let summary = if goal.line.trim().is_empty() {
+            format!("Goal: {}", goal.title.trim())
+        } else {
+            format!("Goal: {} — {}", goal.title.trim(), goal.line.trim())
+        };
+        out.push(WorkRow {
+            id: WorkRowId("fleet:goal".to_string()),
+            mark: "◆",
+            label: summary,
+            detail: String::new(),
+            tone: WorkTone::Live,
+            selectable: true,
+            primary_action: Some(SidebarRowAction::Command("/fleet board".to_string())),
+            agent: None,
+        });
+    }
     if !agents.is_empty() {
         out.push(agents_section_heading(&format!(
             "Subagents {}",
             agents.len()
         )));
         out.extend(agents);
+    }
+    if !app.fleet_board.posts.is_empty() {
+        out.push(agents_section_heading(&format!(
+            "Board {}",
+            app.fleet_board.posts.len()
+        )));
+        let total = app.fleet_board.posts.len();
+        let skip = total.saturating_sub(4);
+        for post in app.fleet_board.posts.iter().skip(skip) {
+            let preview: String = post
+                .body
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(72)
+                .collect();
+            out.push(WorkRow {
+                id: WorkRowId(format!("fleet:board:{}", post.seq)),
+                mark: "·",
+                label: format!("#{} @{}", post.seq, post.author),
+                detail: preview,
+                tone: WorkTone::Muted,
+                selectable: true,
+                primary_action: Some(SidebarRowAction::Command("/fleet board".to_string())),
+                agent: None,
+            });
+        }
     }
     app.work_surface.latest_rows = out.clone();
     out
@@ -1041,7 +1089,7 @@ pub(crate) fn auto_work_rows(app: &mut App) -> usize {
 
 fn view_has_work(app: &mut App, panel: RailPanel) -> bool {
     match panel {
-        RailPanel::Agents => live_agent_row_count(app) > 0,
+        RailPanel::Agents => live_agent_row_count(app) > 0 || !app.fleet_board.is_empty(),
         // To-dos are the plan steps. A side rail also folds a summary of
         // running work into this view; that summary is not a reason to
         // open on TODO when the workers themselves live one tab over.

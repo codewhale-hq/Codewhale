@@ -1329,6 +1329,53 @@ pub struct SidebarHoverState {
     pub sections: Vec<SidebarHoverSection>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct LiveFleetBoardState {
+    pub plan: Option<codewhale_engine::tools::subagent::FleetPlan>,
+    pub posts: std::collections::VecDeque<codewhale_engine::tools::subagent::FleetBoardPost>,
+    pub members: std::collections::BTreeMap<
+        String,
+        codewhale_engine::tools::subagent::FleetBoardMemberCursor,
+    >,
+}
+
+impl LiveFleetBoardState {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.plan.is_none() && self.posts.is_empty() && self.members.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.plan = None;
+        self.posts.clear();
+        self.members.clear();
+    }
+
+    pub fn apply_post(&mut self, post: codewhale_engine::tools::subagent::FleetBoardPost) {
+        if self.posts.iter().any(|existing| existing.seq == post.seq) {
+            return;
+        }
+        if self.posts.len() >= codewhale_engine::tools::subagent::board::MAX_BOARD_POSTS {
+            self.posts.pop_front();
+        }
+        self.posts.push_back(post);
+    }
+
+    pub fn apply_plan(&mut self, plan: codewhale_engine::tools::subagent::FleetPlan) {
+        self.plan = Some(plan);
+    }
+
+    pub fn apply_member(
+        &mut self,
+        member: codewhale_engine::tools::subagent::FleetBoardMemberCursor,
+    ) {
+        let key = codewhale_engine::tools::subagent::board::normalize_member_key(&member.name);
+        if !key.is_empty() {
+            self.members.insert(key, member);
+        }
+    }
+}
+
 /// Per-row metadata for sidebar detail popovers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SidebarRowAction {
@@ -2804,6 +2851,7 @@ pub struct App {
     pub window_title: Option<String>,
     pub composer_color: Option<String>,
     pub fleet_coordination_mode: bool,
+    pub fleet_board: LiveFleetBoardState,
     /// Default tab/window title from the `title` config key (or a profile
     /// overlay). Used when the current session has no explicit
     /// [`window_title`](Self::window_title).
@@ -5937,6 +5985,7 @@ impl App {
             self.agent_roster_session_id = None;
             self.agent_roster_print_requested = false;
             self.coordination_detail = None;
+            self.fleet_board.clear();
             self.work_surface.reset_session_state(session_id.as_deref());
         }
         self.current_session_id = session_id;

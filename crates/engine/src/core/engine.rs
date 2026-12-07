@@ -4742,6 +4742,7 @@ impl Engine {
                             let manager = Arc::clone(&manager_handle);
                             let session = active_session_id.clone();
                             let target = agent_id.clone();
+                            let mirror_fleet = self.turn_fleet_coordination;
                             let result =
                                 codewhale_runtime::runtime_control::owner_work(move || {
                                     let mut manager = manager.blocking_write();
@@ -4754,13 +4755,47 @@ impl Engine {
                                             &text,
                                         )
                                         .map_err(|err| err.to_string());
-                                    Ok((outcome, agent_list_event(&manager, &session)))
+                                    let board_post = if outcome.is_ok()
+                                        && (mirror_fleet
+                                            || manager.fleet_board_snapshot(&session).is_some())
+                                    {
+                                        let display =
+                                            manager.fleet_board_resolve_caller_name(Some(&target));
+                                        Some(manager.fleet_board_post(
+                                            &session,
+                                            "user".to_string(),
+                                            None,
+                                            vec![display.clone()],
+                                            format!("@{display} {text}"),
+                                            crate::tools::subagent::FleetBoardPostKind::Message,
+                                        ))
+                                    } else {
+                                        None
+                                    };
+                                    Ok((outcome, agent_list_event(&manager, &session), board_post))
                                 })
                                 .await;
-                            let (outcome, refresh) = match result {
-                                Ok((outcome, refresh)) => (outcome, Some(refresh)),
-                                Err(error) => (Err(error.to_string()), None),
+                            let (outcome, refresh, board_post) = match result {
+                                Ok((outcome, refresh, board_post)) => {
+                                    (outcome, Some(refresh), board_post)
+                                }
+                                Err(error) => (Err(error.to_string()), None, None),
                             };
+                            if let Some(post) = board_post {
+                                let seq = post.seq;
+                                let _ = self
+                                    .send_event(Event::SubAgentMailbox {
+                                        owner_session_id: active_session_id.clone(),
+                                        turn_id: "fleet_board".to_string(),
+                                        seq,
+                                        message:
+                                            crate::tools::subagent::MailboxMessage::FleetBoardPost {
+                                                agent_id: "user".to_string(),
+                                                post,
+                                            },
+                                    })
+                                    .await;
+                            }
                             let _ = self
                                 .send_event(Event::SubAgentFollowUp {
                                     owner_session_id: active_session_id,

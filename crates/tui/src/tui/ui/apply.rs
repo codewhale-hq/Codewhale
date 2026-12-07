@@ -3162,6 +3162,8 @@ async fn apply_command_result_inner(
                         .push(crate::tui::views::fleet_missions::FleetMissionsView::new(
                             app.workspace.clone(),
                             app.ui_locale,
+                            app.fleet_board.clone(),
+                            app.fleet_coordination_mode,
                         ));
                 }
                 app.maybe_show_feature_intro();
@@ -5592,6 +5594,7 @@ pub(crate) fn apply_loaded_session_with_goal(
     app.window_title = session.window_title;
     app.composer_color = session.composer_color;
     app.fleet_coordination_mode = session.fleet_coordination_mode && app.external_agent.is_none();
+    app.fleet_board.clear();
     app.workspace_context = None;
     app.workspace_is_linked_worktree = false;
     app.workspace_context_refreshed_at = None;
