@@ -2039,6 +2039,9 @@ async fn dispatch_submitted_composer_message(
     if let Some(result) = edit_replacement_result(app, &input) {
         return apply_command_result(terminal, app, engine_handle, config, result).await;
     }
+    if apply_inline_fleet_trigger(app, &input) == InlineFleetTrigger::BlockedExternal {
+        return Ok(false);
+    }
     let (queued, recovery) = message_from_submitted_input(app, input);
     dispatch_composer_message(app, config, engine_handle, queued, recovery, action).await?;
     Ok(false)

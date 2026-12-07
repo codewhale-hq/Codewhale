@@ -145,12 +145,16 @@ mod tests {
     }
 
     #[test]
-    fn fleet_command_enters_coordination_mode_and_board_opens_missions() {
+    fn fleet_command_opens_roster_and_toggles_coordination_mode() {
         let mut app = test_app();
 
         let result = crate::commands::execute("/fleet", &mut app);
-        assert_eq!(result.action, Some(AppAction::CoordinateFleet(None)));
+        assert_eq!(result.action, Some(AppAction::OpenFleetRoster));
         assert!(result.message.is_none());
+
+        let on = crate::commands::execute("/fleet on", &mut app);
+        assert_eq!(on.action, Some(AppAction::CoordinateFleet(None)));
+        assert!(on.message.is_none());
 
         let board = crate::commands::execute("/fleet board", &mut app);
         assert_eq!(board.action, Some(AppAction::OpenFleetMissions));
@@ -369,7 +373,7 @@ mod tests {
     fn fleet_dispatches_and_retired_pod_does_not() {
         let mut app = test_app();
         let result = crate::commands::execute("/fleet", &mut app);
-        assert_eq!(result.action, Some(AppAction::CoordinateFleet(None)));
+        assert_eq!(result.action, Some(AppAction::OpenFleetRoster));
         assert!(!result.is_error);
 
         assert!(crate::commands::get_command_info("pod").is_none());
@@ -419,7 +423,8 @@ mod tests {
         assert_eq!(
             verbs,
             [
-                "<task>", "off", "members", "setup", "teams", "workers", "context", "board", "help"
+                "<task>", "on", "off", "board", "members", "setup", "teams", "workers", "context",
+                "help"
             ],
             "the usage line is exactly the primary set"
         );

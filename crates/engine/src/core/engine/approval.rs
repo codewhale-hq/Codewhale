@@ -1542,12 +1542,17 @@ mod tests {
     #[tokio::test]
     async fn execute_tools_nested_approval_suspends_resumes_and_denies_one_call() {
         let code = format!(
-            "const first = await tools.call('{COUNTER_TOOL}', {{}}); \
-             let denied = null; \
-             try {{ await tools.call('{COUNTER_TOOL}', {{}}); }} \
-             catch (e) {{ denied = String(e.message || e); }} \
-             const listed = await tools.call('list_mcp_resources', {{}}); \
-             return {{ first: first.content, denied, mcp: listed.truncated === null }};"
+            concat!(
+                "first = await tools.call('{counter}', {{}})\n",
+                "denied = None\n",
+                "try:\n",
+                "    await tools.call('{counter}', {{}})\n",
+                "except Exception as e:\n",
+                "    denied = str(e)\n",
+                "listed = await tools.call('list_mcp_resources', {{}})\n",
+                "return {{'first': first['content'], 'denied': denied, 'mcp': listed['truncated'] is None}}"
+            ),
+            counter = COUNTER_TOOL
         );
         let mut turn = start_nested_program_turn(&code);
         let events = turn.events.clone();
@@ -1645,11 +1650,15 @@ mod tests {
         );
         let sent_before = manager.host_requests_started().expect("host running");
 
-        let code = "const first = await tools.call('slow_wait', { ms: 20 }); \
-             let denied = null; \
-             try { await tools.call('slow_wait', { ms: 20 }); } \
-             catch (e) { denied = String(e.message || e); } \
-             return { first: first.content, denied };";
+        let code = concat!(
+            "first = await tools.call('slow_wait', {'ms': 20})\n",
+            "denied = None\n",
+            "try:\n",
+            "    await tools.call('slow_wait', {'ms': 20})\n",
+            "except Exception as e:\n",
+            "    denied = str(e)\n",
+            "return {'first': first['content'], 'denied': denied}"
+        );
         let mut turn = start_nested_program_turn_with(
             code,
             NestedTurnOptions {
@@ -1728,12 +1737,16 @@ mod tests {
     #[tokio::test]
     async fn execute_tools_nested_call_is_refused_after_the_posture_narrows() {
         let code = format!(
-            "const errors = []; \
-             for (let i = 0; i < 2; i++) {{ \
-               try {{ await tools.call('{COUNTER_TOOL}', {{}}); }} \
-               catch (e) {{ errors.push(String(e.message || e)); }} \
-             }} \
-             return {{ errors }};"
+            concat!(
+                "errors = []\n",
+                "for _ in range(2):\n",
+                "    try:\n",
+                "        await tools.call('{counter}', {{}})\n",
+                "    except Exception as e:\n",
+                "        errors.append(str(e))\n",
+                "return {{'errors': errors}}"
+            ),
+            counter = COUNTER_TOOL
         );
         let mut turn = start_nested_program_turn(&code);
         let events = turn.events.clone();
@@ -1796,12 +1809,19 @@ mod tests {
             hold: Some((started.clone(), release.clone())),
             ..NestedFixtureTool::new("held_fixture", &executions)
         };
-        let code = "const errors = []; let first = null; \
-             try { first = (await tools.call('held_fixture', {})).content; } \
-             catch (e) { errors.push(String(e.message || e)); } \
-             try { await tools.call('held_fixture', {}); } \
-             catch (e) { errors.push(String(e.message || e)); } \
-             return { first, errors };";
+        let code = concat!(
+            "errors = []\n",
+            "first = None\n",
+            "try:\n",
+            "    first = (await tools.call('held_fixture', {}))['content']\n",
+            "except Exception as e:\n",
+            "    errors.append(str(e))\n",
+            "try:\n",
+            "    await tools.call('held_fixture', {})\n",
+            "except Exception as e:\n",
+            "    errors.append(str(e))\n",
+            "return {'first': first, 'errors': errors}"
+        );
         let mut turn = start_nested_program_turn_with(
             code,
             NestedTurnOptions {
@@ -1854,14 +1874,21 @@ mod tests {
     #[tokio::test]
     async fn execute_tools_refuses_direct_only_tools_reached_by_another_spelling() {
         let executions = Arc::new(AtomicUsize::new(0));
-        let code = "const errors = []; \
-             for (const [name, args] of [['Agent', {}], ['WorkflowTool', {}], \
-                                         ['BASH', { interactive: true }], \
-                                         ['bash-tool', { interactive: true }]]) { \
-               try { await tools.call(name, args); errors.push(null); } \
-               catch (e) { errors.push(String(e.message || e)); } \
-             } \
-             return { errors };";
+        let code = concat!(
+            "errors = []\n",
+            "for name, args in [\n",
+            "    ('Agent', {}),\n",
+            "    ('WorkflowTool', {}),\n",
+            "    ('BASH', {'interactive': True}),\n",
+            "    ('bash-tool', {'interactive': True}),\n",
+            "]:\n",
+            "    try:\n",
+            "        await tools.call(name, args)\n",
+            "        errors.append(None)\n",
+            "    except Exception as e:\n",
+            "        errors.append(str(e))\n",
+            "return {'errors': errors}"
+        );
         let mut turn = start_nested_program_turn_with(
             code,
             NestedTurnOptions {
@@ -1915,7 +1942,7 @@ mod tests {
             ..NestedFixtureTool::new("deferred_lookup_fixture", &executions)
         };
         let code = "return await tools.search('deferred_lookup', \
-                   { match: 'regex', include_schema: true });";
+                   {'match': 'regex', 'include_schema': True})";
         let mut turn = start_nested_program_turn_with(
             code,
             NestedTurnOptions {

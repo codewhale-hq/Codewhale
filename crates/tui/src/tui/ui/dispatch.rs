@@ -199,6 +199,165 @@ pub(crate) fn replace_matching_assistant_text(
     false
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InlineFleetTrigger {
+    NotPresent,
+    Activated,
+    BlockedExternal,
+}
+
+fn is_inline_fleet_before_boundary(ch: Option<char>) -> bool {
+    match ch {
+        None => true,
+        Some(c) => {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '(' | '[' | '{' | '"' | '\'' | ',' | ';' | ':' | '—' | '–'
+                )
+        }
+    }
+}
+
+fn is_inline_fleet_after_boundary(ch: Option<char>) -> bool {
+    match ch {
+        None => true,
+        Some(c) => {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '.' | ',' | '!' | '?' | ':' | ';' | ')' | ']' | '}' | '"' | '\''
+                )
+        }
+    }
+}
+
+fn is_followed_by_off_word(rest: &str) -> bool {
+    let trimmed = rest.trim_start_matches([' ', '\t']);
+    if trimmed.len() == rest.len() {
+        return false;
+    }
+    let Some(tail) = trimmed
+        .get(..3)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("off"))
+        .map(|_| &trimmed[3..])
+    else {
+        return false;
+    };
+    is_inline_fleet_after_boundary(tail.chars().next())
+}
+
+pub(crate) fn contains_inline_fleet_trigger(input: &str) -> bool {
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    let mut in_fenced_code = false;
+    let mut line_start = true;
+    while i < len {
+        if line_start {
+            let mut j = i;
+            while j < len && matches!(bytes[j], b' ' | b'\t') {
+                j += 1;
+            }
+            if bytes.get(j..j + 3) == Some(b"```") {
+                in_fenced_code = !in_fenced_code;
+                while i < len && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                if i < len {
+                    i += 1;
+                }
+                line_start = true;
+                continue;
+            }
+        }
+        if in_fenced_code {
+            if bytes[i] == b'\n' {
+                line_start = true;
+            } else {
+                line_start = false;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'`' {
+            let mut ticks = 0;
+            while i + ticks < len && bytes[i + ticks] == b'`' {
+                ticks += 1;
+            }
+            i += ticks;
+            line_start = false;
+            while i < len {
+                if bytes[i] == b'\n' {
+                    line_start = true;
+                } else {
+                    line_start = false;
+                }
+                if bytes[i] == b'`' {
+                    let mut close_ticks = 0;
+                    while i + close_ticks < len && bytes[i + close_ticks] == b'`' {
+                        close_ticks += 1;
+                    }
+                    i += close_ticks;
+                    if close_ticks == ticks {
+                        break;
+                    }
+                    continue;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if input[i..].starts_with("/fleet") {
+            let before = input[..i].chars().next_back();
+            let after_idx = i + "/fleet".len();
+            let after = input[after_idx..].chars().next();
+            if is_inline_fleet_before_boundary(before)
+                && is_inline_fleet_after_boundary(after)
+                && !is_followed_by_off_word(&input[after_idx..])
+            {
+                return true;
+            }
+        }
+        let ch = input[i..].chars().next().unwrap_or('\0');
+        line_start = ch == '\n';
+        i += ch.len_utf8().max(1);
+    }
+    false
+}
+
+pub(crate) fn apply_inline_fleet_trigger(app: &mut App, input: &str) -> InlineFleetTrigger {
+    let external = app.external_agent.is_some();
+    apply_inline_fleet_trigger_with_external(app, input, external)
+}
+
+pub(crate) fn apply_inline_fleet_trigger_with_external(
+    app: &mut App,
+    input: &str,
+    external_agent_active: bool,
+) -> InlineFleetTrigger {
+    if !contains_inline_fleet_trigger(input) {
+        return InlineFleetTrigger::NotPresent;
+    }
+    if external_agent_active {
+        app.fleet_coordination_mode = false;
+        app.show_command_result(
+            app.tr(MessageId::FleetCoordinationExternalUnavailable)
+                .into_owned(),
+            StatusToastLevel::Error,
+        );
+        return InlineFleetTrigger::BlockedExternal;
+    }
+    if !app.fleet_coordination_mode {
+        crate::commands::contract::persist_fleet_coordination_mode(app, true);
+        app.show_command_result(
+            app.tr(MessageId::FleetCoordinationEnabled).into_owned(),
+            StatusToastLevel::Info,
+        );
+    }
+    InlineFleetTrigger::Activated
+}
+
 pub(crate) fn build_queued_message(app: &mut App, input: String) -> QueuedMessage {
     let skill_instruction = app.active_skill.take();
     let skill_provenance = app.active_skill_provenance.take();
@@ -254,6 +413,9 @@ pub(crate) async fn submit_initial_input_if_ready(
     app.auto_submit_initial_input = false;
     app.retire_deferred_prompt_notice();
     if let Some(input) = app.submit_input() {
+        if apply_inline_fleet_trigger(app, &input) == InlineFleetTrigger::BlockedExternal {
+            return Ok(());
+        }
         let queued = build_queued_message(app, input);
         dispatch_user_message_with_recovery(
             app,
@@ -274,6 +436,7 @@ pub(crate) fn message_from_submitted_input(
     if let Some(mut draft) = app.queued_draft.take() {
         app.queued_draft_was_held = false;
         draft.display = input;
+        draft.fleet_coordination = app.fleet_coordination_mode;
         (draft, DispatchRecovery::Draft)
     } else {
         (

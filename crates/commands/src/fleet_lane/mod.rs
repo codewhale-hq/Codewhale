@@ -190,7 +190,10 @@ mod tests {
             panic!("expected contextual");
         };
         let open = handler(CommandContexts::empty(), None);
-        assert_eq!(open.action, Some(FleetAction::Coordinate(None)));
+        assert_eq!(open.action, Some(FleetAction::OpenRoster));
+
+        let on = handler(CommandContexts::empty(), Some("on"));
+        assert_eq!(on.action, Some(FleetAction::Coordinate(None)));
 
         let off = handler(CommandContexts::empty(), Some("off"));
         assert_eq!(off.action, Some(FleetAction::EndCoordination));

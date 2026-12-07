@@ -39057,6 +39057,61 @@ async fn fleet_coordination_mode_roundtrips_queue_and_session_and_resets_on_fork
 }
 
 #[test]
+fn inline_fleet_trigger_matches_standalone_tokens_and_ignores_code_paths_and_off() {
+    use super::dispatch::{
+        InlineFleetTrigger, apply_inline_fleet_trigger, contains_inline_fleet_trigger,
+    };
+
+    for positive in [
+        "hey /fleet audit these 3 crates and fix CI",
+        "audit these crates /fleet",
+        "can you (/fleet) check CI?",
+        "please run\n/fleet audit crates/engine",
+        "use /fleet, then summarize",
+    ] {
+        assert!(
+            contains_inline_fleet_trigger(positive),
+            "expected inline trigger for: {positive}"
+        );
+    }
+
+    for negative in [
+        "check src/fleet for details",
+        "open ./fleet now",
+        "visit https://codewhale.ai/fleet",
+        "check /fleets and /fleet/board and /fleet_mode and /fleet-1",
+        "literal `/fleet` inside inline code",
+        "```\n/fleet inside fenced block\n```",
+        "how do I turn /fleet off please",
+        "can we run /fleet OFF later?",
+    ] {
+        assert!(
+            !contains_inline_fleet_trigger(negative),
+            "unexpected inline trigger for: {negative}"
+        );
+    }
+
+    let mut app = create_test_app();
+    assert!(!app.fleet_coordination_mode);
+    assert_eq!(
+        apply_inline_fleet_trigger(&mut app, "hey /fleet audit these crates"),
+        InlineFleetTrigger::Activated
+    );
+    assert!(app.fleet_coordination_mode);
+
+    let mut external_app = create_test_app();
+    assert_eq!(
+        super::dispatch::apply_inline_fleet_trigger_with_external(
+            &mut external_app,
+            "hey /fleet audit these crates",
+            true,
+        ),
+        InlineFleetTrigger::BlockedExternal
+    );
+    assert!(!external_app.fleet_coordination_mode);
+}
+
+#[test]
 fn turn_end_settles_recorded_steer_without_reclaiming_index_for_repeated_identical_steer() {
     let mut app = create_test_app();
     app.is_loading = true;

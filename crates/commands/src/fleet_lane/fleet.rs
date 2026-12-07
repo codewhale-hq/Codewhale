@@ -6,7 +6,7 @@ use codewhale_command_contract::metadata::{CommandInfo, RegisterCommand};
 use codewhale_command_contract::model_setup::resolve_action;
 use codewhale_command_contract::outcome::CommandResult;
 
-const PRIMARY_USAGE: &str = "/fleet [<task>|off|members|setup|teams|workers|context|board|help]";
+const PRIMARY_USAGE: &str = "/fleet [<task>|on|off|board|members|setup|teams|workers|context|help]";
 
 const COMMAND_INFO: CommandInfo = CommandInfo {
     name: "fleet",
@@ -45,7 +45,7 @@ fn help_text(operations: &[ControlOperationHelp]) -> String {
     let mut out = format!(
         "Usage: {PRIMARY_USAGE}\n\n\
          Coordinate work with the selected agent in this conversation:\n\
-         /fleet enters coordination mode. /fleet <task> starts a coordinated request. /fleet off exits the mode. /fleet board opens the mission view. /fleet members opens the roster — each member's role, model, and access; \
+         /fleet opens the Fleet roster menu. /fleet <task> (or mentioning /fleet anywhere in a message) enters coordination mode and starts a coordinated request. /fleet on enters coordination mode; /fleet off exits it. /fleet board opens the live Fleet board and mission view. /fleet members opens the roster — each member's role, model, and access; \
          Enter on a member row opens that member's editor. /fleet setup opens the authoring \
          wizard. /fleet teams (or fleets/saved/manage) switches between named saved teams. \
          /fleet workers (and /subagents) shows sub-agents in the current TUI session only, \
@@ -83,7 +83,7 @@ where
     A::Error: std::fmt::Display,
 {
     let Some((verb, target)) = split_verb(arg) else {
-        return resolve_action(FleetAction::Coordinate(None), None);
+        return resolve_action(FleetAction::OpenRoster, None);
     };
     match verb {
         "save" | "update" => {
@@ -186,6 +186,7 @@ where
                 CommandResult::message(outcome.rendered)
             }
         }
+        "on" if target.is_none() => resolve_action(FleetAction::Coordinate(None), None),
         "off" if target.is_none() => resolve_action(FleetAction::EndCoordination, None),
         "board" if target.is_none() => resolve_action(FleetAction::OpenMissions, None),
         "board" => {
