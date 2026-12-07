@@ -15,15 +15,15 @@ export const PLUGINS_COPY = {
   marketplaceCta: { en: "Browse the catalog", zh: "浏览目录" },
   docsCta: { en: "Authoring guide", zh: "编写指南" },
 
-  cuLabel: { en: "First-party plugin · macOS beta", zh: "官方插件 · macOS 测试版" },
+  cuLabel: { en: "First-party plugin · macOS & Windows", zh: "官方插件 · macOS 与 Windows" },
   cuTitle: { en: "Computer Use", zh: "Computer Use" },
-  cuHomeTitle: { en: "Work in Mac apps while you keep working", zh: "智能体操作 Mac 应用，你继续工作" },
+  cuHomeTitle: { en: "Work in desktop apps while you keep working", zh: "智能体操作桌面应用，你继续工作" },
   cuFeatures: [
     {
       title: { en: "Works in the background", zh: "后台工作" },
       detail: {
-        en: "On macOS the agent can type, click and scroll in a selected app without moving your pointer or taking focus. Some apps and dialogs need foreground interaction.",
-        zh: "在 macOS 上，智能体可在选定应用中输入、点击和滚动，无需移动你的指针或抢占焦点。部分应用和对话框需要前台操作。",
+        en: "On macOS and Windows the agent can capture windows, read controls, and drive selected apps with live MCP App viewport previews, while macOS also adds virtual display parking and window-scoped ScreenCaptureKit sharing. Some apps and dialogs need foreground interaction.",
+        zh: "在 macOS 与 Windows 上，智能体可后台采集窗口、读取控件并操作选定应用，并提供实时 MCP App 视口预览；macOS 还支持虚拟显示器停靠和按窗口范围的 ScreenCaptureKit 共享。部分应用和对话框需要前台操作。",
       },
     },
     {
@@ -221,16 +221,16 @@ export const PLUGINS_COMING = [
 ] satisfies { title: LocalizedText; detail: LocalizedText }[];
 
 export const FEATURED_CONNECTORS = [
-  "github", "linear", "notion", "stripe", "supabase", "sentry", "figma", "atlassian", "canva", "posthog", "hugging-face", "context7",
+  "github", "linear", "notion", "stripe", "supabase", "sentry", "figma", "atlassian", "cloudflare", "posthog", "huggingface", "context7",
 ] as const;
 
 export const CATALOG_FEATURED: { name: string; title: string; status?: LocalizedText; detail: LocalizedText }[] = [
-  { name: "computer-use", title: "Computer Use", status: { en: "macOS beta", zh: "macOS 测试版" }, detail: { en: "Let an agent work in Mac apps while you keep using your computer, with isolated container sharing and a live MCP App viewport in preview on main. Setup and limits are on the Computer Use page.", zh: "让智能体在 Mac 应用中工作，你继续使用电脑；main 分支预览中新增隔离容器共享与实时 MCP App 视口。设置与限制见 Computer Use 页面。" } },
+  { name: "computer-use", title: "Computer Use", status: { en: "macOS & Windows", zh: "macOS 与 Windows" }, detail: { en: "Let an agent work in macOS and Windows desktop apps with background window capture, UI accessibility, and a live MCP App viewport. Setup and limits are on the Computer Use page.", zh: "让智能体在 macOS 和 Windows 桌面应用中工作，支持后台窗口采集、界面无障碍与实时 MCP App 视口。设置与限制见 Computer Use 页面。" } },
   { name: "chromewhale", title: "Codewhale for Chrome", detail: { en: "Work in signed-in Chrome, one granted site at a time. Needs Node and the separate browser extension.", zh: "在已登录的 Chrome 中逐站点授权后操作。需要 Node 和独立的浏览器扩展。" } },
-  { name: "skills-google", title: "Google skills", detail: { en: "Gmail and Calendar workflows through a tool you connect or your own OAuth client. Connects no account by itself.", zh: "通过你连接的工具或你自己的 OAuth 客户端运行 Gmail 与日历工作流。本身不连接任何账号。" } },
+  { name: "everyday-skills", title: "Everyday Skills", detail: { en: "Everyday writing, research, and workflow skills ready to run locally with no external account required.", zh: "日常写作、研究与工作流技能，本地即可运行，无需外部账号。" } },
   { name: "github-workflow", title: "GitHub Workflow", detail: { en: "Review pull requests and triage issues through GitHub’s remote MCP. Needs your GitHub token; nothing posts without your approval.", zh: "通过 GitHub 远程 MCP 审阅拉取请求并分流问题。需要你的 GitHub 令牌；未经你批准不会发布任何内容。" } },
   { name: "linear-workflow", title: "Linear Workflow", detail: { en: "Triage issues, claim work and post status updates through Linear’s remote MCP. Needs your Linear API key.", zh: "通过 Linear 远程 MCP 分流问题、认领工作并发布状态更新。需要你的 Linear API 密钥。" } },
-  { name: "cloudflare", title: "Cloudflare", detail: { en: "Build and test Workers, and deploy with cf only after you approve.", zh: "构建并测试 Workers，仅在你批准后用 cf 部署。" } },
+  { name: "cloudflare-workflow", title: "Cloudflare Workflow", detail: { en: "Build and test Workers, and deploy with cf only after you approve.", zh: "构建并测试 Workers，仅在你批准后用 cf 部署。" } },
   { name: "vercel-workflow", title: "Vercel Workflow", detail: { en: "Preview and production deploys only after you approve, plus environment variables and logs.", zh: "仅在你批准后进行预览与生产部署，并管理环境变量和日志。" } },
   { name: "office", title: "Office", detail: { en: "Make PowerPoint, Excel and Word files, and analyze CSV data, with Node alone.", zh: "仅用 Node 生成 PowerPoint、Excel 和 Word 文件，并分析 CSV 数据。" } },
   { name: "review-toolkit", title: "Review Toolkit", detail: { en: "Six read-only specialist reviewers and a /review-pr command that fans them out over your diff.", zh: "六位只读专项审阅者，以及对你的差异并行调用它们的 /review-pr 命令。" } },

@@ -14,6 +14,12 @@ const image = "Codewhale-Computer-Use-0.3.0-macos-universal.dmg";
 const imageSha = "c".repeat(64);
 const imageAsset = () => ({ ...asset(image, 81000000), digest: `sha256:${imageSha}` });
 const imageReceipt = () => ({ ...receipt(), dmg: { archive: image, size: 81000000, sha256: imageSha, notarized: true } });
+const windowsZip = "Codewhale-Computer-Use-0.3.0-windows-x64-preview.zip";
+const windowsSha = "e".repeat(64);
+const windowsAsset = () => ({ ...asset(windowsZip, 35000000), digest: `sha256:${windowsSha}` });
+const windowsReceiptAsset = () => ({ ...asset("windows-preview.json", 160), digest: `sha256:${"f".repeat(64)}` });
+const windowsSumsAsset = () => ({ ...asset("SHA256SUMS-windows.txt", 120), digest: `sha256:${"1".repeat(64)}` });
+const windowsReceipt = () => ({ version: "0.3.0", platform: "windows-x64", source: "0".repeat(40), node: "v22.23.5", signed: false });
 
 const API_LATEST = "https://api.github.com/repos/codewhale-hq/codewhale-cu-plugin/releases/latest";
 const WEB_RECEIPT = `${COMPUTER_USE_REPO}/releases/latest/download/release.json`;
@@ -184,6 +190,55 @@ describe("Computer Use download qualification", () => {
     expect(withoutImage).toMatchObject({ status: "ready", verification: "receipt" });
     expect(withoutImage).not.toHaveProperty("dmg");
     expect(fetcher).toHaveBeenCalledTimes(5);
+  });
+  it("offers the Windows x64 preview only when the uploaded archive and windows-preview.json agree", () => {
+    const withWin = {
+      ...fixture(),
+      assets: [...fixture().assets, windowsAsset(), windowsReceiptAsset(), windowsSumsAsset()],
+    };
+    expect(qualifiedComputerUseRelease(withWin, receipt(), windowsReceipt())).toMatchObject({
+      status: "ready",
+      windows: {
+        downloadUrl: windowsAsset().browser_download_url,
+        size: 35000000,
+        sha256: windowsSha,
+        signed: false,
+        receiptUrl: windowsReceiptAsset().browser_download_url,
+        checksumsUrl: windowsSumsAsset().browser_download_url,
+      },
+    });
+    expect(qualifiedComputerUseRelease(withWin, receipt())).not.toHaveProperty("windows");
+    expect(qualifiedComputerUseRelease(withWin, receipt(), { ...windowsReceipt(), version: "0.2.9" })).toMatchObject({ status: "ready" });
+    expect(qualifiedComputerUseRelease(withWin, receipt(), { ...windowsReceipt(), version: "0.2.9" })).not.toHaveProperty("windows");
+    expect(qualifiedComputerUseRelease(withWin, receipt(), { ...windowsReceipt(), platform: "macos" })).not.toHaveProperty("windows");
+    const withoutWinReceipt = { ...fixture(), assets: [...fixture().assets, windowsAsset()] };
+    expect(qualifiedComputerUseRelease(withoutWinReceipt, receipt(), windowsReceipt())).not.toHaveProperty("windows");
+  });
+  it("loads windows-preview.json when present and keeps macOS ready if the Windows receipt fails", async () => {
+    const withWin = {
+      ...fixture(),
+      assets: [...fixture().assets, windowsAsset(), windowsReceiptAsset(), windowsSumsAsset()],
+    };
+    let fetcher = stub(Response.json(withWin), Response.json(receipt()), Response.json(windowsReceipt()));
+    expect(await getComputerUseRelease()).toMatchObject({
+      status: "ready",
+      verification: "github-digest",
+      windows: {
+        downloadUrl: windowsAsset().browser_download_url,
+        size: 35000000,
+        sha256: windowsSha,
+        signed: false,
+      },
+    });
+    expect(fetcher.mock.calls.map(c => c[0])).toEqual([
+      API_LATEST,
+      `${COMPUTER_USE_REPO}/releases/download/v0.3.0/release.json`,
+      `${COMPUTER_USE_REPO}/releases/download/v0.3.0/windows-preview.json`,
+    ]);
+    fetcher = stub(Response.json(withWin), Response.json(receipt()), status(500));
+    const macOnly = await getComputerUseRelease();
+    expect(macOnly).toMatchObject({ status: "ready", verification: "github-digest" });
+    expect(macOnly).not.toHaveProperty("windows");
   });
   it("keeps production builds offline without claiming that a release is available", async () => {
     vi.stubEnv("NEXT_PHASE", "phase-production-build");

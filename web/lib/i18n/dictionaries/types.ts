@@ -650,6 +650,8 @@ export interface ComputerUseDict {
   download: string;
   /** Secondary link to the archive the in-app updater consumes. */
   downloadZip: string;
+  downloadWindows: string;
+  windowsReceipt: string;
   requirements: string;
   included: string;
   pendingTitle: string;

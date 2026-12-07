@@ -22,10 +22,12 @@ export type ComputerUseRelease = {
   verification: "github-digest" | "receipt";
   /** The notarized drag-to-Applications disk image, when the release carries one that its receipt qualifies. */
   dmg?: { downloadUrl: string; size: number; sha256: string };
+  windows?: { downloadUrl: string; size: number; sha256: string; signed: boolean; receiptUrl: string; checksumsUrl?: string };
 } | { status: "pending" | "unavailable" };
 
 const IMAGE_LIMIT = 256 * 1024 * 1024;
 const imageName = (version: string) => `Codewhale-Computer-Use-${version}-macos-universal.dmg`;
+const windowsName = (version: string) => `Codewhale-Computer-Use-${version}-windows-x64-preview.zip`;
 /** The receipt's disk-image entry, or null when absent or malformed. Absence is allowed; a malformed entry withholds the image only. */
 function receiptImage(receipt: RecordValue, version: string) {
   if (!("dmg" in receipt)) return null;
@@ -34,6 +36,12 @@ function receiptImage(receipt: RecordValue, version: string) {
     && typeof image.sha256 === "string" && /^[0-9a-f]{64}$/.test(image.sha256)
     && Number.isSafeInteger(image.size) && (image.size as number) > 0 && (image.size as number) <= IMAGE_LIMIT
     ? { sha256: image.sha256, size: image.size as number } : null;
+}
+
+function receiptWindows(value: unknown, version: string) {
+  const meta = record(value);
+  return meta.version === version && meta.platform === "windows-x64" && typeof meta.signed === "boolean"
+    ? { signed: meta.signed } : null;
 }
 
 function releaseAssets(value: unknown) {
@@ -61,12 +69,21 @@ function releaseAssets(value: unknown) {
   const image = asset(imageName(version));
   const dmg = image && Number.isSafeInteger(image.size) && (image.size as number) > 0 && (image.size as number) <= IMAGE_LIMIT
     && typeof image.digest === "string" && /^sha256:[0-9a-f]{64}$/.test(image.digest) ? image : null;
-  return { version, archive, zip, receipt, dmg };
+  const winArchive = asset(windowsName(version));
+  const windows = winArchive && Number.isSafeInteger(winArchive.size) && (winArchive.size as number) > 0 && (winArchive.size as number) <= IMAGE_LIMIT
+    && typeof winArchive.digest === "string" && /^sha256:[0-9a-f]{64}$/.test(winArchive.digest) ? winArchive : null;
+  const winReceiptRaw = asset("windows-preview.json");
+  const windowsReceipt = winReceiptRaw && Number.isSafeInteger(winReceiptRaw.size) && (winReceiptRaw.size as number) > 0
+    && (winReceiptRaw.size as number) <= 16 * 1024 ? winReceiptRaw : null;
+  const winSumsRaw = asset("SHA256SUMS-windows.txt");
+  const windowsChecksums = winSumsRaw && Number.isSafeInteger(winSumsRaw.size) && (winSumsRaw.size as number) > 0
+    && (winSumsRaw.size as number) <= 16 * 1024 ? winSumsRaw : null;
+  return { version, archive, zip, receipt, dmg, windows, windowsReceipt, windowsChecksums };
 }
 
 /** A tag alone is not a download. Require the packager's qualification receipt
  * to match the uploaded archive and GitHub's independently computed digest. */
-export function qualifiedComputerUseRelease(release: unknown, value: unknown): ComputerUseRelease {
+export function qualifiedComputerUseRelease(release: unknown, value: unknown, windowsValue?: unknown): ComputerUseRelease {
   const assets = releaseAssets(release), receipt = record(value);
   if (!assets) return { status: "pending" };
   const { version, archive, zip } = assets;
@@ -78,6 +95,16 @@ export function qualifiedComputerUseRelease(release: unknown, value: unknown): C
   const image = receiptImage(receipt, version);
   const dmg = assets.dmg && image && (assets.dmg.digest as string).slice(7) === image.sha256 && assets.dmg.size === image.size
     ? { downloadUrl: assets.dmg.browser_download_url as string, size: image.size, sha256: image.sha256 } : undefined;
+  const winMeta = assets.windows && assets.windowsReceipt ? receiptWindows(windowsValue, version) : null;
+  const windows = assets.windows && assets.windowsReceipt && winMeta
+    ? {
+        downloadUrl: assets.windows.browser_download_url as string,
+        size: assets.windows.size as number,
+        sha256: (assets.windows.digest as string).slice(7),
+        signed: winMeta.signed,
+        receiptUrl: assets.windowsReceipt.browser_download_url as string,
+        ...(assets.windowsChecksums ? { checksumsUrl: assets.windowsChecksums.browser_download_url as string } : {}),
+      } : undefined;
   return {
     status: "ready", version, sha256, size: zip.size as number,
     url: `${COMPUTER_USE_REPO}/releases/tag/v${version}`,
@@ -85,6 +112,7 @@ export function qualifiedComputerUseRelease(release: unknown, value: unknown): C
     receiptUrl: assets.receipt.browser_download_url as string,
     verification: "github-digest",
     ...(dmg ? { dmg } : {}),
+    ...(windows ? { windows } : {}),
   };
 }
 
@@ -184,7 +212,17 @@ export async function getComputerUseRelease(token?: string): Promise<ComputerUse
       next: { revalidate: 300 }, signal: AbortSignal.timeout(5000),
     });
     if (!receipt.ok) return { status: "unavailable" };
-    return qualifiedComputerUseRelease(release, await boundedJson(receipt, 16 * 1024));
+    let windowsReceipt: unknown;
+    if (assets.windows && assets.windowsReceipt) {
+      try {
+        const winRes = await fetch(assets.windowsReceipt.browser_download_url as string, {
+          next: { revalidate: 300 }, signal: AbortSignal.timeout(5000),
+        });
+        if (winRes.ok) windowsReceipt = await boundedJson(winRes, 16 * 1024);
+        else await winRes.body?.cancel();
+      } catch {}
+    }
+    return qualifiedComputerUseRelease(release, await boundedJson(receipt, 16 * 1024), windowsReceipt);
   } catch (error) {
     console.error("computer-use release check failed", error instanceof Error ? error.message : String(error));
     return receiptQualifiedRelease();

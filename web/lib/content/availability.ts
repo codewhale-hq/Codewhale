@@ -106,9 +106,9 @@ export const AVAILABILITY_ROWS: ProductAvailabilityRow[] = [
   },
   {
     id: "computer-use",
-    surface: { en: "Computer Use (Mac)", zh: "Computer Use（Mac）" },
+    surface: { en: "Computer Use (Mac & Windows)", zh: "Computer Use（Mac 与 Windows）" },
     pages: ["product"],
-    detail: { en: "Background app control on macOS 13.5 or later (with window-scoped sharing, virtual display parking, and a live MCP App viewport in preview on main). Requires the separate helper and plugin.", zh: "在 macOS 13.5 或更高版本上后台操作应用（main 分支预览中新增按窗口共享、虚拟显示器停靠与实时 MCP App 视口）。需要单独安装辅助应用与插件。" },
+    detail: { en: "Native desktop control for macOS 13.5+ (notarized app with ScreenCaptureKit sharing, virtual display parking, and live MCP App viewport) and Windows 11 x64 preview (PrintWindow background capture, UIA accessibility, and live viewport). Bundled in Codewhale Desktop or installable as a standalone helper.", zh: "适用于 macOS 13.5+（经过公证的应用，支持 ScreenCaptureKit 按窗口共享、虚拟显示器停靠和实时 MCP App 视口）和 Windows 11 x64 预览版（PrintWindow 后台采集、UIA 无障碍和实时视口）的原生桌面控制。已内置于 Codewhale 桌面应用，也可作为独立助手安装。" },
     href: "/computer-use",
     linkLabel: { en: "Set up Computer Use", zh: "设置 Computer Use" },
   },

@@ -25,9 +25,10 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
 }
 
 /**
- * /computer-use — the Mac helper. The download button exists only while the
- * release check reports a ready, verified release; otherwise the page says
- * why there is no download and links the published releases.
+ * /computer-use — the desktop helper for macOS and Windows. Download buttons
+ * appear only while the release check reports a ready, verified release;
+ * otherwise the page says why there is no download and links the published
+ * releases.
  */
 export default async function ComputerUsePage({ params }: { params: Promise<{ locale: string }> }) {
   const { locale } = await params;
@@ -35,6 +36,7 @@ export default async function ComputerUsePage({ params }: { params: Promise<{ lo
   const release = await getComputerUseRelease((await getEnv()).GITHUB_TOKEN);
   // The disk image is the human download; the archive stays for the updater.
   const primary = release.status === "ready" ? (release.dmg ?? { downloadUrl: release.downloadUrl, size: release.size }) : null;
+  const windows = release.status === "ready" ? release.windows ?? null : null;
 
   return (
     <FallbackRegion path="/computer-use" locale={locale}>
@@ -56,7 +58,12 @@ export default async function ComputerUsePage({ params }: { params: Promise<{ lo
                 {t.download}
               </a>
             ) : null}
-            <a href={COMPUTER_USE_REPO} className="btn btn-secondary btn-lg">
+            {windows ? (
+              <a className="btn btn-secondary btn-lg" href={windows.downloadUrl}>
+                {t.downloadWindows}
+              </a>
+            ) : null}
+            <a href={COMPUTER_USE_REPO} className={windows ? "btn btn-ghost btn-lg" : "btn btn-secondary btn-lg"}>
               {t.source}
               <Icon name="external" className="icon" />
             </a>
@@ -66,12 +73,23 @@ export default async function ComputerUsePage({ params }: { params: Promise<{ lo
         {release.status === "ready" && primary ? (
           <div className="cu-download">
             <span className="page-meta tabular">
-              v{release.version} · {Math.ceil(primary.size / 1024 / 1024)} MB
+              macOS · v{release.version} · {Math.ceil(primary.size / 1024 / 1024)} MB
             </span>
             <p className="status-line">
               <a href={release.receiptUrl} className="link">{t.receipt}</a>
               {release.dmg ? <a href={release.downloadUrl} className="link">{t.downloadZip}</a> : null}
             </p>
+            {windows ? (
+              <>
+                <span className="page-meta tabular">
+                  Windows x64 · v{release.version} · {Math.ceil(windows.size / 1024 / 1024)} MB
+                </span>
+                <p className="status-line">
+                  {windows.checksumsUrl ? <a href={windows.checksumsUrl} className="link">{t.windowsReceipt}</a> : null}
+                  <a href={windows.receiptUrl} className="link">{t.receipt}</a>
+                </p>
+              </>
+            ) : null}
           </div>
         ) : (
           <div className="callout" role="status">
@@ -105,8 +123,14 @@ export default async function ComputerUsePage({ params }: { params: Promise<{ lo
           {FACTS.latestPublishedRelease?.version === BUNDLED_CU_CAVEAT_VERSION && <p>{t.connectVersion}</p>}
           <p>{t.connectLimit}</p>
           <p>{t.connectRuntime}</p>
-          <pre tabIndex={0} className="code-block">{`APP="/Applications/Codewhale Computer Use.app"
+          <pre tabIndex={0} className="code-block">{`# macOS
+APP="/Applications/Codewhale Computer Use.app"
 codewhale mcp add computer --command "$APP/Contents/MacOS/node" --arg "$APP/Contents/Resources/plugin/mcp/server.mjs"
+codewhale mcp tools computer
+
+# Windows (PowerShell)
+$APP="$env:LOCALAPPDATA\\Programs\\Codewhale Computer Use"
+codewhale mcp add computer --command "$APP\\node.exe" --arg "$APP\\plugin\\mcp\\server.mjs"
 codewhale mcp tools computer`}</pre>
           <p>{t.connectReload}</p>
           <pre tabIndex={0} className="code-block">{t.connectPrompt}</pre>
