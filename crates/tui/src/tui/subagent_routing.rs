@@ -703,7 +703,11 @@ pub(crate) fn upsert_roster_from_mailbox(
                 elapsed_ms,
             );
         }
-        MailboxMessage::FileWrites { .. } | MailboxMessage::WorkState { .. } => {}
+        MailboxMessage::FileWrites { .. }
+        | MailboxMessage::WorkState { .. }
+        | MailboxMessage::FleetBoardPost { .. }
+        | MailboxMessage::FleetPlanUpdated { .. }
+        | MailboxMessage::FleetMemberState { .. } => {}
     }
 }
 
@@ -1247,6 +1251,14 @@ fn record_agent_current_activity(app: &mut App, message: &MailboxMessage) {
         .filter(|model| !model.trim().is_empty());
         return;
     }
+    if matches!(
+        message,
+        MailboxMessage::FleetBoardPost { .. }
+            | MailboxMessage::FleetPlanUpdated { .. }
+            | MailboxMessage::FleetMemberState { .. }
+    ) {
+        return;
+    }
     if let MailboxMessage::WorkState { todo, .. } = message {
         // Work state is a separate fact from what the agent is doing right
         // now — publishing a ledger update must not invent an activity
@@ -1360,7 +1372,10 @@ fn record_agent_current_activity(app: &mut App, message: &MailboxMessage) {
         ),
         MailboxMessage::TokenUsage { .. } => unreachable!("token usage handled above"),
         MailboxMessage::FileWrites { .. } => return,
-        MailboxMessage::WorkState { .. } => unreachable!("work state handled above"),
+        MailboxMessage::WorkState { .. }
+        | MailboxMessage::FleetBoardPost { .. }
+        | MailboxMessage::FleetPlanUpdated { .. }
+        | MailboxMessage::FleetMemberState { .. } => unreachable!("handled above"),
     };
 
     // A settled agent is final, as on its transcript card (U05-04): mailbox

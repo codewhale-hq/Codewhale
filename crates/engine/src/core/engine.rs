@@ -6938,7 +6938,8 @@ impl Engine {
                     self.session.approved_plan().map(str::to_string),
                     self.session.pinned_project_instructions.clone(),
                 )
-                .with_parent_auto_review_state(Arc::clone(&self.auto_review_state));
+                .with_parent_auto_review_state(Arc::clone(&self.auto_review_state))
+                .with_fleet_coordination(self.turn_fleet_coordination);
                 if matches!(input_policy.mode, AppMode::Plan) {
                     rt.worker_profile = WorkerRuntimeProfile::for_role(FleetRole::Planner);
                 }
@@ -8979,7 +8980,8 @@ impl Engine {
                 .as_ref()
                 .and_then(|child| child.authority.runtime.parent_auto_review_state.clone())
                 .unwrap_or_else(|| Arc::clone(&self.auto_review_state)),
-        );
+        )
+        .with_fleet_coordination(self.turn_fleet_coordination);
         if matches!(mode, AppMode::Plan) {
             rt.worker_profile = WorkerRuntimeProfile::for_role(FleetRole::Planner);
         }

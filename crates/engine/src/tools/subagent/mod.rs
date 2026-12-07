@@ -93,6 +93,7 @@ use coord::{
 };
 
 pub mod advisor;
+pub mod board;
 pub mod budget_handback;
 pub mod coord;
 mod delivery;
@@ -114,13 +115,17 @@ pub use advisor::{
     AdvisorConfig, EmissionGuard, ToolCallPair, build_advisor_prompt, extract_tool_call_pairs,
     run_advisor_for_turn,
 };
+#[allow(unused_imports)]
+pub use board::{
+    FleetBoardMemberCursor, FleetBoardMemberState, FleetBoardPost, FleetBoardPostKind,
+    FleetBoardSnapshot, FleetBoardState, FleetPlan, FleetPlanGoal, FleetPlanThread,
+};
 use codewhale_models::Role;
 #[allow(unused_imports)]
 pub use coord::{
     AgentsCoordinateTool, AgentsFollowupTool, AgentsInterruptTool, AgentsListTool,
     AgentsMessageTool, AgentsWaitTool, CoordinationDetailProjection,
 };
-#[allow(unused_imports)]
 pub use mailbox::{Mailbox, MailboxEnvelope, MailboxMessage, MailboxReceiver};
 pub use naming::explicit_nickname;
 use naming::generated_whale_name_base;
@@ -3290,6 +3295,7 @@ pub struct SubAgentRuntime {
     /// `enabled == false` (the operator's opt-out) holds for the whole tree.
     pub compaction: crate::compaction::CompactionConfig,
     pub activation: Option<ChildActivationContext>,
+    pub fleet_coordination: bool,
 }
 
 impl SubAgentRuntime {
@@ -3374,6 +3380,7 @@ impl SubAgentRuntime {
             approval_receipt_store: None,
             compaction: crate::compaction::CompactionConfig::default(),
             activation: None,
+            fleet_coordination: false,
             // Stamped by the spawning manager in
             // `spawn_background_with_assignment_options`, so every descendant
             // LLM attempt reports 429s/successes to the fleet's rate-limit
@@ -3788,7 +3795,14 @@ impl SubAgentRuntime {
             ),
             isolated_worktree: false,
             parent_auto_review_state: self.parent_auto_review_state.clone(),
+            fleet_coordination: self.fleet_coordination,
         }
+    }
+
+    #[must_use]
+    pub fn with_fleet_coordination(mut self, enabled: bool) -> Self {
+        self.fleet_coordination = enabled;
+        self
     }
 
     /// Whether the next spawn would exceed the depth cap.
@@ -4243,6 +4257,7 @@ pub struct SubAgentManager {
     rerouted_requests: HashMap<String, ReroutedRequest>,
     member_starts: HashMap<(String, String), (String, String)>,
     terminal_notify: Arc<tokio::sync::Notify>,
+    fleet_boards: HashMap<String, board::FleetBoardState>,
 }
 
 /// One child request waiting on a person (approvals C2). The store is the
@@ -4834,6 +4849,7 @@ impl SubAgentManager {
             rerouted_requests: HashMap::new(),
             member_starts: HashMap::new(),
             terminal_notify: Arc::new(tokio::sync::Notify::new()),
+            fleet_boards: HashMap::new(),
         }
     }
 
@@ -9587,37 +9603,253 @@ impl SubAgentManager {
         followup_text: &str,
         policy: ResumePolicy,
     ) -> Result<ParentMailReceipt> {
+        self.resume_from_checkpoint_with_policy_and_override(
+            manager_handle,
+            runtime,
+            agent_ref,
+            followup_text,
+            policy,
+            None,
+        )
+    }
+
+    pub fn switch_worker_model_for_session(
+        &mut self,
+        active_session_id: &str,
+        manager_handle: SharedSubAgentManager,
+        runtime: SubAgentRuntime,
+        agent_ref: &str,
+        provider_override: Option<String>,
+        model_override: String,
+        thinking_override: Option<String>,
+        handoff_text: &str,
+    ) -> Result<ParentMailReceipt> {
+        let agent_id = self.resolve_agent_ref_for_session(active_session_id, agent_ref)?;
+        self.resume_from_checkpoint_with_policy_and_override(
+            manager_handle,
+            runtime,
+            &agent_id,
+            handoff_text,
+            ResumePolicy::InterruptedOrCompleted,
+            Some((provider_override, model_override, thinking_override)),
+        )
+    }
+
+    pub fn fleet_board_post(
+        &mut self,
+        session: &str,
+        author: String,
+        channel: Option<String>,
+        explicit_mentions: Vec<String>,
+        body: String,
+        kind: board::FleetBoardPostKind,
+    ) -> board::FleetBoardPost {
+        self.fleet_boards
+            .entry(session.to_string())
+            .or_default()
+            .append_post(author, channel, explicit_mentions, body, kind)
+    }
+
+    pub fn fleet_board_read(
+        &mut self,
+        session: &str,
+        reader: &str,
+        since: u64,
+        channel: Option<&str>,
+        limit: usize,
+        include_status: bool,
+    ) -> Value {
+        self.fleet_boards
+            .entry(session.to_string())
+            .or_default()
+            .read_for(reader, since, channel, limit, include_status)
+    }
+
+    pub fn fleet_board_set_plan(
+        &mut self,
+        session: &str,
+        plan: board::FleetPlan,
+    ) -> board::FleetPlan {
+        self.fleet_boards
+            .entry(session.to_string())
+            .or_default()
+            .set_plan(plan)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn fleet_board_set_member_state(
+        &mut self,
+        session: &str,
+        name: &str,
+        agent_id: Option<String>,
+        role: Option<String>,
+        model: Option<String>,
+        workspace: Option<String>,
+        state: board::FleetBoardMemberState,
+        parked_on: Option<String>,
+    ) -> board::FleetBoardMemberCursor {
+        self.fleet_boards
+            .entry(session.to_string())
+            .or_default()
+            .upsert_member_state(name, agent_id, role, model, workspace, state, parked_on)
+    }
+
+    pub fn fleet_board_update_member_by_agent_id(
+        &mut self,
+        session: &str,
+        agent_id: &str,
+        state: board::FleetBoardMemberState,
+        parked_on: Option<String>,
+    ) -> Option<board::FleetBoardMemberCursor> {
+        self.fleet_boards
+            .get_mut(session)?
+            .update_member_state_by_agent_id(agent_id, state, parked_on)
+    }
+
+    pub fn fleet_board_notify(&mut self, session: &str) -> Arc<tokio::sync::Notify> {
+        Arc::clone(
+            &self
+                .fleet_boards
+                .entry(session.to_string())
+                .or_default()
+                .notify,
+        )
+    }
+
+    #[must_use]
+    pub fn fleet_board_snapshot(&self, session: &str) -> Option<board::FleetBoardSnapshot> {
+        self.fleet_boards
+            .get(session)
+            .map(board::FleetBoardState::snapshot)
+    }
+
+    #[must_use]
+    pub fn fleet_board_matching_posts(
+        &self,
+        session: &str,
+        since: u64,
+        channel: Option<&str>,
+        mentions_for: Option<&str>,
+        limit: usize,
+    ) -> (Vec<board::FleetBoardPost>, u64) {
+        match self.fleet_boards.get(session) {
+            Some(board) => (
+                board.matching_posts(since, channel, mentions_for, limit),
+                board.head_seq(),
+            ),
+            None => (Vec::new(), 0),
+        }
+    }
+
+    #[must_use]
+    pub fn fleet_board_resolve_caller_name(&self, caller_agent_id: Option<&str>) -> String {
+        let Some(agent_id) = caller_agent_id else {
+            return "coordinator".to_string();
+        };
+        if let Some(agent) = self.agents.get(agent_id) {
+            let trimmed = agent.session_name.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        agent_id.to_string()
+    }
+
+    pub fn fleet_board_route_mentions(
+        &mut self,
+        session: &str,
+        post: &board::FleetBoardPost,
+    ) -> Vec<String> {
+        if post.mentions.is_empty() {
+            return Vec::new();
+        }
+        let author_key = board::normalize_member_key(&post.author);
+        let broadcast_all = post.mentions.iter().any(|m| m == "all");
+        let targets: Vec<(String, String)> = self
+            .agents
+            .iter()
+            .filter(|(_, agent)| {
+                agent.status == SubAgentStatus::Running && agent.owner_session_id == session
+            })
+            .filter_map(|(id, agent)| {
+                let trimmed = agent.session_name.trim();
+                let display = if trimmed.is_empty() {
+                    id.as_str()
+                } else {
+                    trimmed
+                };
+                let display_key = board::normalize_member_key(display);
+                let id_key = board::normalize_member_key(id);
+                if display_key == author_key || id_key == author_key {
+                    return None;
+                }
+                let matched = broadcast_all
+                    || post
+                        .mentions
+                        .iter()
+                        .any(|m| m == &display_key || m == &id_key);
+                matched.then(|| (id.clone(), display.to_string()))
+            })
+            .collect();
+        let note = format!(
+            "[fleet board #{} from @{}]: {}",
+            post.seq, post.author, post.body
+        );
+        let mut routed = Vec::new();
+        for (agent_id, display) in targets {
+            if self
+                .queue_running_parent_message_for_session(session, &agent_id, note.clone())
+                .is_ok()
+            {
+                routed.push(display);
+            }
+        }
+        routed
+    }
+
+    fn resume_from_checkpoint_with_policy_and_override(
+        &mut self,
+        manager_handle: SharedSubAgentManager,
+        runtime: SubAgentRuntime,
+        agent_ref: &str,
+        followup_text: &str,
+        policy: ResumePolicy,
+        route_override: Option<(Option<String>, String, Option<String>)>,
+    ) -> Result<ParentMailReceipt> {
         let agent_id = self.resolve_agent_ref(agent_ref)?;
         let target = self.continuation_target(&agent_id)?;
         if target != agent_id {
             match self.agents.get(&target).map(|agent| &agent.status) {
                 Some(SubAgentStatus::Running) => {
-                    // The follow-up lands on the already-running successor:
-                    // no new loop is re-dispatched, so return the live
-                    // delivery receipt instead of acknowledging a resume that
-                    // did not happen.
+                    if route_override.is_some() {
+                        return Err(anyhow!(
+                            "Cannot switch model for agent {target}: successor is still running; interrupt it first"
+                        ));
+                    }
                     let mut receipt = self.followup_child(&target, followup_text.to_string())?;
                     receipt.note = format!("existing checkpoint target {target}; {}", receipt.note);
                     return Ok(receipt);
                 }
                 Some(SubAgentStatus::Interrupted(_)) => {
-                    return self.resume_from_checkpoint_with_policy(
+                    return self.resume_from_checkpoint_with_policy_and_override(
                         manager_handle,
                         runtime,
                         &target,
                         followup_text,
                         policy,
+                        route_override,
                     );
                 }
                 Some(SubAgentStatus::Completed)
                     if policy == ResumePolicy::InterruptedOrCompleted =>
                 {
-                    return self.resume_from_checkpoint_with_policy(
+                    return self.resume_from_checkpoint_with_policy_and_override(
                         manager_handle,
                         runtime,
                         &target,
                         followup_text,
                         policy,
+                        route_override,
                     );
                 }
                 // A settled successor cannot be woken and nothing is
@@ -9828,34 +10060,40 @@ impl SubAgentManager {
         self.validate_worker_origin(&preserved_origin)
             .map_err(anyhow::Error::msg)?;
         runtime.context.workspace = workspace;
-        // Rebind the child's saved provider pin (#6046). The resumed runtime
-        // is derived from the caller, whose active provider can differ from
-        // the provider the child was spawned under; without this rebind the
-        // saved model is validated against the caller's provider and rejected
-        // as a foreign model for a direct provider. `bind_spawn_provider` is
-        // a no-op when the pin already matches, so same-provider children are
-        // unaffected. Borrow the receipt: it is moved into the spawn options
-        // below.
-        if let Some(saved_route) = child_route.as_ref() {
-            bind_spawn_provider(&mut runtime, &saved_route.provider_id).map_err(|error| {
-                anyhow!(
-                    "Cannot resume agent {agent_id} on its saved provider '{}': {error}",
-                    saved_route.provider_id
-                )
-            })?;
-        }
-        // Resume skips the spawn's route binding, so rebuild where the saved
-        // route came from; a failure then names that source, not a guess.
-        runtime.route_origin = child_route
-            .as_ref()
-            .and_then(route_origin_from_receipt)
-            .map(Arc::new);
-        // A child moved before any work (session fallback or approved
-        // replacement) resumes on the route its receipt names; the launch
-        // model would pair the old pin's model with the new provider.
-        let model = child_route
-            .as_ref()
-            .map_or(model, |route| route.model_id.clone());
+        let (model, child_route) =
+            if let Some((override_provider, override_model, override_thinking)) = route_override {
+                if let Some(provider_id) = override_provider.as_deref() {
+                    bind_spawn_provider(&mut runtime, provider_id).map_err(|error| {
+                        anyhow!(
+                            "Cannot switch agent {agent_id} to provider '{provider_id}': {error}"
+                        )
+                    })?;
+                }
+                runtime.model = override_model.clone();
+                if let Some(thinking) = override_thinking {
+                    runtime.reasoning_effort = Some(thinking);
+                    runtime.reasoning_effort_auto = false;
+                }
+                runtime.route_origin = None;
+                (override_model, None)
+            } else {
+                if let Some(saved_route) = child_route.as_ref() {
+                    bind_spawn_provider(&mut runtime, &saved_route.provider_id).map_err(|error| {
+                        anyhow!(
+                            "Cannot resume agent {agent_id} on its saved provider '{}': {error}",
+                            saved_route.provider_id
+                        )
+                    })?;
+                }
+                runtime.route_origin = child_route
+                    .as_ref()
+                    .and_then(route_origin_from_receipt)
+                    .map(Arc::new);
+                let model = child_route
+                    .as_ref()
+                    .map_or(model, |route| route.model_id.clone());
+                (model, child_route)
+            };
         let saved_manifest = self
             .worker_records
             .get(&agent_id)
@@ -12810,7 +13048,34 @@ impl SubAgentManager {
                 .retain(|record| record.claim.owner != agent_id);
             self.coordination.prune_claim_scopes();
         }
+        let terminal_board_state = match self.agents.get(agent_id).map(|a| &a.status) {
+            Some(SubAgentStatus::Completed) => Some(board::FleetBoardMemberState::Done),
+            Some(SubAgentStatus::Cancelled) => Some(board::FleetBoardMemberState::Killed),
+            Some(
+                SubAgentStatus::Interrupted(_)
+                | SubAgentStatus::Failed(_)
+                | SubAgentStatus::BudgetExhausted,
+            ) => Some(board::FleetBoardMemberState::Stopped),
+            _ => None,
+        };
         if let Some((event_tx, session_id)) = refresh_target {
+            if let Some(board_state) = terminal_board_state
+                && let Some(member) = self.fleet_board_update_member_by_agent_id(
+                    &session_id,
+                    agent_id,
+                    board_state,
+                    None,
+                )
+            {
+                emit_fleet_mailbox_event(
+                    Some(&event_tx),
+                    &session_id,
+                    MailboxMessage::FleetMemberState {
+                        agent_id: agent_id.to_string(),
+                        member,
+                    },
+                );
+            }
             let _ = event_tx.try_send(self.agent_list_event(&session_id));
         }
         self.terminal_notify.notify_waiters();
@@ -15940,22 +16205,55 @@ enum AgentToolAction {
     Interrupt,
     Wait,
     Cancel,
-    /// Expand this caller's write claim before mutating outside it (#5462).
-    ///
-    /// The one coordination action that had no equivalent on `agent`: write
-    /// scope could only be widened through `agents/coordinate action=claim`,
-    /// so retiring that tool from the catalog without this action would have
-    /// left fail-closed write enforcement with no in-band way to satisfy it.
     Claim,
-    /// Clear write claims whose owner is no longer a live claimant (#5906).
-    ///
-    /// The contention refusal and the shared-checkout peer gate both told the
-    /// caller to run `agents/coordinate action=release`, a tool that is no
-    /// longer in any catalog — so the one remediation named by the only error
-    /// that needs it was unreachable from the surface that raised it. Like
-    /// `claim`, this adds no authority: `release_stale_write_claims` never
-    /// removes a live claimant's claim, whoever asks.
     Release,
+    PostBoard,
+    ReadBoard,
+    WaitBoard,
+    Plan,
+    SwitchModel,
+}
+
+impl AgentToolAction {
+    pub(super) const fn canonical_name(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Roster => "roster",
+            Self::Status => "status",
+            Self::Peek => "peek",
+            Self::Message => "message",
+            Self::Followup => "followup",
+            Self::Interrupt => "interrupt",
+            Self::Wait => "wait",
+            Self::Cancel => "cancel",
+            Self::Claim => "claim",
+            Self::Release => "release",
+            Self::PostBoard => "post_board",
+            Self::ReadBoard => "read_board",
+            Self::WaitBoard => "wait_board",
+            Self::Plan => "plan",
+            Self::SwitchModel => "switch_model",
+        }
+    }
+}
+
+fn emit_fleet_mailbox_event(
+    event_tx: Option<&mpsc::Sender<Event>>,
+    session_id: &str,
+    message: MailboxMessage,
+) {
+    static FLEET_BOARD_MAILBOX_SEQ: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(1);
+    let Some(tx) = event_tx else {
+        return;
+    };
+    let seq = FLEET_BOARD_MAILBOX_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let _ = tx.try_send(Event::SubAgentMailbox {
+        owner_session_id: session_id.to_string(),
+        turn_id: "fleet_board".to_string(),
+        seq,
+        message,
+    });
 }
 
 fn parse_agent_tool_action(input: &Value) -> Result<AgentToolAction, ToolError> {
@@ -15974,8 +16272,13 @@ fn parse_agent_tool_action(input: &Value) -> Result<AgentToolAction, ToolError> 
         "cancel" | "stop" | "abort" => Ok(AgentToolAction::Cancel),
         "claim" => Ok(AgentToolAction::Claim),
         "release" | "release_claim" => Ok(AgentToolAction::Release),
+        "post_board" | "board_post" | "post" => Ok(AgentToolAction::PostBoard),
+        "read_board" | "board_read" | "board" => Ok(AgentToolAction::ReadBoard),
+        "wait_board" | "board_wait" | "park" => Ok(AgentToolAction::WaitBoard),
+        "plan" | "set_plan" | "board_plan" => Ok(AgentToolAction::Plan),
+        "switch_model" | "swap_model" => Ok(AgentToolAction::SwitchModel),
         other => Err(ToolError::invalid_input(format!(
-            "Invalid agent action '{other}'. Use start, roster, status, peek, message, followup, interrupt, wait, claim, release, or cancel."
+            "Invalid agent action '{other}'. Use start, roster, status, peek, message, followup, interrupt, wait, claim, release, post_board, read_board, wait_board, plan, switch_model, or cancel."
         ))),
     }
 }
@@ -16149,8 +16452,8 @@ impl ToolSpec for AgentTool {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["start", "roster", "status", "peek", "message", "followup", "interrupt", "wait", "claim", "release", "cancel"],
-                    "description": "start launches a worker and returns immediately. Healthy workers continue after an ordinary parent response. roster lists roles with their resolved routes and capability/cost evidence. status/peek inspect running or retained workers; peek with agent_id also returns recent_activity (the child's last 12 tool calls with input/result previews, oldest dropped first under the byte budget), last_assistant_text, and work_summary (tool_calls_total, tool_counts, edit_calls, last_activity_at), or recent_activity_unavailable with the reason. message delivers a note to a running child at its next step boundary without interrupting it (queued when the child has no live input channel). followup delivers notes to a running child or continues an interrupted child from its checkpoint; use the returned agent_id for subsequent waits/messages. Retrying followup on the original interrupted id reuses its successor. Bulk targets return individual continuation mappings and errors. interrupt stops the current turn while preserving the child checkpoint. wait only observes; see until. claim widens your own enforced write scope (see write_roots). release clears write claims whose owner is no longer running; pass agent_id to clear one, omit it to sweep. cancel permanently cancels a running child."
+                    "enum": ["start", "roster", "status", "peek", "message", "followup", "interrupt", "wait", "claim", "release", "post_board", "read_board", "wait_board", "plan", "switch_model", "cancel"],
+                    "description": "start launches a worker and returns immediately. Healthy workers continue after an ordinary parent response. roster lists roles with their resolved routes and capability/cost evidence. status/peek inspect running or retained workers; peek with agent_id also returns recent_activity (the child's last 12 tool calls with input/result previews, oldest dropped first under the byte budget), last_assistant_text, and work_summary (tool_calls_total, tool_counts, edit_calls, last_activity_at), or recent_activity_unavailable with the reason. message delivers a note to a running child at its next step boundary without interrupting it (queued when the child has no live input channel). followup delivers notes to a running child or continues an interrupted child from its checkpoint; use the returned agent_id for subsequent waits/messages. Retrying followup on the original interrupted id reuses its successor. Bulk targets return individual continuation mappings and errors. interrupt stops the current turn while preserving the child checkpoint. wait only observes; see until. claim widens your own enforced write scope (see write_roots). release clears write claims whose owner is no longer running; pass agent_id to clear one, omit it to sweep. post_board/read_board/wait_board/plan coordinate on the shared session Fleet board. switch_model resumes a worker on a new model keeping history. cancel permanently cancels a running child."
                 },
                 "until": {
                     "type": "string",
@@ -16266,6 +16569,57 @@ impl ToolSpec for AgentTool {
                 "resume_from": {
                     "type": "string",
                     "description": "Settled child agent_id or session name to fork into a new independent worker; each start makes another, so use action=followup to continue parked work. Its full transcript becomes the new child's context, continuing the lineage under a new role or profile (e.g. explore → implementer → verifier). Refused with fork_context=false, or for cross-workspace or missing sources."
+                },
+                "body": {
+                    "type": "string",
+                    "description": "Message body for action=post_board; @name mentions route to peers."
+                },
+                "channel": {
+                    "type": "string",
+                    "description": "Optional board #channel tag for post_board, read_board, or wait_board."
+                },
+                "since": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Read or wait for board posts with seq > since."
+                },
+                "include_status": {
+                    "type": "boolean",
+                    "description": "For read_board, include live member states and mission plan."
+                },
+                "mentions_only": {
+                    "type": "boolean",
+                    "description": "For wait_board, wake only on @<self> or @all mentions (default true)."
+                },
+                "title": {
+                    "type": "string",
+                    "description": "Mission title for action=plan."
+                },
+                "goal": {
+                    "type": "object",
+                    "properties": {
+                        "title": {"type": "string"},
+                        "line": {"type": "string"}
+                    },
+                    "description": "Mission goal {title, line} for action=plan."
+                },
+                "worker_tasks": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                    "description": "Map of worker name to short task description for action=plan."
+                },
+                "threads": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string"},
+                            "title": {"type": "string"},
+                            "goal": {"type": "string"},
+                            "tasks": {"type": "array", "items": {"type": "string"}}
+                        }
+                    },
+                    "description": "Outcome threads grouping workers for action=plan."
                 }
             },
             "dependentSchemas": {
@@ -16320,12 +16674,27 @@ impl ToolSpec for AgentTool {
                             "properties": {"action": {"const": "claim"}}
                         },
                         {
-                            // `release` names no *required* target: with
-                            // `agent_id` it clears that one stale claim, and
-                            // without it sweeps every claim whose owner is no
-                            // longer live. Neither form can touch a live
-                            // claimant's claim.
                             "properties": {"action": {"const": "release"}}
+                        },
+                        {
+                            "properties": {"action": {"const": "post_board"}}
+                        },
+                        {
+                            "properties": {"action": {"const": "read_board"}}
+                        },
+                        {
+                            "properties": {"action": {"const": "wait_board"}}
+                        },
+                        {
+                            "properties": {"action": {"const": "plan"}}
+                        },
+                        {
+                            "properties": {
+                                "action": {"const": "switch_model"},
+                                "model": {}
+                            },
+                            "required": ["model"],
+                            "anyOf": target_required.clone()
                         },
                         {
                             "properties": {"action": {"const": "cancel"}},
@@ -16363,7 +16732,11 @@ impl ToolSpec for AgentTool {
                 AgentToolAction::Roster
                 | AgentToolAction::Status
                 | AgentToolAction::Peek
-                | AgentToolAction::Wait,
+                | AgentToolAction::Wait
+                | AgentToolAction::ReadBoard
+                | AgentToolAction::WaitBoard
+                | AgentToolAction::PostBoard
+                | AgentToolAction::Plan,
             ) => ApprovalRequirement::Auto,
             Ok(AgentToolAction::Start) if start_requests_read_only_role(input) => {
                 ApprovalRequirement::Auto
@@ -16398,7 +16771,10 @@ impl ToolSpec for AgentTool {
     fn supports_parallel_for(&self, input: &Value) -> bool {
         matches!(
             parse_agent_tool_action(input),
-            Ok(AgentToolAction::Roster) | Ok(AgentToolAction::Status) | Ok(AgentToolAction::Peek)
+            Ok(AgentToolAction::Roster)
+                | Ok(AgentToolAction::Status)
+                | Ok(AgentToolAction::Peek)
+                | Ok(AgentToolAction::ReadBoard)
         )
     }
 
@@ -16410,7 +16786,9 @@ impl ToolSpec for AgentTool {
             Ok(AgentToolAction::Roster
                 | AgentToolAction::Status
                 | AgentToolAction::Peek
-                | AgentToolAction::Wait)
+                | AgentToolAction::Wait
+                | AgentToolAction::ReadBoard
+                | AgentToolAction::WaitBoard)
         )
     }
 
@@ -16569,6 +16947,550 @@ impl ToolSpec for AgentTool {
                 .execute(coordinate_input, context)
                 .await;
             }
+            AgentToolAction::PostBoard => {
+                let body = optional_input_str(&input, &["body", "message", "text"])?
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| ToolError::missing_field("body"))?
+                    .to_string();
+                let channel = optional_input_str(&input, &["channel"])?
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let explicit_mentions = input
+                    .get("mentions")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let (post, routed_to, head_seq) = {
+                    let mut manager = self.manager.write().await;
+                    let author = manager
+                        .fleet_board_resolve_caller_name(self.runtime.parent_agent_id.as_deref());
+                    let post = manager.fleet_board_post(
+                        &context.state_namespace,
+                        author,
+                        channel,
+                        explicit_mentions,
+                        body,
+                        board::FleetBoardPostKind::Message,
+                    );
+                    let routed =
+                        manager.fleet_board_route_mentions(&context.state_namespace, &post);
+                    let head = manager
+                        .fleet_boards
+                        .get(&context.state_namespace)
+                        .map_or(post.seq, board::FleetBoardState::head_seq);
+                    (post, routed, head)
+                };
+                emit_fleet_mailbox_event(
+                    self.runtime.event_tx.as_ref(),
+                    &context.state_namespace,
+                    MailboxMessage::FleetBoardPost {
+                        agent_id: self
+                            .runtime
+                            .parent_agent_id
+                            .clone()
+                            .unwrap_or_else(|| "coordinator".to_string()),
+                        post: post.clone(),
+                    },
+                );
+                let payload = json!({
+                    "action": "post_board",
+                    "seq": post.seq,
+                    "author": post.author,
+                    "mentions": post.mentions,
+                    "channel": post.channel,
+                    "routed_to": routed_to,
+                    "head_seq": head_seq,
+                });
+                return ToolResult::json(&payload)
+                    .map_err(|error| ToolError::execution_failed(error.to_string()));
+            }
+            AgentToolAction::ReadBoard => {
+                let since = input.get("since").and_then(Value::as_u64).unwrap_or(0);
+                let channel = optional_input_str(&input, &["channel"])?
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let limit = input
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .map(|v| usize::try_from(v).unwrap_or(board::MAX_BOARD_READ_LIMIT))
+                    .unwrap_or(board::DEFAULT_BOARD_READ_LIMIT);
+                let include_status = input
+                    .get("include_status")
+                    .or_else(|| input.get("status"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let payload = {
+                    let mut manager = self.manager.write().await;
+                    let reader = manager
+                        .fleet_board_resolve_caller_name(self.runtime.parent_agent_id.as_deref());
+                    manager.fleet_board_read(
+                        &context.state_namespace,
+                        &reader,
+                        since,
+                        channel.as_deref(),
+                        limit,
+                        include_status,
+                    )
+                };
+                return ToolResult::json(&payload)
+                    .map_err(|error| ToolError::execution_failed(error.to_string()));
+            }
+            AgentToolAction::WaitBoard => {
+                let since = input.get("since").and_then(Value::as_u64).unwrap_or(0);
+                let channel = optional_input_str(&input, &["channel"])?
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let mentions_only = input
+                    .get("mentions_only")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let timeout_secs = input
+                    .get("timeout_secs")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(board::DEFAULT_BOARD_WAIT_TIMEOUT_SECS)
+                    .clamp(1, board::MAX_BOARD_WAIT_TIMEOUT_SECS);
+                let (caller_name, notify) = {
+                    let mut manager = self.manager.write().await;
+                    let caller = manager
+                        .fleet_board_resolve_caller_name(self.runtime.parent_agent_id.as_deref());
+                    let notify = manager.fleet_board_notify(&context.state_namespace);
+                    (caller, notify)
+                };
+                let mentions_filter = mentions_only.then_some(caller_name.as_str());
+                let (initial_posts, initial_head) = {
+                    let manager = self.manager.read().await;
+                    manager.fleet_board_matching_posts(
+                        &context.state_namespace,
+                        since,
+                        channel.as_deref(),
+                        mentions_filter,
+                        board::DEFAULT_BOARD_READ_LIMIT,
+                    )
+                };
+                if !initial_posts.is_empty() {
+                    let mut manager = self.manager.write().await;
+                    let _ = manager.fleet_board_read(
+                        &context.state_namespace,
+                        &caller_name,
+                        since,
+                        channel.as_deref(),
+                        board::DEFAULT_BOARD_READ_LIMIT,
+                        false,
+                    );
+                    let payload = json!({
+                        "action": "wait_board",
+                        "timed_out": false,
+                        "posts": initial_posts,
+                        "head_seq": initial_head,
+                    });
+                    return ToolResult::json(&payload)
+                        .map_err(|error| ToolError::execution_failed(error.to_string()));
+                }
+                let parked_on = if mentions_only {
+                    "@mentions".to_string()
+                } else {
+                    "board".to_string()
+                };
+                {
+                    let mut manager = self.manager.write().await;
+                    let member = manager.fleet_board_set_member_state(
+                        &context.state_namespace,
+                        &caller_name,
+                        self.runtime.parent_agent_id.clone(),
+                        None,
+                        None,
+                        None,
+                        board::FleetBoardMemberState::Waiting,
+                        Some(parked_on),
+                    );
+                    emit_fleet_mailbox_event(
+                        self.runtime.event_tx.as_ref(),
+                        &context.state_namespace,
+                        MailboxMessage::FleetMemberState {
+                            agent_id: self
+                                .runtime
+                                .parent_agent_id
+                                .clone()
+                                .unwrap_or_else(|| "coordinator".to_string()),
+                            member,
+                        },
+                    );
+                }
+                let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+                let mut timed_out = false;
+                let mut matched_posts = Vec::new();
+                let mut head_seq;
+                loop {
+                    let notified = notify.notified();
+                    tokio::pin!(notified);
+                    {
+                        let manager = self.manager.read().await;
+                        let (posts, head) = manager.fleet_board_matching_posts(
+                            &context.state_namespace,
+                            since,
+                            channel.as_deref(),
+                            mentions_filter,
+                            board::DEFAULT_BOARD_READ_LIMIT,
+                        );
+                        head_seq = head;
+                        if !posts.is_empty() {
+                            matched_posts = posts;
+                            break;
+                        }
+                        notified.as_mut().enable();
+                    }
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        timed_out = true;
+                        break;
+                    }
+                    tokio::select! {
+                        () = &mut notified => {}
+                        () = tokio::time::sleep(remaining) => {
+                            timed_out = true;
+                            break;
+                        }
+                        () = self.runtime.cancel_token.cancelled() => {
+                            timed_out = true;
+                            break;
+                        }
+                    }
+                }
+                {
+                    let mut manager = self.manager.write().await;
+                    let _ = manager.fleet_board_read(
+                        &context.state_namespace,
+                        &caller_name,
+                        since,
+                        channel.as_deref(),
+                        board::DEFAULT_BOARD_READ_LIMIT,
+                        false,
+                    );
+                    let member = manager.fleet_board_set_member_state(
+                        &context.state_namespace,
+                        &caller_name,
+                        self.runtime.parent_agent_id.clone(),
+                        None,
+                        None,
+                        None,
+                        board::FleetBoardMemberState::Working,
+                        None,
+                    );
+                    emit_fleet_mailbox_event(
+                        self.runtime.event_tx.as_ref(),
+                        &context.state_namespace,
+                        MailboxMessage::FleetMemberState {
+                            agent_id: self
+                                .runtime
+                                .parent_agent_id
+                                .clone()
+                                .unwrap_or_else(|| "coordinator".to_string()),
+                            member,
+                        },
+                    );
+                }
+                let payload = json!({
+                    "action": "wait_board",
+                    "timed_out": timed_out,
+                    "posts": matched_posts,
+                    "head_seq": head_seq,
+                });
+                return ToolResult::json(&payload)
+                    .map_err(|error| ToolError::execution_failed(error.to_string()));
+            }
+            AgentToolAction::Plan => {
+                let title = optional_input_str(&input, &["title"])?
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let goal =
+                    input
+                        .get("goal")
+                        .and_then(Value::as_object)
+                        .map(|obj| board::FleetPlanGoal {
+                            title: obj
+                                .get("title")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .trim()
+                                .to_string(),
+                            line: obj
+                                .get("line")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .trim()
+                                .to_string(),
+                        });
+                let tasks = input
+                    .get("worker_tasks")
+                    .or_else(|| input.get("tasks"))
+                    .and_then(Value::as_object)
+                    .map(|obj| {
+                        obj.iter()
+                            .filter_map(|(k, v)| {
+                                v.as_str()
+                                    .map(|s| (k.trim().to_string(), s.trim().to_string()))
+                            })
+                            .collect::<BTreeMap<_, _>>()
+                    })
+                    .unwrap_or_default();
+                let threads = input
+                    .get("threads")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_object)
+                            .map(|obj| board::FleetPlanThread {
+                                id: obj
+                                    .get("id")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string(),
+                                title: obj
+                                    .get("title")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string(),
+                                goal: obj
+                                    .get("goal")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string(),
+                                tasks: obj
+                                    .get("tasks")
+                                    .and_then(Value::as_array)
+                                    .map(|list| {
+                                        list.iter()
+                                            .filter_map(Value::as_str)
+                                            .map(|s| s.trim().to_string())
+                                            .filter(|s| !s.is_empty())
+                                            .collect()
+                                    })
+                                    .unwrap_or_default(),
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let plan_input = board::FleetPlan {
+                    title,
+                    goal,
+                    tasks,
+                    threads,
+                    updated_at_ms: 0,
+                };
+                let (saved_plan, post) = {
+                    let mut manager = self.manager.write().await;
+                    let saved = manager.fleet_board_set_plan(&context.state_namespace, plan_input);
+                    let summary = saved
+                        .goal
+                        .as_ref()
+                        .map(|g| format!("Plan: {} — {}", g.title, g.line))
+                        .or_else(|| saved.title.as_ref().map(|t| format!("Plan: {t}")));
+                    let post = summary.map(|body| {
+                        manager.fleet_board_post(
+                            &context.state_namespace,
+                            "coordinator".to_string(),
+                            None,
+                            Vec::new(),
+                            body,
+                            board::FleetBoardPostKind::Plan,
+                        )
+                    });
+                    (saved, post)
+                };
+                emit_fleet_mailbox_event(
+                    self.runtime.event_tx.as_ref(),
+                    &context.state_namespace,
+                    MailboxMessage::FleetPlanUpdated {
+                        agent_id: "coordinator".to_string(),
+                        plan: saved_plan.clone(),
+                    },
+                );
+                if let Some(post) = post {
+                    emit_fleet_mailbox_event(
+                        self.runtime.event_tx.as_ref(),
+                        &context.state_namespace,
+                        MailboxMessage::FleetBoardPost {
+                            agent_id: "coordinator".to_string(),
+                            post,
+                        },
+                    );
+                }
+                let payload = json!({
+                    "action": "plan",
+                    "plan": saved_plan,
+                });
+                return ToolResult::json(&payload)
+                    .map_err(|error| ToolError::execution_failed(error.to_string()));
+            }
+            AgentToolAction::SwitchModel => {
+                let agent_ref =
+                    parse_agent_ref(&input)?.ok_or_else(|| ToolError::missing_field("agent_id"))?;
+                let raw_model = optional_input_str(&input, &["model"])?
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| ToolError::missing_field("model"))?
+                    .to_string();
+                let thinking = optional_input_str(&input, &["thinking"])?
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let reason = optional_input_str(&input, &["reason"])?
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("model switch requested by coordinator")
+                    .to_string();
+                let (provider_override, model_override) = match raw_model.split_once('/') {
+                    Some((prov, model)) if !prov.trim().is_empty() && !model.trim().is_empty() => {
+                        (Some(prov.trim().to_string()), model.trim().to_string())
+                    }
+                    _ => (None, raw_model.clone()),
+                };
+                let (target_id, original_display_name) = {
+                    let mut manager = self.manager.write().await;
+                    manager
+                        .ensure_caller_controls_descendant_for_session(
+                            &context.state_namespace,
+                            &agent_ref,
+                            self.runtime.parent_agent_id.as_deref(),
+                            "agent action=switch_model",
+                        )
+                        .map_err(|err| ToolError::invalid_input(err.to_string()))?;
+                    let initial_resolved = manager
+                        .resolve_agent_ref_for_session(&context.state_namespace, &agent_ref)
+                        .map_err(|err| ToolError::invalid_input(err.to_string()))?;
+                    let original_name = manager
+                        .agents
+                        .get(&initial_resolved)
+                        .map(|a| a.session_name.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    let resolved = manager
+                        .continuation_target(&initial_resolved)
+                        .unwrap_or(initial_resolved);
+                    let is_running = manager
+                        .agents
+                        .get(&resolved)
+                        .is_some_and(|a| a.status == SubAgentStatus::Running);
+                    if is_running {
+                        let _ = manager.interrupt_child(
+                            &resolved,
+                            self.runtime.parent_agent_id.as_deref(),
+                            format!("Switching model to {raw_model}: {reason}"),
+                        );
+                    }
+                    (resolved, original_name)
+                };
+                let wait_deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    let notify = {
+                        let manager = self.manager.read().await;
+                        Arc::clone(&manager.terminal_notify)
+                    };
+                    let notified = notify.notified();
+                    tokio::pin!(notified);
+                    {
+                        let manager = self.manager.read().await;
+                        let running = manager
+                            .agents
+                            .get(&target_id)
+                            .is_some_and(|a| a.status == SubAgentStatus::Running);
+                        if !running {
+                            break;
+                        }
+                        notified.as_mut().enable();
+                    }
+                    let remaining = wait_deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    let _ = tokio::time::timeout(remaining, notified).await;
+                }
+                let handoff = format!(
+                    "Model switched to {raw_model} (reason: {reason}). Continue your assigned work from where you left off."
+                );
+                let (receipt, post, member) = {
+                    let mut manager = self.manager.write().await;
+                    let receipt = manager
+                        .switch_worker_model_for_session(
+                            &context.state_namespace,
+                            Arc::clone(&self.manager),
+                            self.runtime.clone(),
+                            &target_id,
+                            provider_override,
+                            model_override.clone(),
+                            thinking.clone(),
+                            &handoff,
+                        )
+                        .map_err(|err| ToolError::execution_failed(err.to_string()))?;
+                    let display_name = original_display_name
+                        .or_else(|| {
+                            manager
+                                .agents
+                                .get(&target_id)
+                                .map(|a| a.session_name.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                        })
+                        .unwrap_or_else(|| target_id.clone());
+                    let member = manager.fleet_board_set_member_state(
+                        &context.state_namespace,
+                        &display_name,
+                        Some(receipt.agent_id.clone()),
+                        None,
+                        Some(raw_model.clone()),
+                        None,
+                        board::FleetBoardMemberState::Working,
+                        None,
+                    );
+                    let post = manager.fleet_board_post(
+                        &context.state_namespace,
+                        "coordinator".to_string(),
+                        None,
+                        vec![display_name.clone()],
+                        format!("Switched @{display_name} to {raw_model}: {reason}"),
+                        board::FleetBoardPostKind::System,
+                    );
+                    (receipt, post, member)
+                };
+                emit_fleet_mailbox_event(
+                    self.runtime.event_tx.as_ref(),
+                    &context.state_namespace,
+                    MailboxMessage::FleetMemberState {
+                        agent_id: receipt.agent_id.clone(),
+                        member,
+                    },
+                );
+                emit_fleet_mailbox_event(
+                    self.runtime.event_tx.as_ref(),
+                    &context.state_namespace,
+                    MailboxMessage::FleetBoardPost {
+                        agent_id: "coordinator".to_string(),
+                        post,
+                    },
+                );
+                let payload = json!({
+                    "action": "switch_model",
+                    "from_agent_id": target_id,
+                    "agent_id": receipt.agent_id,
+                    "model": raw_model,
+                    "thinking": thinking,
+                    "continued_from_checkpoint": receipt.continued_from_checkpoint,
+                    "status": receipt.status,
+                });
+                return ToolResult::json(&payload)
+                    .map_err(|error| ToolError::execution_failed(error.to_string()));
+            }
         }
         touch_running_shell_owners(
             &self.manager,
@@ -16596,6 +17518,16 @@ impl ToolSpec for AgentTool {
         .collect();
         let mut runtime = self.runtime.clone();
         runtime.context.execution.child_activation = context.execution.child_activation.clone();
+        let raw_prompt_for_board = input
+            .get("prompt")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let requested_worktree = input
+            .get("worktree")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let fleet_mode_active = self.runtime.fleet_coordination;
         let (snapshot, _spawn_metadata) = spawn_subagent_from_input(
             input,
             self.manager.clone(),
@@ -16606,6 +17538,64 @@ impl ToolSpec for AgentTool {
             None,
         )
         .await?;
+        if fleet_mode_active {
+            let worker_name = subagent_result_display_name(&snapshot);
+            let role_name = snapshot.agent_type.as_str().to_string();
+            let model_name = snapshot.model.clone();
+            let workspace_kind = if requested_worktree {
+                "worktree".to_string()
+            } else {
+                "shared".to_string()
+            };
+            let brief_body = format!(
+                "@{worker_name} {}",
+                board::truncate_utf8_bytes(raw_prompt_for_board.trim(), 600)
+            );
+            let (member, post) = {
+                let mut manager = self.manager.write().await;
+                let caller = manager
+                    .fleet_board_resolve_caller_name(self.runtime.parent_agent_id.as_deref());
+                let member = manager.fleet_board_set_member_state(
+                    &context.state_namespace,
+                    &worker_name,
+                    Some(snapshot.agent_id.clone()),
+                    Some(role_name),
+                    Some(model_name),
+                    Some(workspace_kind),
+                    board::FleetBoardMemberState::Working,
+                    None,
+                );
+                let post = manager.fleet_board_post(
+                    &context.state_namespace,
+                    caller,
+                    None,
+                    vec![worker_name.clone()],
+                    brief_body,
+                    board::FleetBoardPostKind::Brief,
+                );
+                (member, post)
+            };
+            emit_fleet_mailbox_event(
+                self.runtime.event_tx.as_ref(),
+                &context.state_namespace,
+                MailboxMessage::FleetMemberState {
+                    agent_id: snapshot.agent_id.clone(),
+                    member,
+                },
+            );
+            emit_fleet_mailbox_event(
+                self.runtime.event_tx.as_ref(),
+                &context.state_namespace,
+                MailboxMessage::FleetBoardPost {
+                    agent_id: self
+                        .runtime
+                        .parent_agent_id
+                        .clone()
+                        .unwrap_or_else(|| "coordinator".to_string()),
+                    post,
+                },
+            );
+        }
         let worker_record = {
             let manager = self.manager.read().await;
             manager.get_worker_record_for_session(&context.state_namespace, &snapshot.agent_id)

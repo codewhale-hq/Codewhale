@@ -7303,6 +7303,8 @@ fn subagent_tool_schemas_advertise_real_type_and_role_vocabulary() {
         "agent_ids",
         "all_parked",
         "allowed_tools",
+        "body",
+        "channel",
         "coordination_contracts",
         "cwd",
         "deliverables",
@@ -7311,7 +7313,10 @@ fn subagent_tool_schemas_advertise_real_type_and_role_vocabulary() {
         "exact_files",
         "expected_artifact",
         "fork_context",
+        "goal",
+        "include_status",
         "limit",
+        "mentions_only",
         "message",
         "model",
         "model_strength",
@@ -7320,9 +7325,13 @@ fn subagent_tool_schemas_advertise_real_type_and_role_vocabulary() {
         "profile",
         "prompt",
         "resume_from",
+        "since",
         "thinking",
+        "threads",
+        "title",
         "type",
         "until",
+        "worker_tasks",
         "worktree",
         "write_authority",
         "write_roots",
@@ -17645,6 +17654,7 @@ pub fn stub_runtime() -> SubAgentRuntime {
         root_approved_plan: None,
         parent_pinned_project_instructions: std::sync::Arc::default(),
         isolated_worktree: false,
+        fleet_coordination: false,
         parent_auto_review_state: None,
         approval_receipt_store: Some(Ok(crate::approval_log::ApprovalReceiptStore::new(
             crate::test_support::test_scratch_dir("codewhale-child-approval-tests"),
@@ -32239,4 +32249,367 @@ async fn durable_admission_under_write_lock_preserves_ordering_and_measures_cont
         persist_elapsed < Duration::from_secs(5) && read_wait < Duration::from_secs(5),
         "durable admission ({persist_elapsed:?}) and subsequent read ({read_wait:?}) stayed bounded"
     );
+}
+
+#[tokio::test]
+async fn fleet_board_post_read_plan_and_wait_wake_roundtrip() {
+    let tmp = tempdir().expect("tempdir");
+    let manager = new_shared_subagent_manager(tmp.path().to_path_buf(), 4);
+    let (tx_event, mut rx_event) = mpsc::channel(32);
+    let mut ctx = ToolContext::new(tmp.path().to_path_buf());
+    ctx.state_namespace = "session-fleet-1".to_string();
+    let runtime = SubAgentRuntime::new(
+        stub_client(),
+        "test-model".to_string(),
+        ctx.clone(),
+        false,
+        Some(tx_event),
+        Arc::clone(&manager),
+    )
+    .with_fleet_coordination(true);
+    let tool = AgentTool::new(Arc::clone(&manager), runtime.clone());
+
+    let plan_res = tool
+        .execute(
+            json!({
+                "action": "plan",
+                "title": "0.10.5 Release Audit",
+                "goal": {"title": "Audit 0.10.5", "line": "Verify changelog and CI"},
+                "worker_tasks": {"scout-a": "Check engine", "verifier-b": "Run tests"},
+                "threads": [{"id": "t1", "title": "Release readiness", "goal": "Green CI", "tasks": ["scout-a", "verifier-b"]}]
+            }),
+            &ctx,
+        )
+        .await
+        .expect("plan succeeds");
+    let plan_json: Value = serde_json::from_str(&plan_res.content).expect("plan json");
+    assert_eq!(plan_json["action"], "plan");
+    assert_eq!(plan_json["plan"]["goal"]["title"], "Audit 0.10.5");
+
+    let mut worker_rt = runtime.clone();
+    worker_rt.parent_agent_id = Some("scout-a".to_string());
+    let worker_tool = AgentTool::new(Arc::clone(&manager), worker_rt);
+    let worker_ctx = ctx.clone();
+
+    let wait_handle = tokio::spawn(async move {
+        worker_tool
+            .execute(
+                json!({
+                    "action": "wait_board",
+                    "since": 1,
+                    "mentions_only": true,
+                    "timeout_secs": 5
+                }),
+                &worker_ctx,
+            )
+            .await
+    });
+
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    {
+        let mgr = manager.read().await;
+        let snap = mgr
+            .fleet_board_snapshot("session-fleet-1")
+            .expect("board snapshot");
+        let scout = snap
+            .members
+            .iter()
+            .find(|m| m.name == "scout-a")
+            .expect("scout-a member");
+        assert_eq!(scout.state, FleetBoardMemberState::Waiting);
+        assert_eq!(scout.parked_on.as_deref(), Some("@mentions"));
+    }
+
+    let post_res = tool
+        .execute(
+            json!({
+                "action": "post_board",
+                "channel": "#ci",
+                "body": "@scout-a please inspect crates/engine"
+            }),
+            &ctx,
+        )
+        .await
+        .expect("post_board succeeds");
+    let post_json: Value = serde_json::from_str(&post_res.content).expect("post json");
+    assert_eq!(post_json["seq"], 2);
+    assert_eq!(post_json["channel"], "ci");
+
+    let wait_res = wait_handle
+        .await
+        .expect("join wait")
+        .expect("wait_board ok");
+    let wait_json: Value = serde_json::from_str(&wait_res.content).expect("wait json");
+    assert_eq!(wait_json["timed_out"], false);
+    assert_eq!(wait_json["posts"].as_array().expect("posts").len(), 1);
+    assert_eq!(wait_json["posts"][0]["seq"], 2);
+
+    let read_res = tool
+        .execute(
+            json!({
+                "action": "read_board",
+                "since": 0,
+                "include_status": true
+            }),
+            &ctx,
+        )
+        .await
+        .expect("read_board ok");
+    let read_json: Value = serde_json::from_str(&read_res.content).expect("read json");
+    assert_eq!(read_json["head_seq"], 2);
+    assert!(read_json["members"].is_array());
+    assert_eq!(read_json["plan"]["goal"]["title"], "Audit 0.10.5");
+
+    let mut saw_plan = false;
+    let mut saw_post = false;
+    let mut saw_member = false;
+    while let Ok(ev) = rx_event.try_recv() {
+        if let Event::SubAgentMailbox { message, .. } = ev {
+            match message {
+                MailboxMessage::FleetPlanUpdated { .. } => saw_plan = true,
+                MailboxMessage::FleetBoardPost { .. } => saw_post = true,
+                MailboxMessage::FleetMemberState { .. } => saw_member = true,
+                _ => {}
+            }
+        }
+    }
+    assert!(saw_plan && saw_post && saw_member);
+}
+
+#[tokio::test]
+async fn fleet_board_authority_gates_non_spawning_fleet_workers_and_blocks_non_fleet_workers() {
+    let tmp = tempdir().expect("tempdir");
+    let manager = new_shared_subagent_manager(tmp.path().to_path_buf(), 4);
+    let ctx = ToolContext::new(tmp.path().to_path_buf());
+
+    let mut fleet_rt = SubAgentRuntime::new(
+        stub_client(),
+        "test-model".to_string(),
+        ctx.clone(),
+        false,
+        None,
+        Arc::clone(&manager),
+    )
+    .with_fleet_coordination(true);
+    fleet_rt.worker_profile = WorkerRuntimeProfile::for_role(FleetRole::Scout);
+    fleet_rt.spawn_depth = fleet_rt.max_spawn_depth;
+    let fleet_auth = engine::ChildAuthority::capture(
+        fleet_rt,
+        FleetRole::Scout,
+        "agent-scout".to_string(),
+        "scout".to_string(),
+        None,
+    );
+    assert!(!fleet_auth.grant.spawn);
+    assert!(fleet_auth.is_tool_allowed("agent"));
+    let registry = ToolRegistry::new(ctx.clone());
+    for allowed in ["read_board", "post_board", "wait_board", "status", "roster"] {
+        assert!(
+            fleet_auth.agent_action_permitted(allowed),
+            "fleet worker should be permitted {allowed}"
+        );
+        assert!(
+            fleet_auth
+                .validate(&registry, "agent", &json!({"action": allowed}))
+                .is_ok(),
+            "execution gate must admit {allowed}"
+        );
+    }
+    for denied in [
+        "start",
+        "cancel",
+        "message",
+        "followup",
+        "interrupt",
+        "plan",
+        "switch_model",
+        "claim",
+        "release",
+    ] {
+        assert!(
+            !fleet_auth.agent_action_permitted(denied),
+            "non-spawning read-only fleet worker must be denied {denied}"
+        );
+        assert!(
+            fleet_auth
+                .validate(&registry, "agent", &json!({"action": denied}))
+                .is_err(),
+            "execution gate must refuse {denied}"
+        );
+    }
+
+    let mut plain_rt = SubAgentRuntime::new(
+        stub_client(),
+        "test-model".to_string(),
+        ctx,
+        false,
+        None,
+        manager,
+    )
+    .with_fleet_coordination(false);
+    plain_rt.worker_profile = WorkerRuntimeProfile::for_role(FleetRole::Scout);
+    plain_rt.spawn_depth = plain_rt.max_spawn_depth;
+    let plain_auth = engine::ChildAuthority::capture(
+        plain_rt,
+        FleetRole::Scout,
+        "agent-plain".to_string(),
+        "scout".to_string(),
+        None,
+    );
+    assert!(!plain_auth.is_tool_allowed("agent"));
+    assert!(!plain_auth.agent_action_permitted("read_board"));
+    assert!(!plain_auth.agent_action_permitted("post_board"));
+}
+
+#[tokio::test]
+async fn fleet_board_route_mentions_delivers_to_mentioned_running_peers_only() {
+    let tmp = tempdir().expect("tempdir");
+    let mut manager = SubAgentManager::new(tmp.path().to_path_buf(), 4);
+    let session = "session-peer-routing";
+    let mut receivers = HashMap::new();
+    for (id, name) in [
+        ("agent_a", "scout-a"),
+        ("agent_b", "scout-b"),
+        ("agent_c", "scout-c"),
+    ] {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut agent = SubAgent::new(
+            id.to_string(),
+            FleetRole::Scout,
+            "inspect".to_string(),
+            SubAgentAssignment::new("inspect".to_string(), None),
+            "test-model".to_string(),
+            None,
+            None,
+            tx,
+            tmp.path().to_path_buf(),
+            "boot-1".to_string(),
+        );
+        agent.session_name = name.to_string();
+        agent.owner_session_id = session.to_string();
+        manager.agents.insert(id.to_string(), agent);
+        receivers.insert(name.to_string(), rx);
+    }
+
+    let post = manager.fleet_board_post(
+        session,
+        "scout-b".to_string(),
+        None,
+        Vec::new(),
+        "@scout-a check the parser".to_string(),
+        FleetBoardPostKind::Message,
+    );
+    let routed = manager.fleet_board_route_mentions(session, &post);
+    assert_eq!(routed, vec!["scout-a"]);
+
+    let msg_a = receivers
+        .get_mut("scout-a")
+        .expect("rx a")
+        .try_recv()
+        .expect("scout-a received mention");
+    assert!(
+        msg_a.text.contains("[fleet board #1 from @scout-b]")
+            && msg_a.text.contains("check the parser")
+    );
+    assert!(
+        receivers
+            .get_mut("scout-b")
+            .expect("rx b")
+            .try_recv()
+            .is_err()
+    );
+    assert!(
+        receivers
+            .get_mut("scout-c")
+            .expect("rx c")
+            .try_recv()
+            .is_err()
+    );
+
+    let broadcast = manager.fleet_board_post(
+        session,
+        "scout-b".to_string(),
+        None,
+        Vec::new(),
+        "@all sync point".to_string(),
+        FleetBoardPostKind::Message,
+    );
+    let routed_all = manager.fleet_board_route_mentions(session, &broadcast);
+    assert_eq!(routed_all.len(), 2);
+    assert!(routed_all.contains(&"scout-a".to_string()));
+    assert!(routed_all.contains(&"scout-c".to_string()));
+    assert!(
+        receivers
+            .get_mut("scout-a")
+            .expect("rx a")
+            .try_recv()
+            .is_ok()
+    );
+    assert!(
+        receivers
+            .get_mut("scout-c")
+            .expect("rx c")
+            .try_recv()
+            .is_ok()
+    );
+    assert!(
+        receivers
+            .get_mut("scout-b")
+            .expect("rx b")
+            .try_recv()
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn fleet_board_switch_model_refuses_unknown_provider_route() {
+    let tmp = tempdir().expect("tempdir");
+    let manager = new_shared_subagent_manager(tmp.path().to_path_buf(), 4);
+    let mut ctx = ToolContext::new(tmp.path().to_path_buf());
+    ctx.state_namespace = "session-switch-1".to_string();
+    let runtime = SubAgentRuntime::new(
+        stub_client(),
+        "test-model".to_string(),
+        ctx.clone(),
+        false,
+        None,
+        Arc::clone(&manager),
+    )
+    .with_fleet_coordination(true);
+    let tool = AgentTool::new(Arc::clone(&manager), runtime);
+
+    let err = tool
+        .execute(
+            json!({
+                "action": "switch_model",
+                "agent_id": "nonexistent-worker",
+                "model": "unknown-provider/foo",
+                "reason": "429 rate limit"
+            }),
+            &ctx,
+        )
+        .await
+        .expect_err("switch_model on missing worker must fail closed");
+    assert!(!err.to_string().is_empty());
+}
+
+#[test]
+fn fleet_board_mailbox_messages_roundtrip_serde() {
+    let post = FleetBoardPost {
+        seq: 7,
+        author: "scout-1".to_string(),
+        mentions: vec!["coordinator".to_string()],
+        channel: Some("audit".to_string()),
+        body: "@coordinator [done] checked 3 crates".to_string(),
+        kind: FleetBoardPostKind::Message,
+        created_at_ms: 1_700_000_000_000,
+    };
+    let msg = MailboxMessage::FleetBoardPost {
+        agent_id: "scout-1".to_string(),
+        post: post.clone(),
+    };
+    let encoded = serde_json::to_value(&msg).expect("serialize");
+    let decoded: MailboxMessage = serde_json::from_value(encoded).expect("deserialize");
+    assert_eq!(decoded, msg);
+    assert_eq!(decoded.agent_id(), "scout-1");
 }

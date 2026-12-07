@@ -327,18 +327,33 @@ impl ChildAuthority {
                 "Tool Web is limited to search/fetch in the read-only evidence profile",
             ));
         }
-        // Catalog shaping is not authority. `agent` clears both name-keyed
-        // gates below by design, so the per-action gate has to be repeated
-        // here or a hand-written call would reach an action the role's own
-        // catalog withheld.
-        if name == "agent"
-            && matches!(parse_agent_tool_action(input), Ok(AgentToolAction::Claim))
-            && !self.agent_action_permitted("claim")
-        {
-            return Err(admission_denied(format!(
-                "agent action=claim widens an enforced write scope, and the Fleet role `{role}` has no write authority to widen. Use an `implement` or `general` role.",
-                role = self.agent_type.as_str()
-            )));
+        if name == "agent" {
+            match parse_agent_tool_action(input) {
+                Ok(parsed_action) => {
+                    let action_name = parsed_action.canonical_name();
+                    if !self.agent_action_permitted(action_name) {
+                        if matches!(
+                            parsed_action,
+                            AgentToolAction::Claim | AgentToolAction::Release
+                        ) {
+                            return Err(admission_denied(format!(
+                                "agent action={action_name} requires write authority, and the Fleet role `{role}` has no write authority. Use an `implement` or `general` role.",
+                                role = self.agent_type.as_str()
+                            )));
+                        }
+                        return Err(admission_denied(format!(
+                            "agent action={action_name} is not permitted for this sub-agent role `{role}`.",
+                            role = self.agent_type.as_str()
+                        )));
+                    }
+                }
+                Err(_) if !self.grant.spawn && !self.runtime.fleet_coordination => {
+                    return Err(admission_denied(
+                        "Tool agent not allowed for this sub-agent; report the blocked probe to the parent instead of working around it",
+                    ));
+                }
+                Err(_) => {}
+            }
         }
         let family_action_allowed = if !Self::ACTION_ALIASES
             .iter()
@@ -755,7 +770,7 @@ impl ChildAuthority {
     }
 
     pub fn is_tool_allowed(&self, name: &str) -> bool {
-        if name == "agent" && !self.grant.spawn {
+        if name == "agent" && !self.grant.spawn && !self.runtime.fleet_coordination {
             return false;
         }
         if self.is_tool_denied(name) && !self.allows_bounded_readonly_bash(name) {
@@ -863,14 +878,15 @@ impl ChildAuthority {
     }
 
     pub fn agent_action_permitted(&self, action: &str) -> bool {
-        // `release` (#5906) carried the same `agents/coordinate` authority as
-        // `claim` and is gated identically: a read-only role has no write
-        // scope, so no contention refusal to remediate.
-        if !matches!(action, "claim" | "release") {
-            return true;
+        match action {
+            "read_board" | "post_board" | "wait_board" => self.runtime.fleet_coordination,
+            "status" | "roster" => self.grant.spawn || self.runtime.fleet_coordination,
+            "claim" | "release" => {
+                self.grant.files == codewhale_agent_contract::worker_profile::FileGrant::Write
+                    && !self.is_tool_denied("agents/coordinate")
+            }
+            _ => self.grant.spawn,
         }
-        self.grant.files == codewhale_agent_contract::worker_profile::FileGrant::Write
-            && !self.is_tool_denied("agents/coordinate")
     }
 
     pub fn visibility_representative_input(&self, name: &str) -> Option<Value> {
@@ -967,7 +983,9 @@ impl ChildAuthority {
         };
         let mut tools = filtered
             .into_iter()
-            .filter(|tool| tool.name != "agent" || self.grant.spawn)
+            .filter(|tool| {
+                tool.name != "agent" || self.grant.spawn || self.runtime.fleet_coordination
+            })
             .filter(|tool| {
                 !self.is_tool_denied(&tool.name) || self.allows_bounded_readonly_bash(&tool.name)
             })
@@ -1891,6 +1909,17 @@ pub(super) async fn run_child_agent(
     }
     let mut system =
         build_subagent_system_prompt_with_memory(&agent_type, &assignment, &runtime.context);
+    if runtime.fleet_coordination {
+        system.push_str(&format!(
+            "\n\n## Shared Fleet Board\n\
+             Your roster handle on the shared Fleet board is `@{owner_agent_name}`.\n\
+             Use `agent` with:\n\
+             - `action=\"read_board\"` (optionally `since`, `channel`, `include_status: true`) to read peer briefs, findings, blockers, and the live roster.\n\
+             - `action=\"post_board\"` (`body`, optional `channel`) to broadcast concise progress, coordinate directly with peers via `@<name>` (or `@all`), raise blockers, or post a final `[done]` summary mentioning `@coordinator`.\n\
+             - `action=\"wait_board\"` (`since`, `mentions_only: true`) to park at zero cost until a matching `@mention` or board post arrives instead of polling.\n\
+             Keep board updates factual, brief, and backed by verification evidence."
+        ));
+    }
     if let Some(persona) = runtime
         .activation
         .as_ref()

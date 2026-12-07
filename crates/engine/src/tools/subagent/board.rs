@@ -1,0 +1,510 @@
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::Notify;
+
+pub const MAX_BOARD_POSTS: usize = 500;
+pub const MAX_BOARD_POST_BYTES: usize = 8 * 1024;
+pub const DEFAULT_BOARD_READ_LIMIT: usize = 50;
+pub const MAX_BOARD_READ_LIMIT: usize = 100;
+pub const DEFAULT_BOARD_WAIT_TIMEOUT_SECS: u64 = 30;
+pub const MAX_BOARD_WAIT_TIMEOUT_SECS: u64 = 120;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FleetBoardMemberState {
+    Working,
+    Waiting,
+    Done,
+    Stopped,
+    Killed,
+}
+
+impl FleetBoardMemberState {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Working => "working",
+            Self::Waiting => "waiting",
+            Self::Done => "done",
+            Self::Stopped => "stopped",
+            Self::Killed => "killed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FleetBoardPostKind {
+    Brief,
+    Message,
+    Plan,
+    Stall,
+    System,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FleetBoardPost {
+    pub seq: u64,
+    pub author: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    pub body: String,
+    pub kind: FleetBoardPostKind,
+    pub created_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FleetPlanGoal {
+    pub title: String,
+    pub line: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FleetPlanThread {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub goal: String,
+    #[serde(default)]
+    pub tasks: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct FleetPlan {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<FleetPlanGoal>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tasks: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub threads: Vec<FleetPlanThread>,
+    #[serde(default)]
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FleetBoardMemberCursor {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub workspace: String,
+    pub state: FleetBoardMemberState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parked_on: Option<String>,
+    #[serde(default)]
+    pub last_read_seq: u64,
+    #[serde(default)]
+    pub last_post_seq: u64,
+    #[serde(default)]
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct FleetBoardSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<FleetPlan>,
+    pub head_seq: u64,
+    #[serde(default)]
+    pub posts: Vec<FleetBoardPost>,
+    #[serde(default)]
+    pub members: Vec<FleetBoardMemberCursor>,
+}
+
+#[derive(Debug)]
+pub struct FleetBoardState {
+    pub title: Option<String>,
+    pub plan: Option<FleetPlan>,
+    pub next_seq: u64,
+    pub posts: VecDeque<FleetBoardPost>,
+    pub members: BTreeMap<String, FleetBoardMemberCursor>,
+    pub notify: Arc<Notify>,
+    pub last_stall_nudge: Option<(u64, String, u64)>,
+}
+
+impl Default for FleetBoardState {
+    fn default() -> Self {
+        Self {
+            title: None,
+            plan: None,
+            next_seq: 1,
+            posts: VecDeque::new(),
+            members: BTreeMap::new(),
+            notify: Arc::new(Notify::new()),
+            last_stall_nudge: None,
+        }
+    }
+}
+
+pub(crate) fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+pub(crate) fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let cut = crate::tools::shell_output::char_boundary_at_or_before(text, max_bytes);
+    format!("{}…", &text[..cut])
+}
+
+pub fn normalize_channel(channel: Option<&str>) -> Option<String> {
+    let raw = channel?.trim();
+    let trimmed = raw.trim_start_matches('#').trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let clean: String = trimmed
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+        .take(48)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    (!clean.is_empty()).then_some(clean)
+}
+
+pub fn normalize_member_key(name: &str) -> String {
+    name.trim().trim_start_matches('@').to_ascii_lowercase()
+}
+
+pub fn extract_board_mentions(body: &str) -> Vec<String> {
+    let mut mentions = Vec::new();
+    let mut seen = HashSet::new();
+    let bytes = body.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    while i < len {
+        if bytes[i] == b'@' {
+            let preceded_by_ident = i > 0
+                && (bytes[i - 1].is_ascii_alphanumeric()
+                    || matches!(bytes[i - 1], b'.' | b'_' | b'-'));
+            if !preceded_by_ident {
+                let start = i + 1;
+                let mut end = start;
+                while end < len
+                    && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'-' | b'_'))
+                {
+                    end += 1;
+                }
+                if end > start {
+                    let token = body[start..end].to_ascii_lowercase();
+                    if seen.insert(token.clone()) {
+                        mentions.push(token);
+                    }
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    mentions
+}
+
+impl FleetBoardState {
+    #[must_use]
+    pub fn head_seq(&self) -> u64 {
+        self.next_seq.saturating_sub(1)
+    }
+
+    pub fn append_post(
+        &mut self,
+        author: String,
+        channel: Option<String>,
+        explicit_mentions: Vec<String>,
+        body: String,
+        kind: FleetBoardPostKind,
+    ) -> FleetBoardPost {
+        let now = now_millis();
+        let body = truncate_utf8_bytes(body.trim(), MAX_BOARD_POST_BYTES);
+        let mut mentions = extract_board_mentions(&body);
+        let mut seen: HashSet<String> = mentions.iter().cloned().collect();
+        for mention in explicit_mentions {
+            let norm = normalize_member_key(&mention);
+            if !norm.is_empty() && seen.insert(norm.clone()) {
+                mentions.push(norm);
+            }
+        }
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.saturating_add(1);
+        let post = FleetBoardPost {
+            seq,
+            author: author.clone(),
+            mentions,
+            channel: normalize_channel(channel.as_deref()),
+            body,
+            kind,
+            created_at_ms: now,
+        };
+        if self.posts.len() >= MAX_BOARD_POSTS {
+            self.posts.pop_front();
+        }
+        self.posts.push_back(post.clone());
+
+        let author_key = normalize_member_key(&author);
+        if !author_key.is_empty() {
+            let entry = self
+                .members
+                .entry(author_key)
+                .or_insert_with(|| FleetBoardMemberCursor {
+                    name: author.clone(),
+                    agent_id: None,
+                    role: if author.eq_ignore_ascii_case("coordinator") {
+                        "coordinator".to_string()
+                    } else {
+                        "worker".to_string()
+                    },
+                    model: String::new(),
+                    workspace: String::new(),
+                    state: FleetBoardMemberState::Working,
+                    parked_on: None,
+                    last_read_seq: seq,
+                    last_post_seq: seq,
+                    updated_at_ms: now,
+                });
+            entry.last_post_seq = seq;
+            entry.last_read_seq = entry.last_read_seq.max(seq);
+            entry.updated_at_ms = now;
+        }
+        self.notify.notify_waiters();
+        post
+    }
+
+    pub fn set_plan(&mut self, mut plan: FleetPlan) -> FleetPlan {
+        let now = now_millis();
+        plan.updated_at_ms = now;
+        if let Some(title) = plan.title.clone().filter(|t| !t.trim().is_empty()) {
+            self.title = Some(title);
+        } else if let Some(goal) = plan.goal.as_ref().filter(|g| !g.title.trim().is_empty()) {
+            self.title = Some(goal.title.clone());
+        }
+        self.plan = Some(plan.clone());
+        self.notify.notify_waiters();
+        plan
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_member_state(
+        &mut self,
+        name: &str,
+        agent_id: Option<String>,
+        role: Option<String>,
+        model: Option<String>,
+        workspace: Option<String>,
+        state: FleetBoardMemberState,
+        parked_on: Option<String>,
+    ) -> FleetBoardMemberCursor {
+        let now = now_millis();
+        let key = normalize_member_key(name);
+        let entry = self
+            .members
+            .entry(key)
+            .or_insert_with(|| FleetBoardMemberCursor {
+                name: name.trim().to_string(),
+                agent_id: agent_id.clone(),
+                role: role.clone().unwrap_or_default(),
+                model: model.clone().unwrap_or_default(),
+                workspace: workspace.clone().unwrap_or_default(),
+                state,
+                parked_on: parked_on.clone(),
+                last_read_seq: 0,
+                last_post_seq: 0,
+                updated_at_ms: now,
+            });
+        if !name.trim().is_empty() {
+            entry.name = name.trim().to_string();
+        }
+        if let Some(id) = agent_id {
+            entry.agent_id = Some(id);
+        }
+        if let Some(r) = role.filter(|v| !v.is_empty()) {
+            entry.role = r;
+        }
+        if let Some(m) = model.filter(|v| !v.is_empty()) {
+            entry.model = m;
+        }
+        if let Some(w) = workspace.filter(|v| !v.is_empty()) {
+            entry.workspace = w;
+        }
+        entry.state = state;
+        entry.parked_on = parked_on;
+        entry.updated_at_ms = now;
+        entry.clone()
+    }
+
+    pub fn update_member_state_by_agent_id(
+        &mut self,
+        agent_id: &str,
+        state: FleetBoardMemberState,
+        parked_on: Option<String>,
+    ) -> Option<FleetBoardMemberCursor> {
+        let now = now_millis();
+        let cursor = self
+            .members
+            .values_mut()
+            .find(|m| m.agent_id.as_deref() == Some(agent_id))?;
+        cursor.state = state;
+        cursor.parked_on = parked_on;
+        cursor.updated_at_ms = now;
+        Some(cursor.clone())
+    }
+
+    pub fn matching_posts(
+        &self,
+        since: u64,
+        channel: Option<&str>,
+        mentions_for: Option<&str>,
+        limit: usize,
+    ) -> Vec<FleetBoardPost> {
+        let norm_channel = normalize_channel(channel);
+        let norm_target = mentions_for.map(normalize_member_key);
+        self.posts
+            .iter()
+            .filter(|post| post.seq > since)
+            .filter(|post| {
+                norm_channel
+                    .as_ref()
+                    .is_none_or(|ch| post.channel.as_deref() == Some(ch.as_str()))
+            })
+            .filter(|post| match norm_target.as_deref() {
+                None => true,
+                Some(target) => {
+                    let author_norm = normalize_member_key(&post.author);
+                    if author_norm == target {
+                        return false;
+                    }
+                    post.mentions.iter().any(|m| m == target || m == "all")
+                }
+            })
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+
+    pub fn read_for(
+        &mut self,
+        reader: &str,
+        since: u64,
+        channel: Option<&str>,
+        limit: usize,
+        include_status: bool,
+    ) -> Value {
+        let capped_limit = limit.clamp(1, MAX_BOARD_READ_LIMIT);
+        let posts = self.matching_posts(since, channel, None, capped_limit);
+        let head_seq = self.head_seq();
+        let reader_key = normalize_member_key(reader);
+        if !reader_key.is_empty() {
+            let read_to = posts.last().map_or(head_seq, |p| p.seq).max(since);
+            if let Some(member) = self.members.get_mut(&reader_key) {
+                member.last_read_seq = member.last_read_seq.max(read_to);
+                member.updated_at_ms = now_millis();
+            }
+        }
+        let mut payload = json!({
+            "action": "read_board",
+            "head_seq": head_seq,
+            "since": since,
+            "count": posts.len(),
+            "posts": posts,
+        });
+        if let Some(title) = self.title.as_ref() {
+            payload["title"] = json!(title);
+        }
+        if include_status {
+            let members: Vec<&FleetBoardMemberCursor> = self.members.values().collect();
+            payload["members"] = json!(members);
+            if let Some(plan) = self.plan.as_ref() {
+                payload["plan"] = json!(plan);
+            }
+        }
+        payload
+    }
+
+    #[must_use]
+    pub fn snapshot(&self) -> FleetBoardSnapshot {
+        FleetBoardSnapshot {
+            title: self.title.clone(),
+            plan: self.plan.clone(),
+            head_seq: self.head_seq(),
+            posts: self.posts.iter().cloned().collect(),
+            members: self.members.values().cloned().collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_mentions_handles_handles_dedup_and_ignores_emails() {
+        let mentions = extract_board_mentions(
+            "Hey @Scout-1 and @verifier_2, please check foo@example.com and @scout-1 and @all!",
+        );
+        assert_eq!(mentions, vec!["scout-1", "verifier_2", "all"]);
+    }
+
+    #[test]
+    fn board_ring_buffer_monotonic_seq_and_channel_filtering() {
+        let mut board = FleetBoardState::default();
+        let p1 = board.append_post(
+            "coordinator".into(),
+            Some("#build".into()),
+            vec![],
+            "@scout check crates".into(),
+            FleetBoardPostKind::Brief,
+        );
+        let p2 = board.append_post(
+            "scout".into(),
+            Some("review".into()),
+            vec![],
+            "@coordinator found 2 issues".into(),
+            FleetBoardPostKind::Message,
+        );
+        assert_eq!(p1.seq, 1);
+        assert_eq!(p2.seq, 2);
+        assert_eq!(p1.channel.as_deref(), Some("build"));
+        assert_eq!(p2.channel.as_deref(), Some("review"));
+
+        let build_only = board.matching_posts(0, Some("build"), None, 10);
+        assert_eq!(build_only.len(), 1);
+        assert_eq!(build_only[0].seq, 1);
+
+        let for_coord = board.matching_posts(0, None, Some("coordinator"), 10);
+        assert_eq!(for_coord.len(), 1);
+        assert_eq!(for_coord[0].seq, 2);
+    }
+
+    #[test]
+    fn board_enforces_max_posts_ring_cap() {
+        let mut board = FleetBoardState::default();
+        for idx in 0..(MAX_BOARD_POSTS + 25) {
+            board.append_post(
+                "coordinator".into(),
+                None,
+                vec![],
+                format!("msg {idx}"),
+                FleetBoardPostKind::Message,
+            );
+        }
+        assert_eq!(board.posts.len(), MAX_BOARD_POSTS);
+        assert_eq!(board.head_seq(), (MAX_BOARD_POSTS + 25) as u64);
+        assert_eq!(board.posts.front().expect("front").seq, 26);
+    }
+}

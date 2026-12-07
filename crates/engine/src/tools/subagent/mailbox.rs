@@ -100,6 +100,18 @@ pub enum MailboxMessage {
         /// Provider usage payload, including cache-hit/cache-miss fields.
         usage: Usage,
     },
+    FleetBoardPost {
+        agent_id: String,
+        post: super::board::FleetBoardPost,
+    },
+    FleetPlanUpdated {
+        agent_id: String,
+        plan: super::board::FleetPlan,
+    },
+    FleetMemberState {
+        agent_id: String,
+        member: super::board::FleetBoardMemberCursor,
+    },
 }
 
 impl MailboxMessage {
@@ -119,7 +131,10 @@ impl MailboxMessage {
             | Self::Interrupted { agent_id, .. }
             | Self::Cancelled { agent_id }
             | Self::WorkState { agent_id, .. }
-            | Self::TokenUsage { agent_id, .. } => agent_id,
+            | Self::TokenUsage { agent_id, .. }
+            | Self::FleetBoardPost { agent_id, .. }
+            | Self::FleetPlanUpdated { agent_id, .. }
+            | Self::FleetMemberState { agent_id, .. } => agent_id,
             Self::ChildSpawned { child_id, .. } => child_id,
         }
     }
