@@ -241,6 +241,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Fixed
 
+- Preserved the read-only role refusal contract for `agent action="claim"` when Fleet board coordination is active and refreshed the runtime-contract schema budget for the expanded Fleet tool surface.
 - Pin bundled `agent-teams` text assets (`*.js`, `*.json`, `*.yml`, `LICENSE`) to LF line endings in `.gitattributes` so Windows checkouts preserve the exact `CONVERSION.json` client closure SHA-256 digests.
 - Scheduled automations can once again carry the permissions their owner set: the Runtime API no longer refuses a create or edit that names `allow_shell`, `trust_mode`, or `auto_approve`, the dispatcher no longer refuses an unattended run for carrying them, and reading a saved record no longer rewrites it as paused, restoring the explicit per-automation opt-in whose safety floor is `false`. Thanks [@gaord](https://github.com/gaord) ([#7703](https://github.com/codewhale-hq/Codewhale/pull/7703), [#7702](https://github.com/codewhale-hq/Codewhale/issues/7702)).
 - Fixed CJK display-width padding, truncation, and zh-Hans full-width colons across TUI approval cards, fleet roster, phase strip, skills manager, and provider pickers. Thanks [@luochen211](https://github.com/luochen211) ([#7704](https://github.com/codewhale-hq/Codewhale/pull/7704), [#7729](https://github.com/codewhale-hq/Codewhale/pull/7729)).

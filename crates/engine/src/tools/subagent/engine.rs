@@ -332,12 +332,15 @@ impl ChildAuthority {
                 Ok(parsed_action) => {
                     let action_name = parsed_action.canonical_name();
                     if !self.agent_action_permitted(action_name) {
-                        if matches!(
-                            parsed_action,
-                            AgentToolAction::Claim | AgentToolAction::Release
-                        ) {
+                        if matches!(parsed_action, AgentToolAction::Claim) {
                             return Err(admission_denied(format!(
-                                "agent action={action_name} requires write authority, and the Fleet role `{role}` has no write authority. Use an `implement` or `general` role.",
+                                "agent action=claim widens an enforced write scope, and the Fleet role `{role}` has no write authority to widen. Use an `implement` or `general` role.",
+                                role = self.agent_type.as_str()
+                            )));
+                        }
+                        if matches!(parsed_action, AgentToolAction::Release) {
+                            return Err(admission_denied(format!(
+                                "agent action=release requires write authority, and the Fleet role `{role}` has no write authority. Use an `implement` or `general` role.",
                                 role = self.agent_type.as_str()
                             )));
                         }
