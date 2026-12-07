@@ -784,9 +784,9 @@ fn compat_thinking_budget(effort: Option<&str>, max_tokens: u32) -> Option<u32> 
 /// `user{result_b}`. Anthropic wants every result in the user turn right after
 /// the `tool_use`s, and the repair below reads only that turn: it would answer
 /// `use_b` with an error placeholder while the real result sits in the next
-/// message. Only turns carrying a `tool_result` are folded, so any other
-/// consecutive user turns keep their shape; inside the merged turn the results
-/// stay ahead of other content so they still lead it.
+/// message. Adjacent user turns are folded when either turn carries a
+/// `tool_result`, so any other consecutive user turns keep their shape; inside
+/// the merged turn the results stay ahead of other content so they still lead it.
 fn merge_split_tool_results(messages: &mut Vec<Value>) {
     let is_user = |message: &Value| message.get("role").and_then(Value::as_str) == Some("user");
     let is_tool_result =
@@ -800,16 +800,18 @@ fn merge_split_tool_results(messages: &mut Vec<Value>) {
     let mut merged: Vec<Value> = Vec::with_capacity(messages.len());
     for mut message in messages.drain(..) {
         if is_user(&message)
-            && carries_tool_result(&message)
             && let Some(previous) = merged.last_mut()
             && is_user(previous)
+            && (carries_tool_result(&message) || carries_tool_result(previous))
         {
             let mut blocks = match previous["content"].take() {
                 Value::Array(blocks) => blocks,
+                Value::String(text) => vec![json!({ "type": "text", "text": text })],
                 other => vec![other],
             };
             match message["content"].take() {
                 Value::Array(incoming) => blocks.extend(incoming),
+                Value::String(text) => blocks.push(json!({ "type": "text", "text": text })),
                 other => blocks.push(other),
             }
             // Stable sort: results keep their order and lead the turn.
@@ -1940,6 +1942,66 @@ mod tests {
             "{body}"
         );
         assert!(!body.to_string().contains(UNEXECUTED_TOOL_RESULT), "{body}");
+    }
+
+    #[test]
+    fn merge_split_tool_results_folds_trailing_user_text_into_tool_result_turn() {
+        let client = anthropic_test_client(None);
+        let mut request = request_with("claude-sonnet-4-6", None, None, None);
+        request.messages = vec![
+            Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "Read a.txt".to_string(),
+                    cache_control: None,
+                }],
+            },
+            Message {
+                role: Role::Assistant,
+                content: vec![
+                    ContentBlock::Text {
+                        text: "Reading a.txt.".to_string(),
+                        cache_control: None,
+                    },
+                    ContentBlock::ToolUse {
+                        execution_id: None,
+                        id: "toolu_a".to_string(),
+                        name: "read".to_string(),
+                        input: json!({ "path": "a.txt" }),
+                        caller: None,
+                        thought_signature: None,
+                    },
+                ],
+            },
+            Message {
+                role: Role::User,
+                content: vec![ContentBlock::ToolResult {
+                    execution_id: None,
+                    tool_use_id: "toolu_a".to_string(),
+                    content: "content of file A".to_string(),
+                    is_error: Some(false),
+                    content_blocks: None,
+                }],
+            },
+            Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "[harness] step 2/10".to_string(),
+                    cache_control: None,
+                }],
+            },
+        ];
+
+        let body = client.build_anthropic_body(&request, true);
+        let messages = body["messages"].as_array().expect("messages array");
+        assert_eq!(messages.len(), 3, "{body}");
+        assert_eq!(messages[2]["role"], "user");
+        let blocks = messages[2]["content"].as_array().expect("user content");
+        assert_eq!(blocks.len(), 2, "{body}");
+        assert_eq!(blocks[0]["type"], "tool_result");
+        assert_eq!(blocks[0]["tool_use_id"], "toolu_a");
+        assert_eq!(blocks[1]["type"], "text");
+        assert_eq!(blocks[1]["text"], "[harness] step 2/10");
     }
 
     fn anthropic_test_client(base_url: Option<&str>) -> CodewhaleClient {

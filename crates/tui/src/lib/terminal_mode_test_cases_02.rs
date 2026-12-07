@@ -480,7 +480,7 @@ fn doctor_shows_plain_value_errors_with_a_fix_and_hides_the_rest() {
     let text = doctor_config_error_text(&wrapped);
     assert_eq!(
         text,
-        "doctor configuration validation failed: Invalid verbosity (value not shown): expected normal or concise.\nfix: codewhale config set verbosity normal (if a profile or managed config sets it, correct it there)"
+        "doctor configuration validation failed: Invalid verbosity (value not shown): expected normal, concise, or lean.\nfix: codewhale config set verbosity normal (if a profile or managed config sets it, correct it there)"
     );
     assert!(!text.contains("chatty"), "{text}");
 

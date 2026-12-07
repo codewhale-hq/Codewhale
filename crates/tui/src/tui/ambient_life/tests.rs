@@ -247,3 +247,55 @@ fn subagent_activity_surfaces_a_whale_pod() {
         baseline.marks_painted,
     );
 }
+
+#[test]
+fn habitat_paints_in_open_right_water_beside_full_height_transcript() {
+    let area = Rect::new(0, 0, 120, 30);
+    let mut template = Buffer::empty(area);
+    template.set_style(
+        area,
+        ratatui::style::Style::default().bg(Color::Rgb(9, 34, 65)),
+    );
+    let text_width = "| transcript line 00 with left text".len() as u16;
+    let mut lines = Vec::with_capacity(area.height as usize);
+    for row in 0..area.height {
+        let line = Line::from(format!("| transcript line {row:02} with left text"));
+        template.set_line(area.x, area.y + row, &line, text_width);
+        lines.push(line);
+    }
+    let theme = habitat_theme();
+    let mut painted_open_right_water = false;
+    for elapsed_ms in [900u128, 5_000, 12_000, 25_000] {
+        let mut buf = template.clone();
+        render_ambient_life(
+            area,
+            &mut buf,
+            &theme,
+            Color::Rgb(106, 174, 242),
+            &lines,
+            elapsed_ms,
+            1.0,
+            WhaleCameo::default(),
+            AmbientActivity::Baseline,
+            &[],
+        );
+        for y in area.top()..area.bottom() {
+            for x in area.left()..(area.left() + text_width + 2) {
+                assert_eq!(
+                    buf[(x, y)],
+                    template[(x, y)],
+                    "ambient art touched text or clearance at ({x}, {y}) for elapsed_ms={elapsed_ms}"
+                );
+            }
+            for x in (area.left() + text_width + 2)..area.right() {
+                if buf[(x, y)] != template[(x, y)] {
+                    painted_open_right_water = true;
+                }
+            }
+        }
+    }
+    assert!(
+        painted_open_right_water,
+        "expected Underwater habitat to paint ambient creatures in open right-hand water"
+    );
+}

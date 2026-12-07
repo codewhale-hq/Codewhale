@@ -361,13 +361,31 @@ fn assert_status_and_water(tui: &mut Harness, label: &str) {
             continue;
         }
         let cells: Vec<char> = text.chars().collect();
-        let school = cells.windows(2).any(|pair| {
-            pair.iter()
-                .all(|cell| ('\u{2801}'..='\u{28FF}').contains(cell))
+        let mut ambient = vec![false; cells.len()];
+        for (idx, &cell) in cells.iter().enumerate() {
+            if matches!(cell, '˚' | '°' | '≈' | '～') {
+                ambient[idx] = true;
+            }
+        }
+        for idx in 0..cells.len().saturating_sub(1) {
+            if ('\u{2801}'..='\u{28FF}').contains(&cells[idx])
+                && ('\u{2801}'..='\u{28FF}').contains(&cells[idx + 1])
+            {
+                ambient[idx] = true;
+                ambient[idx + 1] = true;
+            }
+        }
+        let crowds_text = ambient.iter().enumerate().any(|(idx, &is_ambient)| {
+            if !is_ambient {
+                return false;
+            }
+            let start = idx.saturating_sub(2);
+            let end = (idx + 2).min(cells.len().saturating_sub(1));
+            (start..=end).any(|near| !ambient[near] && cells[near].is_alphanumeric())
         });
         assert!(
-            !school && !text.contains(['˚', '°', '≈', '～']),
-            "{label}: ambient art on transcript text row {row} `{text}`:\n{}",
+            !crowds_text,
+            "{label}: ambient art within clearance of transcript text on row {row} `{text}`:\n{}",
             frame.debug_dump()
         );
     }

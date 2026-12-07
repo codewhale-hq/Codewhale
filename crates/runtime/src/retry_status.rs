@@ -37,7 +37,14 @@ use std::time::{Duration, Instant};
 /// another provider, a local runtime, or a sub-agent on a different route.
 // Keep a duration relative to its observation time: even a valid u64-second
 // server minimum may be outside the representable Instant range.
-type RateLimitPauses = HashMap<String, (Instant, Duration)>;
+#[derive(Default)]
+struct RateLimitState {
+    pauses: HashMap<String, (Instant, Duration)>,
+    recent_hits: Vec<Instant>,
+}
+
+const RATE_LIMIT_PRESSURE_WINDOW: Duration = Duration::from_secs(60);
+const MAX_RECENT_RATE_LIMIT_HITS: usize = 64;
 
 /// One in-flight retry attempt. `deadline` is the wall-clock time the
 /// next request will fire — the UI subtracts `Instant::now()` from it
@@ -108,10 +115,10 @@ fn with_state<R>(f: impl FnOnce(&mut RetryState) -> R) -> R {
 }
 
 #[cfg(not(any(test, all(feature = "test-thread-scoped-state", debug_assertions))))]
-fn with_rate_limit<R>(f: impl FnOnce(&mut RateLimitPauses) -> R) -> R {
-    static STATE: OnceLock<Mutex<RateLimitPauses>> = OnceLock::new();
+fn with_rate_limit<R>(f: impl FnOnce(&mut RateLimitState) -> R) -> R {
+    static STATE: OnceLock<Mutex<RateLimitState>> = OnceLock::new();
     let mut state = STATE
-        .get_or_init(|| Mutex::new(HashMap::new()))
+        .get_or_init(|| Mutex::new(RateLimitState::default()))
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     f(&mut state)
@@ -151,9 +158,8 @@ fn with_state<R>(f: impl FnOnce(&mut RetryState) -> R) -> R {
 }
 
 #[cfg(any(test, all(feature = "test-thread-scoped-state", debug_assertions)))]
-fn with_rate_limit<R>(f: impl FnOnce(&mut RateLimitPauses) -> R) -> R {
-    static STATE: OnceLock<Mutex<HashMap<std::thread::ThreadId, RateLimitPauses>>> =
-        OnceLock::new();
+fn with_rate_limit<R>(f: impl FnOnce(&mut RateLimitState) -> R) -> R {
+    static STATE: OnceLock<Mutex<HashMap<std::thread::ThreadId, RateLimitState>>> = OnceLock::new();
     let mut by_thread = STATE
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
@@ -179,20 +185,31 @@ pub const MAX_PROVIDER_PAUSE: Duration = Duration::from_secs(3600);
 /// holds at most the providers currently rate limited.
 pub fn note_rate_limit(scope: &str, delay: Duration) {
     let delay = delay.min(MAX_PROVIDER_PAUSE);
-    with_rate_limit(|pauses| {
+    with_rate_limit(|state| {
         let now = Instant::now();
-        pauses.retain(|_, (observed, delay)| {
+        state.pauses.retain(|_, (observed, delay)| {
             !delay
                 .saturating_sub(now.saturating_duration_since(*observed))
                 .is_zero()
         });
-        let current = pauses.entry(scope.to_string()).or_insert((now, delay));
+        let current = state
+            .pauses
+            .entry(scope.to_string())
+            .or_insert((now, delay));
         if current
             .1
             .saturating_sub(now.saturating_duration_since(current.0))
             < delay
         {
             *current = (now, delay);
+        }
+        state
+            .recent_hits
+            .retain(|ts| now.saturating_duration_since(*ts) <= RATE_LIMIT_PRESSURE_WINDOW);
+        state.recent_hits.push(now);
+        if state.recent_hits.len() > MAX_RECENT_RATE_LIMIT_HITS {
+            let excess = state.recent_hits.len() - MAX_RECENT_RATE_LIMIT_HITS;
+            state.recent_hits.drain(0..excess);
         }
     });
 }
@@ -201,14 +218,40 @@ pub fn note_rate_limit(scope: &str, delay: Duration) {
 #[must_use]
 pub fn rate_limit_remaining(scope: &str) -> Option<Duration> {
     let now = Instant::now();
-    with_rate_limit(|pauses| {
-        let (observed, delay) = pauses.get(scope).copied()?;
+    with_rate_limit(|state| {
+        let (observed, delay) = state.pauses.get(scope).copied()?;
         let remaining = delay.saturating_sub(now.saturating_duration_since(observed));
         if remaining.is_zero() {
-            pauses.remove(scope);
+            state.pauses.remove(scope);
             None
         } else {
             Some(remaining)
+        }
+    })
+}
+
+#[must_use]
+pub fn recent_rate_limit_pressure() -> Option<(u32, Option<Duration>)> {
+    let now = Instant::now();
+    with_rate_limit(|state| {
+        state
+            .recent_hits
+            .retain(|ts| now.saturating_duration_since(*ts) <= RATE_LIMIT_PRESSURE_WINDOW);
+        let mut max_remaining: Option<Duration> = None;
+        state.pauses.retain(|_, (observed, delay)| {
+            let remaining = delay.saturating_sub(now.saturating_duration_since(*observed));
+            if remaining.is_zero() {
+                false
+            } else {
+                max_remaining = Some(max_remaining.map_or(remaining, |cur| cur.max(remaining)));
+                true
+            }
+        });
+        let count = u32::try_from(state.recent_hits.len()).unwrap_or(u32::MAX);
+        if count == 0 && max_remaining.is_none() {
+            None
+        } else {
+            Some((count.max(1), max_remaining))
         }
     })
 }
@@ -251,7 +294,10 @@ pub fn clear() {
 /// Drop every scope's rate-limit pause.
 #[cfg(any(test, feature = "test-support"))]
 pub fn clear_rate_limit() {
-    with_rate_limit(HashMap::clear);
+    with_rate_limit(|state| {
+        state.pauses.clear();
+        state.recent_hits.clear();
+    });
 }
 
 /// Test helper: serialize tests that touch the global state so cargo's
@@ -364,5 +410,19 @@ mod tests {
         );
         clear_rate_limit();
         assert_eq!(rate_limit_remaining("provider-a@api.a.example"), None);
+    }
+
+    #[test]
+    fn recent_rate_limit_pressure_tracks_hits_and_clears() {
+        let _g = setup();
+        assert_eq!(recent_rate_limit_pressure(), None);
+        note_rate_limit("provider-a", Duration::from_secs(4));
+        note_rate_limit("provider-a", Duration::from_secs(9));
+        let (hits, remaining) = recent_rate_limit_pressure().expect("pressure");
+        assert_eq!(hits, 2);
+        let remaining = remaining.expect("active backoff");
+        assert!(remaining > Duration::from_secs(5) && remaining <= Duration::from_secs(9));
+        clear_rate_limit();
+        assert_eq!(recent_rate_limit_pressure(), None);
     }
 }

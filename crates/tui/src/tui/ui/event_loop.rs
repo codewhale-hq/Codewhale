@@ -4286,12 +4286,21 @@ pub(crate) async fn run_event_loop(
                     EngineEvent::RequestImageWindow { message, .. } => {
                         app.push_status_toast(message, StatusToastLevel::Warning, Some(12_000));
                     }
-                    EngineEvent::SnapshotsDisabled { reason, .. } => {
-                        // The engine already rendered the one localized line;
-                        // show it once as a toast and leave the durable copy
-                        // to `/status` rather than pinning it in the
-                        // transcript too (#6042).
-                        app.push_status_toast(reason, StatusToastLevel::Warning, Some(12_000));
+                    EngineEvent::SnapshotsDisabled { workspace, reason } => {
+                        let scope = codewhale_engine::core::turn::snapshots_disabled_status(
+                            std::path::Path::new(&workspace),
+                            app.current_session_id.as_deref(),
+                        )
+                        .or_else(|| {
+                            codewhale_engine::core::turn::snapshots_disabled_status(
+                                &app.workspace,
+                                app.current_session_id.as_deref(),
+                            )
+                        })
+                        .map(|notice| notice.scope);
+                        if should_toast_snapshots_disabled_scope(scope) {
+                            app.push_status_toast(reason, StatusToastLevel::Warning, Some(12_000));
+                        }
                     }
                     EngineEvent::McpSessionBoot {
                         generation,
@@ -10323,4 +10332,42 @@ pub(super) async fn reload_terminal_plugin_registry(app: &mut App, config: &Conf
     }
     app.hooks = app.hooks.rebind(loaded_hooks, app.workspace.clone());
     app.runtime_services.hook_executor = Some(std::sync::Arc::new(app.hooks.clone()));
+}
+
+fn should_toast_snapshots_disabled_scope(
+    scope: Option<codewhale_engine::core::turn::SnapshotsDisabledScope>,
+) -> bool {
+    matches!(
+        scope,
+        Some(
+            codewhale_engine::core::turn::SnapshotsDisabledScope::Failing
+                | codewhale_engine::core::turn::SnapshotsDisabledScope::HistoryRepaired
+        )
+    )
+}
+
+#[cfg(test)]
+mod snapshots_disabled_toast_tests {
+    use super::should_toast_snapshots_disabled_scope;
+    use codewhale_engine::core::turn::SnapshotsDisabledScope;
+
+    #[test]
+    fn should_toast_snapshots_disabled_scope_only_for_failures_and_repairs() {
+        assert!(should_toast_snapshots_disabled_scope(Some(
+            SnapshotsDisabledScope::Failing
+        )));
+        assert!(should_toast_snapshots_disabled_scope(Some(
+            SnapshotsDisabledScope::HistoryRepaired
+        )));
+        assert!(!should_toast_snapshots_disabled_scope(Some(
+            SnapshotsDisabledScope::WorkspaceTooLarge
+        )));
+        assert!(!should_toast_snapshots_disabled_scope(Some(
+            SnapshotsDisabledScope::TooManyFiles
+        )));
+        assert!(!should_toast_snapshots_disabled_scope(Some(
+            SnapshotsDisabledScope::UnsafeLocation
+        )));
+        assert!(!should_toast_snapshots_disabled_scope(None));
+    }
 }

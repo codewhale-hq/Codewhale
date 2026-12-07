@@ -1810,7 +1810,8 @@ fn agent_tools_with_shell_policy_readonly_exposes_only_run_only_bash() {
             "justification",
             "read_only",
             "sandbox_permissions",
-            "timeout"
+            "timeout",
+            "timeout_s"
         ]
         .into_iter()
         .map(str::to_string)

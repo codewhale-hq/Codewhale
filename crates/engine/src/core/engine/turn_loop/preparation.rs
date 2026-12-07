@@ -1025,9 +1025,14 @@ impl Engine {
         if harness_meter_disabled() {
             return None;
         }
+        if turn.last_compaction_step == Some(turn.step) {
+            return None;
+        }
+        let rate_limit_pressure = codewhale_runtime::retry_status::recent_rate_limit_pressure();
         if turn.step == 0
             && self.session.total_usage.input_tokens == 0
             && self.session.total_usage.output_tokens == 0
+            && rate_limit_pressure.is_none()
         {
             return None;
         }
@@ -1092,6 +1097,7 @@ impl Engine {
             cost_usd,
             elapsed_secs: turn.started_at.elapsed().as_secs(),
             include_prune_tip,
+            rate_limit_pressure,
         }))
     }
 }
@@ -1107,6 +1113,7 @@ struct HarnessMeterInput {
     cost_usd: Option<f64>,
     elapsed_secs: u64,
     include_prune_tip: bool,
+    rate_limit_pressure: Option<(u32, Option<Duration>)>,
 }
 
 fn is_harness_meter_disabled_value(raw: &str) -> bool {
@@ -1189,12 +1196,27 @@ fn format_harness_meter_line(input: &HarnessMeterInput) -> String {
     if input.include_prune_tip {
         parts.push("tip: call prune_context to drop stale outputs".to_string());
     }
+    if let Some((hits, active_backoff)) = input.rate_limit_pressure {
+        let hit_label = if hits == 1 { "429" } else { "429s" };
+        match active_backoff.map(|d| d.as_secs().max(1)) {
+            Some(secs) => parts.push(format!(
+                "rate-limited ({hits} recent {hit_label}, {secs}s backoff; throttle parallel spawns)"
+            )),
+            None => parts.push(format!(
+                "rate-limited ({hits} recent {hit_label}; throttle parallel spawns)"
+            )),
+        }
+    }
     format!("[harness] {}", parts.join(" | "))
 }
 
 fn append_harness_meter_to_messages(messages: &mut Vec<Message>, meter: String) {
     if let Some(last) = messages.last_mut()
         && last.role == codewhale_models::Role::User
+        && !last
+            .content
+            .iter()
+            .any(|block| matches!(block, ContentBlock::ToolResult { .. }))
     {
         last.content.push(ContentBlock::Text {
             text: format!("\n{meter}"),
@@ -1228,6 +1250,7 @@ mod harness_meter_tests {
             cost_usd: Some(0.142),
             elapsed_secs: 125,
             include_prune_tip: false,
+            rate_limit_pressure: None,
         });
         assert_eq!(
             line,
@@ -1248,6 +1271,7 @@ mod harness_meter_tests {
             cost_usd: Some(1.25),
             elapsed_secs: 42,
             include_prune_tip: true,
+            rate_limit_pressure: None,
         });
         assert!(line.starts_with("[harness] step 6 | ctx 110.0k/200.0k (55%)"));
         assert!(line.contains("$1.25 | 42s"));
@@ -1256,6 +1280,36 @@ mod harness_meter_tests {
 
     #[test]
     fn harness_meter_appends_to_trailing_user_message_without_breaking_alternation() {
+        let mut messages = vec![
+            Message {
+                role: codewhale_models::Role::Assistant,
+                content: vec![ContentBlock::Text {
+                    text: "previous reply".to_string(),
+                    cache_control: None,
+                }],
+            },
+            Message {
+                role: codewhale_models::Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "follow up".to_string(),
+                    cache_control: None,
+                }],
+            },
+        ];
+
+        append_harness_meter_to_messages(&mut messages, "[harness] step 2/10".to_string());
+
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1].role, codewhale_models::Role::User);
+        assert_eq!(messages[1].content.len(), 2);
+        assert!(matches!(
+            &messages[1].content[1],
+            ContentBlock::Text { text, .. } if text == "\n[harness] step 2/10"
+        ));
+    }
+
+    #[test]
+    fn harness_meter_pushes_separate_user_message_after_tool_result() {
         let mut messages = vec![
             Message {
                 role: codewhale_models::Role::Assistant,
@@ -1278,12 +1332,13 @@ mod harness_meter_tests {
 
         append_harness_meter_to_messages(&mut messages, "[harness] step 2/10".to_string());
 
-        assert_eq!(messages.len(), 2);
+        assert_eq!(messages.len(), 3);
         assert_eq!(messages[1].role, codewhale_models::Role::User);
-        assert_eq!(messages[1].content.len(), 2);
+        assert_eq!(messages[1].content.len(), 1);
+        assert_eq!(messages[2].role, codewhale_models::Role::User);
         assert!(matches!(
-            &messages[1].content[1],
-            ContentBlock::Text { text, .. } if text == "\n[harness] step 2/10"
+            &messages[2].content[0],
+            ContentBlock::Text { text, .. } if text == "[harness] step 2/10"
         ));
     }
 
@@ -1315,5 +1370,45 @@ mod harness_meter_tests {
         for raw in ["", "1", "true", "on", "yes"] {
             assert!(!is_harness_meter_disabled_value(raw));
         }
+    }
+
+    #[test]
+    fn harness_meter_reports_rate_limit_pressure() {
+        let with_backoff = format_harness_meter_line(&HarnessMeterInput {
+            step: 1,
+            max_steps: 20,
+            estimated_input: 12_000,
+            window_tokens: Some(200_000),
+            cumulative_input: 20_000,
+            cumulative_cached: None,
+            cumulative_output: 1_000,
+            cost_usd: None,
+            elapsed_secs: 14,
+            include_prune_tip: false,
+            rate_limit_pressure: Some((3, Some(Duration::from_secs(8)))),
+        });
+        assert!(
+            with_backoff
+                .ends_with("| rate-limited (3 recent 429s, 8s backoff; throttle parallel spawns)"),
+            "{with_backoff}"
+        );
+
+        let recent_only = format_harness_meter_line(&HarnessMeterInput {
+            step: 2,
+            max_steps: 20,
+            estimated_input: 12_000,
+            window_tokens: Some(200_000),
+            cumulative_input: 20_000,
+            cumulative_cached: None,
+            cumulative_output: 1_000,
+            cost_usd: None,
+            elapsed_secs: 24,
+            include_prune_tip: false,
+            rate_limit_pressure: Some((1, None)),
+        });
+        assert!(
+            recent_only.ends_with("| rate-limited (1 recent 429; throttle parallel spawns)"),
+            "{recent_only}"
+        );
     }
 }

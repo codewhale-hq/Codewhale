@@ -68,7 +68,7 @@ message:
       "label": "Core execution discipline",
       "source_path": null,
       "activation_reason": "always_on",
-      "estimated_tokens": 296,
+      "estimated_tokens": 268,
       "counting_confidence": "high",
       "authority_tier": 3,
       "truncation_reason": null
@@ -144,7 +144,7 @@ message:
       "truncation_reason": "no API messages yet"
     }
   ],
-  "total_estimated_tokens": 1890,
+  "total_estimated_tokens": 1862,
   "active_context_estimated_tokens": 48,
   "overflow_guard_estimated_tokens": 48,
   "context_window_tokens": 1000000,
