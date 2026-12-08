@@ -6,7 +6,7 @@
       "osArchitecture": "x64",
       "qualification": {
         "result": "PASS",
-        "kind": "reporter exact-OS export resolution plus 23 documented Microsoft named API minima",
+        "kind": "reporter exact-OS export resolution plus 31 documented Microsoft named API minima",
         "evidence": {
           "issue": "https://github.com/codewhale-hq/Codewhale/issues/6953",
           "binary": "https://github.com/codewhale-hq/Codewhale/releases/download/v0.10.1/codewhale-windows-x64.exe",
@@ -16,7 +16,7 @@
           "previous_sha256": "f7b35a1e928f67884637f36b01fc72854f50690130f191bac3bcf62ece3c1d84"
         },
         "runtimeAcceptance": "Final 0.10.2 release bytes on 14393 not run",
-        "qualifiedPairs": 479,
+        "qualifiedPairs": 487,
         "namedApiContracts": [
           {
             "dll": "advapi32.dll",
@@ -155,6 +155,54 @@
             "symbol": "fmodf",
             "minimumClient": "Exact API-set pair introduced in 10.0.10240",
             "source": "https://learn.microsoft.com/en-us/uwp/win32-and-com/win32-extension-apis"
+          },
+          {
+            "dll": "api-ms-win-crt-math-l1-1-0.dll",
+            "symbol": "fma",
+            "minimumClient": "Exact API-set pair introduced in 10.0.10240",
+            "source": "https://learn.microsoft.com/en-us/uwp/win32-and-com/win32-extension-apis"
+          },
+          {
+            "dll": "api-ms-win-crt-math-l1-1-0.dll",
+            "symbol": "rint",
+            "minimumClient": "Exact API-set pair introduced in 10.0.10240",
+            "source": "https://learn.microsoft.com/en-us/uwp/win32-and-com/win32-extension-apis"
+          },
+          {
+            "dll": "kernel32.dll",
+            "symbol": "ConvertFiberToThread",
+            "minimumClient": "Windows Vista",
+            "source": "https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-convertfibertothread"
+          },
+          {
+            "dll": "kernel32.dll",
+            "symbol": "ConvertThreadToFiber",
+            "minimumClient": "Windows XP",
+            "source": "https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-convertthreadtofiber"
+          },
+          {
+            "dll": "kernel32.dll",
+            "symbol": "CreateFiber",
+            "minimumClient": "Windows XP",
+            "source": "https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createfiber"
+          },
+          {
+            "dll": "kernel32.dll",
+            "symbol": "DeleteFiber",
+            "minimumClient": "Windows XP",
+            "source": "https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-deletefiber"
+          },
+          {
+            "dll": "kernel32.dll",
+            "symbol": "GetACP",
+            "minimumClient": "Windows 2000 Professional",
+            "source": "https://learn.microsoft.com/en-us/windows/win32/api/winnls/nf-winnls-getacp"
+          },
+          {
+            "dll": "kernel32.dll",
+            "symbol": "SwitchToFiber",
+            "minimumClient": "Windows XP",
+            "source": "https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-switchtofiber"
           }
         ],
         "namedApiContractEvidence": {
@@ -208,6 +256,23 @@
                 "kernel32.dll!PeekNamedPipe"
               ],
               "scope": "The Windows TUI reads piped stdin with PeekNamedPipe. Microsoft documents this Kernel32 export before the Windows 10 build 14393 floor."
+            },
+            {
+              "candidateRun": "https://github.com/codewhale-hq/Codewhale/actions/runs/47979252572",
+              "source": "fb5242555ea31e0edea395fa85519272d69cad4d",
+              "binarySha256": "a7bf33d5bfb50a2227a60bbae41cfc8fe8ce46c88ac7c0e142718ae87f4c388a",
+              "importReceiptSha256": "382a1280fb376dff66de3d095992d1a31341d31f1b15ca08e5d81be418c867de",
+              "pairs": [
+                "api-ms-win-crt-math-l1-1-0.dll!fma",
+                "api-ms-win-crt-math-l1-1-0.dll!rint",
+                "kernel32.dll!ConvertFiberToThread",
+                "kernel32.dll!ConvertThreadToFiber",
+                "kernel32.dll!CreateFiber",
+                "kernel32.dll!DeleteFiber",
+                "kernel32.dll!GetACP",
+                "kernel32.dll!SwitchToFiber"
+              ],
+              "scope": "Six Kernel32 exports (Windows Fiber APIs from codewhale-workflow-py/monty stacker and GetACP from Windows shell ANSI fallback #7735) plus two UCRT math exports (fma, rint) from monty; documented Microsoft API minima below the unchanged 14393 floor, also resolved 470/470 via native GetProcAddress on Windows 11 x64 26200.7840. Not a 14393 startup or installer run."
             }
           ]
         }
@@ -308,6 +373,7 @@
           "expm1",
           "floor",
           "floorf",
+          "fma",
           "fmaf",
           "fmod",
           "fmodf",
@@ -323,6 +389,7 @@
           "modf",
           "pow",
           "powf",
+          "rint",
           "round",
           "roundf",
           "scalbn",
@@ -433,10 +500,13 @@
           "CloseHandle",
           "CompareStringOrdinal",
           "ConnectNamedPipe",
+          "ConvertFiberToThread",
+          "ConvertThreadToFiber",
           "CopyFileExW",
           "CreateConsoleScreenBuffer",
           "CreateDirectoryW",
           "CreateEventW",
+          "CreateFiber",
           "CreateFileA",
           "CreateFileMappingW",
           "CreateFileW",
@@ -452,6 +522,7 @@
           "CreateToolhelp32Snapshot",
           "CreateWaitableTimerExW",
           "DeleteCriticalSection",
+          "DeleteFiber",
           "DeleteFileA",
           "DeleteFileW",
           "DeleteProcThreadAttributeList",
@@ -475,6 +546,7 @@
           "FormatMessageW",
           "FreeEnvironmentStringsW",
           "FreeLibrary",
+          "GetACP",
           "GetCommandLineW",
           "GetConsoleMode",
           "GetConsoleOutputCP",
@@ -622,6 +694,7 @@
           "Sleep",
           "SleepConditionVariableCS",
           "SleepEx",
+          "SwitchToFiber",
           "SwitchToThread",
           "SystemTimeToFileTime",
           "TerminateJobObject",
@@ -1065,6 +1138,28 @@
             "ucrtbaseSha256": "e59858bf4245cb0889d8da773612b75d58ac716be5d6bb801e1b39594dccfc6d",
             "resolved": 453,
             "unresolved": 0
+          },
+          {
+            "pairs": [
+              "kernel32.dll!ConvertFiberToThread",
+              "kernel32.dll!ConvertThreadToFiber",
+              "kernel32.dll!CreateFiber",
+              "kernel32.dll!DeleteFiber",
+              "kernel32.dll!GetACP",
+              "kernel32.dll!SwitchToFiber"
+            ],
+            "time": "2026-12-08T05:07:35.1314561Z",
+            "osBuild": "26200.9974",
+            "processArchitecture": "ARM64",
+            "source": "fb5242555ea31e0edea395fa85519272d69cad4d",
+            "buildRun": "https://github.com/codewhale-hq/Codewhale/actions/runs/47979252572",
+            "probeRun": "https://github.com/codewhale-hq/Codewhale/actions/runs/47991754073",
+            "binarySha256": "aed54470cfcc5dc335dd99215bdc6fc84fb4c961e53f284a7088efb9072ca71b",
+            "importReceiptSha256": "a664d4338376f03ff0595ccad5aad12a04c59773939c668796ca0c00a3c5dfbd",
+            "probeReceiptSha256": "cf676543e24da025757e92990ad83cf1f11a37d0ace9d60d46696e431aedffe8",
+            "kernel32Sha256": "3b05fea371380c19022ca18c8ece9690057108954794038e9818f0dfeaf1cb46",
+            "resolved": 459,
+            "unresolved": 0
           }
         ]
       },
@@ -1288,10 +1383,13 @@
           "CloseHandle",
           "CompareStringOrdinal",
           "ConnectNamedPipe",
+          "ConvertFiberToThread",
+          "ConvertThreadToFiber",
           "CopyFileExW",
           "CreateConsoleScreenBuffer",
           "CreateDirectoryW",
           "CreateEventW",
+          "CreateFiber",
           "CreateFileA",
           "CreateFileMappingW",
           "CreateFileW",
@@ -1307,6 +1405,7 @@
           "CreateToolhelp32Snapshot",
           "CreateWaitableTimerExW",
           "DeleteCriticalSection",
+          "DeleteFiber",
           "DeleteFileA",
           "DeleteFileW",
           "DeleteProcThreadAttributeList",
@@ -1330,6 +1429,7 @@
           "FormatMessageW",
           "FreeEnvironmentStringsW",
           "FreeLibrary",
+          "GetACP",
           "GetCommandLineW",
           "GetConsoleMode",
           "GetConsoleOutputCP",
@@ -1478,6 +1578,7 @@
           "Sleep",
           "SleepConditionVariableCS",
           "SleepEx",
+          "SwitchToFiber",
           "SwitchToThread",
           "SystemTimeToFileTime",
           "TerminateJobObject",

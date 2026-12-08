@@ -244,6 +244,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Fixed
 
+- Windows release checks now recognize the Kernel32 Fiber and `GetACP` functions plus Universal CRT `fma`/`rint` math functions used by Python workflows and Windows shell ANSI fallback.
 - Fixed Windows verbatim-path (`\\?\`) matching for managed worktree listing and archiving on `/v1/worktrees/*`, pinned `.codewhale/workflows/*.py` to LF line endings in `.gitattributes`, and aligned Windows workflow path and shell UTF-8 truncation tests.
 - Preserved the read-only role refusal contract for `agent action="claim"` when Fleet board coordination is active and refreshed the runtime-contract schema budget for the expanded Fleet tool surface.
 - Pin bundled `agent-teams` text assets (`*.js`, `*.json`, `*.yml`, `LICENSE`) to LF line endings in `.gitattributes` so Windows checkouts preserve the exact `CONVERSION.json` client closure SHA-256 digests.
