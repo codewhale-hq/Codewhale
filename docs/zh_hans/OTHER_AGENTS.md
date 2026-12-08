@@ -3,7 +3,7 @@
 > [English](../OTHER_AGENTS.md)
 
 外部智能体会话由安装在 Codewhale 所在电脑上的智能体 CLI 执行。Codewhale 保存会话、对话和审批记录；
-外部智能体使用自己的账户、模型和工具执行每一轮。两者通过
+外部智能体使用自己的账号、模型和工具执行每一轮。两者通过
 [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) 连接。
 外部智能体不是 Codewhale 的模型服务商，也不是子智能体。如果你想让编辑器连接 **到** Codewhale，
 请参阅 [Codewhale 的 ACP 适配器](../RUNTIME_API.md#acp-stdio-adapter-codewhale-serve---acp)。

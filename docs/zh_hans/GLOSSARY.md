@@ -72,8 +72,44 @@
 | Worktree | 工作树 | 工作樹 |
 | Usage（token／费用） | 用量 | 用量 |
 | Diff | diff | diff |
+| Account | 账号 | 帳號 | 不用“账户”“帐号”。 |
+| Gate | 门禁 | 門禁 | 准入或验证的关卡，不用“关卡”“闸门”；通知的 attention gate 另作“门控”。 |
+| Posture（权限） | 姿态 | 姿態 | 与 permission 连用；不用“档位”（档位留给 Thinking tier 等分级）。 |
+| Artifact | 产物 | 產物 | 不用“工件”“制品”。 |
+| Transcript | 对话记录 | 對話記錄 | 语音转写仍是“转录”。 |
+| Composer | 输入框 | 輸入框 | 其他界面元素另行标注时保留其专名。 |
+| Modal | 弹窗 | 彈窗 | 与 dialog（对话框）区分。 |
+| Overlay | 覆盖层 | 覆蓋層 | 不用“叠加层”“浮层”。 |
+| Panel | 面板 | 面板 | pane 才是“窗格”，bar 才是“栏”。 |
+| Envelope（协议） | 信封 | 信封 | 不用“包络”（信号处理）。 |
+| Invariant | 不变量 | 不變量 | 不用“不变式”。 |
+| Checkpoint | 检查点 | 檢查點 | 断点（breakpoint）另计。 |
+| Quota | 配额 | 配額 | 额度（allowance、credit）另计。 |
+| Subscription | 订阅 | 訂閱 | 计费套餐（plan）另作“套餐”。 |
+| Billing | 计费 | 計費 | 不用“结算”“账单”。 |
+| Roster | 名册 | 名冊 | 名单（list、allowlist）另计。 |
+| Finding | 发现项 | 發現項 | 审查产出的问题条目。 |
+| Setup（首次配置） | 设置向导 | 設定精靈 | 初始化（initialize）另计。 |
+| Delegation | 委派 | 委派 | 动词 delegate 视语境可为“委托”。 |
+| Onboarding | 引导 | 引導 | 不用“入门”“上手”。 |
+| Streaming | 流式 | 串流 | 不用“流式传输”。 |
+| Rate limit | 限流 | 限流 | 不用“速率限制”。 |
+| Feature flag | 功能开关 | 功能開關 | 不用“特性开关”“功能标志”。 |
+| Verifier | 验证器 | 驗證器 | validator 才是“校验器”。 |
+| Wire protocol | 线协议 | 線協議 | 不用“传输协议”（transport protocol）。 |
+| Endpoint | 端点 | 端點 | 不用“接口地址”。 |
+| Registry | 注册表 | 註冊表 | 不用“登记表”。 |
+| Digest（哈希） | 摘要 | 摘要 | 文件哈希时才用“指纹”。 |
+| Slot | 槽位 | 槽位 | 并发位、Fleet 位置。 |
 
 “回执”指关于执行结果的记录，不是付款收据。“凭据”指认证材料，不是执行证据。
+
+容易撞车的几组：
+
+- “档位”留给 Thinking tier 等分级，权限 posture 一律作“姿态”。
+- “负载”指系统负载，协议 payload 作“载荷”。
+- “名单”涵盖 list 与 allowlist，Fleet roster 作“名册”。
+- “转录”指语音转写，会话 transcript 作“对话记录”。
 
 ## 地区用语
 

@@ -129,7 +129,7 @@ Drive 保留现有 Runtime/控制权限，但不能铸造、列举或撤销设�
 操作可能在该预算之后才完成。每次请求都会重新扫描；没有新的索引或缓存。
 这个只读端点不会改动会话，也不会改动被固定下来的模型提示词/工具前缀。
 
-### 工作区文件与会话工件
+### 工作区文件与会话产物
 
 原生客户端通过三条需认证的路由浏览并编辑
 服务器配置的工作区。它们直接读写工作区；没有第二套文件存储、缓存或索引，
@@ -150,7 +150,7 @@ Drive 保留现有 Runtime/控制权限，但不能铸造、列举或撤销设�
   `limit` 默认为 256 KiB。大于 16 MiB 的文件以 413 拒绝；目录是 400；
   链接是 403；文件缺失是 404。
 - `PUT /v1/workspace/files`，请求体为 `{"path", "content", "encoding"?,
-  "expected_revision"?}`，经由 Fleet 工件所使用的同一个受限打开器
+  "expected_revision"?}`，经由 Fleet 产物所使用的同一个受限打开器
   原子地写入一个文件。`encoding` 为 `utf-8`（默认）或 `base64`；
   超过 4 MiB 的请求体返回 413。新建文件**不需要**
   `expected_revision`（并会在工作区内创建缺失的父目录）；覆盖写入则要求
@@ -168,7 +168,7 @@ Drive 保留现有 Runtime/控制权限，但不能铸造、列举或撤销设�
 任何 `/v1/*` 路由一样使用运行时 bearer 令牌；它们不查询模型的工具权限姿态，
 因为调用方是已认证的操作者，而不是模型。
 
-会话工件是会话记录为 `ArtifactRecord` 的超大工具输出
+会话产物是会话记录为 `ArtifactRecord` 的超大工具输出
 （`crates/tui/src/artifacts.rs`），存储在
 `sessions/<id>/artifacts/` 下：
 
@@ -176,14 +176,14 @@ Drive 保留现有 Runtime/控制权限，但不能铸造、列举或撤销设�
   `id`、`kind`、`tool_call_id`、`tool_name`、`created_at`、`byte_size`、
   `preview` 以及相对于会话的 `path`。
 - `GET /v1/sessions/{id}/artifacts/{artifact_id}?offset=&limit=` 读取单个
-  工件，使用与工作区文件读取相同的窗口、`revision` 与 `encoding` 契约。
+  产物，使用与工作区文件读取相同的窗口、`revision` 与 `encoding` 契约。
   存储路径为绝对路径或逃出会话目录的记录返回 403；记录对应的文件已消失时返回 404。
 
 这些路由只提供 SavedSession 索引到的内容（外加不可变的图片证据）。运行时回合的
 溢出（spill）通过下文的回合路由读取。未绑定的运行时线程，其引擎根本没有
 SavedSession 索引，所以对它的溢出而言，回合记录是唯一入口。
 
-#### 回合工件
+#### 回合产物
 
 回合把它产出的东西，以类型化引用的形式记录在它的条目和回合自身上。构建这些引用
 不做任何扫描。每条事实都记录在写入字节的地方：
@@ -206,7 +206,7 @@ tree id 做 diff。不涉及第二个存储、快照或事件。
 | `size` | 字节大小。文件已删除时不存在。 |
 | `revision` | 整个内容的 SHA-256 十六进制值。它就是 `GET /v1/workspace/files/read` 报告为 `revision` 的值，而 file-revert 的 `expected_hash` 是 `sha256:` + `revision`。文件已删除时，或 delta blob 超过 16 MiB 时不存在。 |
 | `content_type` | 对 `media`：确切的媒体类型。 |
-| `session_id` | 对 `tool_output` 与 `media`：拥有这些字节的工件会话。 |
+| `session_id` | 对 `tool_output` 与 `media`：拥有这些字节的产物会话。 |
 | `item_id`、`tool_call_id`、`tool_name` | 写入它的那次工具调用。只在工作区 delta 中看到的改动没有这些字段。 |
 | `source` | `tool_mutation`、`tool_output_spill`、`tool_media` 或 `workspace_changed_during_turn`。 |
 | `restore_snapshot_id` | 一个 `POST /v1/threads/{id}/file-revert` 在此线程上对该路径接受的恢复点：记录在本回合 `workspace_snapshots` 上的某个回执的 `tree_id`，因此无论线程是否绑定到已保存会话，它都归该线程所有。对工具写入，它是该调用的 `tool` 回执；对 delta 改动，它是回合的 `pre_turn` 回执。回合没有记录此类回执时不存在。 |
@@ -274,18 +274,18 @@ delta 意味着什么，以及它看不到什么：
   - `revision` 选择回合的某个条目记录过的中间修订。默认是该引用自己的修订。
   - 当工作区仍持有记录的修订时，`file` 从工作区提供（`current: true`）。
     否则来自回合的 post-turn 快照（`current: false`）。
-  - `tool_output` 或 `media` 引用在写入方使用的会话工件根下读取。适用与会话
+  - `tool_output` 或 `media` 引用在写入方使用的会话产物根下读取。适用与会话
     路由相同的限制、图片清单与完整性检查。
 
 | 状态 | 何时 |
 | --- | --- |
-| 404 | 未知的线程、回合或工件 id，或本回合从未记录过的 `revision`。 |
-| 409 | 文件记录的修订既不在工作区也不在快照存储中（快照在每个工作区超过 50 个或 7 天后被修剪），或会话工件的字节不再哈希为记录的修订。消息会给出当前修订。 |
-| 410 | 回合删除了该文件（用 `file-revert` 和 `restore_snapshot_id` 恢复它），或会话工件的字节已被修剪。 |
+| 404 | 未知的线程、回合或产物 id，或本回合从未记录过的 `revision`。 |
+| 409 | 文件记录的修订既不在工作区也不在快照存储中（快照在每个工作区超过 50 个或 7 天后被修剪），或会话产物的字节不再哈希为记录的修订。消息会给出当前修订。 |
+| 410 | 回合删除了该文件（用 `file-revert` 和 `restore_snapshot_id` 恢复它），或会话产物的字节已被修剪。 |
 | 413 | 内容超过 16 MiB。 |
 | 403 | 符号链接，或逃出其根的引用。 |
 
-Fleet 回执工件保留自己的路由
+Fleet 回执产物保留自己的路由
 （`GET /v1/fleet/runs/{run_id}/receipts/{task_id}/evidence`）。
 
 ### 一个工具调用实际改了什么
@@ -448,8 +448,8 @@ owner 的 `shutdown` 会停止监听、关闭所有
 
 ### 中断一个回合
 
-`thread/message` 会持续流式传输，直到回合进入终态，这可能
-耗时数分钟。在回合流式传输期间，读取循环会继续轮询 stdin，因此
+`thread/message` 会持续流式，直到回合进入终态，这可能
+耗时数分钟。在回合流式期间，读取循环会继续轮询 stdin，因此
 客户端可以发送：
 
 ```json
@@ -457,7 +457,7 @@ owner 的 `shutdown` 会停止监听、关闭所有
 ```
 
 运行时会收到请求去中断该回合
-（`POST /v1/threads/{id}/turns/{turn_id}/interrupt`）。当该线程没有回合在流式传输时，
+（`POST /v1/threads/{id}/turns/{turn_id}/interrupt`）。当该线程没有回合在流式时，
 回复会带上 `interrupted: false`——这不是错误，只是没有可停止的东西。被中断的
 `thread/message` 随后会以 `turn interrupted` 错误失败，并且它的回复会写在
 中断自身回复之前，因为在该回合回退（unwind）之前，写入方由它独占。
@@ -890,10 +890,10 @@ bearer 与 Runtime 令牌 header 客户端保持其既有行为。暂时性的�
 `tool_call.canceled` 或 `tool_call.timeout` 发布。
 
 既有线程的模型、模式、权限姿态、工作区与分支在该客户端中
-仅作展示。Files/Changes、PTY/终端、预览、工件、
+仅作展示。Files/Changes、PTY/终端、预览、产物、
 提供商登录或全局默认值切换、Fleet 创建，以及
 撤销/重试/恢复控件都没有内置在这个页面里。原生桌面
-客户端通过本文记录的工作区文件、回合工件、终端与工作区恢复路由提供它们。
+客户端通过本文记录的工作区文件、回合产物、终端与工作区恢复路由提供它们。
 
 ### 移动端控制页
 
@@ -952,7 +952,7 @@ Runtime 复用现有的 HTTP/SSE 表面提供宿主机管理与回环兑换（�
   新线程保存的工具结果与实时回执一样脱敏：`request_user_input` 的回答记为
   `User input submitted`，已配置的凭据被遮蔽。`GET /v1/sessions/{id}` 仍返回未脱敏的内容。
 - `GET /v1/sessions/{id}/artifacts` 与 `GET /v1/sessions/{id}/artifacts/{artifact_id}?offset=&limit=`
-  （参见上文的工作区文件与会话工件；运行时回合的溢出通过
+  （参见上文的工作区文件与会话产物；运行时回合的溢出通过
   `GET /v1/threads/{id}/turns/{turn_id}/artifacts/{artifact_id}` 读取）
 - `POST /v1/sessions`（`{ "thread_id": string, "title"?: string }`）把线程导出为
   已保存会话。它是幂等的：只写入 id 由该线程派生的那份文档，第一次创建它（`201`），
@@ -1016,7 +1016,7 @@ Runtime 前缀恢复验证与后续写入所需的完整文档条件保持独立
 会话存储会在每次启动和每次 `codewhale serve` 启动时在后台修复。修复会为 Runtime
 存储中每个没有绑定任何会话的线程分配一个“Recovered:”会话。它会解除那些会话文档
 已消失的线程的绑定；这些线程随后从它们自己的回合加载。它会把不可读的文档、空的
-未绑定存储，以及没有任何会话引用的旧工件目录移到 `sessions/.set-aside/<run>/`，
+未绑定存储，以及没有任何会话引用的旧产物目录移到 `sessions/.set-aside/<run>/`，
 并在那里写入一份 `MANIFEST.jsonl`。不会删除任何东西。`GET /v1/sessions/repair`
 与 `codewhale doctor` 报告最近一次运行；`codewhale doctor --repair-sessions [--dry-run]`
 按需运行一次。
@@ -1229,8 +1229,8 @@ fork 还可能包含 `backtrack_depth_from_tail` 与 `dropped_turn_id`，而
 - `POST /v1/threads/{id}/turns`
 - `POST /v1/threads/{id}/turns/{turn_id}/steer` - 向进行中的回合注入引导。响应是一份描述实际发生了什么的回执，而不是描述尝试过什么的回执；参见 [引导送达](#引导送达)。
 - `POST /v1/threads/{id}/turns/{turn_id}/interrupt`
-- `GET /v1/threads/{id}/turns/{turn_id}/artifacts` - 回合产出了什么：类型化引用加上工作区 delta 状态。参见 [回合工件](#回合工件)。
-- `GET /v1/threads/{id}/turns/{turn_id}/artifacts/{artifact_id}?offset=&limit=&revision=` - 从工作区、post-turn 快照或会话工件目录读取一个引用。
+- `GET /v1/threads/{id}/turns/{turn_id}/artifacts` - 回合产出了什么：类型化引用加上工作区 delta 状态。参见 [回合产物](#回合产物)。
+- `GET /v1/threads/{id}/turns/{turn_id}/artifacts/{artifact_id}?offset=&limit=&revision=` - 从工作区、post-turn 快照或会话产物目录读取一个引用。
 - `POST /v1/threads/{id}/compact`（手动压缩）
 - `POST /v1/threads/{id}/undo` - 以去掉最后 N 个回合的方式 fork 线程（`{"depth": N}`，默认 0 = 仅最后一个回合）；返回 fork 出的线程以及 `original_user_text`，以便 GUI 预填输入框。改用 `{"turn_id": "turn_…"}` 时，指明要去掉的用户回合及其之后的所有回合，并优先于 `depth`；Runtime 在线程的恢复保护下解析它，因此其他客户端同时追加的回合不会移动切点。该回合不是此线程的用户回合时返回 `400`
 - `POST /v1/threads/{id}/fork-at-turn` - 在一个具名用户回合处 fork（`{"turn_id": "turn_…"}`，即 `GET /v1/threads/{id}` 报告的那个）。该 fork *保留*那个回合及其之前的每个回合，丢弃其后的回合；因此指名最后一个回合会保留整个对话。回执与 `/undo` 相同（`thread`、`original_user_text`、`original_user_images`），携带*第一个被丢弃*的用户回合的提示词——即接下来被问的是什么，即使中间夹着一个无提示词回合（如一次手动 `/compact`）——这样客户端可以把它放回输入框供编辑。源线程、它的会话文档与工作区都不受影响，也没有文件回滚：fork 是一个兄弟对话，而回退工作区会把随之留下的分支一起回退。客户端应当指名回合，而不是计算 `depth`——它们渲染的转录与这里裁剪的回合列表不是同一个列表（引导、仅图片提示词与注入的交接各自只位于一侧），一个差一的客户端计数会在回答 `201` 的同时 fork 错前缀。当该回合不是该线程的用户回合时返回 `400`。
@@ -1420,7 +1420,7 @@ Runtime 重启后，线程的授权保持暂停，匹配的调用会再次提示
   （否则返回 `409 not_in_auto_review`）；找不到目标时返回 `404`，已批准或
   不可批准时返回 `409`；成功后铸造一条绑定到精确 `(tool_name, call_digest)` 的
   一次性重试授权并返回 `{ ok, thread_id, grant }`，同时发出
-  `auto_review.retry_approved`。重试用完即失效，并仍走全部非 Auto-Review 关卡
+  `auto_review.retry_approved`。重试用完即失效，并仍走全部非 Auto-Review 门禁
   （在守护者审查时附带 `person_approved_retry`，守护者明确拒绝或不可用时仍阻断）。
   子智能体与扩展调用不可创建、读取或消费重试授权。若所有者在场的交互式运行时
   触发阈值（连续 3 次阻断、累计 20 次阻断或连续 3 次审查不可用），会自动将线程的
@@ -1740,7 +1740,7 @@ direction 为空、等待 lead 计划、缺少凭据或有
 - `GET /v1/workspace/status`
 - `GET /v1/workspace/files/search?query=<partial>&limit=<1-100>`（参见上文的工作区文件建议）
 - `GET /v1/workspace/files?path=<dir>&limit=<1-2000>`、`GET /v1/workspace/files/read?path=<file>&offset=&limit=`
-  与 `PUT /v1/workspace/files`（参见上文的工作区文件与会话工件）
+  与 `PUT /v1/workspace/files`（参见上文的工作区文件与会话产物）
 - `GET /v1/modes`（参见对话模式）
 - `GET /v1/skills`
 - `GET /v1/skills/{name}` — 返回路由元数据（`source`、`invocation`、`aliases`、
@@ -2378,7 +2378,7 @@ basename 校验（无分隔符、无 `..`），列表有上限，读取是
 一个选择目录；非空列表并不证明该路由当前能服务请求。
 
 `lastCheck` 是本进程在该提供商上最近一次真实调用的结果，在有回合使用它之前不出现：
-回合完成后为 `{ "ok": true }`；提供商侧失败（网络、认证、授权、速率限制或
+回合完成后为 `{ "ok": true }`；提供商侧失败（网络、认证、授权、限流或
 HTTP 402 之类的额度用尽、超时）后为
 `{ "ok": false, "category": "rate_limit", "message": "HTTP 402: …" }`。`message`
 是提供商的错误文本，截断到 120 个字符。该记录只在内存中，Engine 重启后为空。
@@ -2697,7 +2697,7 @@ URL；任何状态、错误或日志都不携带它、key、授权码或 verifie
 - **TurnRecord** — `id`、`thread_id`、`status`（`queued|in_progress|completed|
   failed|interrupted|canceled`）、`effective_provider`、`effective_model`、
   `effective_billing_surface`、时间戳、时长、用量、错误摘要、
-  `artifacts` 与 `workspace`（参见 [回合工件](#回合工件)）
+  `artifacts` 与 `workspace`（参见 [回合产物](#回合产物)）
 - **TurnItemRecord** — `id`、`turn_id`、`kind`（`user_message|agent_message|
   tool_call|file_change|command_execution|context_compaction|status|error`）、
   生命周期 `status`、`metadata`、`artifacts` 以及旧版的 `artifact_refs` 投影
@@ -3062,7 +3062,7 @@ Fleet 助手覆盖这套 HTTP 表面：
 
 回放覆盖聚合的运行/任务转换与隐私有界的个别
 worker 转换。事件正文省略提示词、工具调用 ID、完成文本、
-工件路径/校验和以及取消身份；有界的失败理由
+产物路径/校验和以及取消身份；有界的失败理由
 会经过密钥脱敏。`cursor` 是不透明的，在普通追加与 Runtime 重启之间保持稳定。
 客户端用 `after=<cursor>` 重连。一次新请求会返回
 有界的最新尾部，并在存在更早历史时标记 `history_truncated`。
@@ -3203,7 +3203,7 @@ Engine 自行读取的资料不可用或无效时，本回合改用未登录的�
 
 仅在专用路由及 Runtime 令牌存在时，`watch_event_turns` 才为 true。`POST /v1/threads/{id}/watch-turns` 只接受 `operation_key`、`prompt`、`watch_event`，必须使用真正的主令牌 `Authorization: Bearer ...`。设备 Watch/Drive 令牌、Cookie、令牌别名请求头及无认证模式均不能调用此路由。权限、工具、工作区及提供商仍由目标线程的现有设置决定，请求不能扩大授权。
 
-版本 1 的封闭 receipt 规范化后不得超过 4 KiB，记录 Platform 账户、项目、watch、准确修订、定义/事件/发生标识哈希和目标绑定。ASCII 引用最多 200 字节；`repo` 则为两个各 1..100 字节的 `[A-Za-z0-9_.-]` 部分，含 `/` 最多 201 字节。schedule 的 source 仅含准确的 24 字节 UTC ISO `slot`（`YYYY-MM-DDTHH:mm:ss.sssZ`），日期和时间须有效，不接受日期简写、时区偏移或闰秒；github.pull_request 的 source 仅含 installationId、bindingId、repo、number、deliveryId、eventName。未知字段、类别不符或授权字段均拒绝。此证明来自 Runtime 所有者，并非 Runtime 独立验证 webhook 签名或 watch 当前策略。
+版本 1 的封闭 receipt 规范化后不得超过 4 KiB，记录 Platform 账号、项目、watch、准确修订、定义/事件/发生标识哈希和目标绑定。ASCII 引用最多 200 字节；`repo` 则为两个各 1..100 字节的 `[A-Za-z0-9_.-]` 部分，含 `/` 最多 201 字节。schedule 的 source 仅含准确的 24 字节 UTC ISO `slot`（`YYYY-MM-DDTHH:mm:ss.sssZ`），日期和时间须有效，不接受日期简写、时区偏移或闰秒；github.pull_request 的 source 仅含 installationId、bindingId、repo、number、deliveryId、eventName。未知字段、类别不符或授权字段均拒绝。此证明来自 Runtime 所有者，并非 Runtime 独立验证 webhook 签名或 watch 当前策略。
 
 输入通过原有 manager admission 使用 Runtime 来源，不能充当人的回答或恢复等待人的目标。相同操作的准确重放返回 200，新 admission 返回 201，意图冲突返回 409。UserMessage metadata 持久保存 `input_provenance: "watch_event"`、规范化 receipt、实际接收且不去除首尾空白的 UTF-8 prompt 的 `input_prompt_sha256`，以及由 Runtime 派生的 `runtime_binding`；任意 metadata 不会授予这一来源。普通 `/turns` 与本地 `/rc` 拒绝 watch 授权。
 

@@ -19,7 +19,7 @@ Codewhale 在三个表面上暴露同一套生命周期操作：输入到输入�
 ## 词汇
 
 以下定义不变且承重：**Fleet = 谁**，**Workflow = 顺序**，**Lane = 一个运行中的 Workflow**，
-**Runtime = 在哪/如何**。Auto-Review 是一种权限档位（posture），绝不是评审角色。
+**Runtime = 在哪/如何**。Auto-Review 是一种权限姿态（posture），绝不是评审角色。
 没有“Operation”这个产品名词；内部的 `ControlOperation` 类型命名的是控制平面*动词*，
 绝不出现在面向用户的文案里。
 
@@ -31,7 +31,7 @@ Codewhale 在三个表面上暴露同一套生命周期操作：输入到输入�
 | 字段 | 含义 |
 | --- | --- |
 | `id` | `lane.status`、`fleet.interrupt`……——在每个表面上、每份回执（receipt）里都是同一个字符串 |
-| `authority` | `read` 或 `write`。这不是权限档位：它说明该动词是观察持久状态还是改变持久状态 |
+| `authority` | `read` 或 `write`。这不是权限姿态：它说明该动词是观察持久状态还是改变持久状态 |
 | `persistence` | 效果落在哪个持久存储（`lane_registry`、`fleet_ledger`） |
 | `target` | 它作用于哪个确切的身份（`none`、`lane_run`、`fleet_worker`、`fleet_run`） |
 | `retry` | `idempotent` 或 `unsafe` |
@@ -104,7 +104,7 @@ Lane 动词上的 `--json` 输出的也是同一个结构体。
 
 - 运行列表是分页的：`DEFAULT_RUN_LIST_LIMIT`（50），硬上限 `MAX_RUN_LIST_LIMIT`（200），
   并且分页会报告 `total` 和 `truncated`，这样一个边界永远不会被误认为空结果。
-- 状态 worker 行和检视工件（artifact）行上限为 24，并带显式的省略提示。
+- 状态 worker 行和检视产物（artifact）行上限为 24，并带显式的省略提示。
 - 回执详情上限为 `MAX_DETAIL_LINES`（40）行，每行 `MAX_DETAIL_LINE_CHARS`（240）个字符。
 - 每个对操作者可见的字符串都要过 `sanitize_line`：以 `$HOME` 为根的路径折叠为 `~/…`，
   形似凭据的 `key=value` 对和已知的 token 前缀（`sk-`、`ghp_`、`xoxb-`、`Bearer`……）

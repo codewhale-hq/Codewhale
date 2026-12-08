@@ -4,11 +4,11 @@ import type { DocsAuthDict } from "../types";
 export const docsAuth: DocsAuthDict = {
   metaTitle: "连接模型提供商 · Codewhale 文档",
   metaDescription:
-    "为 Codewhale 接上模型：保存提供商密钥、查看当前使用的是哪把密钥，或者不用密钥直接运行本地模型。Codewhale 账户是可选的。",
+    "为 Codewhale 接上模型：保存提供商密钥、查看当前使用的是哪把密钥，或者不用密钥直接运行本地模型。Codewhale 账号是可选的。",
   bodyClassName: "text-ink-soft leading-[1.9] tracking-wide",
   title: "连接模型提供商",
   lede:
-    "Codewhale 需要一个模型来回答问题。你可以为云端提供商保存一把密钥，也可以让它连接你本机运行的模型。费用由你直接付给提供商，不经过 Codewhale 账户。",
+    "Codewhale 需要一个模型来回答问题。你可以为云端提供商保存一把密钥，也可以让它连接你本机运行的模型。费用由你直接付给提供商，不经过 Codewhale 账号。",
   sections: [
     {
       id: "save-key",
@@ -82,15 +82,15 @@ codewhale --provider anthropic --model claude-sonnet-5-5`,
     },
     {
       id: "account",
-      title: "Codewhale 账户",
+      title: "Codewhale 账号",
       blocks: [
         {
-          p: "提供商密钥和 Codewhale 账户是两回事。本地使用从不需要账户。Codewhale 账户尚未开放，云端计算机仅限受邀使用。提供商密钥通过 `codewhale auth set` 保存在你的机器上。",
+          p: "提供商密钥和 Codewhale 账号是两回事。本地使用从不需要账号。Codewhale 账号尚未开放，云端计算机仅限受邀使用。提供商密钥通过 `codewhale auth set` 保存在你的机器上。",
         },
         {
           rows: [
             ["codewhale login", "在浏览器中用一次性验证码登录。"],
-            ["codewhale account status", "查看当前配置档登录的是哪个账户。"],
+            ["codewhale account status", "查看当前配置档登录的是哪个账号。"],
             ["codewhale account logout", "移除当前配置档的登录会话。"],
           ],
           codeTerms: true,
