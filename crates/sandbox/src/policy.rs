@@ -675,6 +675,36 @@ pub fn glob_to_sbpl_regex(pattern: &str, cwd: &Path) -> Option<String> {
 }
 
 #[must_use]
+pub fn env_placeholder_sbpl_regex(cwd: &Path) -> String {
+    let base = canonical_or_self(cwd);
+    let base_str = base.to_string_lossy();
+    let trimmed_base = base_str.trim_end_matches(['/', '\\']);
+    let mut regex = String::from("^");
+    push_sbpl_regex_literal(&mut regex, trimmed_base);
+    regex.push_str("/\\.env\\.(");
+    for (idx, suffix) in crate::read_guard::ENV_PLACEHOLDER_SUFFIXES
+        .iter()
+        .enumerate()
+    {
+        if idx > 0 {
+            regex.push('|');
+        }
+        for ch in suffix.chars() {
+            if ch.is_ascii_alphabetic() {
+                regex.push('[');
+                regex.push(ch.to_ascii_lowercase());
+                regex.push(ch.to_ascii_uppercase());
+                regex.push(']');
+            } else {
+                regex.push(ch);
+            }
+        }
+    }
+    regex.push_str(")$");
+    regex
+}
+
+#[must_use]
 pub fn expand_deny_globs_in_workspace(globs: &[String], cwd: &Path) -> Vec<PathBuf> {
     let mut matched = Vec::new();
     let canonical_cwd = canonical_or_self(cwd);
@@ -712,10 +742,12 @@ pub fn expand_deny_globs_in_workspace(globs: &[String], cwd: &Path) -> Vec<PathB
             continue;
         }
         let mut visited = 0usize;
+        let exempt_env_placeholders = pattern == ".env.*";
         walk_and_match_glob(
             &search_root,
             &base_dir,
             rel_pattern,
+            exempt_env_placeholders,
             0,
             &mut visited,
             &mut matched,
@@ -742,6 +774,7 @@ fn walk_and_match_glob(
     dir: &Path,
     base_dir: &Path,
     pattern: &str,
+    exempt_env_placeholders: bool,
     depth: usize,
     visited: &mut usize,
     matched: &mut Vec<PathBuf>,
@@ -760,7 +793,10 @@ fn walk_and_match_glob(
         let path = entry.path();
         if let Ok(rel) = path.strip_prefix(base_dir) {
             let candidate = rel.to_string_lossy().replace('\\', "/");
-            if glob_matches(pattern, &candidate) && !matched.contains(&path) {
+            if glob_matches(pattern, &candidate)
+                && !(exempt_env_placeholders && crate::read_guard::is_env_placeholder_file(&path))
+                && !matched.contains(&path)
+            {
                 matched.push(path.clone());
             }
         }
@@ -768,7 +804,15 @@ fn walk_and_match_glob(
             && ft.is_dir()
             && !ft.is_symlink()
         {
-            walk_and_match_glob(&path, base_dir, pattern, depth + 1, visited, matched);
+            walk_and_match_glob(
+                &path,
+                base_dir,
+                pattern,
+                exempt_env_placeholders,
+                depth + 1,
+                visited,
+                matched,
+            );
         }
     }
 }
@@ -1806,6 +1850,8 @@ deny = ["secrets/*.key", "**/*.pem"]
         std::fs::create_dir_all(&secrets).expect("mkdir secrets");
         std::fs::write(dir.path().join(".env"), "SECRET=1").expect("write .env");
         std::fs::write(dir.path().join(".env.local"), "LOCAL=1").expect("write .env.local");
+        std::fs::write(dir.path().join(".env.example"), "EXAMPLE=1").expect("write .env.example");
+        std::fs::write(dir.path().join(".env.sample"), "SAMPLE=1").expect("write .env.sample");
         std::fs::write(secrets.join("prod.key"), "KEY").expect("write prod.key");
         std::fs::write(secrets.join("readme.txt"), "ok").expect("write readme.txt");
 
@@ -1823,13 +1869,26 @@ deny = ["secrets/*.key", "**/*.pem"]
         let canonical = dir.path().canonicalize().expect("canonical");
         assert!(matched.contains(&canonical.join(".env")));
         assert!(matched.contains(&canonical.join(".env.local")));
+        assert!(!matched.contains(&canonical.join(".env.example")));
+        assert!(!matched.contains(&canonical.join(".env.sample")));
         assert!(matched.contains(&canonical.join("secrets").join("prod.key")));
         assert!(!matched.contains(&canonical.join("secrets").join("readme.txt")));
+
+        let explicit = expand_deny_globs_in_workspace(&[".env.example".to_string()], dir.path());
+        assert!(explicit.contains(&canonical.join(".env.example")));
+        let custom_dot_slash =
+            expand_deny_globs_in_workspace(&["./.env.*".to_string()], dir.path());
+        assert!(custom_dot_slash.contains(&canonical.join(".env.example")));
 
         let regex = glob_to_sbpl_regex("secrets/*.key", dir.path()).expect("regex");
         assert!(regex.starts_with('^'));
         assert!(regex.ends_with('$'));
         assert!(regex.contains("secrets/[^/]*\\.key"));
+
+        let placeholder_regex = env_placeholder_sbpl_regex(dir.path());
+        assert!(placeholder_regex.starts_with('^'));
+        assert!(placeholder_regex.ends_with('$'));
+        assert!(placeholder_regex.contains("/\\.env\\.("));
     }
 
     #[test]

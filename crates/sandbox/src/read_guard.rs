@@ -430,12 +430,25 @@ pub fn with_test_active_denylist<R>(list: ReadDenylist, callback: impl FnOnce() 
     callback()
 }
 
+pub(crate) const ENV_PLACEHOLDER_SUFFIXES: &[&str] = &[
+    "example", "sample", "template", "defaults", "dist", "schema",
+];
+
+pub(crate) fn is_env_placeholder_file(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let name = fold_case_str(name);
+    name.strip_prefix(".env.")
+        .is_some_and(|suffix| ENV_PLACEHOLDER_SUFFIXES.contains(&suffix))
+}
+
 /// `.env`, `.env.local`, `.env.production` — but deliberately NOT
-/// `.env.example`, `.env.sample`, `.env.template`, `.env.defaults`, or
-/// `.env.dist`. Those are committed placeholders that a coding agent has a
-/// legitimate, routine reason to read (they document which variables a project
-/// needs), and denying them would break ordinary development for no security
-/// gain — they contain no secrets by construction.
+/// `.env.example`, `.env.sample`, `.env.template`, `.env.defaults`,
+/// `.env.dist`, or `.env.schema`. Those are committed placeholders that a
+/// coding agent has a legitimate, routine reason to read (they document which
+/// variables a project needs), and denying them would break ordinary
+/// development for no security gain — they contain no secrets by construction.
 fn is_env_file(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
@@ -447,10 +460,7 @@ fn is_env_file(path: &Path) -> bool {
     let Some(suffix) = name.strip_prefix(".env.") else {
         return false;
     };
-    const PLACEHOLDER_SUFFIXES: &[&str] = &[
-        "example", "sample", "template", "defaults", "dist", "schema",
-    ];
-    !PLACEHOLDER_SUFFIXES.contains(&suffix)
+    !ENV_PLACEHOLDER_SUFFIXES.contains(&suffix)
 }
 
 /// The built-in default deny set.

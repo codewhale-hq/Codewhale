@@ -87,8 +87,8 @@ export const AVAILABILITY_ROWS: ProductAvailabilityRow[] = [
       zh: "基于同一引擎的桌面应用，提供 macOS 和 Linux 版。可以并排运行多个会话，在 Permissions 菜单中设定每个会话无需询问即可做什么，并在侧边面板中审阅和提交修改。",
     },
     releaseNote: {
-      en: "Windows x64: the 0.10.5 installer passed installation and update tests. The public download is pending code signing.",
-      zh: "Windows x64：0.10.5 版安装程序已通过安装和更新测试，完成代码签名后将开放下载。",
+      en: "Windows x64: the 0.10.5 public download is pending code signing.",
+      zh: "Windows x64：0.10.5 公开下载正在等待代码签名。",
     },
     href: null,
     linkLabel: null,

@@ -577,16 +577,15 @@ fn readonly_tokens_admitted(trimmed: &str) -> bool {
     if start != 0 {
         return false;
     }
-    let command_tokens = tokens[start..].to_vec();
+    let command_refs = tokens.iter().map(String::as_str).collect::<Vec<_>>();
+    readonly_tokens_admitted_slice(&command_refs)
+}
 
-    let command_refs = command_tokens
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>();
-    if is_codewhale_readonly_invocation(&command_refs) {
+fn readonly_tokens_admitted_slice(command_refs: &[&str]) -> bool {
+    if is_codewhale_readonly_invocation(command_refs) {
         return true;
     }
-    let canonical = classify_command(&command_refs);
+    let canonical = classify_command(command_refs);
     let canonical_words = canonical.split_whitespace().collect::<Vec<_>>();
     if command_refs.first().copied() != canonical_words.first().copied() {
         // The direct-argv hardener keys on the literal program. Do not let a
@@ -608,7 +607,7 @@ fn readonly_tokens_admitted(trimmed: &str) -> bool {
         // Likewise, no global gh options before the allowlisted family/verb.
         return false;
     }
-    if !readonly_options_are_allowed(&canonical, &command_refs) {
+    if !readonly_options_are_allowed(&canonical, command_refs) {
         return false;
     }
 
@@ -1378,9 +1377,10 @@ fn is_agent_readonly_git(tokens: &[String]) -> bool {
     }
     // Re-enter the parallel option tables with the preamble stripped so
     // `git -C dir log --oneline -n 5` is judged as `git log --oneline -n 5`.
-    let mut reduced = vec![tokens[0].clone()];
-    reduced.extend(rest.iter().cloned());
-    readonly_tokens_admitted(&reduced.join(" "))
+    let mut reduced = Vec::with_capacity(1 + rest.len());
+    reduced.push(tokens[0].as_str());
+    reduced.extend(rest.iter().map(String::as_str));
+    readonly_tokens_admitted_slice(&reduced)
 }
 
 fn is_agent_readonly_find(tokens: &[String]) -> bool {
@@ -1456,13 +1456,13 @@ fn is_npm_metadata_command(tokens: &[String]) -> bool {
 #[rustfmt::skip] // Keep one auditable policy row per command instead of vertically exploding strings.
 fn readonly_options_are_allowed(canonical: &str, tokens: &[&str]) -> bool {
     let (start, switches, values): (usize, &str, &str) = match canonical {
-        "git status" => (2, "-s --short -b --branch --ignored --porcelain", "--untracked-files"),
-        "git diff" => (2, "--cached --staged --stat --numstat --shortstat --name-only --name-status --check --no-renames --color --no-color --word-diff", "-U --unified --diff-filter"),
-        "git log" => (2, "--oneline --decorate --graph --stat --numstat --shortstat --name-only --name-status --no-patch --all --branches --tags --remotes --first-parent --reverse --color --no-color", "-n --max-count --since --until --author --grep"),
-        "git show" => (2, "--stat --numstat --shortstat --name-only --name-status --no-patch -s --color --no-color", "-U --unified"),
+        "git status" => (2, "-s --short -b --branch --ignored --porcelain --porcelain=v1 --porcelain=v2 --porcelain=1 --porcelain=2 --no-renames --show-stash", "--untracked-files"),
+        "git diff" => (2, "--cached --staged --stat --numstat --shortstat --name-only --name-status --check --no-renames --color --no-color --word-diff --no-ext-diff --no-textconv --quiet -q --raw --summary --dirstat -b --ignore-space-change -w --ignore-all-space -M -C --find-renames --find-copies --ignore-submodules -p --patch", "-U --unified --diff-filter --abbrev"),
+        "git log" => (2, "--oneline --decorate --graph --stat --numstat --shortstat --name-only --name-status --no-patch -s --all --branches --tags --remotes --first-parent --reverse --color --no-color --no-merges --merges --no-abbrev --abbrev-commit --follow --topo-order --date-order --no-walk --left-right --cherry-pick --cherry-mark --ancestry-path --parents --raw --summary -p --patch -F --fixed-strings -E --extended-regexp -i --regexp-ignore-case --no-ext-diff --no-textconv --quiet -q", "-n --max-count --since --until --before --after --author --grep --date --skip --abbrev -S -G"),
+        "git show" => (2, "--stat --numstat --shortstat --name-only --name-status --no-patch -s --color --no-color --quiet -q --no-abbrev --abbrev-commit --raw --summary --no-ext-diff --no-textconv", "-U --unified --date --abbrev"),
         "git ls-files" => (2, "-c --cached -d --deleted -m --modified -o --others -i --ignored --stage --unmerged --killed --exclude-standard --deduplicate", "--exclude --exclude-from"),
         "git blame" => (2, "-w --line-porcelain --porcelain --show-stats --show-name --show-number --reverse --first-parent", "-L --since"),
-        "git grep" => (2, "-n --line-number -i --ignore-case -I -l --files-with-matches -L --files-without-match -w --word-regexp -F --fixed-strings -E --extended-regexp --cached --untracked --exclude-standard", "-e --max-depth"),
+        "git grep" => (2, "-n --line-number -i --ignore-case -I -l --files-with-matches -L --files-without-match -w --word-regexp -F --fixed-strings -E --extended-regexp --cached --untracked --exclude-standard -c --count -h -H --full-name --name-only", "-e --max-depth -A -B -C"),
         "ls" => (1, "-a -A -l -la -al -h -lh -hl -lah -alh -R -d -1 --all --almost-all --long --human-readable --recursive --directory", ""),
         "pwd" => (1, "-L -P --logical --physical", ""),
         "cat" => (1, "-n -b -s -v -E -T --number --number-nonblank --squeeze-blank --show-ends --show-tabs", ""),
@@ -1492,8 +1492,74 @@ fn readonly_options_are_allowed(canonical: &str, tokens: &[&str]) -> bool {
         "gh workflow view" => (3, "--yaml", "--ref -R --repo"),
         _ => return false,
     };
-    options_match_allowlist(&tokens[start..], switches, values)
+    let allow_git_format = matches!(canonical, "git log" | "git show");
+    options_match_allowlist(&tokens[start..], switches, values, allow_git_format)
         && (!canonical.starts_with("gh ") || !github_command_targets_unsupported_host(tokens))
+}
+
+fn is_safe_git_format_value(value: &str) -> bool {
+    if matches!(
+        value,
+        "oneline" | "short" | "medium" | "full" | "fuller" | "reference" | "raw" | "email"
+    ) {
+        return true;
+    }
+    let body = if let Some(rest) = value
+        .strip_prefix("format:")
+        .or_else(|| value.strip_prefix("tformat:"))
+    {
+        rest
+    } else if value.contains('%') {
+        value
+    } else {
+        return false;
+    };
+    let bytes = body.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'%' {
+            i += 1;
+            continue;
+        }
+        i += 1;
+        if i >= bytes.len() {
+            return false;
+        }
+        let next = bytes[i];
+        if matches!(
+            next,
+            b'H' | b'h'
+                | b'T'
+                | b't'
+                | b'P'
+                | b'p'
+                | b'd'
+                | b'D'
+                | b'S'
+                | b'e'
+                | b's'
+                | b'f'
+                | b'b'
+                | b'B'
+                | b'N'
+                | b'n'
+                | b'%'
+        ) {
+            i += 1;
+        } else if matches!(next, b'a' | b'c') && i + 1 < bytes.len() {
+            if matches!(
+                bytes[i + 1],
+                b'n' | b'N' | b'e' | b'E' | b'd' | b'D' | b'r' | b't' | b'i' | b'I' | b's' | b'h'
+            ) {
+                i += 2;
+            } else {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+    true
 }
 
 fn is_numeric_count_shorthand(token: &str) -> bool {
@@ -1503,7 +1569,12 @@ fn is_numeric_count_shorthand(token: &str) -> bool {
     !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-fn options_match_allowlist(tokens: &[&str], switches: &str, values: &str) -> bool {
+fn options_match_allowlist(
+    tokens: &[&str],
+    switches: &str,
+    values: &str,
+    allow_git_format: bool,
+) -> bool {
     let mut index = 0;
     let mut options = true;
     while index < tokens.len() {
@@ -1511,7 +1582,14 @@ fn options_match_allowlist(tokens: &[&str], switches: &str, values: &str) -> boo
         if options && token == "--" {
             options = false;
         } else if options && token.starts_with('-') && token != "-" {
-            if switches.split_ascii_whitespace().any(|name| name == token) {
+            if allow_git_format
+                && let Some((flag, value)) = token.split_once('=')
+                && matches!(flag, "--format" | "--pretty")
+            {
+                if !is_safe_git_format_value(value) {
+                    return false;
+                }
+            } else if switches.split_ascii_whitespace().any(|name| name == token) {
                 // exact, no-value switch
             } else if is_numeric_count_shorthand(token)
                 && values
@@ -1527,6 +1605,10 @@ fn options_match_allowlist(tokens: &[&str], switches: &str, values: &str) -> boo
                 if index >= tokens.len() || tokens[index].starts_with('-') {
                     return false;
                 }
+            } else if let Some((flag, _)) = token.split_once('=')
+                && flag.starts_with("--")
+                && values.split_ascii_whitespace().any(|name| name == flag)
+            {
             } else {
                 return false;
             }
@@ -3750,6 +3832,11 @@ mod tests {
             "rg 'foo[0-9]?' src",
             "git log 2>&1 | head",
             "git status >/dev/null && echo clean",
+            "git log --no-merges --format='%h %s' --max-count=10",
+            "git -C 'sub dir' log --pretty=oneline --since=2026-12-01",
+            "git show --no-patch --format=fuller HEAD",
+            "git diff --diff-filter=M --no-ext-diff --stat",
+            "git status --porcelain=v1 --untracked-files=no",
             "printf '%s' done",
             "echo -n x",
             "rg a\\;b src",
@@ -3788,6 +3875,17 @@ mod tests {
             ("ls \"x", "quote", "unbalanced"),
             ("ls x\\", "quote", "backslash"),
             ("git branch -a", "subcommand", "git branch"),
+            ("git log --output=/tmp/evil.txt", "option", "`git`"),
+            ("git diff --output=/tmp/evil.txt", "option", "`git`"),
+            ("git diff --ext-diff", "option", "`git`"),
+            ("git show --textconv HEAD", "option", "`git`"),
+            ("git show --format=%GS HEAD", "option", "`git`"),
+            ("git log --pretty='format:%G?' -n 1", "option", "`git`"),
+            ("git log --format='%(describe)' -n 1", "option", "`git`"),
+            ("git log --format=myalias -n 1", "option", "`git`"),
+            ("git show --pretty=myalias HEAD", "option", "`git`"),
+            ("git log --format= -n 1", "option", "`git`"),
+            ("git show --pretty= HEAD", "option", "`git`"),
             ("git -c core.pager=x log", "option", "-c"),
             ("gh pr create", "subcommand", "gh pr create"),
             ("npm install x", "subcommand", "ordinary shell approval"),

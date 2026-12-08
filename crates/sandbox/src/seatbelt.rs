@@ -19,7 +19,8 @@
 // Note: cfg(target_os = "macos") is already applied at the module level in mod.rs
 
 use super::policy::{
-    DEFAULT_DENY_GLOBS, ResolvedSandboxOverlay, SandboxOverlay, SandboxPolicy, glob_to_sbpl_regex,
+    DEFAULT_DENY_GLOBS, ResolvedSandboxOverlay, SandboxOverlay, SandboxPolicy,
+    env_placeholder_sbpl_regex, glob_to_sbpl_regex,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -386,6 +387,40 @@ fn generate_policy_with_scratch_and_overlay(
         }
     }
 
+    let default_globs: Vec<&String> = deny_globs
+        .iter()
+        .filter(|pattern| DEFAULT_DENY_GLOBS.contains(&pattern.trim()))
+        .collect();
+    let custom_globs: Vec<&String> = deny_globs
+        .iter()
+        .filter(|pattern| !DEFAULT_DENY_GLOBS.contains(&pattern.trim()))
+        .collect();
+
+    if !default_globs.is_empty() {
+        full_policy.push_str("\n\n; Kernel-enforced default deny globs\n");
+        let allow_placeholder_write = !matches!(policy, SandboxPolicy::ReadOnly { .. });
+        for pattern in default_globs {
+            if let Some(regex) = glob_to_sbpl_regex(pattern, cwd) {
+                let escaped = regex.replace('"', "\\\"");
+                full_policy.push_str(&format!(
+                    "(deny file-read* file-write* (regex #\"{escaped}\"))\n"
+                ));
+                if pattern.trim() == ".env.*" {
+                    let placeholder_regex = env_placeholder_sbpl_regex(cwd).replace('"', "\\\"");
+                    if allow_placeholder_write {
+                        full_policy.push_str(&format!(
+                            "(allow file-read* file-write* (regex #\"{placeholder_regex}\"))\n"
+                        ));
+                    } else {
+                        full_policy.push_str(&format!(
+                            "(allow file-read* (regex #\"{placeholder_regex}\"))\n"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
     // Opt-in read deny-list (S1, #5568). Appended LAST deliberately: SBPL is
     // last-match-wins, so these rules override every broad read allowance
     // above — including the full-disk `(allow file-read*)` — for the listed
@@ -421,9 +456,9 @@ fn generate_policy_with_scratch_and_overlay(
         }
     }
 
-    if !deny_globs.is_empty() {
+    if !custom_globs.is_empty() {
         full_policy.push_str("\n\n; Kernel-enforced deny globs\n");
-        for pattern in deny_globs {
+        for pattern in custom_globs {
             if let Some(regex) = glob_to_sbpl_regex(pattern, cwd) {
                 let escaped = regex.replace('"', "\\\"");
                 full_policy.push_str(&format!(
@@ -1232,5 +1267,77 @@ mod existing_tests {
             .output()
             .expect("run sandbox-exec");
         assert!(!ws_out.status.success(), ".env must remain kernel-denied");
+    }
+
+    #[test]
+    fn seatbelt_allows_env_placeholder_reads_while_denying_secret_env_files() {
+        let _guard = codewhale_runtime::test_support::lock_test_env();
+        assert!(is_available(), "macOS sandbox-exec must be available");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical");
+        std::fs::write(root.join(".env"), "SECRET=1").expect("write .env");
+        std::fs::write(root.join(".env.local"), "LOCAL_SECRET=1").expect("write .env.local");
+        std::fs::write(root.join(".env.example"), "EXAMPLE=1").expect("write .env.example");
+
+        let run = |policy: &SandboxPolicy, denied: &[PathBuf], script: &str| {
+            let args = create_seatbelt_args(
+                vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()],
+                policy,
+                &root,
+                denied,
+                None,
+            );
+            Command::new(SANDBOX_EXEC_PATH)
+                .args(args)
+                .current_dir(&root)
+                .output()
+                .expect("run sandbox-exec")
+        };
+
+        assert!(
+            run(&SandboxPolicy::read_only(), &[], "cat .env.example")
+                .status
+                .success(),
+            ".env.example must be readable in read-only sandbox"
+        );
+        assert!(
+            !run(&SandboxPolicy::read_only(), &[], "echo x >> .env.example")
+                .status
+                .success(),
+            ".env.example must remain non-writable in read-only sandbox"
+        );
+        assert!(
+            !run(&SandboxPolicy::read_only(), &[], "cat .env")
+                .status
+                .success(),
+            ".env must stay kernel-denied"
+        );
+        assert!(
+            !run(&SandboxPolicy::read_only(), &[], "cat .env.local")
+                .status
+                .success(),
+            ".env.local must stay kernel-denied"
+        );
+        assert!(
+            run(
+                &SandboxPolicy::default(),
+                &[],
+                "echo NEXT=2 >> .env.example"
+            )
+            .status
+            .success(),
+            ".env.example must be writable in workspace-write sandbox"
+        );
+        assert!(
+            !run(
+                &SandboxPolicy::read_only(),
+                &[root.join(".env.example")],
+                "cat .env.example"
+            )
+            .status
+            .success(),
+            "explicit denied_read_subpaths must override placeholder exemption"
+        );
     }
 }
