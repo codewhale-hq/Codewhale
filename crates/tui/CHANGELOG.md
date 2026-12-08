@@ -244,6 +244,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Fixed
 
+- Synced the bundled `@nanmicoder/dsh-agent-teams` 0.1.29 MIT notice into root `THIRD_PARTY_NOTICES.md` and every publishable Cargo and npm package's `codewhale-notices/` copy so release packaging notice verification matches across all 46 crates and both npm packages.
 - Sandboxed shells now allow reading committed `.env` placeholder files (`.env.example`, `.env.sample`, `.env.template`, `.env.defaults`, `.env.dist`, `.env.schema`) on macOS Seatbelt and Linux bubblewrap so `git status` no longer fails with `Operation not permitted` while secret `.env` and `.env.<env>` files stay kernel-denied; read-only shell rules also preserve quoted Git arguments and accept common read-only Git formatting and filtering options (`--format`, `--pretty`, `--no-merges`, `--porcelain=v1`, `--flag=value`).
 - Windows release checks now recognize the Kernel32 Fiber and `GetACP` functions plus Universal CRT `fma`/`rint` math functions used by Python workflows and Windows shell ANSI fallback.
 - Fixed Windows verbatim-path (`\\?\`) matching for managed worktree listing and archiving on `/v1/worktrees/*`, pinned `.codewhale/workflows/*.py` to LF line endings in `.gitattributes`, and aligned Windows workflow path and shell UTF-8 truncation tests.
