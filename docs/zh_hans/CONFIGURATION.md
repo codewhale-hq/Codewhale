@@ -11,7 +11,7 @@ Codewhale 从 TOML 文件加环境变量读取配置。进程启动时，它还�
 
 `codewhale config doctor` 也检查当前配置作用域所选的设置文件。TOML 语法或类型错误会标出文件、行号、列号，并在遮蔽后的片段中用脱字符标记位置。每个星号表示一个源字符，诊断不会显示配置值或无效端点的 URL。
 
-在终端 `/settings` 中选中一行，按 **F2** 可查看当前生效值、保存值、来源和存储路径。对于可移除的偏好设置，**Ctrl+R** 会先清除当前会话的覆盖值。再次重置可以删除当前设置文件中的相应字段。显式保存的默认值也可以移除。受策略、环境或终端控制的设置会标明来源。更改安全设置请使用专用的权限和沙箱控件。重置思考偏好后，将恢复当前配置或路由的默认强度。若由舰队操作员控制，设置会显示所选舰队为来源。
+在终端 `/settings` 中选中一行，按 **F2** 可查看当前生效值、保存值、来源和存储路径。对于可移除的偏好设置，**Ctrl+R** 会先清除当前会话的覆盖值。再次重置可以删除当前设置文件中的相应字段。显式保存的默认值也可以移除。受策略、环境或终端控制的设置会标明来源。更改安全设置请使用专用的权限和沙箱控件。重置思考偏好后，将恢复当前配置或路由的默认强度。若由 Fleet 操作员控制，设置会显示所选 Fleet 为来源。
 
 ## 从 CLI 读取和检查配置
 
@@ -369,7 +369,7 @@ model = "qwen-plus"
 context_window = 1000000
 ```
 
-使用与你的 API key 区域匹配的区域 DashScope `compatible-mode/v1` base URL。Codewhale 把 `qwen-plus` 保持在 `openai` provider 路由作用域内，不会从模型前缀推断出不同的 provider。同样的规则适用于所有 provider 前缀模型字符串：`deepseek-ai/...` 或 `deepseek/...` 这样的前缀是所选 provider 下的 provider 拥有线 ID，不是自动切换到 DeepSeek provider。当网关/模型的真实总上下文窗口与 Codewhale 的静态模型元数据不同时，设置 `context_window`。完整的解析顺序以及如何检查当前生效的值，见[上下文长度(context window)](#上下文长度context-window)。
+使用与你的 API key 区域匹配的区域 DashScope `compatible-mode/v1` base URL。Codewhale 把 `qwen-plus` 保持在 `openai` provider 路由作用域内，不会从模型前缀推断出不同的 provider。同样的规则适用于所有 provider 前缀模型字符串：`deepseek-ai/...` 或 `deepseek/...` 这样的前缀是所选 provider 下的 provider 拥有线 ID，不是自动切换到 DeepSeek provider。当网关/模型的真实总上下文窗口与 Codewhale 的静态模型元数据不同时，设置 `context_window`。完整的解析顺序以及如何检查当前生效的值，见[上下文窗口](#上下文窗口)。
 
 如果网关接受 `POST /chat/completions` 但拒绝 `/v1/chat/completions`，设置 provider 本地的 `path_suffix`：
 
@@ -585,10 +585,10 @@ show_whats_new = false
 
 两个可选的字节上限(#5367)在任何情况下都适用，它们提高模型可见的下限，并且永不降低：
 
-- `read_result_max_bytes`——单个 `read` / `read_file` 结果的上限。缺省时保持编译期默认（`read` 为 100000 字节，没有行数上限；`read_file` 为 16KiB / 500 行）。对 `read` 来说，这是三层预算的中间一层：模型自己每次调用的 `max_bytes`（硬上限 500000）会为该次调用提高预算，这个设置会为整个进程提高下限，而无论哪种情况，2MiB 都是绝对上限。取最高者；任何一层都不能降低另一层已授予的预算。
-- `tool_result_max_bytes`——溢出后通用工具结果的上限。缺省时保持 12K 字符的紧凑下限(窗口 ≥500K token 时为 48K)。硬上限 2MiB。
+- `read_result_max_bytes`——单个 `read` / `read_file` 结果的上限。省略时保持编译期默认（`read` 为 100000 字节，没有行数上限；`read_file` 为 16KiB / 500 行）。对 `read` 来说，这是三层预算的中间一层：模型自己每次调用的 `max_bytes`（硬上限 500000）会为该次调用提高预算，这个设置会为整个进程提高下限，而无论哪种情况，2MiB 都是绝对上限。取最高者；任何一层都不能降低另一层已授予的预算。
+- `tool_result_max_bytes`——溢出后通用工具结果的上限。省略时保持 12K 字符的紧凑下限(窗口 ≥500K token 时为 48K)。硬上限 2MiB。
 
-## 上下文长度(context window)
+## 上下文窗口
 
 也叫上下文大小、上下文上限、最大上下文或窗口。这是 Codewhale 做预算的总 token 窗口，它驱动头部/底部上下文百分比、自动压缩触发、上下文压力检查和请求输出上限。如果 Codewhale 在你知道能服务 1M 窗口的模型上于 128K 压缩，这就是要改的设置(#5134)。
 
@@ -1283,7 +1283,7 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 
 - `mistral` 模型与推理契约：`[providers.mistral]` 默认 `mistral-code-latest`；`MISTRAL_MODEL` 覆盖它，两者都设置时通用 `CODEWHALE_MODEL` 覆盖胜出。当前选择器还列出 `mistral-medium-latest`、`mistral-small-latest` 和 `mistral-large-latest`。在确切的官方 HTTPS `/v1` 路由上，Medium 和 Small 只接受 `reasoning_effort = "none" | "high"` 并重放多态思考块。弃用的原生 Magistral ID 仍可显式配置，保持始终推理，绝不接收可调的强度字段。
 
-- `context_window`(整数，可选的 provider 表键)：当 OpenAI 兼容网关、托管模型别名或自托管运行时的上限与 Codewhale 的静态模型表不同时，覆盖活动 `[providers.<name>]` 路由的总上下文窗口。例如，`[providers.openai] context_window = 1000000` 让 OpenAI 兼容的 DashScope/Qwen 路由按 1M-token 窗口做预算，而不是保守回退。对 Kimi Code K3，保持 `model = "k3"`，只在会员计划包含 1M 访问时设置 `[providers.moonshot] context_window = 1048576`；否则省略它，以保留 262,144-token 安全基线。该值必须大于 0，影响提示上下文备注、压缩阈值、上下文压力检查和请求输出上限。完整解析顺序，以及如何看到哪一级产生了当前窗口：[上下文长度(context window)](#上下文长度context-window)。
+- `context_window`(整数，可选的 provider 表键)：当 OpenAI 兼容网关、托管模型别名或自托管运行时的上限与 Codewhale 的静态模型表不同时，覆盖活动 `[providers.<name>]` 路由的总上下文窗口。例如，`[providers.openai] context_window = 1000000` 让 OpenAI 兼容的 DashScope/Qwen 路由按 1M-token 窗口做预算，而不是保守回退。对 Kimi Code K3，保持 `model = "k3"`，只在会员计划包含 1M 访问时设置 `[providers.moonshot] context_window = 1048576`；否则省略它，以保留 262,144-token 安全基线。该值必须大于 0，影响提示上下文备注、压缩阈值、上下文压力检查和请求输出上限。完整解析顺序，以及如何看到哪一级产生了当前窗口：[上下文窗口](#上下文窗口)。
 
 - `path_suffix`(字符串，可选的 provider 表键)：覆盖不为 `/v1/chat/completions` 服务的 OpenAI 兼容网关的聊天补全路径。例如，`[providers.openai] path_suffix = "/chat/completions"` 把聊天请求发送到未版本化的 base URL 加 `/chat/completions`；`models` 和 `beta/*` 请求保持正常路由。
 
@@ -1335,7 +1335,7 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 
   **这是纵深防御，不是安全边界。** 工作区的 `read` / `read_file` 操作会在不跟随符号链接的前提下逐级遍历路径组件，在读取前校验已打开文件描述符的解析路径（工作区外的读取同样如此），并直接将经过校验的字节送入 PDF/OCR 提取流程而不再按文件名重新打开。但它仍然无法阻止工作区受限打开范围之外或沙箱 shell 命令中指向被拒绝文件的硬链接、已经复制进工作区的机密、间接读取（`ssh-agent`、`security find-generic-password`、`aws sts …`）、`danger-full-access` 下 shell 命令的读取、MCP 服务器或其他未被包裹的子进程的读取，也无法阻止对*已经被*读取的内容的外泄。真正起作用的仍应是最小权限的凭据和短期令牌。
 
-- `permissions.toml`(同级文件，可选)：与 `config.toml` 相邻加载的类型化权限规则记录，例如 `~/.codewhale/permissions.toml`。这个活动用户文件是今天唯一的权限规则来源；项目配置覆盖不加载项目本地的 `permissions.toml`。规则的 `workspace` 可选字段是它的仓库作用域，不是第二个来源。手工编写的 `[[rules]]` 条目接受 `tool`、可选 `command` 或 `path`、可选绝对 `workspace`、可选 `command_exact = true` 和可选 `action = "deny" | "ask" | "allow"`；省略 `action` 默认 `"ask"`。`workspace` 把规则限制到该仓库，而 `command_exact = true` 把命令规则从历史的 arity 感知前缀匹配改为完整命令匹配。`deny` 在基于模式的审批处理之前阻止匹配调用，`allow` 跳过匹配调用的审批，`ask` 只在可以提示的模式中强制审批。在 Auto-Review 中，宽泛的带类型 `allow` 规则（不带 `command` 的 `exec_shell`/`bash`、`*`/`python*`/`npm run *` 等通配命令、`python`/`node`/`npm run`/`cargo run` 等脚本运行器前缀、`agent`/`subagent`/`spawn_agent`、`*`，以及不带 `path` 的写文件/编辑/补丁规则）会在不修改 `permissions.toml` 的情况下暂停，并在离开 Auto-Review 时自动恢复；进入 Auto-Review 且存在被暂停的宽泛允许规则时会显示一行提示。窄范围带类型 `allow`（所有静态展开片段均无包装或标志参数的 `exec_shell`/`bash` 命令，或非智能体/非扩展且文件工具带显式 `path` 的精确工具规则）在未命中安全底线、软规则、钩子/扩展拦截或 `auto_review.review_all_shell` 时跳过 Auto-Review 审查模型。在 TUI 自动批准路径之外，`approval_policy = "never"` 下匹配的 `ask` 规则被拒绝，因为没有提示可显示。在 Full Access / 自动批准会话中，`ask` 规则不会将会话降级为提示或阻断；显式 `deny` 规则仍按当前执行策略逻辑阻断。
+- `permissions.toml`(同级文件，可选)：与 `config.toml` 相邻加载的类型化权限规则记录，例如 `~/.codewhale/permissions.toml`。这个活动用户文件是今天唯一的权限规则来源；项目配置覆盖不加载项目本地的 `permissions.toml`。规则的 `workspace` 可选字段是它的仓库作用域，不是第二个来源。手工编写的 `[[rules]]` 条目接受 `tool`、可选 `command` 或 `path`、可选绝对 `workspace`、可选 `command_exact = true` 和可选 `action = "deny" | "ask" | "allow"`；省略 `action` 默认 `"ask"`。`workspace` 把规则限制到该仓库，而 `command_exact = true` 把命令规则从历史的 arity 感知前缀匹配改为完整命令匹配。`deny` 在基于模式的审批处理之前阻止匹配调用，`allow` 跳过匹配调用的审批，`ask` 只在可以提示的模式中强制审批。在 Auto-Review 中，宽泛的带类型 `allow` 规则（不带 `command` 的 `exec_shell`/`bash`、`*`/`python*`/`npm run *` 等通配命令、`python`/`node`/`npm run`/`cargo run` 等脚本运行器前缀、`agent`/`subagent`/`spawn_agent`、`*`，以及不带 `path` 的写文件/编辑/补丁规则）会在不修改 `permissions.toml` 的情况下暂停，并在离开 Auto-Review 时自动恢复；进入 Auto-Review 且存在被暂停的宽泛允许规则时会显示一行提示。窄范围带类型 `allow`（所有静态展开片段均无包装或标志参数的 `exec_shell`/`bash` 命令，或非智能体/非插件且文件工具带显式 `path` 的精确工具规则）在未命中安全底线、软规则、钩子/插件拦截或 `auto_review.review_all_shell` 时跳过 Auto-Review 审查模型。在 TUI 自动批准路径之外，`approval_policy = "never"` 下匹配的 `ask` 规则被拒绝，因为没有提示可显示。在 Full Access / 自动批准会话中，`ask` 规则不会将会话降级为提示或阻断；显式 `deny` 规则仍按当前执行策略逻辑阻断。
 
   命令 `deny` 规则按静态解析的命令行（包括常见的 shell、包装器与启动器调用）进行匹配，当命令词只能在运行时确定时会失效保护（fail closed）。它们不覆盖脚本文件、内联解释器代码（如 `python -c`、`perl -e`）、重命名的二进制文件、具有相同效果的替代命令，也不覆盖远程主机或容器镜像内部超出本地命令行拼写范围的执行。请将执行沙箱作为真正的隔离控制边界。
 
@@ -1383,7 +1383,7 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
   reason = "Release and publish actions require maintainer review."
   ```
 
-  规则匹配器是精确 `tool` 和/或 `action_kind`。至少需要一个匹配器。`action_kind` 接受六个决策相关种类 `read`、`write`、`shell`、`external`、`publish` 和 `destructive`。无效名称让配置验证失败，而不是静默扩大到另一个策略类。在 Auto-Review 中，宽泛的 `[[auto_review.allow]]` 规则——即 `action_kind` 归一化为 `shell`、`external`、`write`、`destructive` 或 `publish`（且未指定非 shell/非智能体工具），或 `tool` 匹配 `exec_shell`、`bash`、`agent`、`*`——会被带警告忽略，仅保留具体的非 shell/非智能体工具允许规则。设置 `auto_review.review_all_shell = true`（仅限用户与受管配置，项目级 `.codewhale/config.toml` 会忽略）可在底线、阻断、命名软规则与扩展拦截之后，将每一条 shell 命令（包括普通只读命令与窄带类型允许命令）送往 Auto-Review 审查模型。在阻断规则中，旧名称保持保守兼容别名：`network`、`git`、`mcp_action`、`browser` 和 `unknown` 映射到 `external`；`secret` 映射到 `destructive`；`mcp_read` 映射到 `read`。允许规则中退役的窄种类验证失败，而不是扩大到更宽类别。退役的 `text_contains` 匹配器同样验证失败，而不是静默扩大旧的意图依赖规则。Auto-Review 中的回退拦阻升级为一次 64 KiB 预算内的无状态守卫请求，作为不受信任证据的独立 JSON 字段传入：由 Rust 记录的交互式用户输入(`person_messages`，最新在前)、已批准计划(`approved_plan`)、本回合此前经脱敏的非只读动作(`recent_actions`)、会话启动时固定的用户级与仓库级指令(附哈希，回合途中不重读)、确定性观察以及确切被拦调用(保留 `description`)。工具输出、助手文本、附加 `@` 文件内容、技能正文与非所有者/自动生成的提示均排除在 `person_messages` 之外。高或严重风险即使模型说允许也不能自动运行；过大的当前请求或确切调用直接返回不可用并失败关闭而不是截断。只做一次审查请求；不完整或格式错误的输出、超时、取消、provider 失败或空理由都失败关闭。确定性底线从不被模型审查，无头适配器使用仅确定性层级。固定的 Codex、Kimi 和 DeepSeek 源边界从[权限档位](MODES.md#权限姿态)链接。审查结果发出 `tool.auto_review` 审计事件(`gate = "guardian"`，并记录 `reviewer_model`)，对话记录回执也会显示解析出的审查模型。
+  规则匹配器是精确 `tool` 和/或 `action_kind`。至少需要一个匹配器。`action_kind` 接受六个决策相关种类 `read`、`write`、`shell`、`external`、`publish` 和 `destructive`。无效名称让配置验证失败，而不是静默扩大到另一个策略类。在 Auto-Review 中，宽泛的 `[[auto_review.allow]]` 规则——即 `action_kind` 归一化为 `shell`、`external`、`write`、`destructive` 或 `publish`（且未指定非 shell/非智能体工具），或 `tool` 匹配 `exec_shell`、`bash`、`agent`、`*`——会被带警告忽略，仅保留具体的非 shell/非智能体工具允许规则。设置 `auto_review.review_all_shell = true`（仅限用户与受管配置，项目级 `.codewhale/config.toml` 会忽略）可在底线、阻断、命名软规则与插件拦截之后，将每一条 shell 命令（包括普通只读命令与窄带类型允许命令）送往 Auto-Review 审查模型。在阻断规则中，旧名称保持保守兼容别名：`network`、`git`、`mcp_action`、`browser` 和 `unknown` 映射到 `external`；`secret` 映射到 `destructive`；`mcp_read` 映射到 `read`。允许规则中退役的窄种类验证失败，而不是扩大到更宽类别。退役的 `text_contains` 匹配器同样验证失败，而不是静默扩大旧的意图依赖规则。Auto-Review 中的回退拦阻升级为一次 64 KiB 预算内的无状态守卫请求，作为不受信任证据的独立 JSON 字段传入：由 Rust 记录的交互式用户输入(`person_messages`，最新在前)、已批准计划(`approved_plan`)、本回合此前经脱敏的非只读动作(`recent_actions`)、会话启动时固定的用户级与仓库级指令(附哈希，回合途中不重读)、确定性观察以及确切被拦调用(保留 `description`)。工具输出、助手文本、附加 `@` 文件内容、技能正文与非所有者/自动生成的提示均排除在 `person_messages` 之外。高或严重风险即使模型说允许也不能自动运行；过大的当前请求或确切调用直接返回不可用并失败关闭而不是截断。只做一次审查请求；不完整或格式错误的输出、超时、取消、provider 失败或空理由都失败关闭。确定性底线从不被模型审查，无头适配器使用仅确定性层级。固定的 Codex、Kimi 和 DeepSeek 源边界从[权限档位](MODES.md#权限姿态)链接。审查结果发出 `tool.auto_review` 审计事件(`gate = "guardian"`，并记录 `reviewer_model`)，对话记录回执也会显示解析出的审查模型。
 
   Auto-Review 决策在启用工具审计日志时发出 `tool.auto_review` 审计事件，`gate = "deterministic"`。未来的 PreToolUse/PostToolUse hooks 可以在这层周围添加观察者输入，但配置的 Auto-Review 策略在工具调用被允许继续之前评估。
   在受管配置的 `[auto_review]` 下设置 `disabled = true` 可关闭 Auto-Review：`Shift+Tab` 会跳过 Auto-Review，且 `--permission-mode auto-review`、`/auto` 和 `approval_policy = "auto"` 都会被拒绝。受管 `[auto_review]` 表会整体替换用户的 `[auto_review]` 表，而不是逐键合并。
@@ -1427,7 +1427,7 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 - `[skills.bundled].install`（默认 `"auto"`，另可设 `"all"` 或 `"none"`）：独立控制捆绑安装。`auto` 保留删除即退出规则，设置 `skills_dir` 时停止安装；`all` 补装已启用的缺失技能，只写入 `$CODEWHALE_HOME/skills/.system`（通常为 `~/.codewhale/skills/.system`），不受发现目录覆盖影响；`none` 不写文件或版本标记。修改版和托管正文始终保留。 六个入门技能共用一个内容指纹。
 - `[skills.bundled].selected` / `disabled` / `explicit_only`（名称数组，默认 `[]`）：空选择列表启用整个安装包，非空列表限制安装和发现。禁用优先，并允许低优先级目录的同名副本生效。显式调用保留用户调用，移除模型索引及模型加载权限。别名沿用规范名称策略；仅影响全局自有目录中可识别的发行副本，不删除文件。配置档逐字段合并，显式空列表清空继承值。`doctor` 报告未知及忽略条目，`/skills inspect` 显示路径和原因。详见 [SKILLS.md](SKILLS.md#捆绑技能)。
 - `[skills].listing_max_description_chars`（整数，默认 `120`，范围 `1..=40000`）：用于每会话一次的 `<codewhale:runtime_event kind="skills_context">` 技能目录（以及 `/context` 和 `doctor --context-json` 预览）、`/skills inspect` 的描述长度提示，以及 `load_skill` 列表中的描述长度。`[skills]` 中的未知键会被拒绝。
-- `[skills].listing_budget_fraction`（有限数值，默认 `0.002`，大于 `0` 且不大于 `1`）：有界三层 `<codewhale:runtime_event kind="skills_context">` 技能列表占路由上下文窗口的比例，按每 token 四个字符估算，并限制在 `2400..=40000` 字符。已安装的技能（受信任的项目根、`~/.codewhale/skills`、带描述的已启用插件以及兼容根，但排除 `/.cursor/` 和 `/.claude/` 下的 Cursor/Claude 厂商默认技能）会在父会话开始时通过该历史消息呈现一次——保持静态系统提示缓存稳定并在 `/compact` 后自动重新注入——而子代理仍通过 [`load_skill`](SKILLS.md#配置项) 按需加载技能。配置档中的字段分别覆盖继承值。
+- `[skills].listing_budget_fraction`（有限数值，默认 `0.002`，大于 `0` 且不大于 `1`）：有界三层 `<codewhale:runtime_event kind="skills_context">` 技能列表占路由上下文窗口的比例，按每 token 四个字符估算，并限制在 `2400..=40000` 字符。已安装的技能（受信任的项目根、`~/.codewhale/skills`、带描述的已启用插件以及兼容根，但排除 `/.cursor/` 和 `/.claude/` 下的 Cursor/Claude 厂商默认技能）会在父会话开始时通过该历史消息呈现一次——保持静态系统提示缓存稳定并在 `/compact` 后自动重新注入——而子智能体仍通过 [`load_skill`](SKILLS.md#配置项) 按需加载技能。配置档中的字段分别覆盖继承值。
 - `[skills].always_load`（技能名称数组，默认 `[]`）：在会话开始时将所列技能的完整正文预加载到会话的 `skills_context` 消息中（与 `[tools] always_load` 对应）。若技能不可用或不允许模型加载，会发出状态警告，回合继续。用户的同名覆盖版本遵循自身的调用策略。预加载正文限制为单个技能 64 KiB、总计 128 KiB，超限时截断并给出警告。
 - 技能可以在 `agents/openai.yaml` 中按名称声明工具及 MCP 依赖。用户显式提及时，可以在遵守当前回合工具限制的前提下启动已启用、已批准的延迟加载服务器。
 - `[skills].scan_codewhale_only`(bool，默认 `false`)：为 `true` 时，会话技能发现忽略跨工具根，如 `.claude/skills`、`.opencode/skills`、`.cursor/skills` 和 `~/.agents/skills`。Codewhale 仍扫描 `<workspace>/.codewhale/skills`、`~/.codewhale/skills` 和任何显式 `skills_dir` 覆盖。技能管理器仍可独立于这个运行时旋钮切换本地兼容审计扫描——见 [SKILLS.md](SKILLS.md)。
@@ -1465,16 +1465,16 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
   - `[retry].jitter_factor`（float，默认 `0.1`，即 ±10%；钳制到 `0.0..=1.0`）
   - `[retry].respect_retry_after`（bool，默认 `true`）：按服务器的 `Retry-After` 响应头等待，而不是使用计算出的退避延迟
 
-  HTTP 429 使用独立的 `[retry.rate_limit]` 策略：`max_attempts = 20`（含首次尝试）、`recovery_budget_secs = 600`、`initial_delay_secs = 5`、`max_delay_secs = 60`。上述旧退避参数和 `jitter` / `respect_retry_after` 开关不覆盖限流策略；429 始终遵守服务器最小等待时间并使用 equal jitter。`max_retries = 0` 不关闭 429 恢复；只关闭 429 自动重试请设 `retry.rate_limit.max_attempts = 1`，关闭本 HTTP 重试循环请设 `retry.enabled = false`；流打开操作内部仍可能执行已有的安全发出前 HTTP/1.1 回退。实际提供方暂停和自动等待仍最多一小时。参数校验范围及边界见 [HTTP rate-limit retries](../rate-limit-retries.md)。
+  HTTP 429 使用独立的 `[retry.rate_limit]` 策略：`max_attempts = 20`（含首次尝试）、`recovery_budget_secs = 600`、`initial_delay_secs = 5`、`max_delay_secs = 60`。上述旧退避参数和 `jitter` / `respect_retry_after` 开关不覆盖限流策略；429 始终遵守服务器最小等待时间并使用 equal jitter。`max_retries = 0` 不关闭 429 恢复；只关闭 429 自动重试请设 `retry.rate_limit.max_attempts = 1`，关闭本 HTTP 重试循环请设 `retry.enabled = false`；流打开操作内部仍可能执行已有的安全发出前 HTTP/1.1 回退。实际提供商暂停和自动等待仍最多一小时。参数校验范围及边界见 [HTTP rate-limit retries](../rate-limit-retries.md)。
 
-  `[retry]` 安排客户端内部的 HTTP 请求重试。每次实际发出的流式请求都有独立的 `stream.open_timeout_secs` 响应头等待时间；提供方退避和 `Retry-After` 等待发生在请求之间。推理自动重试只允许普通限流，或有类型证据证明请求尚未发出时的瞬时连接故障。只有后一种故障可以切换一次 HTTP/1.1；响应头停滞不能切换 HTTP/1.1。两种推理客户端都禁止自动重定向和 reqwest 协议重试。明确的套餐周期用量耗尽会作为配额错误终止。服务器错误或在产生任何输出后中断的流会保留未知用量并停止，不会自动重新发起推理。在任何输出流式返回之前，有两个有界例外可重试：流式请求在 `stream.open_timeout_secs` 内没有收到响应头时，回合会重新发送该请求 `stream.open_retries` 次（默认一次），并在对话记录中显示一行 `Retry attempt: stream-open-timeout`；在产生输出前发生传输失败，或在 `[DONE]`/`finish_reason` 之前流关闭且结果不明时，回合会按 `stream.unknown_outcome_retries` 次（默认 `0` 禁用，需显式开启，最大 `3`）重新发送请求，并显示一行 `Retry attempt: stream-unknown-outcome`。任何部分输出都不会重放，`QuotaExhausted`、认证 `4xx` 以及计费/订阅/额度错误仍保持终止。提供方可能已经处理并计费了先前结果不明的请求，因此它的用量仍记录为未知。只读模型目录 GET 在实际方法入口保留有界重试。下面的 `[stream]` 键限制安全的发出前恢复和流读取；旧的 `tui.stream_max_*` 键仍作为配置回退。
+  `[retry]` 安排客户端内部的 HTTP 请求重试。每次实际发出的流式请求都有独立的 `stream.open_timeout_secs` 响应头等待时间；提供商退避和 `Retry-After` 等待发生在请求之间。推理自动重试只允许普通限流，或有类型证据证明请求尚未发出时的瞬时连接故障。只有后一种故障可以切换一次 HTTP/1.1；响应头停滞不能切换 HTTP/1.1。两种推理客户端都禁止自动重定向和 reqwest 协议重试。明确的套餐周期用量耗尽会作为配额错误终止。服务器错误或在产生任何输出后中断的流会保留未知用量并停止，不会自动重新发起推理。在任何输出流式返回之前，有两个有界例外可重试：流式请求在 `stream.open_timeout_secs` 内没有收到响应头时，回合会重新发送该请求 `stream.open_retries` 次（默认一次），并在对话记录中显示一行 `Retry attempt: stream-open-timeout`；在产生输出前发生传输失败，或在 `[DONE]`/`finish_reason` 之前流关闭且结果不明时，回合会按 `stream.unknown_outcome_retries` 次（默认 `0` 禁用，需显式开启，最大 `3`）重新发送请求，并显示一行 `Retry attempt: stream-unknown-outcome`。任何部分输出都不会重放，`QuotaExhausted`、认证 `4xx` 以及计费/订阅/额度错误仍保持终止。提供商可能已经处理并计费了先前结果不明的请求，因此它的用量仍记录为未知。只读模型目录 GET 在实际方法入口保留有界重试。下面的 `[stream]` 键限制安全的发出前恢复和流读取；旧的 `tui.stream_max_*` 键仍作为配置回退。
 
 - `[notifications]`：通知的投递、注意力、类别和声音共用同一套策略。`quiet = true`、`method = "off"`、`condition = "never"` 以及被禁用的类别，会同时抑制横幅和 Codewhale 所选的声音。
 - `notifications.method`：`auto`（默认）、`osc9`、`kitty`、`ghostty`、`bel`、`off`。
-- `notifications.condition`：`unfocused`（默认）、`always`、`never`。缺省时，旧的 `tui.notification_condition` 仍是回退。`always` 还会绕过时长阈值；`unfocused` 要求已离开两秒。
+- `notifications.condition`：`unfocused`（默认）、`always`、`never`。省略时，旧的 `tui.notification_condition` 仍是回退。`always` 还会绕过时长阈值；`unfocused` 要求已离开两秒。
 - `notifications.threshold_secs`：非负整数，默认 `30`。
 - `notifications.include_summary`：布尔值，默认 `false`。
-- `notifications.sound`：可选 `off`、`whale`、`bell`、`beep`、`file`。所选的值控制所有已启用类别的音频。缺省则保留旧的 `completion_sound` 和 `event_sound` 选择；`off` 会同时覆盖这两者。
+- `notifications.sound`：可选 `off`、`whale`、`bell`、`beep`、`file`。所选的值控制所有已启用类别的音频。省略时保留旧的 `completion_sound` 和 `event_sound` 选择；`off` 会同时覆盖这两者。
 - `notifications.sound_file`：`sound = "file"` 或旧的 `completion_sound = "file"` 所用的自定义本地 WAV 路径。
 - `notifications.subagent_completion`：`always`、`final-only`（默认）、`off`。涵盖所有结束的后台工作：子智能体、后台 shell 和持久任务。`final-only` 会在不再有智能体、workflow 或持久任务仍在运行时，发送一条指名所有已结束事项的通知；仍在运行的 shell（开发服务器、文件监视器）从不会拖住它。`always` 则每一项发送一条。
 - `notifications.quiet`：布尔值，默认 `false`。
@@ -1509,7 +1509,7 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 
 - `tui.stream_max_content_mb`（int，可选，默认 `10`）和 `tui.stream_max_duration_secs`（int，可选，默认 `1800`）：单条流累计内容与墙钟时长的逐步上限。`0` 选择默认值；值分别钳制到 `1..=512` MB 和 `10..=86400` 秒。
 
-- `transcript.prose_measure`(正整数，可选，默认缺省 = 全宽)：实时转录中散文单元格——用户消息、助手回答和推理/思考块——的换行上限，以列为单位(#5436)。缺省(或 `0`)使用全部内容宽度，与工具/状态单元格和 #5322 宽帧决策一致；前 105 列散文栏已移除。在超宽终端上设置正整数(例如 `[transcript]` 下的 `prose_measure = 120`)恢复有界的阅读度量。窄终端总是保持内容宽度——上限只从上方钳制。工具、diff 和状态单元格从不继承这个上限。无效值(负或非整数)在启动时以 `transcript.prose_measure` 配置错误被拒绝。每次渲染遍解析一次，所以主转录缓存和全屏覆盖层总是就有效宽度达成一致。
+- `transcript.prose_measure`(正整数，可选，省略即全宽)：实时转录中散文单元格——用户消息、助手回答和推理/思考块——的换行上限，以列为单位(#5436)。省略(或 `0`)使用全部内容宽度，与工具/状态单元格和 #5322 宽帧决策一致；前 105 列散文栏已移除。在超宽终端上设置正整数(例如 `[transcript]` 下的 `prose_measure = 120`)恢复有界的阅读度量。窄终端总是保持内容宽度——上限只从上方钳制。工具、diff 和状态单元格从不继承这个上限。无效值(负或非整数)在启动时以 `transcript.prose_measure` 配置错误被拒绝。每次渲染遍解析一次，所以主转录缓存和全屏覆盖层总是就有效宽度达成一致。
 
 - `hooks`(可选)：生命周期 hooks 配置(见 `config.example.toml`)。
 
@@ -1624,7 +1624,7 @@ complete_judge = false
 blocked_judge = false
 ```
 
-开启 `[goal] complete_judge = true` 或 `blocked_judge = true` 时，`update_goal` 会在接受 `complete` 或 `blocked` 之前生成一个只读 `verifier` 子代理，检查 `git status`、`git diff HEAD`、近期提交与相关文件并运行有界检查；被反驳的声明会保留目标活跃并记录缺口（后续通过 `prior_gaps` id 保持 3 次无进展暂停），无法验证或子代理不可用时则回退为 yield。该门控在所有模式（含 Plan 模式）下均生效，费用计入正常子代理用量；恢复的目标不携带历史缺口，且在无人可应答审批的会话中需要审批的检查会被拒绝。
+开启 `[goal] complete_judge = true` 或 `blocked_judge = true` 时，`update_goal` 会在接受 `complete` 或 `blocked` 之前生成一个只读 `verifier` 子智能体，检查 `git status`、`git diff HEAD`、近期提交与相关文件并运行有界检查；被反驳的声明会保留目标活跃并记录缺口（后续通过 `prior_gaps` id 保持 3 次无进展暂停），无法验证或子智能体不可用时则回退为 yield。该门控在所有模式（含 Plan 模式）下均生效，费用计入正常子智能体用量；恢复的目标不携带历史缺口，且在无人可应答审批的会话中需要审批的检查会被拒绝。
 
 有效延迟上限为 86,400 秒（24 小时）；比每天一次更不频繁的调度，请使用自动化。
 

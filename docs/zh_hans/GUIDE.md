@@ -105,7 +105,7 @@ codewhale doctor --json
 ```
 
 两种形式默认都是离线的。
-它们报告结构配置和字面上的未知/未探测凭证状态，不会加载工作区的 `.env` 凭据、打开 secret/OAuth 文件、探测钥匙串（keyring）、联系提供商或启动 MCP 服务器。只有有意需要该实时边界时，才使用 `--check-updates`、`--probe-api`、`--probe-local` 或 `--probe-mcp`。JSON 保持离线，不接受实时标志。
+它们报告结构配置和字面上的未知/未探测凭据状态，不会加载工作区的 `.env` 凭据、打开 secret/OAuth 文件、探测钥匙串（keyring）、联系提供商或启动 MCP 服务器。只有有意需要该实时边界时，才使用 `--check-updates`、`--probe-api`、`--probe-local` 或 `--probe-mcp`。JSON 保持离线，不接受实时标志。
 
 JSON 把凭据的 `source`（来源）与字面的 `availability`（可用性）分开报告。配置的环境、外部认证、OAuth、consent 和 secret-store 来源仍为 `not_probed`；它们的声明本身并不会让 Setup 或 fleet 就绪。只有结构上存在的字面配置值，或一条不需要凭据的路由，才能证明离线就绪。对于无法使用共享存储的路由上的旧版密钥存储哨兵（secret-store sentinel），会单独报告为 `secret_store_unavailable`/`unavailable`，而不是简单的"符合条件"或"未知"。
 
@@ -226,7 +226,7 @@ Plan 模式是在陌生仓库里开始的最安全位置。它用于检查和决
 
 Work 模式是大多数贡献工作的默认模式。它允许 Codewhale 读文件、跑检查、编辑文件，同时把有风险的动作留在审批门禁之后。
 
-Operate 已退役；`/mode operate` 会切到 Work 并说明这一点。多智能体工作在任何模式下都通过 `/fleet`（舰队）进行，并保持相同的审批、沙箱、shell、ask 规则和仓库保护。小型或紧密耦合的工作直接处理。多步骤委派使用简洁的 Workflow 计划，明确依赖关系、工作范围，并在步骤间传递完成证据。Fleet 配置和管理的就是这些子智能体及其角色。一个范围明确、可独立完成的任务可以直接交给一个智能体；后续工作通过 `followup` 继续使用同一个智能体。`codewhale dispatch "<task>"` 在账户拥有相应访问权限时使用 Codewhale 云端计算机运行工作；可用性和准入由账户服务决定。
+Operate 已退役；`/mode operate` 会切到 Work 并说明这一点。多智能体工作在任何模式下都通过 `/fleet`进行，并保持相同的审批、沙箱、shell、ask 规则和仓库保护。小型或紧密耦合的工作直接处理。多步骤委派使用简洁的 Workflow 计划，明确依赖关系、工作范围，并在步骤间传递完成证据。Fleet 配置和管理的就是这些子智能体及其角色。一个范围明确、可独立完成的任务可以直接交给一个智能体；后续工作通过 `followup` 继续使用同一个智能体。`codewhale dispatch "<task>"` 在账户拥有相应访问权限时使用 Codewhale 云端计算机运行工作；可用性和准入由账户服务决定。
 
 本地工作无需 Codewhale 账户。`/login` 在 TUI 内开始账户登录，显示浏览器链接和验证码，并提供复制和取消操作。`/login status` 查看账户状态；`/connect` 连接模型提供商或本地模型。登录会保留已选择的模型和未发送的消息；账户已登录与模型可用是不同的状态。
 

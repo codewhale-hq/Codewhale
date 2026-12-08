@@ -55,7 +55,7 @@ codewhale review init --provider deepseek --model deepseek-chat --with-guideline
    输出额度。推理模型可能在写出发现项之前就耗尽较小的自动额度。生成的工作流使用
    `reasoning-effort: off`：已发布的 v0.10.2 二进制文件对小型审查有一个 4000 token
    的内部上限，这部分额度可能被隐藏的推理过程全部耗光。`--reasoning-effort auto`
-   恢复引擎默认值；也可以使用其他显式的推理强度。Action 只会把这一项非机密设置
+   恢复引擎默认值；也可以使用其他显式的思考强度。Action 只会把这一项非机密设置
    写入它隔离的运行配置。提高 Action 的额度并不能突破已发布 CLI 更小的内部上限。
    发布之前仍然需要一次已完成的审查。生成的工作流文件是
    `.github/workflows/codewhale-review.yml`。
@@ -151,7 +151,7 @@ action 一起使用。
 | `version` | 必填 | 精确的已发布 CLI 标签，绝不能是 `latest` |
 | `provider` | 必填 | 显式的 BYOK 提供商；或 `codewhale`，用于已验证的账户机器密钥 |
 | `model` | 必填 | 精确的模型 ID；账户模式使用 `provider/model` |
-| `reasoning-effort` | 引擎自动 | 可选的显式推理强度；生成的 v0.10.2 工作流使用 `off` |
+| `reasoning-effort` | 引擎自动 | 可选的显式思考强度；生成的 v0.10.2 工作流使用 `off` |
 | `max-chars` | 200000 | 每轮完整 diff 的字符数，最大 8388608 |
 | `max-passes` | 1 | 完整且按顺序执行的轮数，最大 64 |
 | `max-output-tokens` | CLI 自动 | 可选的每轮上限，8192–1000000 |

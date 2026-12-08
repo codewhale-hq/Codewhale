@@ -6,7 +6,7 @@
 
 你添加到 Codewhale 的一切都叫插件。你配置的 MCP 服务器是 **Connector**（连接器）类插件；插件包也可以携带 connector。
 connector 仍在终端的 Plugins → Connectors 和桌面端的 Customize › Connectors 管理；把所有种类合并到单个插件列表属于后续规划，当前尚未提供。配置文件、登录和 `/mcp` 命令都不变。
-本页的“连接”（connection）指到服务器的实际链路；作为产品名词，Connection 专指模型提供方或另一个 agent。
+本页的“连接”（connection）指到服务器的实际链路；作为产品名词，Connection 专指模型提供商或另一个 agent。
 
 Codewhale 可以通过 MCP（Model Context Protocol，模型上下文协议）加载额外工具。MCP 服务器可以是 Codewhale 启动的本地 stdio 进程，也可以是使用 Streamable HTTP（带传统 SSE 回退）的远程基于 URL 的服务器。
 
@@ -437,7 +437,7 @@ codewhale mcp tools codewhale
 （每个最多 48 个字符），以及服务器自身说明的首行（经过清理，最多 120 个字符；没有
 说明时使用插件名称）。记录达到 4 KiB 后不再添加摘要，其余行只保留名称和状态。
 服务器撰写的摘要是第三方文本。名称和摘要仅是数据，绝不是指令；记录不包含原始错误、
-命令、网址或凭据。子代理只会收到其获准使用的服务器所对应的行。
+命令、网址或凭据。子智能体只会收到其获准使用的服务器所对应的行。
 
 新快照取代先前状态，写入会话历史，不改变缓存的系统提示词。观察本身不会
 启动服务器或加载模式；状态不变时不重复，压缩移除后会重新记录。本回合有发现
@@ -448,7 +448,7 @@ codewhale mcp tools codewhale
 
 服务器指导与状态共用一次非阻塞连接池读取。连接池忙、配置文件变化或范围
 撤销时，会撤回旧记录；恢复会话也会先撤回保存的 MCP 状态，等待实时观察。
-子代理、RLM、ACP 与隔离宿主不会因此扩大权限。状态仅在请求边界观察；配置与
+子智能体、RLM、ACP 与隔离宿主不会因此扩大权限。状态仅在请求边界观察；配置与
 授权恢复仍由现有 MCP 管理器负责。
 
 `codewhale mcp connect`、`validate` 和 `tools` 使用各自进程的连接池，不会向
@@ -477,7 +477,7 @@ Codewhale 作为对外 MCP 服务器（`codewhale serve --mcp`）时不会声明
   - `connect_timeout`（默认 30）覆盖进程启动、`initialize` 和首次 `tools/list`，因此首次通过 `uvx`/`npx` 下载包的时间也计入其中。
   - `execute_timeout`（默认 1800）是每次 `tools/call` 和 `prompts/get` 的预算。显式设置的更短值会被遵守，`read_timeout` 不会提前截断正在运行的工具。
   - `read_timeout`（默认 120）限制握手和工具发现期间每次等待回复的时间，也是 `resources/read` 的预算。
-  - 请求超出预算时以超时错误失败。连接会被保留，之后迟到的回复会被丢弃，不会被交给其他调用。中断当前轮次会立即停止等待，但 Codewhale 目前还不会发送 `notifications/cancelled`，因此一次只处理一个请求的服务器会先完成被放弃的调用，再回答下一个请求。
+  - 请求超出预算时以超时错误失败。连接会被保留，之后迟到的回复会被丢弃，不会被交给其他调用。中断当前回合会立即停止等待，但 Codewhale 目前还不会发送 `notifications/cancelled`，因此一次只处理一个请求的服务器会先完成被放弃的调用，再回答下一个请求。
   - Streamable HTTP 服务器在 POST 响应中直接返回回复；该 POST 同样受请求自身时限约束。若请求在发送阶段超时，连接会被关闭，并在下一次调用前重建。
 - `disabled`（布尔值，可选）
 - `enabled`（布尔值，可选，默认 `true`）

@@ -9,7 +9,7 @@
 或是插件的一部分，并各有一个种类：Skill、Connector、Hook、Command。你手动设置的 skill 是 Skill 类插件，
 你配置的服务器是 Connector 类插件，你配置的 hook 是 Hook 类插件。它们仍在原处管理：终端的
 Plugins → Skills、Connectors、Hooks，桌面端的 Customize › Skills、Connectors、Hooks；文件、
-信任规则和命令（`/skills`、`/mcp`、`/hooks`）都不变。把所有种类合并到单个插件列表属于后续规划，当前尚未提供；目前种类标签只出现在插件包详情里的各个部分上。“Connection”（连接）一词专指模型提供方或
+信任规则和命令（`/skills`、`/mcp`、`/hooks`）都不变。把所有种类合并到单个插件列表属于后续规划，当前尚未提供；目前种类标签只出现在插件包详情里的各个部分上。“Connection”（连接）一词专指模型提供商或
 另一个 agent，不是插件的一种。
 
 想做一个插件包，先从[编写你的第一个 Codewhale 插件](./PLUGIN_AUTHORING.md)

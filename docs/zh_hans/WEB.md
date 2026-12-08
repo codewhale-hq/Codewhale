@@ -35,7 +35,7 @@ Codewhale 会启动 Runtime API，提供已内嵌在所安装二进制文件中�
 
 新线程默认使用配置中的 provider 和模型。创建线程时，命名自定义路由会保留其精确的
 `[providers.<name>]` 身份，即使多个路由都属于 `custom` 类型，也能据此加载模型并创建线程。
-为新线程选择路由不会更改 Runtime 默认值。Provider endpoint 和凭据在服务端配置；此界面只选择已配置的路由和模型。
+为新线程选择路由不会更改 Runtime 默认值。Provider endpoint 和凭据在服务器上配置；此界面只选择已配置的路由和模型。
 
 浏览器是同一个本地 Runtime 的另一种视图。
 它不会创建第二个云账户、把提供商（provider）的凭据复制到浏览器存储中，

@@ -5,7 +5,7 @@
 外部智能体会话由安装在 Codewhale 所在电脑上的智能体 CLI 执行。Codewhale 保存会话、对话和审批记录；
 外部智能体使用自己的账户、模型和工具执行每一轮。两者通过
 [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) 连接。
-外部智能体不是 Codewhale 的模型服务商，也不是子智能体。如果你想让编辑器连接 **到** Codewhale，
+外部智能体不是 Codewhale 的模型提供商，也不是子智能体。如果你想让编辑器连接 **到** Codewhale，
 请参阅 [Codewhale 的 ACP 适配器](../RUNTIME_API.md#acp-stdio-adapter-codewhale-serve---acp)。
 
 交互式个人鲸鱼配置可设置 `whale.external_agent_id` 和 `whale.external_agent_transport = "acp"`。省略顶层 `model` 可使用代理的默认模型，也可以保存代理提供的模型 ID。打开或恢复会话后，Codewhale 会在第一条提示前核实模型。Fleet 工作进程需要可强制执行的委派工具权限，请为这些任务选择原生工作进程。
@@ -15,9 +15,9 @@
 1. 在运行 Codewhale 的电脑上安装智能体，而不是只装在用来连接的设备上。
    [智能体注册表](../../crates/engine/src/fleet/agents.rs) 列出了可识别的智能体、最低版本和安装链接。
 2. 在智能体自己的 CLI 中登录或配置模型，例如 OpenCode 的 `opencode auth login`。
-   Codewhale 不会向外部智能体传递保存在 Codewhale 中的服务商密钥。
-3. 确认服务端的 `PATH` 能找到智能体。使用 Claude Code、Codex 或 Muse Code 时，还需安装对应的 ACP
-   适配器，并让服务端的 `PATH` 能找到它。Codewhale 不会替你下载智能体或适配器。
+   Codewhale 不会向外部智能体传递保存在 Codewhale 中的提供商密钥。
+3. 确认服务器的 `PATH` 能找到智能体。使用 Claude Code、Codex 或 Muse Code 时，还需安装对应的 ACP
+   适配器，并让服务器的 `PATH` 能找到它。Codewhale 不会替你下载智能体或适配器。
 
 | 智能体 | 安装适配器 |
 | --- | --- |
@@ -72,7 +72,7 @@ api -N "$base/v1/threads/$thread_id/events"
 事件流会持续输出更新。按 Ctrl+C 只是停止查看，不会取消这一轮。
 用 `GET /v1/threads/{id}` 查看这一轮和待审批请求；用
 `POST /v1/approvals/{approval_id}` 发送 `{"decision":"allow"}` 或
-`{"decision":"deny"}`。要取消当前轮次，调用 `POST /v1/threads/{id}/turns/{turn_id}/interrupt`。
+`{"decision":"deny"}`。要取消当前回合，调用 `POST /v1/threads/{id}/turns/{turn_id}/interrupt`。
 用完后运行 `kill "$server_pid"` 停止服务。要恢复会话，用原来的 Codewhale 和智能体状态重启服务，
 再用保存的会话 ID 调用 `POST /v1/threads/{id}/resume`。
 
@@ -93,8 +93,8 @@ api -N "$base/v1/threads/$thread_id/events"
 
 | 错误码 | 处理方法 |
 | --- | --- |
-| `not_installed` | 安装 CLI，检查服务端的 `PATH`。 |
-| `adapter_missing` | 安装所需的 ACP 适配器，检查服务端的 `PATH`。 |
+| `not_installed` | 安装 CLI，检查服务器的 `PATH`。 |
+| `adapter_missing` | 安装所需的 ACP 适配器，检查服务器的 `PATH`。 |
 | `below_min_version` | 把 CLI 更新到提示的最低版本或更新版本。 |
 | `no_acp` | 检查 CLI 或适配器的版本，以及能否以 ACP 模式启动。 |
 | `needs_sign_in` | 在智能体自己的 CLI 中登录，然后重试。 |

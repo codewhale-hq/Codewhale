@@ -75,8 +75,8 @@ Plan 不向模型提供 shell 工具。`get_goal`、`update_goal` 和 `task_shel
 
 工具名称在各模式中保持一致。Plan 的模型请求、工具搜索和 `execute_tools` 的发现接口隐藏 `bash` 等 shell
 工具，执行时拒绝 shell 调用和文件修改。Work 仍会让这些调用通过审批（approval）、
-沙箱（sandbox）、受信任路径、仓库规则（repository law）和托管策略等闸门。
-Full Access（完全访问）会改变常规审批行为，但不会绕过硬性安全限制或仓库规则。
+沙箱（sandbox）、受信任路径、仓库保护规则（repository law）和托管策略等闸门。
+Full Access（完全访问）会改变常规审批行为，但不会绕过硬性安全限制或仓库保护规则。
 
 `tasks`、`Git`、`Run`、`Web`、`remember` 以及其他专门能力都是可搜索的，
 而不是首回合的必备仪式。
@@ -141,7 +141,7 @@ MCP 工具是动态的。连接成功的服务器会从 `~/.codewhale/mcp.json` 
 - **一道闸门。** 在会话（session）回合中，每个嵌套调用都会被送回回合循环，
   并像直接调用一样被规划：拒绝/允许清单、准备工作
   （MCP 的 `readOnlyHint`/`destructiveHint`）、`tool_call_before` 钩子（hook）、
-  ask 规则、Auto-Review、仓库规则，以及 Computer Use 的同意拒绝。
+  ask 规则、Auto-Review、仓库保护规则，以及 Computer Use 的同意拒绝。
   MCP 调用走会话 MCP 池。批准程序本身不会授予任何权限，所以
   `execute_tools` 自身是自动批准的。如果程序运行期间权限姿态（posture）发生变化，
   它余下的嵌套调用会被拒绝（已批准的调用只有在姿态相同或更宽时才能存活，
@@ -251,7 +251,7 @@ SHA-256 摘要；更大的载荷保持不可用。提供商（provider）适配�
 调用 `File` 会作为未知工具失败，实时调用 `Bash` 会按大小写不敏感解析为 `bash`
 （并拒绝旧版 `action`、`persist`、`tty` 或 `interact` 参数）。
 
-协议客户端（MCP 服务器、插件工作区代理和扩展 `core/call`）仍可直接调用隐藏的
+协议客户端（MCP 服务器、插件工作区代理和插件 `core/call`）仍可直接调用隐藏的
 单操作文件名称 `read_file`、`write_file` 和 `edit_file`。这些名称绝不会进入新的
 模型目录或发现结果。未知或已退役的名称仍会失败关闭（fail closed），
 而不是去猜一个目的地。
