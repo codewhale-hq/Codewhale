@@ -160,7 +160,7 @@ operator 模型在分配子智能体时读取这份列表（设计文档 `MODEL-
 - **High fan-out** 是 Workflow 运行的一种行为，而不是独立系统：当一个 phase 需要同时很多 worker 时，Workflow 会把它们作为 fleet 支撑的运行（持久 worker、回执、目标再派发）派发，而不是复活仅靠提示词的子智能体扇出。
 - **Fan-in 是显式的：** 当用户需要一个合并结果时，由 owner 聚合、验证并综合各 worker 回执。独立任务可以各自完成；派发绝不等于完成。
 
-UI 指引：保持主 transcript 平静。一次 Workflow 运行应显示为紧凑的进度卡片加上任务面板行（输入区下方的条带，或侧边的任务面板），包含 phase 名、worker 数、回执，以及为子 worker 准备的嵌套缩进。鲸鱼标记（whale mark）应克制地用作活动头部/状态信号；避免为每个 worker 重复堆砌 emoji 行。
+UI 指引：保持主 transcript 平静。一次 Workflow 运行应显示为紧凑的进度卡片加上任务面板行（输入框下方的条带，或侧边的任务面板），包含 phase 名、worker 数、回执，以及为子 worker 准备的嵌套缩进。鲸鱼标记（whale mark）应克制地用作活动头部/状态信号；避免为每个 worker 重复堆砌 emoji 行。
 
 ## 已保存的 fleet 与 Reasoning Router
 

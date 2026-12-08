@@ -115,7 +115,7 @@ Drive 保留现有 Runtime/控制权限，但不能铸造、列举或撤销设�
 - 匹配复用 TUI 模糊 `@file` 发现/排序：先按大小写不敏感的路径前缀匹配，再按子串匹配，
   每组内按字母顺序排列。这不是 glob、子序列、内容或语义搜索，也不应用 TUI 的
   个人 frecency 加权。
-- 发现过程共享输入区的忽略策略，包括 `.ignore` 与 `.deepseekignore`、始终可发现的
+- 发现过程共享输入框的忽略策略，包括 `.ignore` 与 `.deepseekignore`、始终可发现的
   AI 目录，以及有界的、被隐藏或被 gitignore 的本地引用兜底。与 TUI 中一样，
   对 `.agents`、`.claude`、`.cursor`、`.deepseek` 的特殊遍历会有意绕过忽略规则。
   忽略文件不是保密边界。
@@ -767,7 +767,7 @@ codewhale doctor --json
 | `sandbox.available` | bool | 该操作系统上是否支持沙箱 |
 | `sandbox.kind` | string or null | 沙箱种类（例如 `"macos_seatbelt"`） |
 | `storage.spillover.path` / `.present` / `.count` | — | 工具输出溢出目录 |
-| `storage.stash.path` / `.present` / `.count` | — | 输入区暂存区 |
+| `storage.stash.path` / `.present` / `.count` | — | 输入框暂存区 |
 
 ### 示例
 
@@ -875,7 +875,7 @@ bearer 与 Runtime 令牌 header 客户端保持其既有行为。暂时性的�
 有上限的退避重试；HTTP 401/403 会停止票据重试，直到打开新的会话。
 
 内嵌客户端提供一个响应式线程/搜索侧栏、Runtime 拥有的
-会话事实、转录与工具回执，以及底部输入区。它可以
+会话事实、转录与工具回执，以及底部输入框。它可以
 创建、选择、重命名与归档线程；为新线程选择提供商与模型
 而不改变 Runtime 默认值；启动或引导回合；中断
 工作；解决审批；并回答 Runtime 的用户输入请求。选择某个线程时
@@ -1233,7 +1233,7 @@ fork 还可能包含 `backtrack_depth_from_tail` 与 `dropped_turn_id`，而
 - `GET /v1/threads/{id}/turns/{turn_id}/artifacts/{artifact_id}?offset=&limit=&revision=` - 从工作区、post-turn 快照或会话工件目录读取一个引用。
 - `POST /v1/threads/{id}/compact`（手动压缩）
 - `POST /v1/threads/{id}/undo` - 以去掉最后 N 个回合的方式 fork 线程（`{"depth": N}`，默认 0 = 仅最后一个回合）；返回 fork 出的线程以及 `original_user_text`，以便 GUI 预填输入框。改用 `{"turn_id": "turn_…"}` 时，指明要去掉的用户回合及其之后的所有回合，并优先于 `depth`；Runtime 在线程的恢复保护下解析它，因此其他客户端同时追加的回合不会移动切点。该回合不是此线程的用户回合时返回 `400`
-- `POST /v1/threads/{id}/fork-at-turn` - 在一个具名用户回合处 fork（`{"turn_id": "turn_…"}`，即 `GET /v1/threads/{id}` 报告的那个）。该 fork *保留*那个回合及其之前的每个回合，丢弃其后的回合；因此指名最后一个回合会保留整个对话。回执与 `/undo` 相同（`thread`、`original_user_text`、`original_user_images`），携带*第一个被丢弃*的用户回合的提示词——即接下来被问的是什么，即使中间夹着一个无提示词回合（如一次手动 `/compact`）——这样客户端可以把它放回输入区供编辑。源线程、它的会话文档与工作区都不受影响，也没有文件回滚：fork 是一个兄弟对话，而回退工作区会把随之留下的分支一起回退。客户端应当指名回合，而不是计算 `depth`——它们渲染的转录与这里裁剪的回合列表不是同一个列表（引导、仅图片提示词与注入的交接各自只位于一侧），一个差一的客户端计数会在回答 `201` 的同时 fork 错前缀。当该回合不是该线程的用户回合时返回 `400`。
+- `POST /v1/threads/{id}/fork-at-turn` - 在一个具名用户回合处 fork（`{"turn_id": "turn_…"}`，即 `GET /v1/threads/{id}` 报告的那个）。该 fork *保留*那个回合及其之前的每个回合，丢弃其后的回合；因此指名最后一个回合会保留整个对话。回执与 `/undo` 相同（`thread`、`original_user_text`、`original_user_images`），携带*第一个被丢弃*的用户回合的提示词——即接下来被问的是什么，即使中间夹着一个无提示词回合（如一次手动 `/compact`）——这样客户端可以把它放回输入框供编辑。源线程、它的会话文档与工作区都不受影响，也没有文件回滚：fork 是一个兄弟对话，而回退工作区会把随之留下的分支一起回退。客户端应当指名回合，而不是计算 `depth`——它们渲染的转录与这里裁剪的回合列表不是同一个列表（引导、仅图片提示词与注入的交接各自只位于一侧），一个差一的客户端计数会在回答 `201` 的同时 fork 错前缀。当该回合不是该线程的用户回合时返回 `400`。
 - `POST /v1/threads/{id}/patch-undo` - 回滚被丢弃回合改动过的文件，随后做同样的 fork（`{"depth": N}`）；除 fork 出的线程外还返回 `patch_result`（`files_restored`、`summary`、`snapshot_label`）。所有权、准入与中止规则，以及拒绝时的 `error.code` 取值，参见 [工作区恢复端点](#工作区恢复端点)。
 - `POST /v1/threads/{id}/file-revert` - 从线程拥有的一个恢复点中恢复恰好一个文件（`{"path", "snapshot_id", "expected_hash"}`）；永不 fork 对话。参见 [工作区恢复端点](#工作区恢复端点)。
 - `POST /v1/threads/{id}/retry` - 以去掉最后 N 个回合的方式 fork，并立即启动一个新回合（`{"depth": N, "prompt": "..."}`；`prompt` 覆盖原始用户文本，省略时复用后者）
@@ -1994,8 +1994,8 @@ POST 前保留预期指纹，并在响应及按键 GET 恢复时核对，之后�
   `hidden` 用于产品不对外宣传的行，以及 `shadowed_by` /
   `shadowed_aliases`，用于某个用户命令占用了内置命令的拼写的情况。
 
-  每个条目还携带输入区参数形态，按
-  TUI 输入区的计算方式算出，这样客户端就不必从 `usage`
+  每个条目还携带输入框参数形态，按
+  TUI 输入框的计算方式算出，这样客户端就不必从 `usage`
   重新推导它（#6230）：
   - `requires_argument` — usage 行提到了任何参数，无论是必需还是
     可选。
@@ -2004,12 +2004,12 @@ POST 前保留预期指纹，并在响应及按键 GET 恢复时核对，之后�
   - `composer_wants_trailing_space` — 接受该命令后会在其参数前
     留一个尾随空格。
   - `palette_runs_directly` — 命令面板在选择时直接运行该命令，
-    而不是把它粘进输入区。
+    而不是把它粘进输入框。
   - `show_in_empty_discovery` — 当斜杠菜单在无筛选文本下打开时
     列出该命令。
 
   用户命令从 `takes_arguments` 推导这些：它们的参数
-  永不是必需的，接受参数的模板会在输入区等待，
+  永不是必需的，接受参数的模板会在输入框等待，
   而不接受参数的模板则直接运行，且 `hidden` 模板不会出现在空
   发现结果中。
 
@@ -2309,15 +2309,15 @@ basename 校验（无分隔符、无 `..`），列表有上限，读取是
   后缀契约：`send: true` 告诉客户端提交（空的 `text`
   加 `send: true` 意味着提交客户端当前的草稿）
 - `POST /v1/voice/control` `{ "composer": "draft text" }` — 辅助
-  听写，把输入区文本展示给模型；响应中的 `assisted: false` 意味着一个
-  免费的 ASR 后端（本地 whisper/Groq）处理了音频，且输入区上下文从未被看到
+  听写，把输入框文本展示给模型；响应中的 `assisted: false` 意味着一个
+  免费的 ASR 后端（本地 whisper/Groq）处理了音频，且输入框上下文从未被看到
 
 运行时拥有宿主麦克风与 ASR 分发——与 TUI 的 `/voice` 命令所运行的是同一套实现，只是无头运行。
 录音是每台主机一次阻塞式采集（请求串行化；输家得到
 `ok:false`/`no_speech`，而不是一个被争抢的设备）。提供商 ASR 惰性解析其
 密钥，因此本地 whisper 与 Groq 路径无需提供商认证即可工作。
 中间和最终转写均使用已选择的 ASR 后端。本地 whisper 或 Groq 失败时，
-错误保留在该后端；运行时不会把录音或输入区文本改发给当前模型提供商重试。
+错误保留在该后端；运行时不会把录音或输入框文本改发给当前模型提供商重试。
 如需使用该提供商，必须显式选择提供商 ASR。
 失败也是数据：`no_recorder`、`no_speech`、`no_provider_auth`、
 `transcription_failed`。`CODEWHALE_DISABLE_VOICE=1` 是操作者
@@ -2846,7 +2846,7 @@ Fleet 流（`/v1/fleet/runs/{run_id}/events`）保留自己的结束帧，
   变为 `canceled`，`steer_count` 不上升，并发出 `turn.steer_dropped`，
   携带 `input`、`reason` 与已结算的 `item`。`POST .../steer`
   返回 `409`，因此客户端可以保留用户文本并重发，而不是
-  因为一段从未被看到的引导而清空输入区。
+  因为一段从未被看到的引导而清空输入框。
 - **仍待决。** 当引擎正处于一次长时间工具调用中时发出的引导
   无法在那次调用返回前结算，而请求不会为此挂住。
   短暂等待之后 `POST .../steer` 返回 `200`，条目仍为 `queued`；

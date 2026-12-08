@@ -1153,18 +1153,18 @@ continue_on_error = true
 
 ### 运行中回合的输入
 
-输入区快捷键在整个会话中保持同样的角色：
+输入框快捷键在整个会话中保持同样的角色：
 
 - **Enter** 空闲时发送，繁忙时排队一个下一回合后续动作。该行为在 provider 首个 token 之前与之后不变。
-- 输入区为空且可见排队后续动作时，**Enter** 现在把最旧的排队后续动作送入活动回合。
+- 输入框为空且可见排队后续动作时，**Enter** 现在把最旧的排队后续动作送入活动回合。
 - **Ctrl+Enter**(或终端转发它时的 **Cmd+Enter**)显式引导（steer）活动回合。空闲时它正常发送。
 - 默认情况下，**Shift+Enter**、**Alt+Enter** 和 **Ctrl+J** 插入换行。
 - 设置 `composer_multiline_mode = true` 让 **Enter** 插入换行、**Alt+Enter** 发送。终端能够区分 **Shift+Enter** 时，它也会发送；传统终端可能将它报告为普通 **Enter**。**Ctrl+J** 始终插入换行，受支持的 **Ctrl+Enter** / **Cmd+Enter** 行为不变。
 - **Ctrl+G** 和 **Ctrl+S** 只暂存草稿；它们从不发送或引导。
 
-### 输入区暂存(`/stash`，Ctrl+G / Ctrl+S)
+### 输入框暂存(`/stash`，Ctrl+G / Ctrl+S)
 
-在输入区按 **Ctrl+G** 把当前草稿停放到 `~/.codewhale/composer_stash.jsonl`。`/stash list` 显示停放的草稿，带单行预览和时间戳；`/stash pop` 恢复最近停放的草稿(LIFO)；`/stash clear` 清空文件。上限 200 条目；多行草稿完整往返。**Ctrl+S** 在转发它的终端中仍是别名；Cursor 和 VS Code 把 Ctrl+S 保留给 Save，所以 Ctrl+G 是可移植默认。
+在输入框按 **Ctrl+G** 把当前草稿停放到 `~/.codewhale/composer_stash.jsonl`。`/stash list` 显示停放的草稿，带单行预览和时间戳；`/stash pop` 恢复最近停放的草稿(LIFO)；`/stash clear` 清空文件。上限 200 条目；多行草稿完整往返。**Ctrl+S** 在转发它的终端中仍是别名；Cursor 和 VS Code 把 Ctrl+S 保留给 Save，所以 Ctrl+G 是可移植默认。
 
 ## 设置文件(持久化 UI 偏好)
 
@@ -1186,15 +1186,15 @@ codewhale 还把用户偏好存储在：
 - `synchronized_output` 让终端一次显示完整的新画面，减少重绘时的闪烁。
   默认采用 `auto`，检测到 Ptyxis 等有兼容性问题的终端时会关闭同步输出。`on` 可覆盖这个自动判断。
   如果终端在重绘时闪屏，可以设为 `off`。
-- `work_surface_placement`（`bottom`、`top`、`left`、`right` 或 `off`；默认 `bottom`）：把任务面板——任务 / 待办 / Workers——放在输入区下方（默认的底部面板）、转录上方、侧边面板，或完全隐藏（`off`）。在窄终端上，侧边选择会回退到顶部布局，而不改变已保存的偏好。用 `/config work_surface_placement right --save`（或 `left` / `top` / `bottom` / `off`）实时设置。
+- `work_surface_placement`（`bottom`、`top`、`left`、`right` 或 `off`；默认 `bottom`）：把任务面板——任务 / 待办 / Workers——放在输入框下方（默认的底部面板）、转录上方、侧边面板，或完全隐藏（`off`）。在窄终端上，侧边选择会回退到顶部布局，而不改变已保存的偏好。用 `/config work_surface_placement right --save`（或 `left` / `top` / `bottom` / `off`）实时设置。
 - `rail_panel`（`tasks`、`agents`、`background`、`files`、`notepad`、`context`、`git`、`price`；默认 `tasks`，别名键 `rail`）：任务面板显示哪个面板。面板选择与放置位置相互正交。`tasks` 是完整的实时工作列表（先是待办，然后是子智能体）；`agents` 收窄到子智能体行；`background` 列出后台 shell 和自动化；`files` 列出被触碰的文件；`notepad` 显示工作区笔记；`context` 是只读的会话事实列表；`git` 显示分支状态；`price` 显示成本。除 `context` 外的每个面板中，行都可选择、可点击，并会打开它们的详情界面。`Alt+!`/`Alt+@`/`Alt+#`/`Alt+$` 实时切换面板。
 - `work_surface_top_height`（2–16）和 `work_surface_side_width`（26–80）：顶部条带高度和侧边任务面板宽度的上限。两者通常通过拖动分隔线来持久化，而不是手工编辑；条带在上限之下仍会自动适配其内容。
-- `composer_density`（`compact`、`comfortable` 或 `spacious`，默认 `comfortable`）控制输入区内部的上下内边距。
-- `composer_border`（`true`/`false`，默认 `true`）控制是否绘制输入区边框。
+- `composer_density`（`compact`、`comfortable` 或 `spacious`，默认 `comfortable`）控制输入框内部的上下内边距。
+- `composer_border`（`true`/`false`，默认 `true`）控制是否绘制输入框边框。
 - `thinking_highlight`（`true`/`false`，默认 `true`）会在 `calm_mode` 关闭时为模型思考块填充背景。默认开启的 `calm_mode` 始终不填充背景。关闭 `thinking_highlight` 时，思考块的虚线分隔线仍会保留。
 - `transcript_spacing`（`compact` 或 `spacious`，默认 `spacious`）控制对话记录条目之间的空行间距。
 - `focus_texture`(`off`、`scrim` 或 `grain`；默认 `off`)：模态视图的焦点上下文纹理。`scrim` 把聚焦模态之外的已渲染背景朝主题表面调暗；`grain` 在空白单元格上撒稀疏点。纹理是静态的(没有时间分量，所以不受 `low_motion` 影响)，从不覆盖带文本的单元格，并在两种颜色都可解析的地方保持 4.5:1 的正文对比度底线。在低于环境活跃最小尺寸的帧上，以及聚焦模态已覆盖 90% 及以上帧时，它被完全跳过。用 `/config focus_texture scrim --save` 实时设置。
-- `mention_menu_limit`(整数，默认 `128`)：输入区渲染可见窗口之前保留的 `@`-提及弹出候选最大数。可见行仍取决于终端高度。
+- `mention_menu_limit`(整数，默认 `128`)：输入框渲染可见窗口之前保留的 `@`-提及弹出候选最大数。可见行仍取决于终端高度。
 - `mention_walk_depth`(整数，默认 `10`)：`@`-提及补全遍历的最大工作区深度。在深度嵌套的工作区设为 `0` 表示无限深度；在非常大的仓库保持默认，除非需要。
 - `mention_menu_behavior`(`fuzzy`、`browser`；默认 `fuzzy`)：控制 `@`-提及补全如何填充。`fuzzy` 搜索工作区并应用提及 frecency。`browser` 只按确定性字母顺序列出当前输入目录段的直接子项。
 - `show_thinking`（on/off，默认 on）：在对话记录中显示模型思考，流式输出时实时显示，回答开始后折叠到“思考用时 …”标题下。设为 off 则隐藏思考；回答和工具仍然可见。`settings.toml` 中已保存的值保持不变。
@@ -1212,7 +1212,7 @@ codewhale 还把用户偏好存储在：
 - `sidebar_focus`(旧版，仅迁移)：这个键配置的经典右侧栏已在 0.9.4 rail 统一中移除。该键仍被读取一次，让旧设置向前迁移，然后折叠进实时键：`pinned`/`work`/`plan`/`todos` 变成 `rail_panel = "pinned"`，`agents`/`subagents` 变成 `rail_panel = "agents"`，`context`/`session` 变成 `rail_panel = "context"`，`tasks`/`auto`(旧默认)变成 `tasks` 面板，`sessions` 启用 `sessions_rail`，`hidden` 通过 `work_surface_placement = "off"` 关闭任务面板。文件中的显式 `rail_panel` 总是胜过迁移值。用 `rail_panel` 和 `work_surface_placement` 配置任务面板，不要用这个键。
 - `sessions_rail`（`on`/`off`；默认 `off`）：在任务面板中显示持久的 Sessions 列表。行列出该工作区最近的未归档会话，新的在前，并标出活动的那个；激活一行会打开预先选中它的会话选择器（`/sessions open <id>`），这样恢复功能只有一份实现。行是从缓存的会话元数据投影出来的——该列表从不逐帧读取转录，也从不联系 provider。
 - `session_auto_resume`(`on`/`off`；默认 `off`):Codewhale 启动时重新附加到该工作区最近的会话。默认关闭，所以普通的 `codewhale` 保持全新启动。`--resume`、`--continue` 和 `--fresh` 总是优先。开启时，启动仍拒绝恢复已归档、加载失败或记录在另一个工作区的会话；每个都回退到全新转录，并说明跳过了哪个会话及原因。它只适用于交互式启动——`codewhale "<prompt>"` 和 `codewhale exec` 从不被静默加上先前对话前缀。
-- `max_input_history`(已提交输入历史条目数；清除的草稿也保留在本地供输入区历史搜索)。注意拼写：磁盘上的 serde 字段是 `max_input_history`(`crates/tui/src/settings.rs:426`，默认 100)。`max_history` 是 `/config set` 和 `settings.set()`(`settings.rs:1388`)接受的键名，不是 settings.toml 键——把 `max_history` 写进文件会被静默忽略。
+- `max_input_history`(已提交输入历史条目数；清除的草稿也保留在本地供输入框历史搜索)。注意拼写：磁盘上的 serde 字段是 `max_input_history`(`crates/tui/src/settings.rs:426`，默认 100)。`max_history` 是 `/config set` 和 `settings.set()`(`settings.rs:1388`)接受的键名，不是 settings.toml 键——把 `max_history` 写进文件会被静默忽略。
 - `default_model`(模型名覆盖)
 
 `/task digest`(别名 `/tasks digest`)以纯文本渲染规范的 Work Graph 操作和四状态待办列表，运行中的工作优先。它读取与样式化 Work 面相同的快照，不拥有并行的进度状态。
@@ -1223,7 +1223,7 @@ Plan 和 Work 是 UI 中的日常可见模式；Operate 是显式预览入口，
 
 可读性语义：
 
-- 选择在转录、输入区菜单和模态框中使用统一样式。
+- 选择在转录、输入框菜单和模态框中使用统一样式。
 - 底部提示使用专用语义角色(`FOOTER_HINT`)，这样提示文本跨主题保持可读。
 
 ### Token 数量与驱动项
@@ -1438,9 +1438,9 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 
 - `mcp_config_path`(字符串，可选)：默认 `~/.codewhale/mcp.json`，Codewhale 路径缺失时旧 `~/.deepseek/mcp.json` 回退。自定义路径必须绝对；相对值回退到用户全局路径，这样改变启动目录不能静默改变 MCP 池。它在 `/config` 中可见，可从 TUI 更改。新路径被 `/mcp` 立即使用，但重建模型可见的 MCP 工具池需要重启 TUI。
 
-- `[memory].enabled`(bool，可选)：默认 `false`。为 `true` 时，TUI 把用户记忆文件加载进 `<user_memory>` 提示块，在输入区启用 `# foo` 快速捕获，浮现 `/memory` 斜杠命令，并注册 `remember` 工具。同一开关可通过 `DEEPSEEK_MEMORY=on` 使用。
+- `[memory].enabled`(bool，可选)：默认 `false`。为 `true` 时，TUI 把用户记忆文件加载进 `<user_memory>` 提示块，在输入框启用 `# foo` 快速捕获，浮现 `/memory` 斜杠命令，并注册 `remember` 工具。同一开关可通过 `DEEPSEEK_MEMORY=on` 使用。
 
-- `memory_path`(字符串，可选)：锚定原生记忆存储。配置的文件名**不是**被写入的文件。在 Native 后端(唯一后端)下，存储被重新根到 `<parent-of-memory_path>/memory/global/MEMORY.md`——所以默认 `~/.codewhale/memory.md` 产生 `~/.codewhale/memory/global/MEMORY.md`(加工作区作用域文件和可重建的 SQLite FTS5 索引)。完整功能面见 [`MEMORY.md`](./MEMORY.md)(`# foo` 输入区前缀、`/memory` 斜杠命令、`remember` 工具、选择加入开关)。
+- `memory_path`(字符串，可选)：锚定原生记忆存储。配置的文件名**不是**被写入的文件。在 Native 后端(唯一后端)下，存储被重新根到 `<parent-of-memory_path>/memory/global/MEMORY.md`——所以默认 `~/.codewhale/memory.md` 产生 `~/.codewhale/memory/global/MEMORY.md`(加工作区作用域文件和可重建的 SQLite FTS5 索引)。完整功能面见 [`MEMORY.md`](./MEMORY.md)(`# foo` 输入框前缀、`/memory` 斜杠命令、`remember` 工具、选择加入开关)。
 
 - `snapshots.*`(可选)：用于文件回滚的 side-git 工作区快照：
   - `[snapshots].enabled`(bool，默认 `true`)
@@ -1483,9 +1483,9 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 - `notifications.event_sound`：旧的 `enabled`（默认 `false`）、`events`（默认 `["turn-complete", "approval-needed"]`）和 `quiet`（默认 `false`）。`min_interval_ms`（默认 `2000`）在两种模式下都适用于每个类别的音频。
 
 - `tui.mouse_capture`（bool，可选，在非 Windows 终端，以及备用屏幕活动时的 Windows Terminal/ConEmu/Cmder 上默认 `true`；在旧 Windows 控制台和 JetBrains JediTerm 内部——PyCharm/IDEA/CLion 等——为 `false`，那里鼠标事件转义会作为乱码文本漏进输入流，见 #878 / #898）：启用内部鼠标滚动、转录选择、右键上下文动作和转录滚动条拖动。TUI 拥有的拖拽选择会复制被选中的单元格，从段落中移除视觉换行列产生的断行，并使选择限于转录窗格；默认复制的内容是 Markdown 源码，见下面的 `tui.selection_copy_markdown`。设为 `false` 或带 `--no-mouse-capture` 运行，即使用终端原始选择；设为 `true` 或带 `--mouse-capture` 运行，可在任何默认关闭的地方选择加入。在原始终端选择下，尤其是旧 Windows 控制台或鼠标捕获被禁用时，选择可能跨越右侧任务面板并包含视觉换行，因为选择由终端而不是 TUI 拥有。
-  在 Linux 上，结束一次转录或输入区选择时，会悄悄把文本复制到 PRIMARY，常规剪贴板保持不变。在输入区内中键点击会在指针处粘贴 PRIMARY，但不会提交。这使用原生的 X11 或 Wayland 数据控制；合成器必须支持 PRIMARY 选择。在没有转发图形显示的 SSH 上，请使用终端自己的选择/粘贴手势或 `--no-mouse-capture`。显式的复制仍使用常规剪贴板。
+  在 Linux 上，结束一次转录或输入框选择时，会悄悄把文本复制到 PRIMARY，常规剪贴板保持不变。在输入框内中键点击会在指针处粘贴 PRIMARY，但不会提交。这使用原生的 X11 或 Wayland 数据控制；合成器必须支持 PRIMARY 选择。在没有转发图形显示的 SSH 上，请使用终端自己的选择/粘贴手势或 `--no-mouse-capture`。显式的复制仍使用常规剪贴板。
 
-- `tui.selection_copy_markdown`（bool，可选，默认 `true`）：把 TUI 拥有的转录选择（拖拽释放、上下文菜单中的复制，以及对活动选择的 `Cmd+C`/`Ctrl+C`）复制为 Markdown 源码，而不是渲染后的文本。每个被选中的单元格都经过 `Ctrl-Y` 和 `/copy` 所用的同一套规范投影来序列化——用户和助手单元格保留其撰写的 Markdown，其他单元格保留完整的转录形式——部分相交的单元格会补全为整个单元格，各单元格之间以空行连接，并有一条 toast 指出复制了多少个单元格。设为 `false` 则按显示的样子复制渲染后的文本。输入区的选择和 Linux 的 PRIMARY 自动复制不受影响；PRIMARY 始终携带渲染后的文本。
+- `tui.selection_copy_markdown`（bool，可选，默认 `true`）：把 TUI 拥有的转录选择（拖拽释放、上下文菜单中的复制，以及对活动选择的 `Cmd+C`/`Ctrl+C`）复制为 Markdown 源码，而不是渲染后的文本。每个被选中的单元格都经过 `Ctrl-Y` 和 `/copy` 所用的同一套规范投影来序列化——用户和助手单元格保留其撰写的 Markdown，其他单元格保留完整的转录形式——部分相交的单元格会补全为整个单元格，各单元格之间以空行连接，并有一条 toast 指出复制了多少个单元格。设为 `false` 则按显示的样子复制渲染后的文本。输入框的选择和 Linux 的 PRIMARY 自动复制不受影响；PRIMARY 始终携带渲染后的文本。
 
 - `tui.stream_chunk_timeout_secs`(int，可选，默认 `900`)：流式模型响应的每 SSE 块空闲超时。慢的本地或兼容服务器可以用 `/config stream_chunk_timeout_secs <seconds>` 提高；`0` 映射到默认，显式值必须 `1..=3600`。省略该键时旧 `DEEPSEEK_STREAM_IDLE_TIMEOUT_SECS` 环境变量仍被遵循。
 
@@ -1811,7 +1811,7 @@ enabled = false # default: OFF
 {"id":"3","method":"status","params":{}}
 ```
 
-- `message`——把 `text` 作为结构化的用户消息，经由普通的输入区派发路径投递；空闲时立即派发，回合进行中则排队（响应中的 `delivery` 字段会说明是哪一种）。
+- `message`——把 `text` 作为结构化的用户消息，经由普通的输入框派发路径投递；空闲时立即派发，回合进行中则排队（响应中的 `delivery` 字段会说明是哪一种）。
 - `interrupt`——对活动回合的 Esc 式取消；`cancelled` 报告是否有活动工作正在进行。
 - `status`——回答 `turn_state`（`idle` / `in_progress` / `waiting`）和 `goal`（`objective`、`status`、`paused`）。
 
@@ -1994,7 +1994,7 @@ provider = "firecrawl" # 也 duckduckgo | bing | tavily | bocha | metaso | searx
 
 ## 本地媒体附件
 
-在输入区用 `@path/to/file` 给下一条消息添加本地文本文件或目录上下文。本地图像/视频媒体路径用 `/attach <path>`，或 `Ctrl+V` 从本地剪贴板或显式转发的 X11/Wayland 剪贴板附加图像。没有转发图形显示的 SSH 终端粘贴仅文本；使用本地终端的粘贴命令(macOS 的 `Cmd+V`，Linux/Windows 的 `Ctrl+Shift+V`)，远程图像文件用 `/attach <path>`。OpenSSH loopback X11 显示自动检测。对显式转发的 Wayland 或非 loopback X11 显示，设置 `CODEWHALE_SSH_CLIPBOARD=graphical`；设为 `terminal` 强制终端传输而不是环境远程显示。DeepSeek 的公共 Chat Completions API 目前接受文本消息内容，所以媒体附件作为显式本地路径引用发送，而不是原生图像/视频负载。附件行在提交前出现在输入区上方；移到输入区开头，按 `↑` 选择附件行，然后按 `Backspace` 或 `Delete` 移除它，不用手工编辑示例文本。
+在输入框用 `@path/to/file` 给下一条消息添加本地文本文件或目录上下文。本地图像/视频媒体路径用 `/attach <path>`，或 `Ctrl+V` 从本地剪贴板或显式转发的 X11/Wayland 剪贴板附加图像。没有转发图形显示的 SSH 终端粘贴仅文本；使用本地终端的粘贴命令(macOS 的 `Cmd+V`，Linux/Windows 的 `Ctrl+Shift+V`)，远程图像文件用 `/attach <path>`。OpenSSH loopback X11 显示自动检测。对显式转发的 Wayland 或非 loopback X11 显示，设置 `CODEWHALE_SSH_CLIPBOARD=graphical`；设为 `terminal` 强制终端传输而不是环境远程显示。DeepSeek 的公共 Chat Completions API 目前接受文本消息内容，所以媒体附件作为显式本地路径引用发送，而不是原生图像/视频负载。附件行在提交前出现在输入框上方；移到输入框开头，按 `↑` 选择附件行，然后按 `Backspace` 或 `Delete` 移除它，不用手工编辑示例文本。
 
 ## 受管配置与需求(Managed Configuration and Requirements)
 

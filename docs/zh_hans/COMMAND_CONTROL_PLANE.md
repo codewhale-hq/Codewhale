@@ -5,7 +5,7 @@
 
 Issue #1888 和 #4022。
 
-Codewhale 在三个表面上暴露同一套生命周期操作：输入到输入区（composer）的斜杠命令、
+Codewhale 在三个表面上暴露同一套生命周期操作：输入到输入框（composer）的斜杠命令、
 绑定的热栏（hotbar）槽位，以及一个 CLI 入口点。在这份契约之前，这三个表面可能——也确实——
 发生了漂移：`/fleet status` 显示的是当前会话的子智能体（subagent），而
 `codewhale fleet status` 读取的是持久账本；CLI 的 Lane 动词则完全没有对应的斜杠命令。
