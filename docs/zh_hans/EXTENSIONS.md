@@ -177,7 +177,7 @@ handler 只在用户调用时运行，可返回文本、`{kind:'success', text?}
 Rust 未提供的字段省略；激活时不缓存会话身份。这些字符串只用于关联，不授予操作
 会话或 agent 的权利。用户命令通常只有已知的 session 标签。
 当 Rust 提供会话和工作区时，工具调用还包含冻结的 `exec.agent.id` 和
-`exec.agent.session.header.cwd`；根身份使用会话 id，子智能体 使用 Core 提供的 id。
+`exec.agent.session.header.cwd`；根身份使用会话 id，子智能体使用 Core 提供的 id。
 投影本身没有方法；保留该对象不会获得调用结束后的操作权限。
 
 注入 `sessions` 的插件可在直接调用的根工具持有 Engine checkpoint ticket 时调用
@@ -188,7 +188,7 @@ Runtime 保留现有的回执秘密脱敏规则；成功确认的是持久化投
 含 checkpoint 的 Runtime turn 使用 schema 5，旧读取器会拒绝，避免静默丢失历史。
 
 只有明确选择无持久化后端的临时宿主返回 `false`。缺少权限、外来或过期对象、
-子智能体 checkpoint、被后续请求替代的写入、存储失败、取消及不可用的消费者均拒绝。
+子智能体checkpoint、被后续请求替代的写入、存储失败、取消及不可用的消费者均拒绝。
 取消可能与磁盘写入竞争，因此拒绝不能证明磁盘完全未写入。其他 `sessions` 方法
 仍未支持。
 
@@ -196,14 +196,14 @@ Runtime 保留现有的回执秘密脱敏规则；成功确认的是持久化投
 `ctx.subagents.getProvider('spawn')` 描述唯一的提供商：不继承对话的全新子智能体。
 `ctx.subagents.startActivation({ provider: 'spawn', childId, request: { parent:
 exec.agent, prompt, agentOptions: { model } }, signal, delivery })` 先运行该插件自己的
-`agent/created` 监听器：其中子智能体 的 `ctx.systemPrompt.section({ name:
-PERSONA_PREFIX_SECTION, ... })` 设置最多 32 KiB 的角色设定，追加到该子智能体 自己的系统提示并记入其启动清单；
+`agent/created` 监听器：其中子智能体的 `ctx.systemPrompt.section({ name:
+PERSONA_PREFIX_SECTION, ... })` 设置最多 32 KiB 的角色设定，追加到该子智能体自己的系统提示并记入其启动清单；
 `ctx.tools.restrict({ deny })` 只会增加禁用工具。随后 Engine 通过本轮的审批流程以普通 `agent` 启动该子智能体：
-插件的调用需要单独审批，不会复用模型的授权。子智能体 运行在 Codewhale 现有的子智能体 管理器中，
-受父级权限和预算限制。返回的对象在子智能体 接收首条消息后才完成；`result` 等待子智能体 结束并返回文本输出与停止原因；
-`dispose()` 停止该子智能体 及其后代。`delivery: 'caller'` 只把结果交给插件，不交给父模型。
-插件未释放的子智能体 会在调用结束时停止。`ctx.tools.get(name, exec.agent)` 报告调用方是否拥有某个工具。
-提示词仅支持文本，agent 选项仅接受 `model`；子智能体 自己的工具调用中不可使用该服务；非文本输出及其他 DSH agent API 尚未支持，
+插件的调用需要单独审批，不会复用模型的授权。子智能体运行在 Codewhale 现有的子智能体管理器中，
+受父级权限和预算限制。返回的对象在子智能体接收首条消息后才完成；`result` 等待子智能体结束并返回文本输出与停止原因；
+`dispose()` 停止该子智能体及其后代。`delivery: 'caller'` 只把结果交给插件，不交给父模型。
+插件未释放的子智能体会在调用结束时停止。`ctx.tools.get(name, exec.agent)` 报告调用方是否拥有某个工具。
+提示词仅支持文本，agent 选项仅接受 `model`；子智能体自己的工具调用中不可使用该服务；非文本输出及其他 DSH agent API 尚未支持，
 `agents` 与根级 `systemPrompt` 不提供方法。
 
 当 Rust 提供调用者会话时，`invocation.agent` 另外提供只读 id 和
@@ -380,8 +380,8 @@ async execute({ path }, exec) {
 宿主服务的授予只表示插件可以提出请求；每次实际操作都由会话的权限模式决定，与 agent
 的其他操作一样：会改动内容或连到会话之外的操作，在 Ask 和 Accept Edits 下通过普通审批卡片
 询问本人，在 Auto-Review 下由审查模型判断，在 Full Access 下直接执行，在 Never 下拒绝，在
-Plan 下拒绝。在子智能体 中，这类操作不会随子智能体 的文件写入一并放行：它需要同样的决定，
-还需要子智能体 的 shell 权限，改动内容另需写入权限，连到外部另需网络权限。只读操作不弹卡片。
+Plan 下拒绝。在子智能体中，这类操作不会随子智能体的文件写入一并放行：它需要同样的决定，
+还需要子智能体的 shell 权限，改动内容另需写入权限，连到外部另需网络权限。只读操作不弹卡片。
 服务经由核心工具完成的操作（读文件、终端命令）走该工具自己的关卡。工具调用结束时，每次
 操作，无论是否获准，都记录在结果的 `core_calls` 元数据的 `broker_acts` 中（前 50 条及总数）。
 工具在发起操作后失败时，返回的失败结果带有错误文本和这份记录。操作计入每次工具调用的 50 次
@@ -393,7 +393,7 @@ Plan 下拒绝。在子智能体 中，这类操作不会随子智能体 的文�
 
 原生 mod 入口、静态导入器及其他客户端的插件格式是不同入口。
 兼容的 Claude 插件包仍通过[原生组件适配器](./PLUGINS.md)读取声明组件；这不加载
-Claude 的执行循环。Pi 插件 API 并未被自动适配，需按当前契约手工移植。
+Claude 的执行循环。Pi 扩展 API 并未被自动适配，需按当前契约手工移植。
 DSH 导入器在不执行插件的审查阶段读取 `dsh.bundle.patch`，封存入口、模块及资源的
 路径与哈希。已审查的 Native 入口通过同一 Loader 加载选定的组合；`!!js` 表达式
 仅在已审查 Native 激活时求值。Bun 不保留带 query/fragment 的模块身份，这类组合

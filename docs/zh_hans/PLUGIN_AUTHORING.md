@@ -193,7 +193,7 @@ ESM 插件包，不需要安装依赖或运行编译器。它注册 `mod_counter
 
 下文的 DSH 导入器既能转换可移植的声明式组件，也能为封闭的包准备一份经审查的 Native
 组合。自定义 Ratatui/GPUI 控件、DSH 浏览器 UI 插槽及 DSH 自身的 agent 运行时尚未提供。兼容的 Claude 插件包仍使用原有的声明组件适配器；此 Native API 不加载
-Claude 的 agent loop，也不会自动适配 Pi 插件 API。可执行 mod 需按文档中的宿主契约
+Claude 的 agent loop，也不会自动适配 Pi 扩展 API。可执行 mod 需按文档中的宿主契约
 移植。插件工具只有在模型直接调用它、且共享 turn gate 正在处理本次调用时，
 才能使用 `exec.core.call`。命令及激活代码没有 core 句柄。嵌套 shell 和网络调用必须
 弹出用户审批；无法打开审批的模式会拒绝执行。完整的拒绝列表、取消语义和调用上限
