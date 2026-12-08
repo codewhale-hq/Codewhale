@@ -2497,7 +2497,43 @@ pub(super) struct WorktreeRow {
     prunable: bool,
 }
 
-fn parse_worktrees(porcelain: &str, managed_root: Option<&FsPath>) -> Vec<WorktreeRow> {
+fn normalized_windows_worktree_path_key(path: &str) -> String {
+    let plain = super::jobs::plain_windows_path(path.trim());
+    let mut normalized = plain.replace('\\', "/");
+    while normalized.len() > 3 && normalized.ends_with('/') {
+        normalized.pop();
+    }
+    normalized.to_ascii_lowercase()
+}
+
+fn worktree_paths_match_with(left: &str, right: &str, windows_semantics: bool) -> bool {
+    if !windows_semantics {
+        return FsPath::new(left.trim()) == FsPath::new(right.trim());
+    }
+    normalized_windows_worktree_path_key(left) == normalized_windows_worktree_path_key(right)
+}
+
+fn worktree_parent_matches_with(
+    worktree_path: &str,
+    managed_root: &FsPath,
+    windows_semantics: bool,
+) -> bool {
+    if !windows_semantics {
+        return FsPath::new(worktree_path).parent() == Some(managed_root);
+    }
+    let root_key = normalized_windows_worktree_path_key(&managed_root.to_string_lossy());
+    let wt_key = normalized_windows_worktree_path_key(worktree_path);
+    let Some((parent, child)) = wt_key.rsplit_once('/') else {
+        return false;
+    };
+    !child.is_empty() && child != "." && child != ".." && parent == root_key
+}
+
+fn parse_worktrees_with(
+    porcelain: &str,
+    managed_root: Option<&FsPath>,
+    windows_semantics: bool,
+) -> Vec<WorktreeRow> {
     let mut rows = Vec::new();
     for block in porcelain.split("\n\n") {
         let mut path = None;
@@ -2529,8 +2565,9 @@ fn parse_worktrees(porcelain: &str, managed_root: Option<&FsPath>) -> Vec<Worktr
             continue;
         }
         let main = rows.is_empty();
-        let managed =
-            !main && managed_root.is_some_and(|root| FsPath::new(&path).parent() == Some(root));
+        let managed = !main
+            && managed_root
+                .is_some_and(|root| worktree_parent_matches_with(&path, root, windows_semantics));
         rows.push(WorktreeRow {
             path,
             branch,
@@ -2544,6 +2581,10 @@ fn parse_worktrees(porcelain: &str, managed_root: Option<&FsPath>) -> Vec<Worktr
     rows
 }
 
+fn parse_worktrees(porcelain: &str, managed_root: Option<&FsPath>) -> Vec<WorktreeRow> {
+    parse_worktrees_with(porcelain, managed_root, cfg!(windows))
+}
+
 async fn repository_worktrees(root: &FsPath) -> Result<(PathBuf, Vec<WorktreeRow>), ApiError> {
     let workspace = resolve_workspace(root, true).await?;
     let first = git_read_ok(&workspace, &["worktree", "list", "--porcelain"]).await?;
@@ -2553,6 +2594,13 @@ async fn repository_worktrees(root: &FsPath) -> Result<(PathBuf, Vec<WorktreeRow
         .map(|row| PathBuf::from(row.path))
         .ok_or_else(|| ApiError::not_found("workspace has no main worktree"))?;
     let main = resolve_workspace(&main, true).await?;
+    let main = if cfg!(windows) {
+        main.to_str()
+            .map(|text| PathBuf::from(super::jobs::plain_windows_path(text)))
+            .unwrap_or(main)
+    } else {
+        main
+    };
     let managed = main.join(WORKTREES_DIR);
     Ok((main, parse_worktrees(&first, Some(&managed))))
 }
@@ -2736,8 +2784,11 @@ pub(super) async fn worktree_remove(
         .try_lock_owned()
         .map_err(|_| busy_error())?;
     let (main, rows) = repository_worktrees(&root).await?;
-    let wanted = FsPath::new(request.path.trim());
-    let Some(row) = rows.iter().find(|row| FsPath::new(&row.path) == wanted) else {
+    let wanted = request.path.trim();
+    let Some(row) = rows
+        .iter()
+        .find(|row| worktree_paths_match_with(&row.path, wanted, cfg!(windows)))
+    else {
         return Err(ApiError::not_found("no worktree of this repository at that path").into());
     };
     if !row.managed {
@@ -3892,5 +3943,49 @@ mod tests {
             let error = validate_push_remote(remote, configured).expect_err(remote);
             assert_eq!(error.status, StatusCode::BAD_REQUEST, "{remote}");
         }
+    }
+
+    #[test]
+    fn windows_verbatim_managed_root_matches_porcelain_worktrees() {
+        let porcelain = "\
+worktree C:/Users/Dev/repo
+HEAD 1111111111111111111111111111111111111111
+branch refs/heads/main
+
+worktree C:/Users/Dev/repo/.codewhale/worktrees/spare
+HEAD 2222222222222222222222222222222222222222
+branch refs/heads/spare
+
+worktree C:/Users/Dev/repo/.codewhale/worktrees/nested/deep
+HEAD 3333333333333333333333333333333333333333
+branch refs/heads/deep
+
+worktree C:/Users/Dev/sibling
+HEAD 4444444444444444444444444444444444444444
+branch refs/heads/feature
+";
+        let managed_root = FsPath::new(r"\\?\C:\Users\Dev\repo\.codewhale\worktrees");
+        let rows = parse_worktrees_with(porcelain, Some(managed_root), true);
+        assert_eq!(rows.len(), 4);
+        assert!(rows[0].main && !rows[0].managed);
+        assert!(!rows[1].main && rows[1].managed);
+        assert!(!rows[2].main && !rows[2].managed);
+        assert!(!rows[3].main && !rows[3].managed);
+        assert!(worktree_paths_match_with(
+            &rows[1].path,
+            r"\\?\C:\Users\Dev\repo\.codewhale\worktrees\spare",
+            true
+        ));
+        assert!(worktree_paths_match_with(
+            &rows[1].path,
+            r#"c:\users\dev\repo\.codewhale\worktrees\spare\"#,
+            true
+        ));
+        assert!(worktree_paths_match_with("C://", "c:/", true));
+        assert!(!worktree_paths_match_with(
+            &rows[1].path,
+            r"C:\Users\Dev\sibling",
+            true
+        ));
     }
 }

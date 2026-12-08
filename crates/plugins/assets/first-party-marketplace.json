@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/codewhale-hq/codewhale-plugin-marketplace",
-  "revision": "bfaf2a1c8c53ab0f83eb24b9ec1e2eebcb1a2532",
+  "revision": "68db1ee612dda1cd04502e72979e13d9a44c48b5",
   "catalog": {
     "name": "codewhale",
     "description": "First-party Codewhale plugins and skills, maintained in the open so anyone can propose a change.",
@@ -8,7 +8,7 @@
     "plugins": [
       {
         "name": "chromewhale",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/bfaf2a1c8c53ab0f83eb24b9ec1e2eebcb1a2532#path=plugins/chromewhale",
+        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/68db1ee612dda1cd04502e72979e13d9a44c48b5#path=plugins/chromewhale",
         "version": "0.4.0",
         "description": "Let Codewhale read and act on selected Chrome tabs and frames, one granted site at a time. Needs the bundled Chrome extension loaded.",
         "categories": [
@@ -27,7 +27,7 @@
       },
       {
         "name": "cloudflare-workflow",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/bfaf2a1c8c53ab0f83eb24b9ec1e2eebcb1a2532#path=plugins/cloudflare-workflow",
+        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/68db1ee612dda1cd04502e72979e13d9a44c48b5#path=plugins/cloudflare-workflow",
         "version": "0.1.0",
         "description": "Cloudflare Workers workflows for Codewhale: build and test Workers, deploy with cf only after you approve, use KV, R2, D1 and Durable Objects, and move Pages projects to Workers.",
         "categories": [
@@ -47,7 +47,7 @@
       },
       {
         "name": "codewhale-skills",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/bfaf2a1c8c53ab0f83eb24b9ec1e2eebcb1a2532#path=skills",
+        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/68db1ee612dda1cd04502e72979e13d9a44c48b5#path=skills",
         "version": "1.3.1",
         "description": "40 workflows for coding, research, documents, DSH plugin authoring, email and calendar. Account and tool setup is separate; see the skill directory.",
         "categories": [
@@ -67,9 +67,9 @@
       },
       {
         "name": "computer-use",
-        "source": "https://github.com/codewhale-hq/codewhale-cu-plugin/releases/download/v0.16.4/computer-use.tar.gz",
-        "version": "0.16.4",
-        "description": "Control apps with Codewhale. macOS beta; unsigned Windows preview and experimental Linux/Docker support.",
+        "source": "https://github.com/codewhale-hq/codewhale-cu-plugin/releases/download/v0.17.4/computer-use.tar.gz",
+        "version": "0.17.4",
+        "description": "Control apps with Codewhale on macOS and Windows with background window capture, live MCP App viewport, native helper controls, and experimental Linux/Docker support.",
         "categories": [
           "productivity",
           "agents"
@@ -79,20 +79,22 @@
           "desktop-automation",
           "window-control",
           "screen-clicks",
-          "macos-gui"
+          "macos-gui",
+          "windows-gui"
         ],
         "homepage": "https://codewhale.net/computer-use",
         "display_name": "Computer Use",
         "author": "Codewhale",
         "icon": "data:image/png;base64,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",
         "platforms": [
-          "macos"
+          "macos",
+          "windows"
         ],
-        "sha256": "ab396730c3c2a21866ce44fe82858afca2b3306041493627bdc0c8387b1ef286"
+        "sha256": "038850724c5c3cc92e16f386f13f50ff3a3c0587403760e2ff365db0973cdaa1"
       },
       {
         "name": "design-review",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/bfaf2a1c8c53ab0f83eb24b9ec1e2eebcb1a2532#path=plugins/design-review",
+        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/68db1ee612dda1cd04502e72979e13d9a44c48b5#path=plugins/design-review",
         "version": "0.1.0",
         "description": "Review a user interface three ways: a severity-ranked design critique, a WCAG-based accessibility audit with a static scanner and contrast calculator, and a UX copy review.",
         "categories": [
@@ -446,7 +448,7 @@
       },
       {
         "name": "everyday-skills",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/bfaf2a1c8c53ab0f83eb24b9ec1e2eebcb1a2532#path=plugins/everyday-skills",
+        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/68db1ee612dda1cd04502e72979e13d9a44c48b5#path=plugins/everyday-skills",
         "version": "0.1.0",
         "description": "Optional everyday and lifestyle workflows (flights, shopping, money, photos, spotify, tts, podcast, image-search), kept out of Core's default prompt budget.",
         "categories": [
@@ -466,7 +468,7 @@
       },
       {
         "name": "github-workflow",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/bfaf2a1c8c53ab0f83eb24b9ec1e2eebcb1a2532#path=plugins/github-workflow",
+        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/68db1ee612dda1cd04502e72979e13d9a44c48b5#path=plugins/github-workflow",
         "version": "0.1.0",
         "description": "Review pull requests, triage issues and file well-formed issues through GitHub's official remote MCP server. Needs your own GitHub token; never posts without your approval.",
         "categories": [
@@ -485,7 +487,7 @@
       },
       {
         "name": "linear-workflow",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/bfaf2a1c8c53ab0f83eb24b9ec1e2eebcb1a2532#path=plugins/linear-workflow",
+        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/68db1ee612dda1cd04502e72979e13d9a44c48b5#path=plugins/linear-workflow",
         "version": "0.1.0",
         "description": "Triage Linear issues, claim work with evidence and post status updates through Linear's official remote MCP server. Needs your own Linear API key.",
         "categories": [
@@ -504,7 +506,7 @@
       },
       {
         "name": "loop",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/bfaf2a1c8c53ab0f83eb24b9ec1e2eebcb1a2532#path=plugins/loop",
+        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/68db1ee612dda1cd04502e72979e13d9a44c48b5#path=plugins/loop",
         "version": "0.1.0",
         "description": "Run a task again and again until it is done: /loop <prompt> [--max N] [--until <phrase>] re-prompts the session after every reply, with a hard iteration cap, a completion phrase and /cancel-loop.",
         "categories": [
@@ -527,7 +529,7 @@
       },
       {
         "name": "office",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/bfaf2a1c8c53ab0f83eb24b9ec1e2eebcb1a2532#path=plugins/office",
+        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/68db1ee612dda1cd04502e72979e13d9a44c48b5#path=plugins/office",
         "version": "0.1.0",
         "description": "Make real PowerPoint, Excel and Word files and analyze CSV data with Node alone: decks, workbooks with live formulas, reports from Markdown, data profiles and charts, with a rendered check of every page.",
         "categories": [
@@ -547,7 +549,7 @@
       },
       {
         "name": "review-toolkit",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/bfaf2a1c8c53ab0f83eb24b9ec1e2eebcb1a2532#path=plugins/review-toolkit",
+        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/68db1ee612dda1cd04502e72979e13d9a44c48b5#path=plugins/review-toolkit",
         "version": "0.1.0",
         "description": "Six read-only specialist reviewers (silent failures, type design, test gaps, comment accuracy, simplification, general correctness) and a /review-pr command that fans them out over your diff and merges one ranked report.",
         "categories": [
@@ -566,7 +568,7 @@
       },
       {
         "name": "vercel-workflow",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/bfaf2a1c8c53ab0f83eb24b9ec1e2eebcb1a2532#path=plugins/vercel-workflow",
+        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/68db1ee612dda1cd04502e72979e13d9a44c48b5#path=plugins/vercel-workflow",
         "version": "0.1.0",
         "description": "Vercel workflows for Codewhale: preview and production deploys only after you approve, environment variables, runtime and build logs, and Next.js configuration.",
         "categories": [
@@ -585,7 +587,7 @@
       },
       {
         "name": "web-artifacts-builder",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/bfaf2a1c8c53ab0f83eb24b9ec1e2eebcb1a2532#path=plugins/web-artifacts-builder",
+        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/68db1ee612dda1cd04502e72979e13d9a44c48b5#path=plugins/web-artifacts-builder",
         "version": "0.1.0",
         "description": "Build a self-contained single-file or small React and Tailwind page locally, check that it is really self-contained, and preview it on loopback.",
         "categories": [
@@ -604,7 +606,7 @@
       },
       {
         "name": "whalewiki",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/bfaf2a1c8c53ab0f83eb24b9ec1e2eebcb1a2532#path=plugins/whalewiki",
+        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/68db1ee612dda1cd04502e72979e13d9a44c48b5#path=plugins/whalewiki",
         "version": "0.2.0",
         "description": "Understand a repo, find where to change it, and see which docs depend on a file. Source citations, freshness checks and a searchable offline reader.",
         "categories": [

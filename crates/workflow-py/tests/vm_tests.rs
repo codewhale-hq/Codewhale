@@ -337,12 +337,28 @@ fn validate_workflow_source_and_cwd_normalization() {
         "crates/engine"
     );
     assert!(normalize_task_cwd("../escape").is_err());
-    let ws = std::path::Path::new("/tmp/ws");
-    assert_eq!(
-        normalize_task_cwd_in("/tmp/ws/sub/dir", Some(ws)).unwrap(),
-        "sub/dir"
-    );
-    assert!(normalize_task_cwd_in("/tmp/other", Some(ws)).is_err());
+    #[cfg(windows)]
+    {
+        let ws = std::path::Path::new(r"C:\tmp\ws");
+        assert_eq!(
+            normalize_task_cwd_in(r"C:\tmp\ws\sub\dir", Some(ws)).unwrap(),
+            "sub/dir"
+        );
+        assert_eq!(
+            normalize_task_cwd_in("c:/TMP/ws/sub/dir", Some(ws)).unwrap(),
+            "sub/dir"
+        );
+        assert!(normalize_task_cwd_in(r"C:\tmp\other", Some(ws)).is_err());
+    }
+    #[cfg(not(windows))]
+    {
+        let ws = std::path::Path::new("/tmp/ws");
+        assert_eq!(
+            normalize_task_cwd_in("/tmp/ws/sub/dir", Some(ws)).unwrap(),
+            "sub/dir"
+        );
+        assert!(normalize_task_cwd_in("/tmp/other", Some(ws)).is_err());
+    }
 }
 
 #[tokio::test]

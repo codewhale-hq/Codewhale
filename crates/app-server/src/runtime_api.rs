@@ -14622,6 +14622,8 @@ struct ProviderEntry {
     browser_connect: bool,
     #[serde(rename = "lastCheck", skip_serializing_if = "Option::is_none")]
     last_check: Option<ProviderLastCheck>,
+    #[serde(rename = "billingRoutes", skip_serializing_if = "Option::is_none")]
+    billing_routes: Option<Vec<secrets::ProviderBillingRoute>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -15430,6 +15432,7 @@ fn provider_entry_for_api(
             && writeability.writable
             && !config.session_provider_keys_only,
         last_check: last_check.map(ProviderLastCheck::from),
+        billing_routes: secrets::provider_billing_routes(config, identity, writeability.writable),
     }
 }
 
@@ -15456,6 +15459,7 @@ async fn list_providers(
             credential_writable: false, credential_writable_reason: Some("This configured route is unavailable; repair its exact provider definition before using it."),
             browser_connect: false,
             last_check: None,
+            billing_routes: None,
         }));
         Ok(Json(ProvidersResponse {
             current_provider_id: active_identity.as_ref().and_then(|identity| identity.persisted_id()).map(str::to_string),

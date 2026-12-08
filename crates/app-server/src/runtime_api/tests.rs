@@ -16577,7 +16577,11 @@ model = "local-model"
         // writable route and is asserted separately below when present.
         // `browserConnect` is the same kind of fact as `credentialWritable`: a
         // boolean that says the route has a sign-in flow the client can drive.
+        // `billingRoutes` is `skip_serializing_if = Option::is_none` and holds
+        // only closed built-in billing-surface ids plus a boolean selection
+        // marker — never endpoint URLs, env-var names, or credentials.
         let allowed_fields: std::collections::BTreeSet<_> = [
+            "billingRoutes",
             "browserConnect",
             "credentialSource",
             "credentialState",
@@ -16592,6 +16596,7 @@ model = "local-model"
         .into_iter()
         .collect();
         const CREDENTIAL_SOURCES: [&str; 4] = ["secret_store", "config", "external_auth", "none"];
+        const BILLING_ROUTE_IDS: [&str; 2] = ["stepfun-payg", "stepfun-plan"];
         for entry in providers["providers"]
             .as_array()
             .context("providers array")?
@@ -16613,6 +16618,29 @@ model = "local-model"
                 "credentialSource must stay a fixed class, got {source:?}"
             );
             assert!(object["credentialWritable"].is_boolean());
+            if let Some(routes) = object.get("billingRoutes") {
+                let routes = routes
+                    .as_array()
+                    .context("billingRoutes must be an array")?;
+                assert!(!routes.is_empty());
+                for route in routes {
+                    let route_obj = route.as_object().context("billing route object")?;
+                    let route_keys: std::collections::BTreeSet<_> =
+                        route_obj.keys().map(String::as_str).collect();
+                    assert_eq!(
+                        route_keys,
+                        std::collections::BTreeSet::from(["id", "selected"])
+                    );
+                    let route_id = route_obj["id"]
+                        .as_str()
+                        .context("billing route id must be a string")?;
+                    assert!(
+                        BILLING_ROUTE_IDS.contains(&route_id),
+                        "billingRoutes id must stay a fixed class, got {route_id:?}"
+                    );
+                    assert!(route_obj["selected"].is_boolean());
+                }
+            }
         }
 
         let serialized = serde_json::to_string(&providers)?;
@@ -26035,6 +26063,288 @@ async fn provider_key_write_is_write_only_and_reports_readiness() -> Result<()> 
     }
 
     handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn stepfun_billing_routes_advertise_validate_and_persist() -> Result<()> {
+    let _env_lock = codewhale_engine::test_support::lock_test_env();
+    let tmp = tempfile::tempdir()?;
+    let _home = codewhale_engine::test_support::EnvVarGuard::set(
+        "CODEWHALE_HOME",
+        tmp.path().join("cwhome"),
+    );
+    let _backend =
+        codewhale_engine::test_support::EnvVarGuard::set("CODEWHALE_SECRET_BACKEND", "file");
+    let _base_urls: Vec<_> = [
+        "CODEWHALE_BASE_URL",
+        "DEEPSEEK_BASE_URL",
+        "STEPFUN_BASE_URL",
+        "STEP_BASE_URL",
+    ]
+    .into_iter()
+    .map(codewhale_engine::test_support::EnvVarGuard::remove)
+    .collect();
+    let _provider_keys: Vec<_> = ProviderKind::Stepfun
+        .provider()
+        .env_vars()
+        .iter()
+        .copied()
+        .map(codewhale_engine::test_support::EnvVarGuard::remove)
+        .collect();
+    fs::create_dir_all(tmp.path().join("cwhome"))?;
+    let workspace = tmp.path().join("workspace");
+    fs::create_dir_all(&workspace)?;
+    let config_path = tmp.path().join("config.toml");
+    fs::write(&config_path, "provider = \"deepseek\"\n")?;
+    let live_config = Arc::new(parking_lot::RwLock::new(Config::default()));
+
+    let (addr, runtime_threads, handle) =
+        spawn_test_server_with_root_token_mobile_workspace_and_overrides(
+            tmp.path().join("runtime"),
+            tmp.path().join("sessions"),
+            Some("stepfun-token".to_string()),
+            false,
+            workspace.clone(),
+            TestServerOverrides {
+                config_path: Some(config_path.clone()),
+                config_handle: Some(live_config.clone()),
+                ..TestServerOverrides::default()
+            },
+        )
+        .await?
+        .context("stepfun billing route test requires a loopback listener")?;
+    let client = codewhale_release::tls::reqwest_client();
+    let base = format!("http://{addr}");
+
+    let providers: Value = client
+        .get(format!("{base}/v1/providers"))
+        .bearer_auth("stepfun-token")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let stepfun = providers["providers"]
+        .as_array()
+        .context("providers array")?
+        .iter()
+        .find(|row| row["id"] == "stepfun")
+        .context("stepfun row")?;
+    assert_eq!(
+        stepfun["billingRoutes"],
+        json!([
+            { "id": "stepfun-payg", "selected": true },
+            { "id": "stepfun-plan", "selected": false },
+        ])
+    );
+    let openai = providers["providers"]
+        .as_array()
+        .context("providers array")?
+        .iter()
+        .find(|row| row["id"] == "openai")
+        .context("openai row")?;
+    assert!(openai.get("billingRoutes").is_none());
+
+    let wrong_provider = client
+        .put(format!("{base}/v1/providers/openai/key"))
+        .bearer_auth("stepfun-token")
+        .json(&json!({ "key": "sk-test", "billing_route": "stepfun-plan" }))
+        .send()
+        .await?;
+    assert_eq!(wrong_provider.status(), StatusCode::BAD_REQUEST);
+
+    let wrong_provider_check = client
+        .post(format!("{base}/v1/providers/openai/key/check"))
+        .bearer_auth("stepfun-token")
+        .json(&json!({ "key": "sk-test", "billing_route": "stepfun-plan" }))
+        .send()
+        .await?;
+    assert_eq!(wrong_provider_check.status(), StatusCode::BAD_REQUEST);
+
+    let unknown_route = client
+        .put(format!("{base}/v1/providers/stepfun/key"))
+        .bearer_auth("stepfun-token")
+        .json(&json!({ "key": "sk-test", "billing_route": "stepfun-unknown" }))
+        .send()
+        .await?;
+    assert_eq!(unknown_route.status(), StatusCode::BAD_REQUEST);
+
+    let unknown_check = client
+        .post(format!("{base}/v1/providers/stepfun/key/check"))
+        .bearer_auth("stepfun-token")
+        .json(&json!({ "key": "sk-test", "billing_route": "stepfun-unknown" }))
+        .send()
+        .await?;
+    assert_eq!(unknown_check.status(), StatusCode::BAD_REQUEST);
+
+    let session_switch = client
+        .put(format!("{base}/v1/providers/stepfun/key"))
+        .bearer_auth("stepfun-token")
+        .json(&json!({ "key": "sk-test", "scope": "session", "billing_route": "stepfun-plan" }))
+        .send()
+        .await?;
+    assert_eq!(session_switch.status(), StatusCode::CONFLICT);
+
+    let saved_receipt: Value = client
+        .put(format!("{base}/v1/providers/stepfun/key"))
+        .bearer_auth("stepfun-token")
+        .json(&json!({ "key": "sk-stepfun-plan-key", "scope": "durable", "billing_route": "stepfun-plan" }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(saved_receipt["provider"], "stepfun");
+    assert_eq!(saved_receipt["stored"], true);
+    assert_eq!(saved_receipt["credentialState"], "configured");
+
+    let saved = codewhale_config::ConfigStore::load(Some(config_path.clone()))?;
+    assert_eq!(
+        saved.config.providers.stepfun.base_url.as_deref(),
+        Some(codewhale_config::descriptors::defaults::DEFAULT_STEPFUN_PLAN_BASE_URL)
+    );
+    {
+        let thread_config = runtime_threads.read_config();
+        let stepfun_identity = thread_config.test_identity_for_kind(ProviderKind::Stepfun);
+        assert_eq!(
+            thread_config.base_url_for_route(&stepfun_identity),
+            codewhale_config::descriptors::defaults::DEFAULT_STEPFUN_PLAN_BASE_URL
+        );
+    }
+
+    let providers_after: Value = client
+        .get(format!("{base}/v1/providers"))
+        .bearer_auth("stepfun-token")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let stepfun_after = providers_after["providers"]
+        .as_array()
+        .context("providers array")?
+        .iter()
+        .find(|row| row["id"] == "stepfun")
+        .context("stepfun row")?;
+    assert_eq!(
+        stepfun_after["billingRoutes"],
+        json!([
+            { "id": "stepfun-payg", "selected": false },
+            { "id": "stepfun-plan", "selected": true },
+        ])
+    );
+
+    {
+        let mut live = live_config.write();
+        let identity = live.test_identity_for_kind(ProviderKind::Stepfun);
+        live.set_provider_base_url_override(
+            &identity,
+            Some("https://stepfun.internal.example/v1".to_string()),
+        )?;
+    }
+    let providers_custom: Value = client
+        .get(format!("{base}/v1/providers"))
+        .bearer_auth("stepfun-token")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let stepfun_custom = providers_custom["providers"]
+        .as_array()
+        .context("providers array")?
+        .iter()
+        .find(|row| row["id"] == "stepfun")
+        .context("stepfun row")?;
+    assert!(stepfun_custom.get("billingRoutes").is_none());
+
+    let custom_refused = client
+        .put(format!("{base}/v1/providers/stepfun/key"))
+        .bearer_auth("stepfun-token")
+        .json(&json!({ "key": "sk-test", "billing_route": "stepfun-payg" }))
+        .send()
+        .await?;
+    assert_eq!(custom_refused.status(), StatusCode::CONFLICT);
+
+    let custom_check_refused = client
+        .post(format!("{base}/v1/providers/stepfun/key/check"))
+        .bearer_auth("stepfun-token")
+        .json(&json!({ "key": "sk-test", "billing_route": "stepfun-payg" }))
+        .send()
+        .await?;
+    assert_eq!(custom_check_refused.status(), StatusCode::CONFLICT);
+
+    handle.abort();
+
+    let global_config_path = tmp.path().join("cwhome").join("config.toml");
+    fs::write(
+        &global_config_path,
+        "provider = \"deepseek\"\n\n[providers.stepfun]\nbase_url = \"https://global-custom.example/v1\"\n",
+    )?;
+    fs::create_dir_all(workspace.join(".git"))?;
+    let ws_config_dir = workspace.join(".codewhale");
+    fs::create_dir_all(&ws_config_dir)?;
+    let ws_config_path = ws_config_dir.join("config.toml");
+    fs::write(&ws_config_path, "provider = \"deepseek\"\n")?;
+
+    let (ws_addr, ws_threads, ws_handle) =
+        spawn_test_server_with_root_token_mobile_workspace_and_overrides(
+            tmp.path().join("runtime-ws"),
+            tmp.path().join("sessions-ws"),
+            Some("stepfun-ws-token".to_string()),
+            false,
+            workspace.clone(),
+            TestServerOverrides {
+                config_path: Some(ws_config_path.clone()),
+                config_handle: Some(Arc::new(parking_lot::RwLock::new(Config::default()))),
+                ..TestServerOverrides::default()
+            },
+        )
+        .await?
+        .context("workspace stepfun billing route test requires a loopback listener")?;
+    let ws_base = format!("http://{ws_addr}");
+
+    let ws_saved = client
+        .put(format!("{ws_base}/v1/providers/stepfun/key"))
+        .bearer_auth("stepfun-ws-token")
+        .json(&json!({ "key": "sk-stepfun-ws-key", "scope": "durable", "billing_route": "stepfun-plan" }))
+        .send()
+        .await?;
+    assert_eq!(ws_saved.status(), StatusCode::OK);
+
+    let ws_store = codewhale_config::ConfigStore::load(Some(ws_config_path.clone()))?;
+    assert_eq!(
+        ws_store.config.providers.stepfun.base_url.as_deref(),
+        Some(codewhale_config::descriptors::defaults::DEFAULT_STEPFUN_PLAN_BASE_URL)
+    );
+    assert!(ws_store.config.providers.stepfun.auth_mode.is_none());
+    let global_store = codewhale_config::ConfigStore::load(Some(global_config_path))?;
+    assert_eq!(
+        global_store.config.providers.stepfun.base_url.as_deref(),
+        Some("https://global-custom.example/v1")
+    );
+    assert_eq!(
+        global_store.config.providers.stepfun.auth_mode.as_deref(),
+        Some("api_key")
+    );
+
+    let reloaded = client
+        .post(format!("{ws_base}/v1/config/reload"))
+        .bearer_auth("stepfun-ws-token")
+        .send()
+        .await?;
+    assert_eq!(reloaded.status(), StatusCode::OK);
+    {
+        let ws_thread_config = ws_threads.read_config();
+        let ws_stepfun_identity = ws_thread_config.test_identity_for_kind(ProviderKind::Stepfun);
+        assert_eq!(
+            ws_thread_config.base_url_for_route(&ws_stepfun_identity),
+            codewhale_config::descriptors::defaults::DEFAULT_STEPFUN_PLAN_BASE_URL
+        );
+    }
+
+    ws_handle.abort();
     Ok(())
 }
 

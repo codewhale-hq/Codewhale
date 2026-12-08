@@ -1188,15 +1188,23 @@ mod tests {
     #[test]
     fn stream_decoder_renders_truncated_utf8_only_at_end_of_stream() {
         assert_eq!(
-            decode_shell_bytes(b"ready \xE4", false),
+            decode_shell_bytes_with_legacy(b"ready \xE4", false, None),
             "ready ",
             "a running stream must not show a replacement character for a \
              character it has not finished writing"
         );
         assert_eq!(
-            decode_shell_bytes(b"ready \xE4", true),
+            decode_shell_bytes_with_legacy(b"ready \xE4", true, None),
             "ready \u{FFFD}",
             "true end-of-stream renders the truncated character as U+FFFD"
+        );
+        assert_eq!(
+            ShellStreamDecoder::default().decode(b"ready \xE4", false),
+            "ready "
+        );
+        assert_eq!(
+            ShellStreamDecoder::default().decode(b"ready \xE4", true),
+            "ready \u{FFFD}"
         );
     }
 

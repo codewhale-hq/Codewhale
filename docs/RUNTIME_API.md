@@ -3493,7 +3493,11 @@ It deliberately collapses saved-key and imported-token details into
 
 The response never includes endpoint URLs, credential environment-variable
 names, filesystem paths, credential values, consent-source details, or token
-metadata. `credentialState` is not a provider canary: `configured` does not
+metadata. Built-in `stepfun` entries also include `billingRoutes`
+(`[{ "id": "stepfun-payg" | "stepfun-plan", "selected": boolean }]`) when
+credentials are durably writable and the route is on an official StepFun
+billing endpoint (omitted for custom or environment-controlled endpoints and in
+session-only key mode). `credentialState` is not a provider canary: `configured` does not
 prove endpoint reachability, credential validity, model entitlement, or a
 successful request. The models route below is also only a selection catalog; a
 non-empty list does not prove that the route can currently serve a request.
@@ -3597,6 +3601,12 @@ Runtime's provider or model defaults.
 ```
 
 The optional `scope` field accepts `"durable"` (the default) or `"session"`.
+For built-in `stepfun`, the optional `billing_route` field accepts
+`"stepfun-payg"` or `"stepfun-plan"` on durable writes to persist
+`[providers.stepfun] base_url` alongside the credential and synchronize the
+live runtime threads (returning `400` for other providers or unknown route ids,
+and `409` when StepFun uses a custom or environment-controlled endpoint or when
+a session-scoped write attempts to change the active billing route).
 Durable scope stores a provider API key through the same transactional write as
 `codewhale auth set --provider <id> --api-key-stdin`: the secret store under
 the provider write lock, plus the `[providers.<id>] auth_mode` metadata
@@ -3683,7 +3693,11 @@ accepted, but the route classifies as not needing one.
 ```
 
 Asks the provider's own `/models` endpoint once whether it accepts the key. It
-never stores a key and never switches the provider. `checked` is `false` when
+never stores a key and never switches the provider. For built-in `stepfun`, the
+optional `billing_route` field (`"stepfun-payg"` or `"stepfun-plan"`) probes
+that billing surface's official endpoint without mutating configuration,
+applying the same `400`/`409` validation rules as `PUT /v1/providers/{id}/key`.
+`checked` is `false` when
 the provider has no `/models` endpoint to ask, so the key is accepted
 unverified. A key the provider rejects (HTTP 401 or 403) answers `422`; any
 other failure to ask (a network error, a timeout, another status) answers

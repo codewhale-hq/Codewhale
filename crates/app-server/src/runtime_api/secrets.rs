@@ -18,6 +18,103 @@ const MAX_KEY_BYTES: usize = 4 * 1024;
 /// Request body cap for the key route — the key plus JSON framing.
 pub(super) const PROVIDER_KEY_BODY_LIMIT_BYTES: usize = MAX_KEY_BYTES + 3072;
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(super) struct ProviderBillingRoute {
+    pub(super) id: &'static str,
+    pub(super) selected: bool,
+}
+
+fn billing_route_is_env_owned(
+    config: &codewhale_runtime::config::Config,
+    identity: &codewhale_runtime::config::ProviderIdentity,
+) -> bool {
+    matches!(
+        &config.base_url_env_receipt,
+        codewhale_runtime::config::BaseUrlEnvReceipt::Route(owner, owner_identity)
+            if *owner == identity.provider && owner_identity == identity.key.as_str()
+    )
+}
+
+pub(super) fn provider_billing_routes(
+    config: &codewhale_runtime::config::Config,
+    identity: &codewhale_runtime::config::ProviderIdentity,
+    writable: bool,
+) -> Option<Vec<ProviderBillingRoute>> {
+    if identity.provider != ProviderKind::Stepfun
+        || identity.persisted_id() != Some(ProviderKind::Stepfun.as_str())
+        || !writable
+        || config.session_provider_keys_only
+        || billing_route_is_env_owned(config, identity)
+    {
+        return None;
+    }
+    let base_url = config.base_url_for_route(identity);
+    let surface =
+        codewhale_engine::pricing::billing_surface_for_route(identity.provider, Some(&base_url))?;
+    if !matches!(
+        surface,
+        codewhale_engine::pricing::STEPFUN_PAYG_BILLING_SURFACE
+            | codewhale_engine::pricing::STEPFUN_PLAN_BILLING_SURFACE
+    ) {
+        return None;
+    }
+    Some(vec![
+        ProviderBillingRoute {
+            id: codewhale_engine::pricing::STEPFUN_PAYG_BILLING_SURFACE,
+            selected: surface == codewhale_engine::pricing::STEPFUN_PAYG_BILLING_SURFACE,
+        },
+        ProviderBillingRoute {
+            id: codewhale_engine::pricing::STEPFUN_PLAN_BILLING_SURFACE,
+            selected: surface == codewhale_engine::pricing::STEPFUN_PLAN_BILLING_SURFACE,
+        },
+    ])
+}
+
+fn resolve_billing_route_base_url(
+    config: &codewhale_runtime::config::Config,
+    identity: &codewhale_runtime::config::ProviderIdentity,
+    billing_route: Option<&str>,
+) -> Result<Option<&'static str>, ApiError> {
+    let Some(route_id) = billing_route.map(str::trim).filter(|id| !id.is_empty()) else {
+        return Ok(None);
+    };
+    if identity.provider != ProviderKind::Stepfun
+        || identity.persisted_id() != Some(ProviderKind::Stepfun.as_str())
+    {
+        return Err(ApiError::bad_request(
+            "Billing route selection is not supported for this provider.",
+        ));
+    }
+    if billing_route_is_env_owned(config, identity) {
+        return Err(ApiError::conflict(
+            "Billing route selection is unavailable when the endpoint is controlled by an environment variable.",
+        ));
+    }
+    let current = config.base_url_for_route(identity);
+    let current_surface =
+        codewhale_engine::pricing::billing_surface_for_route(identity.provider, Some(&current));
+    if !matches!(
+        current_surface,
+        Some(codewhale_engine::pricing::STEPFUN_PAYG_BILLING_SURFACE)
+            | Some(codewhale_engine::pricing::STEPFUN_PLAN_BILLING_SURFACE)
+    ) {
+        return Err(ApiError::conflict(
+            "Billing route selection is unavailable when a custom endpoint is configured.",
+        ));
+    }
+    match route_id {
+        codewhale_engine::pricing::STEPFUN_PAYG_BILLING_SURFACE => Ok(Some(
+            codewhale_config::descriptors::defaults::DEFAULT_STEPFUN_BASE_URL,
+        )),
+        codewhale_engine::pricing::STEPFUN_PLAN_BILLING_SURFACE => Ok(Some(
+            codewhale_config::descriptors::defaults::DEFAULT_STEPFUN_PLAN_BASE_URL,
+        )),
+        _ => Err(ApiError::bad_request(format!(
+            "Unknown billing route '{route_id}'."
+        ))),
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SetProviderKeyRequest {
@@ -26,12 +123,16 @@ pub(super) struct SetProviderKeyRequest {
     expected_base_url: Option<String>,
     #[serde(default)]
     scope: ProviderKeyScope,
+    #[serde(default)]
+    billing_route: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct CheckProviderKeyRequest {
     key: String,
+    #[serde(default)]
+    billing_route: Option<String>,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -316,6 +417,7 @@ pub(super) async fn set_provider_key(
     Path(id): Path<String>,
     Json(request): Json<SetProviderKeyRequest>,
 ) -> Result<Json<Value>, ApiError> {
+    let runtime = tokio::runtime::Handle::current();
     #[cfg(any(test, feature = "test-support"))]
     let env_ticket = codewhale_engine::test_support::env_scope_ticket();
     tokio::task::spawn_blocking(move || {
@@ -330,9 +432,27 @@ pub(super) async fn set_provider_key(
         if request.expected_base_url.as_ref().is_some_and(|url| request.scope != ProviderKeyScope::Session || url.len() > 2048) {
             return Err(ApiError::bad_request("Endpoint-bound credentials require session scope and a bounded endpoint."));
         }
-        // Both scopes validate the exact provider and credential authority;
-        // only session writes may replace an existing eligible memory overlay.
-        let identity = writable_provider(&state.config.read(), &id, request.scope)?;
+        let (identity, billing_route_base_url) = {
+            let config = state.config.read();
+            let identity = writable_provider(&config, &id, request.scope)?;
+            let billing_route_base_url = resolve_billing_route_base_url(
+                &config,
+                &identity,
+                request.billing_route.as_deref(),
+            )?;
+            if request.scope == ProviderKeyScope::Session
+                && let Some(target_base_url) = billing_route_base_url
+                && config
+                    .base_url_for_route(&identity)
+                    .trim_end_matches('/')
+                    != target_base_url.trim_end_matches('/')
+            {
+                return Err(ApiError::conflict(
+                    "Changing a provider's billing route requires durable configuration.",
+                ));
+            }
+            (identity, billing_route_base_url)
+        };
         let kind = identity.provider;
         if kind == codewhale_config::ProviderKind::OpenaiCodex {
             return Err(ApiError::bad_request(
@@ -378,27 +498,71 @@ pub(super) async fn set_provider_key(
                     codewhale_config::credentials::credential_metadata_store(&store).map_err(
                         |error| ApiError::internal(format!("credential store: {error}")),
                     )?;
-                let target = credential_store.as_mut().unwrap_or(&mut store);
                 let slot = codewhale_config::credentials::provider_slot(kind_owned);
-                codewhale_runtime::credentials::store::with_provider_write_lock(slot, || {
-                    codewhale_config::credentials::set_provider_api_key(
-                        target, &secrets, kind_owned, &key_owned,
-                    )
-                })
+                let saved_path = codewhale_runtime::credentials::store::with_provider_write_lock(
+                    slot,
+                    || match credential_store.as_mut() {
+                        Some(global_store) => {
+                            let prior_workspace_config =
+                                if let Some(base_url) = billing_route_base_url {
+                                    let previous = store.config.clone();
+                                    store
+                                        .config
+                                        .providers
+                                        .for_provider_mut(kind_owned)
+                                        .base_url = Some(base_url.to_string());
+                                    store.save()?;
+                                    Some(previous)
+                                } else {
+                                    None
+                                };
+                            if let Err(error) = codewhale_config::credentials::set_provider_api_key(
+                                global_store,
+                                &secrets,
+                                kind_owned,
+                                &key_owned,
+                            ) {
+                                if let Some(previous) = prior_workspace_config {
+                                    store.config = previous;
+                                    if let Err(rollback) = store.save() {
+                                        return Err(anyhow::anyhow!(
+                                            "{error}; additionally failed to restore workspace config: {rollback}"
+                                        ));
+                                    }
+                                }
+                                return Err(error);
+                            }
+                            Ok(global_store.path().to_path_buf())
+                        }
+                        None => {
+                            if let Some(base_url) = billing_route_base_url {
+                                store
+                                    .config
+                                    .providers
+                                    .for_provider_mut(kind_owned)
+                                    .base_url = Some(base_url.to_string());
+                            }
+                            codewhale_config::credentials::set_provider_api_key(
+                                &mut store,
+                                &secrets,
+                                kind_owned,
+                                &key_owned,
+                            )?;
+                            Ok(store.path().to_path_buf())
+                        }
+                    },
+                )
                 .map_err(|error| {
                     // The credential-write errors name paths and backends only — the
                     // key material is never embedded in the message.
                     ApiError::internal(format!("credential write failed: {error}"))
                 })?;
-                Ok::<_, ApiError>((
-                    secrets.backend_name().to_string(),
-                    target.path().to_path_buf(),
-                ))
+                Ok::<_, ApiError>((secrets.backend_name().to_string(), saved_path))
             }?;
             (backend, Some(saved_config_path))
         };
 
-        {
+        let synced_config = {
             let mut config = state.config.write();
             config
                 .verify_provider_identity(&provider_owned)
@@ -413,10 +577,22 @@ pub(super) async fn set_provider_key(
                     provider_owned.clone(),
                     (endpoint, codewhale_runtime::credentials::Credential::ApiKey { key }),
                 );
+                None
             } else {
+                if let Some(base_url) = billing_route_base_url {
+                    config
+                        .set_provider_base_url_override(&provider_owned, Some(base_url.to_string()))
+                        .map_err(|error| ApiError::conflict(error.to_string()))?;
+                }
                 mirror_saved_key_markers(&mut config, &provider_owned)?;
                 config.session_provider_keys.write().remove(&provider_owned);
+                billing_route_base_url.map(|_| config.clone())
             }
+        };
+        if let Some(updated) = synced_config {
+            runtime
+                .block_on(state.runtime_threads.reload_config(updated))
+                .map_err(|error| ApiError::internal(format!("runtime config sync failed: {error}")))?;
         }
 
         let credential_state: ProviderCredentialState =
@@ -1419,7 +1595,14 @@ pub(super) async fn check_provider_key(
     let (identity, base_url) = {
         let config = state.config.read();
         let identity = writable_provider(&config, &id, ProviderKeyScope::Durable)?;
-        let base_url = config.base_url_for_route(&identity);
+        let base_url = match resolve_billing_route_base_url(
+            &config,
+            &identity,
+            request.billing_route.as_deref(),
+        )? {
+            Some(selected) => selected.to_string(),
+            None => config.base_url_for_route(&identity),
+        };
         (identity, base_url)
     };
     let kind = identity.provider;
@@ -1847,5 +2030,42 @@ mod tests {
         assert_eq!(writeability.source, ProviderCredentialSource::None);
         assert!(!writeability.writable);
         assert!(writeability.reason.is_some());
+    }
+
+    #[test]
+    fn stepfun_billing_route_resolution_and_env_ownership_guard() {
+        let _env_lock = codewhale_engine::test_support::lock_test_env();
+        let _base_urls: Vec<_> = [
+            "CODEWHALE_BASE_URL",
+            "DEEPSEEK_BASE_URL",
+            "STEPFUN_BASE_URL",
+            "STEP_BASE_URL",
+        ]
+        .into_iter()
+        .map(codewhale_engine::test_support::EnvVarGuard::remove)
+        .collect();
+        let mut config = Config::default();
+        let identity = config.test_identity_for_kind(ProviderKind::Stepfun);
+        assert_eq!(
+            resolve_billing_route_base_url(&config, &identity, Some("stepfun-plan")).unwrap(),
+            Some(codewhale_config::descriptors::defaults::DEFAULT_STEPFUN_PLAN_BASE_URL)
+        );
+        assert_eq!(
+            resolve_billing_route_base_url(&config, &identity, Some("stepfun-payg")).unwrap(),
+            Some(codewhale_config::descriptors::defaults::DEFAULT_STEPFUN_BASE_URL)
+        );
+        assert_eq!(
+            config.base_url_for_route(&identity),
+            codewhale_config::descriptors::defaults::DEFAULT_STEPFUN_BASE_URL
+        );
+
+        config.base_url_env_receipt = codewhale_runtime::config::BaseUrlEnvReceipt::Route(
+            ProviderKind::Stepfun,
+            identity.key.to_string(),
+        );
+        assert!(provider_billing_routes(&config, &identity, true).is_none());
+        let env_err = resolve_billing_route_base_url(&config, &identity, Some("stepfun-plan"))
+            .expect_err("env-owned StepFun endpoint must refuse billing route switching");
+        assert_eq!(env_err.status, axum::http::StatusCode::CONFLICT);
     }
 }
