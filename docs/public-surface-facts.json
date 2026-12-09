@@ -36,10 +36,10 @@
     "providerCountDefinition": "Website descriptor identities in this source snapshot, excluding Custom and retired identities; includes protocol/plan variants. Not a count of distinct vendors, ProviderKind identities, live catalogs, or providers in any published release."
   },
   "latestPublishedRelease": {
-    "tag": "v0.10.4",
-    "version": "0.10.4",
-    "publishedAt": "2026-11-23T22:52:50Z",
-    "url": "https://github.com/codewhale-hq/CodeWhale/releases/tag/v0.10.4",
+    "tag": "v0.10.5",
+    "version": "0.10.5",
+    "publishedAt": "2026-12-09T22:49:03Z",
+    "url": "https://github.com/codewhale-hq/CodeWhale/releases/tag/v0.10.5",
     "sources": [
       "web/data/latest-published-release.json"
     ]
