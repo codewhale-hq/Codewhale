@@ -678,6 +678,10 @@ pub struct LaunchRecentSession {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchRowId {
     ConnectModel,
+    /// An unanswered `request_user_input` question. Its card can sit behind
+    /// another view or be gone from the stack while the engine still waits,
+    /// so the card's rows are the way back to it.
+    AnswerQuestion,
     NewSession,
     ReturnToSession,
     Recent(String),

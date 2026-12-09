@@ -259,6 +259,13 @@ to go back to a previous question, and `Esc` to cancel the whole request.
 Every question offers an "Other" row for a custom response; that text stays on
 screen while you type. Keys for the sheet are in [KEYBINDINGS.md](KEYBINDINGS.md).
 
+If the question sheet is gone from the screen while the request is still
+unanswered (a surface opened over it, or a failed submit), Home is the way
+back. While the request is pending, the card shows an **Action required** row
+above every other row; clicking it, or arrowing onto it and pressing `Enter`,
+brings the same sheet back to the front with the questions you already
+answered intact.
+
 The bottom chrome is configurable. Run `/statusline` to choose what is
 visible, or set `[tui].status_items` in `config.toml`. Each key owns exactly
 one thing on screen: `mode` is the posture bar's plan/work chip, and

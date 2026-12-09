@@ -798,6 +798,16 @@ docs = "docs/PROVIDERS.md"
 owner = "crates/tui/src/commands/groups/core/home.rs"
 
 [[feature]]
+id = "home-question-resume"
+name = "Answer-required row on Home"
+summary = "An unanswered request_user_input shows a row on Home that reopens the same question sheet."
+status = "stable"
+surfaces = { tui = "stable" }
+since = "unreleased"
+docs = "docs/GUIDE.md"
+owner = "crates/tui/src/tui/underwater.rs"
+
+[[feature]]
 id = "account-login"
 name = "Account login"
 summary = "Cancellable account sign-in inside the TUI; account sign-out preserves local model connections and work."

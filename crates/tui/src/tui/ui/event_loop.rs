@@ -680,6 +680,9 @@ async fn apply_launch_action(
                     app.ui_locale,
                 ));
         }
+        crate::tui::underwater::LaunchAction::AnswerQuestion => {
+            crate::tui::underwater::reopen_pending_question(app);
+        }
         crate::tui::underwater::LaunchAction::ReturnToSession => app.launch.dismiss(),
         crate::tui::underwater::LaunchAction::NewSession => {
             let result = begin_launch_session(app, None);
