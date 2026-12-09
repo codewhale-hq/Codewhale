@@ -5430,8 +5430,12 @@ pub(crate) fn apply_loaded_session_with_goal(
     };
     replay_outcomes_through(app, 0, messages.is_empty());
     for (message_index, msg) in messages.iter().enumerate() {
-        let mut cells =
-            crate::tui::history::history_cells_from_message_with_results(msg, &messages);
+        let mut cells = crate::tui::history::history_cells_from_message_in_workspace(
+            msg,
+            &messages,
+            &app.workspace,
+            app.ui_locale,
+        );
         if msg.role == "user"
             && session
                 .context_references
