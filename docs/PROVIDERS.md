@@ -69,6 +69,7 @@ against the vendor's own docs before trusting any value here:
 | WorldRouter | `https://inference-api.worldrouter.ai/v1` | `claude-sonnet-5-5`, `deepseek-v4-flash`, `gemini-4-neon` | `WORLDROUTER_API_KEY` |
 | TrustedRouter | `https://api.trustedrouter.com/v1` | `deepseek/deepseek-v4-flash`, `anthropic/claude-sonnet-4.5`; `trustedrouter/auto` (router) | `TRUSTEDROUTER_API_KEY` |
 | Prime Intellect | `https://api.pinference.ai/api/v1` | `thinkingmachines/inkling-2-small`, `z-ai/glm-5.4`, `deepseek/deepseek-v4.1-flash-1017` | `PRIME_API_KEY` |
+| Nodecode | `https://api.nodecode.ai/v1` | `nodecode-cyber-v1`, `nodecode-decide-v1` | `NODECODE_API_KEY` |
 
 **Bundled provider criteria:** Built-in rows in `provider_descriptors.json` are
 reserved for established operators with reliable APIs, public documentation,
@@ -195,6 +196,16 @@ permission scope from
 public listing does not verify the key). For team billing accounts, configure
 `X-Prime-Team-ID` under `[providers.prime.http_headers]`. Docs:
 <https://docs.primeintellect.ai/inference/overview>.
+
+Nodecode (`nodecode`, aliases `nodecode-ai`, `nodecode-cyber`) is an
+OpenAI-compatible endpoint with architectural Zero Data Retention serving
+`nodecode-cyber-v1` (default, 1M context, 131K max output, abliterated
+DeepSeek V4.1 Flash 1017 for coding and authorized security testing) and
+`nodecode-decide-v1` (classifier model). The authority is the public
+`GET https://api.nodecode.ai/v1/models` (which also lists the non-chat image
+model `nodecode-image-v1`). Inference requires `NODECODE_API_KEY` from
+[nodecode.ai/account/keys](https://nodecode.ai/account/keys); a public listing
+does not verify the key. Docs: <https://nodecode.ai/docs/cyber>.
 
 Tencent TokenHub is available as `/provider tencent` (aliases `tokenhub`,
 `tencent-tokenhub`, and `hunyuan`) on the existing Chat Completions transport.

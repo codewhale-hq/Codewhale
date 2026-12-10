@@ -3637,6 +3637,30 @@
         "aliases": {},
         "wire_slugs": {}
       }
+    },
+    {
+      "id": "nodecode",
+      "label": "Nodecode",
+      "wire": "openai-compatible",
+      "base_url": "https://api.nodecode.ai/v1",
+      "api_key_env": "NODECODE_API_KEY",
+      "default_model": "nodecode-cyber-v1",
+      "discovery": "public_models_endpoint",
+      "docs_url": "https://nodecode.ai/docs/cyber",
+      "credential_url": "https://nodecode.ai/account/keys",
+      "guidance": "OpenAI-compatible endpoint with architectural Zero Data Retention (Chat Completions + public GET /v1/models). Default model is nodecode-cyber-v1 (1M context, 131K max output, abliterated DeepSeek V4.1 Flash 1017 for coding and authorized security testing); nodecode-decide-v1 is a classifier model and nodecode-image-v1 is an image model. Live /v1/models is the model authority. Store NODECODE_API_KEY, not a raw key. A public listing does not verify the key.",
+      "aliases": [
+        "nodecode-ai",
+        "nodecode_ai",
+        "nodecode-cyber"
+      ],
+      "models": {
+        "ids": "catalog",
+        "accept": [],
+        "strip_prefixes": [],
+        "aliases": {},
+        "wire_slugs": {}
+      }
     }
   ],
   "constant_refs": {
