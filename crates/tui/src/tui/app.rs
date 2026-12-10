@@ -5619,6 +5619,12 @@ impl App {
         self.active_turn_user_index = self.active_turn_user_index.and_then(remap);
         self.collapsed_cell_map.clear();
         self.streaming_message_index = self.streaming_message_index.and_then(remap);
+        // The pinned header names a cell by history index, so folding must
+        // carry it along with every other per-cell map: an unremapped index
+        // would make a click jump to whatever now sits on the stale position.
+        // A prompt inside the folded range has no line left to return to, so
+        // the pin drops rather than pointing at the placeholder.
+        self.viewport.pinned_prompt_message = self.viewport.pinned_prompt_message.and_then(remap);
         self.streaming_source_receipt = None;
         self.ocean_turn_history_start = self.ocean_turn_history_start.saturating_sub(n) + 1;
         self.ocean_receipt_settle_start = self
