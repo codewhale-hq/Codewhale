@@ -171,7 +171,7 @@ codewhale \
   -- "<task prompt>"
 ```
 
-`--no-project-config` 必须出现在子命令**之前**（和 `--skip-onboarding` 一样）。公开的分发器会解析它，并把它转发到 TUI 子命令之前；随后 `Exec` 会跳过按工作区区分的 `[workspace]`/`[projects]` 用户配置叠加层，使配置面只取决于显式的 `--config`。`crates/tui/tests/integration/verifiers_harness_contract.rs` 是这份契约的、不依赖提供商的验收锁。
+`--no-project-config` 必须出现在子命令**之前**（和 `--skip-onboarding` 一样）。公开的分发器会解析它，并把它转发到 TUI 子命令之前；随后 `Exec` 会跳过按工作区区分的 `[workspace]`/`[projects]` 用户配置覆盖层，使配置面只取决于显式的 `--config`。`crates/tui/tests/integration/verifiers_harness_contract.rs` 是这份契约的、不依赖提供商的验收锁。
 
 ### 未来的上游清单（不在本文范围内，不要执行）
 

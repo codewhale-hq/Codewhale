@@ -52,9 +52,9 @@ Echo GGUF 只有文本骨干，不是完整音频管线。
 | 1：本地多语 STT | [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR)，0.6B/1.7B、Apache-2.0 | 在已有语音选择器旁评估中文/方言及本地适配器；改默认值前验证硬件、延迟与失败时隐私。 |
 | 2：本地 TTS | [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS)，0.6B/1.7B、Apache-2.0；[CosyVoice](https://github.com/QwenAudio/CosyVoice)，`Fun-CosyVoice3-0.5B-2512` | 经现有 Engine 权限评估合成、设计及获准参考声音，独立于聊天提供商。 |
 | 2：时长受控配音 | [IndexTTS](https://github.com/index-tts/index-tts) | 官方使用 bilibili Model Use License Agreement；不能从 Index-Translate 或 fork 推断 Apache-2.0，需独立核对权重/条款。 |
-| 3：视频生成 | [xAI 视频 API](https://docs.x.ai/developers/model-capabilities/video/generation)，`grok-imagine-video-1.5` | 异步 `/v1/videos/generations` 与轮询；需类型化费用/任务授权、取消、持久身份及输出工件验证，不能借用聊天请求。 |
+| 3：视频生成 | [xAI 视频 API](https://docs.x.ai/developers/model-capabilities/video/generation)，`grok-imagine-video-1.5` | 异步 `/v1/videos/generations` 与轮询；需类型化费用/任务授权、取消、持久身份及输出产物验证，不能借用聊天请求。 |
 
-复用现有 Engine、权限门禁与工件回执。固定已审查运行时/权重，执行前明确后端与
+复用现有 Engine、权限门禁与产物回执。固定已审查运行时/权重，执行前明确后端与
 上传目的地，保留显式离线选择。下载、托管请求及声音样本上传仍需普通授权。
 记录实际失败、语言方向、许可范围与硬件证据。参见[提供商](PROVIDERS.md)、
 [工具](TOOL_SURFACE.md)、[插件](PLUGIN_AUTHORING.md)。

@@ -172,7 +172,7 @@ Codewhale Engine 是现有 Rust 执行运行时。[Runtime API](RUNTIME_API.md) 
 ### LLM 集成
 
 - **`client.rs`** - 现行 HTTP 客户端层：OpenAI 兼容、Anthropic 和 Responses
-  线格式适配器、DeepSeek 请求边界处理、重试策略和流式传输。提供商路由经共享的
+  线格式适配器、DeepSeek 请求边界处理、重试策略和流式。提供商路由经共享的
   配置与目录层落到这里。
 - **`llm_client/`** - LLM 客户端 trait、重试逻辑和错误分类（`LlmClient`、
   `RetryConfig`、`with_retry`），由 `client.rs` 使用；`mock.rs` 仅用于测试

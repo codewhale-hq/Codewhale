@@ -53,7 +53,7 @@ codewhale auth set --provider deepseek
 
 除 DeepSeek 外，Codewhale 还内置支持下面这些**常用提供商**（`provider` 后面的英文 ID 是配置和命令行里要用的名字，来自官方文档）。提供商列表更新很快，完整且最新的清单以 [PROVIDERS.md](PROVIDERS.md) 为准：
 
-**面向中国大陆的提供商示例（可达性以实际网络和账户为准）**
+**面向中国大陆的提供商示例（可达性以实际网络和账号为准）**
 
 | Provider ID | 提供商 | 说明 |
 |---|---|---|
@@ -101,7 +101,7 @@ codewhale auth set --provider deepseek
 | `edenai` | Eden AI | 模型聚合平台 |
 | `zenmux` | ZenMux | 模型聚合平台 |
 | `concentrate` | Concentrate | 聚合网关（OpenAI Responses 协议） |
-| `codewhale` | Codewhale | 使用 Codewhale 账户，按账户的模型目录选择协议 |
+| `codewhale` | Codewhale | 使用 Codewhale 账号，按账号的模型目录选择协议 |
 
 **本地/自建（是否需要 API key 取决于服务配置）**
 

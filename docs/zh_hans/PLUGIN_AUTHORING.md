@@ -292,7 +292,7 @@ npm 包）由 Codewhale 原生导入，而不是通过此脚本（`--bundle` 已
 `dsh.bundle.patch` 可以指定单个 patch 文件，也可以指定有序的文件列表。导入器只读取
 包内、非链接的文件（合计最多 64 个文件、1 MiB 的 patch 数据），然后在一个空 profile
 上应用 `insert` 和带键的覆盖。与上游的 `applyEntryPatches` 一致，覆盖会替换整个字段：
-`config` **不会**做深度合并。这不是完整的 profile 解析器：其他插件包、用户叠加层和
+`config` **不会**做深度合并。这不是完整的 profile 解析器：其他插件包、用户覆盖层和
 部署配置都不在其中。普通 YAML 标量遵循 YAML 1.2 core schema，与 DSH 自己的解析器一致。
 
 在可移植的声明式转换中，被禁用的组会把禁用状态传递给其后代。被禁用的 MCP 声明保持禁用。被禁用的 skill 会被
