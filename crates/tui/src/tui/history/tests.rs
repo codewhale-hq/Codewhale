@@ -4254,3 +4254,60 @@ fn resumed_tool_card_keeps_the_failure_it_recorded() {
         "a resumed failure keeps its output: {rendered}"
     );
 }
+
+#[test]
+fn resumed_view_image_failure_and_unpaired_call_do_not_fabricate_success() {
+    let failed_call = Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            execution_id: None,
+            id: "img-fail".to_string(),
+            name: "view_image".to_string(),
+            input: serde_json::json!({"path": "missing.png"}),
+            caller: None,
+            thought_signature: None,
+        }],
+    };
+    let failed_result = Message {
+        role: Role::User,
+        content: vec![ContentBlock::ToolResult {
+            execution_id: None,
+            tool_use_id: "img-fail".to_string(),
+            content: "image file not found".to_string(),
+            is_error: Some(true),
+            content_blocks: None,
+        }],
+    };
+    let failed_cells = super::history_cells_from_message_with_results(
+        &failed_call,
+        &[failed_call.clone(), failed_result],
+    );
+    let [HistoryCell::Tool(failed_tool)] = failed_cells.as_slice() else {
+        panic!("expected one failed view_image card, got {failed_cells:?}");
+    };
+    assert_eq!(failed_tool.status(), Some(ToolStatus::Failed));
+    assert!(!failed_tool.is_success());
+    let rendered = lines_text(&failed_cells[0].transcript_lines(100));
+    assert!(rendered.contains("image file not found"), "{rendered}");
+
+    let unpaired_call = Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            execution_id: None,
+            id: "img-orphan".to_string(),
+            name: "view_image".to_string(),
+            input: serde_json::json!({"path": "cut-off.png"}),
+            caller: None,
+            thought_signature: None,
+        }],
+    };
+    let unpaired_cells = super::history_cells_from_message_with_results(
+        &unpaired_call,
+        std::slice::from_ref(&unpaired_call),
+    );
+    let [HistoryCell::Tool(unpaired_tool)] = unpaired_cells.as_slice() else {
+        panic!("expected one stopped view_image card, got {unpaired_cells:?}");
+    };
+    assert_eq!(unpaired_tool.status(), Some(ToolStatus::Stopped));
+    assert!(!unpaired_tool.is_success());
+}

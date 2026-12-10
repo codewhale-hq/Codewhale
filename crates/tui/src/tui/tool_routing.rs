@@ -2300,6 +2300,7 @@ pub(super) fn restored_tool_cell(
     }
 
     if is_view_image_tool(semantic_name)
+        && status == ToolStatus::Success
         && let Some(path) = input.get("path").and_then(serde_json::Value::as_str)
     {
         let raw_path = PathBuf::from(path);

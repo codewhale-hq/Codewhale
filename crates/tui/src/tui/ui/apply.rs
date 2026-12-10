@@ -5429,11 +5429,16 @@ pub(crate) fn apply_loaded_session_with_goal(
         }
     };
     replay_outcomes_through(app, 0, messages.is_empty());
+    let replay_workspace = if session.metadata.workspace.as_os_str().is_empty() {
+        app.workspace.clone()
+    } else {
+        session.metadata.workspace.clone()
+    };
     for (message_index, msg) in messages.iter().enumerate() {
         let mut cells = crate::tui::history::history_cells_from_message_in_workspace(
             msg,
             &messages,
-            &app.workspace,
+            &replay_workspace,
             app.ui_locale,
         );
         if msg.role == "user"
