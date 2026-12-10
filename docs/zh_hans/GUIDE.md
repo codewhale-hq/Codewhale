@@ -61,7 +61,7 @@ docker run --rm -it \
   -v codewhale-home:/home/codewhale/.codewhale \
   -v "$PWD:/workspace" \
   -w /workspace \
-  ghcr.io/hmbown/codewhale:latest
+  ghcr.io/codewhale-hq/codewhale:latest
 ```
 
 把安装目录加入 PATH 后，从你希望它工作的仓库或目录启动 Codewhale：

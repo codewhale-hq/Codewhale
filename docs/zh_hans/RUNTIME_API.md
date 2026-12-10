@@ -2280,7 +2280,7 @@ basename 校验（无分隔符、无 `..`），列表有上限，读取是
   云电脑属于 Apps 控制面（Managed Computer 的 ASCII Box），
   而不是 Core 内的第二套权威
 
-远程 Codewhale 就是一个带令牌的 `serve --http` 运行时——这就是
+远程 Codewhale 就是一个带令牌的 `app-server --http` 运行时——这就是
 整个附着模型。这些路由描述并探测它；它们永不在本地机器上执行
 远程请求。
 
@@ -2955,7 +2955,7 @@ Fleet 流（`/v1/fleet/runs/{run_id}/events`）保留自己的结束帧，
 `http://127.0.0.1:1420`。要添加更多源站（例如
 在 Vite 默认的 `:5173` 上开发 UI 时），可用以下任一方式：
 
-- CLI 标志（可重复）：`codewhale serve --http --cors-origin http://localhost:5173`
+- CLI 标志（可重复）：`codewhale app-server --http --cors-origin http://localhost:5173`
 - 环境变量（逗号分隔）：`DEEPSEEK_CORS_ORIGINS="http://localhost:5173,http://localhost:8080"`
 - 配置（`~/.codewhale/config.toml`）：
   ```toml

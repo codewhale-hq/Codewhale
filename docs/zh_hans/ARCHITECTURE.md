@@ -265,7 +265,7 @@ Chat Completions 驱动回合。
 - **`purge.rs`** - 智能体驱动的上下文清除（精确移除/改写个别消息）
 - **`pricing.rs`** - 成本估算
 - **`prompts.rs`** - 系统提示词模板
-- **`runtime_api.rs`** - HTTP/SSE 运行时 API（`codewhale serve --http`）
+- **`runtime_api.rs`** - HTTP/SSE 运行时 API（`codewhale app-server --http`）
 - **`runtime_threads.rs`** - 持久化线程/回合/条目存储 + 可回放的事件时间线
 - **`task_manager.rs`** - 持久化队列、worker 池、任务时间线和产物（artifact）
 

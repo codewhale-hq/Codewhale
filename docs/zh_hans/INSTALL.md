@@ -1,7 +1,7 @@
 # 安装 Codewhale
 
 > 英文原文：[INSTALL.md](../INSTALL.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-10-19。按当前英文源码复核；下文 v0.10.0 安装记录与附录的原始测试范围保留，不能当作 v0.10.1 发布安装回执。
+> 最后与英文同步日期（last synced with English revision）：2026-12-09。按当前英文源码复核；下文 v0.10.0 安装记录与附录的原始测试范围保留，不能当作后续发布安装回执。
 
 Codewhale 是一个在终端里运行的开源编码智能体（coding agent）。你交给它一个任务（"修复失败的测试"、"加一个 CLI 参数"），它会读取你的仓库、编辑文件并运行命令。在默认的 **Accept Edits**（接受编辑）权限级别下，它会立即应用仓库内的文件编辑（并给你看 diff），每条 shell 命令之前仍会询问，所以请先提交或暂存你在意的改动。**Ask**（询问；用 `Shift+Tab` 拨盘或 `/config` 选择）在每次编辑之前也会询问。它支持多家模型提供商，默认是 **DeepSeek**。
 
@@ -51,7 +51,7 @@ curl -fsSL https://codewhale.net/install.sh | sh
 #    how to undo it; --no-modify-path skips that). Shells that are already open do not
 #    reread the profile, so use it in this one now, then check it.
 export PATH="$HOME/.local/bin:$PATH"; hash -r
-codewhale --version          # -> codewhale 0.10.0 (1be1a703b975)
+codewhale --version          # -> codewhale <version> (<release-commit>)
 
 # 3. Give it a DeepSeek API key (from https://platform.deepseek.com/api_keys).
 codewhale auth set --provider deepseek    # prompts for the key; nothing is echoed
@@ -230,7 +230,7 @@ curl -fsSL https://codewhale.net/install.sh | sh -s -- --help
 ### 验证
 
 ```bash
-codewhale --version     # codewhale 0.10.0 (1be1a703b975)
+codewhale --version     # codewhale <version> (<release-commit>)
 codew --version         # same
 codewhale doctor        # diagnostics; see the note in §8 about what it does NOT check
 ```
@@ -239,7 +239,7 @@ codewhale doctor        # diagnostics; see the note in §8 about what it does NO
 
 * 已安装的就是同一版本：无害。它会打印 `Already installed: …` 并以 0 退出。
 * 已安装的是不同版本：它会**拒绝**（`codewhale install: refusing to replace existing …/codewhale`），以 1 退出，并且不改动任何东西。拒绝之前它已经下载了发布包。请改用 [`codewhale update`](#7-更新与回滚)。
-* 是同一版本但不是发布构建（本地 `cargo build` 会报告 `0.10.2 (dev)`）：`codewhale update` 仍会用发布产物覆盖它，因为这种构建没有需要保留的发布溯源信息。
+* 是同一版本但不是发布构建（本地 `cargo build` 会报告 `<version> (dev)`）：`codewhale update` 仍会用发布产物覆盖它，因为这种构建没有需要保留的发布溯源信息。
 * 主动替换：`CODEWHALE_FORCE_REINSTALL=1` 会替换安装目录中不同的 `codewhale`/`codew`，并把每个旧文件保留在同目录的 `<名称>.bak-<UTC 时间戳>`。它绝不替换符号链接或非普通文件，也绝不替换受管目录中的文件。
 
 ### 升级 / 卸载
@@ -490,7 +490,7 @@ codewhale update
 
 它会把 `codewhale` **和** `codew` 一起更新，在测试机上用了 10 秒。再运行一次会得到 `Already up to date; no download needed.`。其他选项：`--beta` 和 `--proxy <URL>`。
 
-不是发布构建的构建会在 `codewhale --version` 中显示自己的来源（本地构建是 `0.10.2 (dev)`，发布构建是提交哈希）。`codewhale update` 比较的是发布产物而不只是版本号，因此同版本的 `(dev)` 构建会被发布产物替换，而不是永远报告 "Already up to date"。
+不是发布构建的构建会在 `codewhale --version` 中显示自己的来源（本地构建是 `<version> (dev)`，发布构建是提交哈希）。`codewhale update` 比较的是发布产物而不只是版本号，因此同版本的 `(dev)` 构建会被发布产物替换，而不是永远报告 "Already up to date"。
 
 <a id="automatic-updates"></a>
 
@@ -1045,7 +1045,7 @@ Scoop 清单维护在本仓库的发布工作流之外，可能落后于 GitHub/
 
 WinGet 将 **`HunterBown.CodeWhale`** 安装为便携式 x64 命令 `codewhale`。
 它下载 `codewhale-tui-windows-x64.exe`，并声明依赖 Microsoft Visual C++ 2015+ x64 运行库。
-[已发布的 0.10.2 清单](https://github.com/microsoft/winget-pkgs/tree/master/manifests/h/HunterBown/CodeWhale/0.10.2)
+[Published manifests](https://github.com/microsoft/winget-pkgs/tree/master/manifests/h/HunterBown/CodeWhale)
 
 ```powershell
 winget install HunterBown.CodeWhale
