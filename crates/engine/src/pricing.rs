@@ -3594,8 +3594,8 @@ mod tests {
             ("gpt-5.5", 0.50, 5.00, 30.00),
             // GPT-5.5 Pro has no cached-input discount: cache-hit == input.
             ("gpt-5.5-pro", 30.00, 30.00, 180.00),
-            ("gpt-5.6", 0.40, 4.00, 20.00),
-            ("gpt-5.6-sol", 0.40, 4.00, 20.00),
+            ("gpt-5.6", 0.50, 5.00, 30.00),
+            ("gpt-5.6-sol", 0.50, 5.00, 30.00),
             ("gpt-5.6-terra", 0.20, 2.00, 12.00),
             ("gpt-5.6-luna", 0.02, 0.20, 1.20),
             ("gpt-5-codex", 0.125, 1.25, 10.00),
@@ -3804,7 +3804,7 @@ mod tests {
         )
         .expect("provider catalog write price");
 
-        assert!((estimate.usd - 0.40).abs() < f64::EPSILON);
+        assert!((estimate.usd - 0.2752).abs() < f64::EPSILON);
         assert_eq!(estimate.cny, 0.0);
     }
 
@@ -5577,8 +5577,8 @@ mod tests {
             (
                 "gemini-4-carbon",
                 "models/gemini-4-carbon",
-                0.30,
-                "in $2.00 · out $10.00",
+                0.60,
+                "in $4.00 · out $20.00",
             ),
         ] {
             let bare = audit_turn_cost_for_provider_on_endpoint_for_identity_at(

@@ -5458,27 +5458,27 @@
         "source": "preserved exact bundled reference; not endpoint/account pricing"
       },
       "openai/gpt-5.6": {
-        "cache_read": 0.4,
-        "input": 4.0,
-        "output": 20.0,
+        "cache_read": 0.5,
+        "input": 5.0,
+        "output": 30.0,
         "source": "preserved exact cited reference; not endpoint/account pricing"
       },
       "openai/gpt-5.6-sol": {
-        "cache_read": 0.4,
-        "input": 4.0,
-        "output": 20.0,
+        "cache_read": 0.5,
+        "input": 5.0,
+        "output": 30.0,
         "source": "preserved exact cited reference; not endpoint/account pricing"
       },
       "gpt-5.6": {
-        "cache_read": 0.4,
-        "input": 4.0,
-        "output": 20.0,
+        "cache_read": 0.5,
+        "input": 5.0,
+        "output": 30.0,
         "source": "preserved exact cited reference; not endpoint/account pricing"
       },
       "gpt-5.6-sol": {
-        "cache_read": 0.4,
-        "input": 4.0,
-        "output": 20.0,
+        "cache_read": 0.5,
+        "input": 5.0,
+        "output": 30.0,
         "source": "preserved exact cited reference; not endpoint/account pricing"
       },
       "openai/gpt-5.6-terra": {

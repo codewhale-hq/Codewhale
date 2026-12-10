@@ -3782,7 +3782,7 @@ mod tests {
         let offline = route.audit(&usage);
         assert_eq!(
             offline.estimate.expect("bundled OpenRouter price").usd,
-            0.15
+            0.113
         );
         assert_eq!(
             offline.provenance,
@@ -5372,11 +5372,11 @@ mod tests {
         for (model, expected_usd) in [
             (
                 "gemini-4-carbon",
-                4_963.0 * 2e-6 + 131_324.0 * 0.1e-6 + 46.0 * 10e-6,
+                4_963.0 * 4e-6 + 131_324.0 * 0.2e-6 + 46.0 * 20e-6,
             ),
             (
                 "models/gemini-4-carbon",
-                4_963.0 * 2e-6 + 131_324.0 * 0.1e-6 + 46.0 * 10e-6,
+                4_963.0 * 4e-6 + 131_324.0 * 0.2e-6 + 46.0 * 20e-6,
             ),
             (
                 "gemini-4-hydrogen",
