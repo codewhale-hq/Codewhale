@@ -36,7 +36,7 @@ role = "NOT a competing source of truth. Preferred metadata is the live Models.d
 source = "Rows are projected unedited from Models.dev onto the fields models_dev.rs reads; provider headers, id mapping, defaults and canonical joins come from scripts/catalog/models_dev_seed.toml."
 corrections = "Deliberate holds (withheld prices, clamped limits) are not in this file. They live in crates/config/assets/catalog_corrections.json and apply to this seed and to live refresh alike."
 default_rows = "Each provider's `default: true` wire id equals that provider's built-in DEFAULT_*_MODEL so RouteResolver::new() and the descriptor stay in agreement when offline."
-pending_release_metadata = "GLM-5.3 remains the default direct Z.ai model (DEFAULT_ZAI_MODEL; docs.z.ai/devpack/overview and docs.z.ai/devpack/latest-model, recorded 2026-08-13). GLM-5.4 is live on the Z.ai / BigModel GLM Coding Plan for all plan tiers (docs.z.ai/guides/llm/glm-5.4 and docs.bigmodel.cn/cn/guide/models/glm-5.4, recorded 2026-11-27) and is selectable explicitly; first-party wire id is GLM-5.4 and Models.dev does not list it yet (checked 2026-11-27), so it ships as a curated row. Vision input is new in GLM-5.4: the docs list video/image/text/file input, so attachment and modalities carry image, video and pdf, with 1M context and 128K (131072) maximum output. Explicit GLM-5.4/GLM-5.3/GLM-5.2/GLM-5.1 selections keep their own ids. Pricing stays absent for GLM-5.4 and GLM-5.3: the Coding Plan publishes credit multipliers, not a USD PAYG row we can stand behind, and the pay-as-you-go Model API is not open for GLM-5.4 yet (pending security assessment). GLM-5.4 thinking details are not fully documented yet; its reasoning_options mirror GLM-5.2/5.3 until Z.ai publishes distinct 5.4 effort numbers. Codewhale still sends the selected picker id; do not send a [1m] suffix. Scope stays first-party Z.ai plus the OpenRouter mirror; add third-party gateway rows only against that gateway's own published roster."
+pending_release_metadata = "GLM-5.3 remains the default direct Z.ai model (DEFAULT_ZAI_MODEL; docs.z.ai/devpack/overview and docs.z.ai/devpack/latest-model, recorded 2026-08-13). GLM-5.4 is live on the Z.ai / BigModel GLM Coding Plan for all plan tiers (docs.z.ai/guides/llm/glm-5.4 and docs.bigmodel.cn/cn/guide/models/glm-5.4, recorded 2026-11-27) and is selectable explicitly; first-party wire id is GLM-5.4 and Models.dev lists it as glm-5.4 (checked 2026-12-09), so the seed derives that row while preserving the GLM-5.4 wire id. Vision input is new in GLM-5.4: the docs list video/image/text/file input, so attachment and modalities carry image, video and pdf, with 1M context and 128K (131072) maximum output. Explicit GLM-5.4/GLM-5.3/GLM-5.2/GLM-5.1 selections keep their own ids. Codewhale corrections withhold pricing for GLM-5.4 and GLM-5.3: the Coding Plan bills credit multipliers, and upstream pay-as-you-go metadata does not price that plan route. GLM-5.4 reasoning_options are derived from the pinned Models.dev row. Codewhale still sends the selected picker id; do not send a [1m] suffix. Scope stays first-party Z.ai plus the OpenRouter mirror; add third-party gateway rows only against that gateway's own published roster."
 
 # Canonical entries retain the upstream lab/model identities; provider wire
 # ids and configured model selections stay in their own provider rows.
@@ -78,7 +78,7 @@ models = [
   "GLM-5.2",
   "GLM-5.3",
   "GLM-5.3-Flash",
-  { id = "GLM-5.4", curated = true },
+  "GLM-5.4",
   "glm-5.1",
   "GLM-5-Turbo",
 ]
@@ -278,7 +278,6 @@ models = [
   "z-ai/glm-5.2",
   "z-ai/glm-5.3",
   "z-ai/glm-5.3-flash",
-  "dots-studio/dots-3-note-preview:free",
   "tencent/hy4",
 ]
 
@@ -381,7 +380,7 @@ models = [
   "step-3.5-flash",
   "step-3.5-flash-2603",
   "step-3.7-flash",
-  { id = "step-5", curated = true },
+  "step-5",
   "step-5-preview",
 ]
 
@@ -418,7 +417,7 @@ npm = "@ai-sdk/openai-compatible"
 env = ["ORCAROUTER_API_KEY"]
 default = "deepseek/deepseek-v4.1-flash-1017"
 models = [
-  { id = "deepseek/deepseek-v4.1-flash-1017", curated = true },
+  "deepseek/deepseek-v4.1-flash-1017",
   "deepseek/deepseek-v4-pro-0813",
   "deepseek/deepseek-v4-flash-0731",
   "z-ai/glm-5.3",
@@ -501,66 +500,3 @@ open_weights = true
 modalities = { "input" = ["text"], "output" = ["text"] }
 limit = { "context" = 1000000, "output" = 384000 }
 cost = { "input" = 1.2, "output" = 1.2, "cache_read" = 0.6 }
-
-[[curated]]
-provider = "orcarouter"
-id = "deepseek/deepseek-v4.1-flash-1017"
-reason = "OrcaRouter's published feed stopped at 2026-08-27 and does not list this id, yet it is the shipped descriptor default. OrcaRouter publishes no price for it and marks up the sibling flash rows, so no USD row is asserted here. Metadata mirrors the same id under other providers in the 2026-10-23 upstream document. The row exists so the default survives an offline or past-TTL start."
-
-[curated.row]
-name = "DeepSeek V4.1 Flash 1017"
-family = "deepseek-flash"
-attachment = false
-reasoning = true
-reasoning_options = [{ "type" = "toggle" }, { "type" = "effort", "values" = ["low", "high", "max"] }]
-interleaved = { "field" = "reasoning_content" }
-tool_call = true
-structured_output = true
-temperature = true
-open_weights = true
-knowledge = "2025-05"
-release_date = "2026-10-17"
-last_updated = "2026-10-17"
-modalities = { "input" = ["text"], "output" = ["text"] }
-limit = { "context" = 1000000, "output" = 384000 }
-
-[[curated]]
-provider = "zai"
-id = "GLM-5.4"
-reason = "GLM-5.4 is live on the Z.ai / BigModel GLM Coding Plan for all plan tiers (docs.z.ai/guides/llm/glm-5.4 and docs.bigmodel.cn/cn/guide/models/glm-5.4, recorded 2026-11-27); the Models.dev zai provider row does not list it yet (checked 2026-11-27), so it ships as a curated row. Models.dev does carry a canonical `zhipuai/glm-5.4` row (first seen 2026-11-23) whose facts match this row exactly: 1M context, 131072 maximum output, text/image/video/pdf input, attachment, reasoning, and open_weights false. First-party wire id is GLM-5.4; no OpenRouter mirror row exists yet. The pay-as-you-go Model API is not open for GLM-5.4 yet (pending security assessment), and the Coding Plan bills credit multipliers, so no USD cost row is asserted here."
-
-[curated.row]
-name = "GLM-5.4"
-description = "Multimodal GLM flagship model for coding, agents, and complex project delivery"
-family = "glm"
-release_date = "2026-11-23"
-last_updated = "2026-11-23"
-attachment = true
-reasoning = true
-reasoning_options = [{ "type" = "effort", "values" = ["low", "high", "max"] }]
-interleaved = { "field" = "reasoning_content" }
-tool_call = true
-structured_output = true
-temperature = true
-open_weights = false
-modalities = { "input" = ["text", "image", "video", "pdf"], "output" = ["text"] }
-limit = { "context" = 1000000, "output" = 131072 }
-
-[[curated]]
-provider = "stepfun"
-id = "step-5"
-reason = "StepFun released step-5 GA (live-verified on Step Plan: 609ms one-shot, multi-step tools, prompt caching; same Step 5 architecture as step-5-preview). Upstream models.dev has not yet published step-5 or GA PAYG pricing, so cost is omitted until StepFun publishes GA PAYG rates."
-
-[curated.row]
-name = "Step 5"
-family = "step"
-attachment = true
-reasoning = true
-reasoning_options = [{ "type" = "effort", "values" = ["low", "medium", "high"] }]
-interleaved = { "field" = "reasoning_content" }
-tool_call = true
-structured_output = true
-temperature = true
-open_weights = true
-modalities = { "input" = ["text", "image", "video"], "output" = ["text"] }
-limit = { "context" = 1000000, "input" = 1000000, "output" = 65536 }

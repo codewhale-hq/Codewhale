@@ -1329,7 +1329,7 @@ fn default_resolver_yields_real_facts_from_bundled_catalog() {
     let glm51 = r
         .resolve(&req(Some(ProviderKind::Zai), Some("glm-5.1")))
         .expect("Z.ai glm-5.1 should resolve from the bundled catalog");
-    assert_eq!(glm51.limits().context_tokens, Some(200_000));
+    assert_eq!(glm51.limits().context_tokens, Some(202_752));
     assert!(matches!(
         glm51.pricing(),
         Some(super::candidate::PricingSku::Token { .. })

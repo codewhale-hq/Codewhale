@@ -64,7 +64,7 @@
     {
       "provider": "zai",
       "id": "GLM-5.4",
-      "pricing_withheld": "GLM-5.4 ships on the GLM Coding Plan, which bills credit multipliers, not USD per token; its pay-as-you-go Model API is not open yet (pending security assessment), so no USD row exists to stand behind; see the seed's pending_release_metadata."
+      "pricing_withheld": "Codewhale's default Z.ai route uses the GLM Coding Plan, which bills credit multipliers, not USD per token. Models.dev pay-as-you-go metadata does not price this plan route; see the seed's pending_release_metadata."
     },
     {
       "provider": "novita",

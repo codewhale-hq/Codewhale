@@ -1127,7 +1127,7 @@ fn bundled_asset_yields_real_chat_offerings_for_key_models() {
     );
     assert!(
         glm54.cost.is_none(),
-        "GLM-5.4 has no USD PAYG row: Coding Plan credit multipliers only"
+        "GLM-5.4 Coding Plan pricing must not inherit USD PAYG metadata"
     );
 
     let kimi_k27 = find(&rows, "moonshot", "kimi-k2.7-code");
@@ -1518,7 +1518,16 @@ fn stepfun_bundled_coding_models_preserve_default_and_plan_pricing_boundary() {
         assert!(row.cost.is_none(), "Step Plan shares ids, not PAYG billing");
         assert_eq!(row.modalities.as_ref().unwrap().output, ["text"]);
     }
-    for model_id in ["step-5", "step-5-preview"] {
+    for (model_id, expected_efforts) in [
+        (
+            "step-5",
+            serde_json::json!(["low", "medium", "high", "xhigh", "max"]),
+        ),
+        (
+            "step-5-preview",
+            serde_json::json!(["low", "medium", "high"]),
+        ),
+    ] {
         let step5 = rows
             .iter()
             .find(|row| row.wire_model_id == model_id)
@@ -1529,10 +1538,7 @@ fn stepfun_bundled_coding_models_preserve_default_and_plan_pricing_boundary() {
             step5.modalities.as_ref().unwrap().input,
             ["text", "image", "video"]
         );
-        assert_eq!(
-            step5.reasoning_options[0]["values"],
-            serde_json::json!(["low", "medium", "high"])
-        );
+        assert_eq!(step5.reasoning_options[0]["values"], expected_efforts);
     }
     let march = rows
         .iter()
