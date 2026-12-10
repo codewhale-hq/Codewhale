@@ -8915,6 +8915,48 @@ mod tests {
         assert!(app.viewport.pinned_prompt_area.is_none());
     }
 
+    /// A chosen answer rejoins the conversation as the person's own message, so
+    /// the pinned header must be able to carry it and a click must be able to
+    /// return to it. This walks that contract: the answer is added the way the
+    /// submit path adds it, then scrolled above the viewport.
+    #[test]
+    fn an_answer_message_becomes_a_pinned_jump_target() {
+        let mut app = create_test_app();
+        app.pin_last_prompt = true;
+        app.use_mouse_capture = true;
+        app.add_message(HistoryCell::User {
+            content: "keep this goal visible".into(),
+        });
+        for index in 0..6 {
+            app.add_message(HistoryCell::Assistant {
+                content: format!("working {index}"),
+                streaming: false,
+            });
+        }
+
+        crate::tui::ui::record_user_input_answer(&mut app, Some("Ship it".into()));
+        let answer = app.history.len() - 1;
+        for index in 0..8 {
+            app.add_message(HistoryCell::Assistant {
+                content: format!("after {index}"),
+                streaming: false,
+            });
+        }
+
+        let area = Rect::new(2, 5, 48, 5);
+        let _ = ChatWidget::new_with_ocean_elapsed(&mut app, area, 0);
+
+        assert_eq!(
+            app.viewport.pinned_prompt_message,
+            Some(answer),
+            "the header must name the answer once it scrolls above the viewport"
+        );
+        assert!(
+            app.pinned_prompt_target_line().is_some(),
+            "the answer must stay addressable for the click that returns to it"
+        );
+    }
+
     /// Reserving the header row must re-resolve against the final viewport:
     /// when the newest prompt's first line is exactly the full-height top row
     /// (a turn that fills the screen), the reserved viewport moves that line

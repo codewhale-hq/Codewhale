@@ -3945,6 +3945,35 @@ pub(crate) fn apply_hotbar_setup_saved(
     app.needs_redraw = true;
 }
 
+/// Rejoin a delivered choice to the conversation as the person's own message.
+///
+/// A choice is something they said, so it belongs in the transcript rather
+/// than only inside the tool card that asked for it. As a real message it also
+/// becomes a jump target: the pinned prompt header carries it once it scrolls
+/// above the viewport, and a click returns to it.
+///
+/// The text is resolved before the request is settled, because settling drops
+/// the question headers the text is built from.
+///
+/// The call card that asked the question is still an active-cell entry while
+/// the turn is parked on it, so the answer must not simply be appended to
+/// history — it would paint above the very call that asked for it. Flushing
+/// first lands that card, and only then does the answer become the next
+/// history cell. Flushing here rather than waiting for the turn to end is what
+/// makes the answer behave like an ordinary prompt: it is addressable at once,
+/// so the pinned header can carry it and jump back to it while the turn is
+/// still running.
+pub(crate) fn record_user_input_answer(app: &mut App, answer: Option<String>) {
+    let Some(message) = answer
+        .filter(|content| !content.trim().is_empty())
+        .map(|content| HistoryCell::User { content })
+    else {
+        return;
+    };
+    app.flush_active_cell();
+    app.add_message(message);
+}
+
 pub(crate) fn settle_user_input_request(app: &mut App, tool_id: &str) -> bool {
     app.retire_action_notices(Some(tool_id));
     let removed_view = app.view_stack.remove_user_input_by_id(tool_id);

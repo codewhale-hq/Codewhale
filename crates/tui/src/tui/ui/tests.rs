@@ -36232,6 +36232,91 @@ async fn notification_approval_settlement_retires_the_prompt_and_preserves_warni
 }
 
 #[test]
+fn a_delivered_choice_rejoins_the_transcript_as_the_persons_message() {
+    let _guard = crate::test_support::lock_test_env();
+    let mut app = create_test_app();
+    let before = app.history.len();
+
+    crate::tui::ui::record_user_input_answer(&mut app, Some("Ship it".into()));
+
+    assert_eq!(app.history.len(), before + 1);
+    match app.history.last() {
+        Some(crate::tui::history::HistoryCell::User { content }) => {
+            assert_eq!(content, "Ship it");
+        }
+        other => panic!("expected a user message, got {other:?}"),
+    }
+}
+
+/// The question parks the turn while its card is still an active-cell entry.
+/// Appending the answer straight to history would paint it above the very call
+/// that asked for it, so the card is landed first and the answer follows it.
+/// The answer must reach history at once — not at turn end — because that is
+/// what lets the pinned header carry it and jump back to it mid-turn.
+#[test]
+fn an_answer_lands_after_the_call_that_asked_for_it_and_is_jumpable_at_once() {
+    let _guard = crate::test_support::lock_test_env();
+    let mut app = create_test_app();
+    app.add_message(crate::tui::history::HistoryCell::User {
+        content: "ask me something".into(),
+    });
+    let history_before = app.history.len();
+
+    crate::tui::tool_routing::handle_tool_call_started(
+        &mut app,
+        "call-1",
+        "request_user_input",
+        &serde_json::json!({"questions": []}),
+    );
+    assert_eq!(
+        app.active_cell
+            .as_ref()
+            .map_or(0, |active| active.entry_count()),
+        1,
+        "the call card is still in the active cell while it waits"
+    );
+
+    crate::tui::ui::record_user_input_answer(&mut app, Some("Ship it".into()));
+
+    let tail: Vec<_> = app.history[history_before..].to_vec();
+    assert_eq!(tail.len(), 2, "the card and the answer, both in history");
+    assert!(
+        matches!(
+            tail.first(),
+            Some(crate::tui::history::HistoryCell::Tool(_))
+        ),
+        "the call card lands before its answer"
+    );
+    assert!(
+        matches!(&tail[1], crate::tui::history::HistoryCell::User { content } if content == "Ship it"),
+        "the answer is a real history cell while the turn is still running"
+    );
+    assert_eq!(
+        app.active_cell
+            .as_ref()
+            .map_or(0, |active| active.entry_count()),
+        0,
+        "the turn keeps running with an empty active cell"
+    );
+}
+
+#[test]
+fn a_skipped_question_adds_no_message_to_the_transcript() {
+    let _guard = crate::test_support::lock_test_env();
+    let mut app = create_test_app();
+    let before = app.history.len();
+
+    crate::tui::ui::apply::record_user_input_answer(&mut app, None);
+    crate::tui::ui::apply::record_user_input_answer(&mut app, Some("   ".into()));
+
+    assert_eq!(
+        app.history.len(),
+        before,
+        "nothing was said, so nothing joins the transcript"
+    );
+}
+
+#[test]
 fn notification_input_failure_keeps_the_request_and_success_retires_only_its_action() {
     let _guard = crate::test_support::lock_test_env();
     let mut app = create_test_app();

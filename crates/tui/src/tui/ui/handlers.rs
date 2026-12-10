@@ -2366,10 +2366,21 @@ pub(crate) async fn handle_view_events(
                 .await?;
             }
             ViewEvent::UserInputSubmitted { tool_id, response } => {
+                let answer = crate::tui::user_input::answer_transcript_text(
+                    app.pending_user_input_prompt
+                        .as_ref()
+                        .filter(|(id, _)| id == &tool_id)
+                        .map(|(_, request)| request),
+                    &response,
+                );
                 let result = engine_handle
                     .submit_user_input(tool_id.clone(), response)
                     .await;
+                let delivered = result.is_ok();
                 apply_user_input_submission_result(app, &tool_id, result);
+                if delivered {
+                    crate::tui::ui::apply::record_user_input_answer(app, answer);
+                }
             }
             ViewEvent::UserInputCancelled { tool_id } => {
                 // A cancel is an answer too: when it cannot reach the engine
