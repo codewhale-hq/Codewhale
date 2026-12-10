@@ -44,7 +44,9 @@ visible credit in commits, the changelog or release notes, and this contributor 
 **Contributions**
 
 - **[laozidabo](https://github.com/laozidabo)** — updated `pet/tui/Cargo.lock` security dependencies ([#7742](https://github.com/codewhale-hq/Codewhale/pull/7742)) and reconciled bundled Models.dev curated selections and corrections ([#7744](https://github.com/codewhale-hq/Codewhale/issues/7744)).
-- **[SparkofSpike](https://github.com/SparkofSpike)** — unified Simplified Chinese documentation, glossary, website dictionary, and TUI `zh-Hans` locale terminology ([#7740](https://github.com/codewhale-hq/Codewhale/pull/7740), [#7741](https://github.com/codewhale-hq/Codewhale/pull/7741)).
+- **[SparkofSpike](https://github.com/SparkofSpike)** — unified Simplified Chinese documentation, glossary, website dictionary, and TUI `zh-Hans` locale terminology ([#7740](https://github.com/codewhale-hq/Codewhale/pull/7740), [#7741](https://github.com/codewhale-hq/Codewhale/pull/7741)) and restored every persisted tool card when a session resumes ([#7745](https://github.com/codewhale-hq/Codewhale/pull/7745)).
+- **[asto18089](https://github.com/asto18089)** — reported and scoped omitting the dangling `## Authority Recap` trailer when a base-prompt constitution override lacks `### Whose word wins` ([#7720](https://github.com/codewhale-hq/Codewhale/issues/7720)).
+- **[NginxL](https://github.com/NginxL)** — first contribution: clarified desktop (`codewhale-app`) and hosted-platform (`codewhale-platform`) repository boundaries in `CONTRIBUTING.md` and `docs/WEB.md` ([#7732](https://github.com/codewhale-hq/Codewhale/pull/7732), following [luochen211](https://github.com/luochen211)'s report in [#7724](https://github.com/codewhale-hq/Codewhale/issues/7724)).
 
 </details>
 
