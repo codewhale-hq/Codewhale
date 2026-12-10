@@ -738,18 +738,27 @@ assert.match(npmJob[1], /package-manager-cache: false/);
 assert.match(npmJob[1], /npm install --global npm@12\.0\.2/);
 const npmTagGate = namedStep(release, "Revalidate release tag before npm publish");
 const npmAssetGate = namedStep(release, "Revalidate public release assets");
+const npmCheckoutGate = namedStep(release, "Require clean release tag checkout before packing npm payload");
+const npmPackVerify = namedStep(release, "Pack and verify exact npm release payload");
 const npmPublish = namedStep(release, "Publish npm wrapper with trusted publishing");
 assert.match(npmTagGate, /verify-remote-tag\.sh/);
 assert.match(npmAssetGate, /verify-release-assets\.sh/);
 assert.match(npmAssetGate, /GH_TOKEN: \$\{\{ github\.token \}\}/);
+assert.match(npmCheckoutGate, /require-release-tag-checkout\.sh/);
+assert.match(npmPackVerify, /npm-wrapper-smoke\.js \\\n\s+--pack-and-verify/);
+assert.match(npmPackVerify, /--write-tarball-path "\$\{RUNNER_TEMP\}\/npm-tarball\.txt"/);
 assert.match(npmPublish, /working-directory: npm\/codewhale/);
 assert.match(npmPublish, /GH_TOKEN: \$\{\{ github\.token \}\}/);
-assert.match(npmPublish, /npm publish --access public/);
+assert.match(npmPublish, /npm publish "\$\{tarball\}" --access public/);
 assert.doesNotMatch(npmJob[1], /NPM_TOKEN|NODE_AUTH_TOKEN|secrets\./);
 assert.ok(
   release.indexOf("Revalidate public release assets") <
-    release.indexOf("Publish npm wrapper with trusted publishing"),
-  "npm publication must follow the public exact-asset gate",
+    release.indexOf("Require clean release tag checkout before packing npm payload") &&
+    release.indexOf("Require clean release tag checkout before packing npm payload") <
+      release.indexOf("Pack and verify exact npm release payload") &&
+    release.indexOf("Pack and verify exact npm release payload") <
+      release.indexOf("Publish npm wrapper with trusted publishing"),
+  "npm publication must follow the public exact-asset gate, clean tag checkout, and exact packed-tarball verification",
 );
 
 const cratesJob = jobBlock(release, "crates");

@@ -513,20 +513,34 @@ jobs:
       - name: Test npm wrapper
         working-directory: npm/codewhale
         run: npm test
+      - name: Require clean release tag checkout before packing npm payload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/release/require-release-tag-checkout.sh "${{ needs.resolve.outputs.version }}"
+      - name: Pack and verify exact npm release payload
+        env:
+          CODEWHALE_FORCE_DOWNLOAD: "1"
+          CODEWHALE_GITHUB_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/release/npm-wrapper-smoke.js \
+            --pack-and-verify \
+            --package-dir npm/codewhale \
+            --pack-dir "${RUNNER_TEMP}/npm-pack" \
+            --write-tarball-path "${RUNNER_TEMP}/npm-tarball.txt"
       - name: Publish npm wrapper with trusted publishing
         working-directory: npm/codewhale
         env:
-          # npm runs prepublishOnly in this step; that guard revalidates the
-          # public GitHub Release and therefore needs the same read token as
-          # the explicit asset gate above.
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ needs.resolve.outputs.prerelease }}
         run: |
           set -euo pipefail
+          tarball="$(cat "${RUNNER_TEMP}/npm-tarball.txt")"
+          test -f "${tarball}"
           if [[ "${PRERELEASE}" == "true" ]]; then
-            npm publish --access public --tag next
+            npm publish "${tarball}" --access public --tag next
           else
-            npm publish --access public
+            npm publish "${tarball}" --access public
           fi
 
   crates:
