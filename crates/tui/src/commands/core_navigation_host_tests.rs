@@ -375,6 +375,7 @@ fn home_dashboard_localizes_in_zh_hans() {
 
 #[cfg(test)]
 mod home {
+    use crate::tui::views::ModalKind;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     #[test]
@@ -498,6 +499,53 @@ mod home {
         let result = crate::commands::execute("/home", &mut app);
         assert!(result.is_error);
         assert!(!app.launch.visible);
+    }
+
+    /// A question parked on the person is a wait on them, not work Home could
+    /// disturb. Home must open so its "Action required" row can carry the way
+    /// back to a card that was buried or dropped; the row then raises the
+    /// question and the answer still reaches the same engine request.
+    #[test]
+    fn home_opens_on_an_unanswered_question_and_the_row_raises_it() {
+        let mut app = crate::tui::test_support::test_app_with_options(
+            crate::tui::test_support::test_tui_options("."),
+        );
+        app.launch.dismiss();
+        app.is_loading = true;
+        app.pending_user_input_prompt = Some((
+            "tool-call-home".to_string(),
+            codewhale_engine::tools::user_input::UserInputRequest {
+                require_typed_answers: false,
+                questions: vec![codewhale_engine::tools::user_input::UserInputQuestion {
+                    id: "pick".into(),
+                    header: "Which provider".into(),
+                    question: "Pick one".into(),
+                    detail: None,
+                    intent: None,
+                    options: Vec::new(),
+                    multi_select: false,
+                    allow_free_text: true,
+                }],
+            },
+        ));
+
+        let result = crate::commands::execute("/home", &mut app);
+        assert!(!result.is_error, "a pending question must not block Home");
+        assert!(app.launch.visible);
+
+        // The card owns a row for the question, and running it brings the
+        // card that answers it back to the front.
+        crate::tui::underwater::refresh_launch_row_hitboxes(
+            &mut app,
+            ratatui::layout::Rect::new(0, 0, 100, 30),
+        );
+        let rows = crate::tui::underwater::launch_rows_for_app(&app);
+        assert_eq!(
+            rows.first().map(|row| row.id.clone()),
+            Some(crate::tui::app::LaunchRowId::AnswerQuestion)
+        );
+        assert!(crate::tui::underwater::reopen_pending_question(&mut app));
+        assert_eq!(app.view_stack.top_kind(), Some(ModalKind::UserInput));
     }
 }
 

@@ -103,7 +103,17 @@ impl CommandNavigationContext for NavigationAdapter<'_> {
     }
 
     fn home_is_blocked(&self) -> bool {
-        self.host.app.borrow().session_transition_blocked()
+        let app = self.host.app.borrow();
+        // A question parked on the person is a wait on them, not work that
+        // Home could disrupt: nothing is streaming, and every answer goes
+        // back through the same engine request. Home is also the only surface
+        // that carries the way back to a question whose card was buried or
+        // dropped, so refusing it here would hide that door exactly when it
+        // is needed.
+        if app.pending_user_input_prompt.is_some() {
+            return false;
+        }
+        app.session_transition_blocked()
     }
 
     fn restore_home(&mut self) {
