@@ -48,6 +48,12 @@ weaken the configured approval and sandbox policies.
 
 ## Serving the shared app build
 
+The `codewhale-app` repository and its Desktop workflow artifacts are separate
+from this public repository and may require repository access. The source build
+and artifact download below therefore need access to that App repository.
+Contributors without it can still work on the Engine host/bootstrap code in
+`crates/app-server` and the embedded `codewhale web` client.
+
 `codewhale web` serves the embedded client by default. You can instead serve
 the shared web app (the `apps/web` build from the `codewhale-app` repository)
 from a directory on disk. This is opt-in; the embedded client remains the

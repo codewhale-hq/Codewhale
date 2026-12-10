@@ -472,6 +472,21 @@ API share that Engine.
 | `scripts/`, `.github/`, `.cnb.yml` | Development, validation, CI and release tooling |
 | `patches/`, `vendor/` | Vendored dependency fixes and workspace-owned forks, including their licensing files |
 
+### Desktop, shared web UI, and hosted service
+
+This repository accepts code contributions to the Engine, CLI/TUI, Runtime API,
+the embedded `codewhale web` client, and the public `web/` website and docs.
+The Desktop app and shared React web UI are developed in the separate
+`codewhale-app` repository, and the hosted platform is developed in
+`codewhale-platform`. Those repositories and their workflow artifacts may
+require access that external contributors do not have.
+
+For Desktop or shared-web integration work that belongs in this repository,
+contribute to the Runtime API, web host/bootstrap code in `crates/app-server`,
+or the embedded client. Bug reports and UX feedback for the other surfaces are
+still welcome here. See [the browser client guide](docs/WEB.md#serving-the-shared-app-build)
+for the access requirements around a shared `apps/web` build.
+
 Generated files that the product embeds or validates, such as model catalogs,
 website facts and schemas, remain tracked with their generators. Keep local
 critique output, temporary verification reports and personal operator
