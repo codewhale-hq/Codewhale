@@ -439,9 +439,21 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
             .collect();
         app.session_artifacts = session.artifacts.clone();
         app.session_context_references = session.context_references.clone();
-        app.extend_history(session.messages.iter().flat_map(|message| {
-            crate::tui::history::history_cells_from_message_with_results(message, &session.messages)
-        }));
+        let restore_workspace = app.workspace.clone();
+        let restore_locale = app.ui_locale;
+        let restored_cells: Vec<_> = session
+            .messages
+            .iter()
+            .flat_map(|message| {
+                crate::tui::history::history_cells_from_message_in_workspace(
+                    message,
+                    &session.messages,
+                    &restore_workspace,
+                    restore_locale,
+                )
+            })
+            .collect();
+        app.extend_history(restored_cells);
         app.scroll_to_bottom();
         Ok(SessionBranchOutcome {
             leaf_display,

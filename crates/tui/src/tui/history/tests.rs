@@ -4079,3 +4079,178 @@ fn queued_tool_cells_use_neutral_dim_non_animated_state_and_support_approval_hol
         "{queued_exec_rendered}"
     );
 }
+
+/// `/resume` replays the saved transcript through `history_cells_from_message*`.
+/// Every tool card used to be rebuilt here only for `update_plan` and
+/// `show_data`; the rest of a tool-using turn came back as nothing, so the
+/// conversation looked like the model had answered from thin air. These cases
+/// pin one card per family plus the two degradation rules: a call whose result
+/// is missing renders as stopped, and a call whose result failed renders as
+/// failed.
+#[test]
+fn resumed_transcript_rebuilds_every_tool_card_family() {
+    let call = |id: &str, name: &str, input: serde_json::Value| Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            execution_id: None,
+            id: id.to_string(),
+            name: name.to_string(),
+            input,
+            caller: None,
+            thought_signature: None,
+        }],
+    };
+    let result = |id: &str, content: &str, is_error: Option<bool>| Message {
+        role: Role::User,
+        content: vec![ContentBlock::ToolResult {
+            execution_id: None,
+            tool_use_id: id.to_string(),
+            content: content.to_string(),
+            is_error,
+            content_blocks: None,
+        }],
+    };
+
+    let cases: Vec<(Message, Message, fn(&HistoryCell) -> bool, &str)> = vec![
+        (
+            call("t1", "read_file", serde_json::json!({"path": "src/lib.rs"})),
+            result("t1", "file body", None),
+            |cell| matches!(cell, HistoryCell::Tool(ToolCell::Exploring(_))),
+            "read",
+        ),
+        (
+            call(
+                "t2",
+                "exec_shell",
+                serde_json::json!({"command": "cargo test"}),
+            ),
+            result("t2", "test output", None),
+            |cell| matches!(cell, HistoryCell::Tool(ToolCell::Exec(_))),
+            "shell",
+        ),
+        (
+            call(
+                "t3",
+                "write_file",
+                serde_json::json!({"path": "src/lib.rs", "content": "x"}),
+            ),
+            result("t3", r#"{"message": "Wrote src/lib.rs"}"#, None),
+            |cell| matches!(cell, HistoryCell::Tool(ToolCell::PatchSummary(_))),
+            "file mutation",
+        ),
+        (
+            call("t4", "review", serde_json::json!({"target": "diff"})),
+            result("t4", "no findings", None),
+            |cell| matches!(cell, HistoryCell::Tool(ToolCell::Review(_))),
+            "review",
+        ),
+        (
+            call(
+                "t5",
+                "mcp_linear_get_issue",
+                serde_json::json!({"id": "CW-1"}),
+            ),
+            result("t5", "issue body", None),
+            |cell| matches!(cell, HistoryCell::Tool(ToolCell::Mcp(_))),
+            "MCP",
+        ),
+        (
+            call("t6", "view_image", serde_json::json!({"path": "shot.png"})),
+            result("t6", "image", None),
+            |cell| matches!(cell, HistoryCell::Tool(ToolCell::ViewImage(_))),
+            "image",
+        ),
+        (
+            call(
+                "t7",
+                "web_search",
+                serde_json::json!({"query": "sqlite wal"}),
+            ),
+            result("t7", r#"{"results": [{"ref_id": "r1"}]}"#, None),
+            |cell| matches!(cell, HistoryCell::Tool(ToolCell::WebSearch(_))),
+            "web search",
+        ),
+        (
+            call("t8", "grep_files", serde_json::json!({"pattern": "TODO"})),
+            result("t8", "src/a.rs:1: TODO", None),
+            |cell| matches!(cell, HistoryCell::Tool(ToolCell::Exploring(_))),
+            "grep",
+        ),
+        (
+            call("t9", "update_plan", serde_json::json!({"plan": []})),
+            result("t9", "Plan updated", None),
+            |cell| matches!(cell, HistoryCell::Tool(ToolCell::PlanUpdate(_))),
+            "plan",
+        ),
+    ];
+
+    for (call, result, is_family, label) in cases {
+        let transcript = vec![call.clone(), result];
+        let cells = super::history_cells_from_message_with_results(&call, &transcript);
+        let [cell] = cells.as_slice() else {
+            panic!("{label}: a resumed tool call must render exactly one card, got {cells:?}");
+        };
+        assert!(is_family(cell), "{label}: wrong card family: {cell:?}");
+        let status = match cell {
+            HistoryCell::Tool(tool) => tool.status(),
+            _ => None,
+        };
+        assert_eq!(status, Some(ToolStatus::Success), "{label}: {cell:?}");
+    }
+}
+
+#[test]
+fn resumed_tool_card_without_a_saved_result_reads_as_stopped_not_success() {
+    let call = Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            execution_id: None,
+            id: "orphan".to_string(),
+            name: "exec_shell".to_string(),
+            input: serde_json::json!({"command": "sleep 60"}),
+            caller: None,
+            thought_signature: None,
+        }],
+    };
+    let cells = super::history_cells_from_message_with_results(&call, std::slice::from_ref(&call));
+    let [HistoryCell::Tool(tool)] = cells.as_slice() else {
+        panic!("a call cut off before its result must still show its card, got {cells:?}");
+    };
+    assert_eq!(tool.status(), Some(ToolStatus::Stopped));
+    assert!(!tool.is_success(), "an unpaired call is not a success");
+}
+
+#[test]
+fn resumed_tool_card_keeps_the_failure_it_recorded() {
+    let call = Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            execution_id: None,
+            id: "failed".to_string(),
+            name: "exec_shell".to_string(),
+            input: serde_json::json!({"command": "false"}),
+            caller: None,
+            thought_signature: None,
+        }],
+    };
+    let result = Message {
+        role: Role::User,
+        content: vec![ContentBlock::ToolResult {
+            execution_id: None,
+            tool_use_id: "failed".to_string(),
+            content: "exit status 1".to_string(),
+            is_error: Some(true),
+            content_blocks: None,
+        }],
+    };
+    let cells = super::history_cells_from_message_with_results(&call, &vec![call.clone(), result]);
+    let [HistoryCell::Tool(tool)] = cells.as_slice() else {
+        panic!("expected one failed card, got {cells:?}");
+    };
+    assert_eq!(tool.status(), Some(ToolStatus::Failed));
+    let rendered = lines_text(&cells[0].transcript_lines(100));
+    assert!(
+        rendered.contains("exit status 1"),
+        "a resumed failure keeps its output: {rendered}"
+    );
+}
