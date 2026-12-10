@@ -138,6 +138,16 @@ runs "$(run 30)" "$(run 21)"
 expect_pass "unreadable first run"
 grep -q "https://example.invalid/30 not counted" "${tmp_dir}/out"
 
+runs "$(run 31 workflow_dispatch failure)" "$(run 21)"
+jobs 21 "${full_jobs}"
+expect_fail "later red run supersedes earlier green run"
+grep -q "refusing to substitute an earlier green run" "${tmp_dir}/out"
+
+runs "$(run 32 workflow_dispatch success)" "$(run 31 workflow_dispatch failure)"
+jobs 32 "${full_jobs}"
+expect_pass "newer green full run supersedes older red run"
+grep -q "Full CI receipt for ${sha}: https://example.invalid/32" "${tmp_dir}/out"
+
 # 11. An API failure listing runs is a refusal.
 rm -f "${tmp_dir}/runs.json"
 expect_fail "api failure"

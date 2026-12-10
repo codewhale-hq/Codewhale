@@ -4,9 +4,9 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { startHost, owner, sha256File } from './harness.mjs'
+import { startHost, owner, sha256File, LIMITS } from './harness.mjs'
 function entry(dir, name, source) { const path = join(dir, name + '.mjs'); writeFileSync(path, source); return { path, sha256: sha256File(path) } }
-async function setup(t) { const dir = mkdtempSync(join(tmpdir(), 'cw-activation-cleanup-')); const host = await startHost(); t.after(async () => { await host.stop(); rmSync(dir, {recursive:true,force:true}) }); return {dir,host,ref:owner('native-cleanup')} }
+async function setup(t, opts = {}) { const dir = mkdtempSync(join(tmpdir(), 'cw-activation-cleanup-')); const host = await startHost(opts); t.after(async () => { await host.stop(); rmSync(dir, {recursive:true,force:true}) }); return {dir,host,ref:owner('native-cleanup')} }
 const scoped = (ref, path) => ({owner:ref,plugin_name:'native-cleanup',entry:path,scope:path,config:{}})
 
 test('scoped failure preserves original refusal and a working sibling', async t => {
@@ -34,4 +34,16 @@ test('withdrawal during async activation cannot return late success', async t =>
   await host.waitFor(message=>message.method==='log' && JSON.stringify(message.params).includes('late activation reached await'))
   await host.call('ext/deactivate',{owner:ref,entry:late})
   const answer=await begun.promise; assert.equal(answer.status,'failed'); assert.match(answer.diagnostic,/withdrawn/)
+})
+test('host/initialize activate_deadline_ms governs plugin activation timeout', async t => {
+  const tight = await setup(t, { limits: { ...LIMITS, activate_deadline_ms: 150 } })
+  const slowTight = entry(tight.dir, 'slow-tight', `export async function apply(){await new Promise(resolve=>setTimeout(resolve,350))}`)
+  const timedOut = await tight.host.call('ext/activate', scoped(tight.ref, slowTight))
+  assert.equal(timedOut.status, 'failed')
+  assert.match(timedOut.diagnostic, /150 ms/)
+
+  const roomy = await setup(t, { limits: { ...LIMITS, activate_deadline_ms: 2000 } })
+  const slowRoomy = entry(roomy.dir, 'slow-roomy', `export async function apply(){await new Promise(resolve=>setTimeout(resolve,350))}`)
+  const ok = await roomy.host.call('ext/activate', scoped(roomy.ref, slowRoomy))
+  assert.equal(ok.status, 'ok')
 })

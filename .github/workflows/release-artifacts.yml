@@ -758,6 +758,11 @@ jobs:
           bash scripts/release/sign-release-manifest.sh "${VERSION}" \
             release-assets/codewhale-artifacts-sha256.txt \
             release-assets/codewhale-artifacts-sha256.txt.sig
+          chmod +x release-assets/codewhale-linux-x64
+          release-assets/codewhale-linux-x64 update \
+            --verify-manifest release-assets/codewhale-artifacts-sha256.txt \
+            --signature release-assets/codewhale-artifacts-sha256.txt.sig \
+            --release-version "${VERSION}"
           node scripts/release/assemble-release-assets.js --verify release-assets
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:

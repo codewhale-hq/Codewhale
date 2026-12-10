@@ -624,6 +624,10 @@ assert.match(
   namedStep(release, "Require a green release-candidate receipt for this exact SHA"),
   /require-rc-receipt\.sh "\$\{GITHUB_REPOSITORY\}" "\$\{SHA\}"/,
 );
+assert.match(
+  namedStep(release, "Require a green full CI receipt for this exact SHA"),
+  /require-full-ci-receipt\.sh "\$\{GITHUB_REPOSITORY\}" "\$\{SHA\}"/,
+);
 assert.match(release, /^  resolve:\n(?:.*\n)*?      actions: read\n/m, "resolve needs actions: read for the RC receipt");
 assert.doesNotMatch(
   parity[1],
@@ -653,9 +657,18 @@ assert.match(release, /fail_on_unmatched_files:\s*true/);
 // Assets land in a draft; the whole verified set becomes public at once, and
 // derived channels (the tagged container manifest) follow the canonical release.
 assert.match(release, /files: artifacts\/\*\n\s+draft: true\n/);
+const draftVerifyStep = namedStep(release, "Verify the draft's exact asset set, then publish it at once");
 assert.match(
-  namedStep(release, "Verify the draft's exact asset set, then publish it at once"),
+  draftVerifyStep,
   /verify-release-inventory\.js \\\n\s+--draft --asset-dir artifacts --publish/,
+);
+assert.match(
+  draftVerifyStep,
+  /--verify-signature-bin artifacts\/codewhale-linux-x64/,
+);
+assert.match(
+  namedStep(artifacts, "Sign the checksum manifest when the release key is configured"),
+  /release-assets\/codewhale-linux-x64 update \\\n\s+--verify-manifest release-assets\/codewhale-artifacts-sha256\.txt \\\n\s+--signature release-assets\/codewhale-artifacts-sha256\.txt\.sig \\\n\s+--release-version "\$\{VERSION\}"/,
 );
 const releaseJob = release.match(/\n  release:\n([\s\S]*?)\n  npm:\n/);
 assert.ok(releaseJob, "public release must retain its release job");

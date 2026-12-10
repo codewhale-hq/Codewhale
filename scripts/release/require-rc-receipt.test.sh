@@ -49,37 +49,93 @@ expect_fail() {
   fi
 }
 
-# 1. No RC run at all: refuse.
-echo '{"workflow_runs":[]}' > "${tmp_dir}/runs.json"
+run() {
+  local id="$1" conclusion="${2:-success}" event="${3:-workflow_dispatch}" head="${4:-${sha}}" owner="${5:-owner/repo}"
+  printf '{"id":%s,"head_sha":"%s","event":"%s","status":"completed","conclusion":"%s","path":".github/workflows/release-candidate.yml","head_repository":{"full_name":"%s"},"html_url":"https://example.invalid/%s"}' \
+    "${id}" "${head}" "${event}" "${conclusion}" "${owner}" "${id}"
+}
+runs() {
+  local IFS=,
+  echo "{\"workflow_runs\":[$*]}" > "${tmp_dir}/runs.json"
+}
+complete_jobs='{"name":"Resolve exact candidate source","conclusion":"success"},
+  {"name":"Verify exact candidate web surface","conclusion":"success"},
+  {"name":"Regression report","conclusion":"success"},
+  {"name":"Parity / Workspace parity","conclusion":"success"},
+  {"name":"artifacts / Pin caller SHA to this run","conclusion":"success"},
+  {"name":"artifacts / Build linux-x64","conclusion":"success"},
+  {"name":"artifacts / Build linux-arm64","conclusion":"success"},
+  {"name":"artifacts / Build android-arm64","conclusion":"success"},
+  {"name":"artifacts / Build macos-x64","conclusion":"success"},
+  {"name":"artifacts / Build macos-arm64","conclusion":"success"},
+  {"name":"artifacts / Build windows-x64","conclusion":"success"},
+  {"name":"artifacts / Build windows-arm64","conclusion":"success"},
+  {"name":"artifacts / Build ohos-arm64","conclusion":"success"},
+  {"name":"artifacts / bundle","conclusion":"success"},
+  {"name":"artifacts / windows-installer","conclusion":"success"},
+  {"name":"artifacts / assemble","conclusion":"success"},
+  {"name":"artifacts / smoke","conclusion":"success"}'
+jobs() {
+  local id="$1" body="$2" total="${3:-}"
+  local count
+  count="$(echo "[${body}]" | jq length)"
+  echo "{\"total_count\":${total:-${count}},\"jobs\":[${body}]}" > "${tmp_dir}/jobs-${id}.json"
+}
+
+runs
 expect_fail "no runs"
-grep -q "No green release-candidate run" "${tmp_dir}/out"
+grep -q "No completed release-candidate run" "${tmp_dir}/out"
 
-# 2. Green RC run whose Parity job was skipped: refuse.
-cat > "${tmp_dir}/runs.json" <<EOF
-{"workflow_runs":[{"id":11,"head_sha":"${sha}","conclusion":"success","event":"workflow_dispatch","html_url":"https://example.invalid/11"}]}
-EOF
-echo '{"jobs":[{"name":"Parity / Workspace parity","conclusion":"skipped"},{"name":"Verify exact candidate web surface","conclusion":"success"}]}' > "${tmp_dir}/jobs-11.json"
+runs "$(run 11)"
+jobs 11 "$(echo "${complete_jobs}" | sed 's/"Parity \/ Workspace parity","conclusion":"success"/"Parity \/ Workspace parity","conclusion":"skipped"/')"
 expect_fail "parity skipped"
+grep -q "Parity job did not succeed" "${tmp_dir}/out"
 
-# 3. A run for a different SHA never counts, even if the API returned it.
-cat > "${tmp_dir}/runs.json" <<'EOF'
-{"workflow_runs":[{"id":12,"head_sha":"ffffffffffffffffffffffffffffffffffffffff","conclusion":"success","event":"workflow_dispatch","html_url":"https://example.invalid/12"}]}
-EOF
-echo '{"jobs":[{"name":"Parity / Workspace parity","conclusion":"success"}]}' > "${tmp_dir}/jobs-12.json"
+runs "$(run 12 success workflow_dispatch ffffffffffffffffffffffffffffffffffffffff)"
+jobs 12 "${complete_jobs}"
 expect_fail "other sha"
 
-# 4. Green RC run with green Parity on the exact SHA: receipt.
-cat > "${tmp_dir}/runs.json" <<EOF
-{"workflow_runs":[
-  {"id":11,"head_sha":"${sha}","conclusion":"success","event":"workflow_dispatch","html_url":"https://example.invalid/11"},
-  {"id":13,"head_sha":"${sha}","conclusion":"success","event":"workflow_dispatch","html_url":"https://example.invalid/13"}
-]}
-EOF
-echo '{"jobs":[{"name":"Parity / Workspace parity","conclusion":"success"}]}' > "${tmp_dir}/jobs-13.json"
-expect_pass "green parity"
-grep -q "https://example.invalid/13 (Parity green)" "${tmp_dir}/out"
+runs "$(run 13)" "$(run 11 cancelled)"
+jobs 13 "${complete_jobs}"
+expect_pass "latest green complete rc after older cancelled run"
+grep -q "https://example.invalid/13 (Parity, web, and all artifact jobs green)" "${tmp_dir}/out"
 
-# 5. Malformed SHA is rejected before any API call.
+runs "$(run 14 failure)" "$(run 13 success)"
+jobs 13 "${complete_jobs}"
+expect_fail "later red run supersedes earlier green run"
+grep -q "refusing to substitute an earlier green run" "${tmp_dir}/out"
+
+runs "$(run 15)"
+jobs 15 "$(echo "${complete_jobs}" | grep -v 'Verify exact candidate web surface')"
+expect_fail "missing web job"
+grep -q "required RC web or artifact job did not succeed" "${tmp_dir}/out"
+
+for required_job in \
+  "artifacts / Build windows-arm64" \
+  "artifacts / bundle" \
+  "artifacts / windows-installer" \
+  "artifacts / assemble" \
+  "artifacts / smoke"; do
+  runs "$(run 16)"
+  jobs 16 "$(echo "${complete_jobs}" | grep -Fv "${required_job}" | sed '$ s/,$//')"
+  expect_fail "missing ${required_job}"
+  grep -q "required RC web or artifact job did not succeed" "${tmp_dir}/out"
+done
+
+runs "$(run 17)"
+jobs 17 "${complete_jobs},{\"name\":\"Extra check\",\"conclusion\":\"failure\"}"
+expect_fail "failed extra job"
+grep -q "a job did not succeed" "${tmp_dir}/out"
+
+runs "$(run 18)"
+jobs 18 "${complete_jobs}" 99
+expect_fail "truncated jobs"
+grep -q "incomplete job list" "${tmp_dir}/out"
+
+runs "$(run 19 success workflow_dispatch "${sha}" fork/repo)"
+jobs 19 "${complete_jobs}"
+expect_fail "fork repo"
+
 expect_fail "short sha" "abc123"
 expect_fail "uppercase sha" "0123456789ABCDEF0123456789ABCDEF01234567"
 

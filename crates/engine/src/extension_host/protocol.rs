@@ -1437,7 +1437,7 @@ impl CoreRequest {
     /// | `host/initialize` | `HANDSHAKE_DEADLINE` (30 s) | the whole handshake has the same budget |
     /// | `host/ping` | `PING_DEADLINE` (10 s) | the heartbeat supervises pings with its own `ping_timeout`/`hang_timeout` and kills a silent host; this bounds any other caller |
     /// | `host/shutdown` | 2 s | tests only |
-    /// | `ext/activate` | `ACTIVATE_DEADLINE` + 1 s | the host enforces activation's own deadline; 1 s for its answer to arrive |
+    /// | `ext/activate` | `SupervisionOptions::activate_deadline` + 1 s (default `ACTIVATE_DEADLINE` + 1 s) | the host enforces activation's own deadline from `HostLimits.activate_deadline_ms`; 1 s for its answer to arrive |
     /// | `ext/deactivate` | `DISPOSE_DEADLINE` + 500 ms | the same, for disposal |
     /// | `tool/call` | its `deadline_ms` | the host is told the bound the core enforces (`SupervisionOptions::tool_call_deadline`, 120 s) |
     /// | `command/run` | its `deadline_ms` | the same, for a command the user is waiting on (`SupervisionOptions::command_run_deadline`, 30 s) |

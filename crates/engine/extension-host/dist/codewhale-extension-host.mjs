@@ -21545,6 +21545,17 @@ var init_root = __esm({
       avatarPacks;
       mcpDefinitions;
       adapterHost;
+      activateDeadlineMs = ACTIVATE_DEADLINE_MS;
+      disposeDeadlineMs = DISPOSE_DEADLINE_MS;
+      configureLimits(limits) {
+        if (!limits || typeof limits !== "object") return;
+        if (typeof limits.activate_deadline_ms === "number" && Number.isFinite(limits.activate_deadline_ms) && limits.activate_deadline_ms > 0) {
+          this.activateDeadlineMs = Math.floor(limits.activate_deadline_ms);
+        }
+        if (typeof limits.dispose_deadline_ms === "number" && Number.isFinite(limits.dispose_deadline_ms) && limits.dispose_deadline_ms > 0) {
+          this.disposeDeadlineMs = Math.floor(limits.dispose_deadline_ms);
+        }
+      }
       log(level, msg, owner) {
         const params = { level, msg: msg.slice(0, 8192) };
         if (owner) params.plugin_id = owner.ref.plugin_id;
@@ -21671,7 +21682,7 @@ var init_root = __esm({
           }
           const fiber = ownerStorage.run(owner, () => ownerCtx.plugin(plugin, params.config ?? {}));
           owner.fibers.push(fiber);
-          await withDeadline(Promise.resolve(fiber.await()), ACTIVATE_DEADLINE_MS, "activation");
+          await withDeadline(Promise.resolve(fiber.await()), this.activateDeadlineMs, "activation");
           const pending = pendingFibers(fiber);
           if (pending.length > 0) {
             throw new Error(`plugin fibers are waiting on services the host does not provide: ${pending.join(", ")}`);
@@ -21760,7 +21771,7 @@ var init_root = __esm({
         if (!owner) return { disposed: true, leaked: [] };
         let disposed = true;
         try {
-          await withDeadline(this.disposeOwner(owner), DISPOSE_DEADLINE_MS, "dispose");
+          await withDeadline(this.disposeOwner(owner), this.disposeDeadlineMs, "dispose");
         } catch {
           disposed = false;
         }
@@ -23710,6 +23721,7 @@ rpc.onRequest("host/initialize", (params) => {
     setImmediate(() => realExit(78));
     throw new RpcError(ErrorCode.InvalidParams, `unsupported protocol ${params.protocol}`);
   }
+  host.configureLimits(params.limits);
   initialized = true;
   setImmediate(() => rpc.notify("host/ready", {}));
   return {};

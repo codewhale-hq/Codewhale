@@ -746,6 +746,30 @@ struct UpdateArgs {
     /// Put back the version the last update replaced, and do not reinstall the rolled-back version automatically.
     #[arg(long, conflicts_with_all = ["check", "beta", "proxy"])]
     rollback: bool,
+    #[arg(
+        long,
+        hide = true,
+        value_name = "PATH",
+        requires_all = ["signature", "release_version"],
+        conflicts_with_all = ["beta", "check", "proxy", "stage", "rollback"]
+    )]
+    verify_manifest: Option<PathBuf>,
+    #[arg(
+        long,
+        hide = true,
+        value_name = "PATH",
+        requires_all = ["verify_manifest", "release_version"],
+        conflicts_with_all = ["beta", "check", "proxy", "stage", "rollback"]
+    )]
+    signature: Option<PathBuf>,
+    #[arg(
+        long,
+        hide = true,
+        value_name = "VERSION",
+        requires_all = ["verify_manifest", "signature"],
+        conflicts_with_all = ["beta", "check", "proxy", "stage", "rollback"]
+    )]
+    release_version: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -2459,6 +2483,15 @@ fn run() -> Result<()> {
     }
     if matches!(cli.command, Some(Commands::DocsManifest)) {
         return docs_manifest::print();
+    }
+    if let Some(Commands::Update(UpdateArgs {
+        verify_manifest: Some(manifest_path),
+        signature: Some(signature_path),
+        release_version: Some(release_version),
+        ..
+    })) = cli.command.as_ref()
+    {
+        return verify_release_manifest_files(manifest_path, signature_path, release_version);
     }
     #[cfg(not(target_env = "ohos"))]
     if !inherited_listener
@@ -5738,6 +5771,65 @@ fn require_config_profile(path: &Path, profile: &str) -> Result<()> {
         available.join(", ")
     };
     bail!("Profile not found (name not shown). Available profiles: {available}")
+}
+
+fn verify_release_manifest_files(
+    manifest_path: &Path,
+    signature_path: &Path,
+    release_version: &str,
+) -> Result<()> {
+    let manifest_owned = manifest_path.to_path_buf();
+    let signature_owned = signature_path.to_path_buf();
+    let (manifest_bytes, signature_bytes) = std::thread::spawn(move || -> Result<_> {
+        let manifest_bytes = std::fs::read(&manifest_owned).with_context(|| {
+            format!(
+                "failed to read release manifest {}",
+                manifest_owned.display()
+            )
+        })?;
+        let signature_bytes = match std::fs::read(&signature_owned) {
+            Ok(bytes) => Some(bytes),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!(
+                        "failed to read release signature {}",
+                        signature_owned.display()
+                    )
+                });
+            }
+        };
+        Ok((manifest_bytes, signature_bytes))
+    })
+    .join()
+    .map_err(|_| anyhow!("manifest verification file reader panicked"))??;
+    let normalized_version = release_version.trim().trim_start_matches('v');
+    match codewhale_release::signing::verify_manifest(
+        release_version,
+        &manifest_bytes,
+        signature_bytes.as_deref(),
+    ) {
+        codewhale_release::signing::SignatureCheck::Verified => {
+            println!(
+                "Verified release manifest {} for {} with compiled trusted key",
+                manifest_path.display(),
+                normalized_version
+            );
+            Ok(())
+        }
+        codewhale_release::signing::SignatureCheck::Missing => bail!(
+            "release signature is missing at {}",
+            signature_path.display()
+        ),
+        codewhale_release::signing::SignatureCheck::Invalid => bail!(
+            "release manifest signature {} did not verify for {} against compiled trusted keys",
+            signature_path.display(),
+            normalized_version
+        ),
+        codewhale_release::signing::SignatureCheck::NotConfigured => {
+            bail!("no compiled trusted release keys are configured in this build")
+        }
+    }
 }
 
 fn print_settings_schema() -> Result<()> {
@@ -9340,6 +9432,157 @@ verbosity = "concise"
         assert!(!args.beta);
         assert!(!args.check);
         assert_eq!(args.proxy.as_deref(), Some("socks5://127.0.0.1:1080"));
+    }
+
+    #[test]
+    fn parses_update_verify_manifest_flags() {
+        let cli = parse_ok(&[
+            "codewhale",
+            "update",
+            "--verify-manifest",
+            "artifacts/codewhale-artifacts-sha256.txt",
+            "--signature",
+            "artifacts/codewhale-artifacts-sha256.txt.sig",
+            "--release-version",
+            "v0.10.6",
+        ]);
+        let Some(Commands::Update(args)) = cli.command else {
+            panic!("expected update command");
+        };
+        assert_eq!(
+            args.verify_manifest.as_deref(),
+            Some(Path::new("artifacts/codewhale-artifacts-sha256.txt"))
+        );
+        assert_eq!(
+            args.signature.as_deref(),
+            Some(Path::new("artifacts/codewhale-artifacts-sha256.txt.sig"))
+        );
+        assert_eq!(args.release_version.as_deref(), Some("v0.10.6"));
+        assert!(Cli::try_parse_from(["codewhale", "update", "--verify-manifest", "a"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "codewhale",
+                "update",
+                "--verify-manifest",
+                "a",
+                "--signature",
+                "b",
+                "--release-version",
+                "0.10.6",
+                "--check",
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn verify_release_manifest_files_covers_all_signature_outcomes() {
+        const PROBE_ENV: &str = "CODEWHALE_TEST_VERIFY_MANIFEST_PROBE";
+        const TEST_KEY_ENV: &str = "CODEWHALE_TEST_RELEASE_PUBLIC_KEY";
+        const TEST_PUBKEY_HEX: &str =
+            "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c";
+        const MANIFEST: &[u8] =
+            b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  codewhale-linux-x64\n";
+        const VALID_SIG: &[u8] =
+            b"vX9KZ7maFenoVCheguRaHu1npjRjKTa09ZCVvF6pbL3Yad5kNHvjWBIGZZbUQM9sO5Mnp86CxWJu82jhKZDADg==";
+
+        if let Ok(mode) = std::env::var(PROBE_ENV) {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let manifest_path = tmp.path().join("codewhale-artifacts-sha256.txt");
+            let sig_path = tmp.path().join("codewhale-artifacts-sha256.txt.sig");
+            std::fs::write(&manifest_path, MANIFEST).expect("write manifest");
+
+            match mode.as_str() {
+                "with_test_key" => {
+                    let missing = verify_release_manifest_files(&manifest_path, &sig_path, "9.9.9")
+                        .expect_err("missing signature must fail");
+                    assert!(missing.to_string().contains("missing"), "{missing}");
+
+                    std::fs::write(&sig_path, b"not base64").expect("write malformed sig");
+                    let malformed =
+                        verify_release_manifest_files(&manifest_path, &sig_path, "9.9.9")
+                            .expect_err("malformed signature must fail");
+                    assert!(
+                        malformed.to_string().contains("did not verify"),
+                        "{malformed}"
+                    );
+
+                    std::fs::write(&sig_path, VALID_SIG).expect("write valid sig");
+                    verify_release_manifest_files(&manifest_path, &sig_path, "9.9.9")
+                        .expect("valid signature must verify");
+                    verify_release_manifest_files(&manifest_path, &sig_path, "v9.9.9")
+                        .expect("valid signature with v-prefix must verify");
+
+                    let wrong_version =
+                        verify_release_manifest_files(&manifest_path, &sig_path, "9.9.10")
+                            .expect_err("wrong version must fail");
+                    assert!(
+                        wrong_version.to_string().contains("did not verify"),
+                        "{wrong_version}"
+                    );
+
+                    let modified_path = tmp.path().join("modified.txt");
+                    std::fs::write(&modified_path, b"modified manifest\n")
+                        .expect("write modified manifest");
+                    let modified =
+                        verify_release_manifest_files(&modified_path, &sig_path, "9.9.9")
+                            .expect_err("modified manifest must fail");
+                    assert!(
+                        modified.to_string().contains("did not verify"),
+                        "{modified}"
+                    );
+                }
+                "without_test_key" => {
+                    let missing = verify_release_manifest_files(&manifest_path, &sig_path, "9.9.9")
+                        .expect_err("missing signature must fail");
+                    assert!(missing.to_string().contains("missing"), "{missing}");
+
+                    std::fs::write(&sig_path, b"not base64").expect("write malformed sig");
+                    let malformed =
+                        verify_release_manifest_files(&manifest_path, &sig_path, "9.9.9")
+                            .expect_err("malformed signature must fail");
+                    assert!(
+                        malformed.to_string().contains("did not verify"),
+                        "{malformed}"
+                    );
+
+                    std::fs::write(&sig_path, VALID_SIG).expect("write wrong-key sig");
+                    let wrong_key =
+                        verify_release_manifest_files(&manifest_path, &sig_path, "9.9.9")
+                            .expect_err("untrusted key signature must fail against compiled key");
+                    assert!(
+                        wrong_key.to_string().contains("did not verify"),
+                        "{wrong_key}"
+                    );
+                }
+                other => panic!("unexpected probe mode: {other}"),
+            }
+            return;
+        }
+
+        let mut probes: Vec<(&str, Option<&str>)> = vec![("without_test_key", None)];
+        if cfg!(debug_assertions) {
+            probes.push(("with_test_key", Some(TEST_PUBKEY_HEX)));
+        }
+        for (mode, test_key) in probes {
+            let mut cmd = std::process::Command::new(std::env::current_exe().expect("test binary"));
+            cmd.arg("--exact")
+                .arg("tests::verify_release_manifest_files_covers_all_signature_outcomes")
+                .arg("--test-threads=1")
+                .env(PROBE_ENV, mode);
+            if let Some(hex) = test_key {
+                cmd.env(TEST_KEY_ENV, hex);
+            } else {
+                cmd.env_remove(TEST_KEY_ENV);
+            }
+            let output = cmd.output().expect("run verify_manifest probe");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success() && stdout.contains("running 1 test"),
+                "probe ({mode}) failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            );
+        }
     }
 
     #[test]

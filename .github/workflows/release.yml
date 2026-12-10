@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      # Read release-candidate.yml runs for the RC receipt check below.
+      # Read release-candidate.yml and ci.yml runs for the RC and full CI receipt checks below.
       actions: read
     outputs:
       tag: ${{ steps.release.outputs.tag }}
@@ -128,6 +128,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ steps.release.outputs.sha }}
         run: ./scripts/release/require-rc-receipt.sh "${GITHUB_REPOSITORY}" "${SHA}"
+      - name: Require a green full CI receipt for this exact SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.release.outputs.sha }}
+        run: ./scripts/release/require-full-ci-receipt.sh "${GITHUB_REPOSITORY}" "${SHA}"
       - name: Refuse an existing public asset set
         env:
           GH_TOKEN: ${{ github.token }}
@@ -450,8 +455,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.resolve.outputs.tag }}
         run: |
+          chmod +x artifacts/codewhale-linux-x64
           node repo/scripts/release/verify-release-inventory.js \
             --draft --asset-dir artifacts --publish \
+            --verify-signature-bin artifacts/codewhale-linux-x64 \
             "${GITHUB_REPOSITORY}" "${TAG}"
 
   # CNB tag pushes start its public binary pipeline, so mirror only after

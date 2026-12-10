@@ -51,7 +51,7 @@ export const LIMITS = { max_frame: 32 * 1024 * 1024, max_inflight: 256, dispose_
  * cancelled is not answered. Requests are recorded in `coreCalls`, the host's
  * `$/cancel` ids in `cancels`.
  */
-export async function startHost({ admit, env, ownGroup = false, tier = 'plugin', coreCall, checkpoint, userQuestions, subagent, dshBroker, compiledHost, cwd } = {}) {
+export async function startHost({ admit, env, ownGroup = false, tier = 'plugin', coreCall, checkpoint, userQuestions, subagent, dshBroker, compiledHost, cwd, limits = LIMITS } = {}) {
   const started = performance.now()
   // `ownGroup` spawns the host as a process-group leader and tells it so, as
   // the Rust core does on Unix.
@@ -200,7 +200,7 @@ export async function startHost({ admit, env, ownGroup = false, tier = 'plugin',
   })
   await host.waitFor((m) => m.method === 'host/hello')
   const ready = host.waitFor((m) => m.method === 'host/ready')
-  await host.call('host/initialize', { protocol: 1, limits: LIMITS })
+  await host.call('host/initialize', { protocol: 1, limits })
   await ready
   host.readyMs = performance.now() - started
   return host
