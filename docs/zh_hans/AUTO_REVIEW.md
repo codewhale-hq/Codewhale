@@ -77,7 +77,7 @@ Auto-Review 是一种权限设置：Codewhale 自己审查每一次工具调用�
 - 运行 `/permissions blocked approve`（最新一条）或 `/permissions blocked approve <receipt-id>`，或
 - 调用 Runtime API：`POST /v1/threads/{id}/auto-review/approve`。
 
-重试授权绑定到确切的 `(tool_name, call_digest)`，用一次重试就耗尽，并且仍然要经过所有其他关卡：钩子、带类型的权限、仓库规则、确定性底线和沙箱。它从不延伸到子智能体或扩展调用，并会在你离开 Auto-Review 或重置对话时清除。
+重试授权绑定到确切的 `(tool_name, call_digest)`，用一次重试就耗尽，并且仍然要经过所有其他关卡：钩子、带类型的权限、仓库保护规则、确定性底线和沙箱。它从不延伸到子智能体或插件调用，并会在你离开 Auto-Review 或重置对话时清除。
 
 ## 反复阻断
 
@@ -97,15 +97,15 @@ Auto-Review 是一种权限设置：Codewhale 自己审查每一次工具调用�
 
 本页中的“无人值守”指 `Background`、`Headless`，或任何 `owner_present` 为假的回合。
 
-**你在场时。** 由别的东西强制产生的提示会弹出正常的审批卡片，而不是被跳过或失败关闭：带类型的 `permissions.toml` `ask` 规则、回答 `ask` 的 `tool_call_before` 钩子、Computer Use 同意与脚本卡片这类仅限提示的工具，以及需要人参与的仓库规则拦截。例外是硬阻断（`hidden_unicode` 或配置的 `auto_review.block` 规则）。在运行时线程上，只有所有者的界面（`desktop`、`tui` 或 `web`）可以回答这类卡片。
+**你在场时。** 由别的东西强制产生的提示会弹出正常的审批卡片，而不是被跳过或失败关闭：带类型的 `permissions.toml` `ask` 规则、回答 `ask` 的 `tool_call_before` 钩子、Computer Use 同意与脚本卡片这类仅限提示的工具，以及需要人参与的仓库保护规则拦截。例外是硬阻断（`hidden_unicode` 或配置的 `auto_review.block` 规则）。在运行时线程上，只有所有者的界面（`desktop`、`tui` 或 `web`）可以回答这类卡片。
 
-**你不在场时。** 绝不弹出审批卡片。强制提示会点名该规则被拒绝，且不登记待决审批；需要人参与的仓库规则拦截则直接阻断。
+**你不在场时。** 绝不弹出审批卡片。强制提示会点名该规则被拒绝，且不登记待决审批；需要人参与的仓库保护规则拦截则直接阻断。
 
 **无头 `exec`** 对非破坏性的拦截咨询模型守护者，对破坏性工作应用确定性的无人值守规则。
 
 **ACP** 回合只使用确定性规则，并拒绝只有守护者才能决定的调用。见 [Runtime API：ACP stdio 适配器](RUNTIME_API.md#acp-stdio-适配器codewhale-serve---acp)。
 
-**扩展调用**被拦下时会带着宿主铸造的插件身份交给守护者。它们绝不会被例行档位或允许规则清除。独立的带类型规则、钩子拦截与安全底线阻断仍然生效。
+**插件调用**被拦下时会带着宿主铸造的插件身份交给守护者。它们绝不会被例行档位或允许规则清除。独立的带类型规则、钩子拦截与安全底线阻断仍然生效。
 
 ## 向你提问
 

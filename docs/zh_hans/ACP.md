@@ -50,7 +50,7 @@
 | Full Access | 使用 `codewhale serve --acp --full-access` 启动，或在配置中设置 `yolo = true`。 |
 | 只读 | 设置 `sandbox_mode = "read-only"`；此时仅提供 `Plan` 模式。 |
 
-每次批准仅对当次调用生效，编辑器无法授予记住的权限。即使在 Full Access 下，`Plan` 仍保持只读。你的类型化权限规则、钩子和仓库规则与在终端中一样生效；参见[模式与权限](./MODES.md)和[授权顺序](./AUTHORIZATION_ORDER.md)。
+每次批准仅对当次调用生效，编辑器无法授予记住的权限。即使在 Full Access 下，`Plan` 仍保持只读。你的类型化权限规则、钩子和仓库保护规则与在终端中一样生效；参见[模式与权限](./MODES.md)和[授权顺序](./AUTHORIZATION_ORDER.md)。
 
 启动时，Codewhale 会向标准错误输出一行日志，写明它将使用的权限和沙箱模式。当启动命令的行为与预期不符时，请在编辑器的智能体日志中查看该行信息。
 

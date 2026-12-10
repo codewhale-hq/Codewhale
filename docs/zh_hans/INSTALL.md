@@ -176,7 +176,7 @@ PATH 代码块始终是安装器打印的最后内容。如果你的 PATH 已经
 在 macOS 26.1、Apple silicon（`macos-arm64`）上，用全新的 `HOME` 重新检查过：
 
 * 安装器打印了 `Installing Codewhale for macos-arm64`，用系统自带工具校验了校验和，并在 4.3 秒内装好了 `codewhale` 和 `codew`（各 64 MiB，Mach-O arm64）。两者都报告 `codewhale 0.10.0 (1be1a703b975)`。运行时没有弹出 Gatekeeper 提示。
-* 核心 TUI 没有 Node 也能用；启用 TypeScript 扩展宿主时需要 Node（`>=22.19` 或 `>=24`）或 Bun。
+* 核心 TUI 没有 Node 也能用；启用 TypeScript 插件宿主时需要 Node（`>=22.19` 或 `>=24`）或 Bun。
 * `codewhale doctor` 的行为与 Linux 相同（退出码 0；没有密钥时输出 `All checks complete!`；文件型密钥存储位于 `~/.codewhale/secrets/`），只是它会报告 `✓ sandbox available: macos-seatbelt`。
 
 ### 把它加入 PATH
@@ -245,7 +245,7 @@ codewhale doctor        # diagnostics; see the note in §8 about what it does NO
 ### 升级 / 卸载
 
 * 升级：此安装会自动更新（见 §7），也可以立即运行 `codewhale update`。
-* 卸载（0.10.3 及更高版本）：`~/.local/bin/codewhale uninstall` 预览该安装收据所拥有的文件；加上
+* 卸载（0.10.3 及更高版本）：`~/.local/bin/codewhale uninstall` 预览该安装回执所拥有的文件；加上
   `--yes` 才会删除。0.10.2 及更早版本没有这个命令（输入它会开启一次对话，并把这个词发给模型），请运行 `rm ~/.local/bin/codewhale ~/.local/bin/codew ~/.local/bin/.codewhale-install.sha256`。数据的清理见 §12。
 
 ---
@@ -740,15 +740,15 @@ codewhale auth clear --provider <id>
 | 安装方式 | 删除方法 |
 |---|---|
 | 当前 Unix 安装器 | 用完整路径运行 `codewhale uninstall`，确认计划后再运行 `uninstall --yes`。 |
-| Windows 发布归档（`install.ps1`） | 用完整路径运行 `codewhale.exe uninstall`，再加 `--yes`；已知旧安装可核对命令字节后建立收据，其他无收据副本会保留。 |
+| Windows 发布归档（`install.ps1`） | 用完整路径运行 `codewhale.exe uninstall`，再加 `--yes`；已知旧安装可核对命令字节后建立回执，其他无回执副本会保留。 |
 | Windows 安装程序（NSIS） | 在“设置 > 应用”中卸载，或运行该安装目录的 `Uninstall.exe`。 |
 | WinGet / Scoop | `winget uninstall --id HunterBown.CodeWhale` / `scoop uninstall codewhale`。 |
 | npm | `npm uninstall -g codewhale`；`codewhale uninstall` 会显示该副本所属的 `--prefix`。 |
 | Cargo | `cargo uninstall codewhale-cli`；`codewhale uninstall` 会显示所属的 `--root`。 |
 | Homebrew | `brew uninstall codewhale`；不再使用该 tap 时才执行 untap。 |
-| 旧 curl 安装或其他手动副本 | 已知旧安装目录内、与当前程序字节完全一致且确属当前用户的文件可建立收据后移除；其他来源不明的文件会保留，需先核实具体路径和来源。 |
+| 旧 curl 安装或其他手动副本 | 已知旧安装目录内、与当前程序字节完全一致且确属当前用户的文件可建立回执后移除；其他来源不明的文件会保留，需先核实具体路径和来源。 |
 
-卸载移除所选安装收据拥有的命令、宿主文件和收据；对带收据的发布版安装，还会移除
+卸载移除所选安装回执拥有的命令、宿主文件和回执；对带回执的发布版安装，还会移除
 该安装在 shell 配置文件中的精确三行 `# >>> codewhale PATH >>>` 块，以及文档中
 约定路径上由 Codewhale 生成的补全文件（`~/.local/share/bash-completion/completions/codewhale`、
 `~/.zfunc/_codewhale`、`~/.config/fish/completions/codewhale.fish`，并遵循
@@ -756,7 +756,7 @@ codewhale auth clear --provider <id>
 无法读取的配置文件留给你手动修改；只要 PATH 上还有其他 Codewhale 副本，补全文件
 就会保留。这部分清理若有失败，命令会如实报告并以非零状态退出，即使程序本身已经删除。
 Windows 正在运行的程序会先改名，退出后由辅助进程删除。Windows 分支已通过编译检查，仍需在真实 Windows 主机上验证。
-重复卸载不会取得其他副本的所有权；重新安装会创建新的收据。
+重复卸载不会取得其他副本的所有权；重新安装会创建新的回执。
 
 ### 第 3 步：可选的数据清理
 
@@ -765,7 +765,7 @@ Windows 正在运行的程序会先改名，退出后由辅助进程删除。Win
 `~/.deepseek/snapshots`；显式设置后只考虑该目录，保留旧快照。
 自定义目录必须名为 `.codewhale` 才可自动清理。
 
-数据清理必须与成功移除带收据安装的 `--yes` 操作在同一次运行中完成。
+数据清理必须与成功移除带回执安装的 `--yes` 操作在同一次运行中完成。
 包管理器安装、仅预览或移除失败时均保留数据。程序删除前会检查所有目标，拒绝
 符号链接、其他用户拥有的目录、主目录及其父目录，以及包含安装目录的目标。
 清理会删除这些目标内的会话、工作区快照和恢复副本；确认前应先核对预览并保留
@@ -773,7 +773,7 @@ Windows 正在运行的程序会先改名，退出后由辅助进程删除。Win
 
 每个工作区的 `.codewhale` 和系统钥匙串不在自动清理范围内；你自己加的裸 `export PATH=…`
 行，以及约定路径之外的补全文件，也由你自己检查。请逐项检查已知路径；卸载不会扫描整个主目录。远程服务和桌面应用也有
-各自的安装所有权，不由所选 CLI 安装的收据代管。
+各自的安装所有权，不由所选 CLI 安装的回执代管。
 
 ---
 

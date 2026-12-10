@@ -88,7 +88,7 @@ util-linux `setsid`。Codewhale 在 bubblewrap 的 PID 命名空间内分配控�
 
 [`发布导入基线`](../../scripts/release/windows-import-floor.json)按 PE 架构分别记录。
 未知导入、未列入基线的序号导入和延迟加载依赖会阻止发布门槛通过。PASS 只表示已
-核对的静态导入契约，不认证整个运行时、安装依赖或最低 OS 版本。Native 扩展宿主
+核对的静态导入契约，不认证整个运行时、安装依赖或最低 OS 版本。Native 插件宿主
 仍需要对应的运行时能力 API 和隔离检查；缺少 DeriveCapabilitySidsFromName 时明确
 返回 Unsupported，不会降低沙箱隔离。此限制与 CLI 启动兼容性不同。
 

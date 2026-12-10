@@ -349,7 +349,7 @@ Fleet 回执工件保留自己的路由
 才会包含 `account_id` 与 `session_id`；公开的 bootstrap 响应仍然可用，但会报告
 `signed_out`。未登录状态下的本地 Work 仍然受支持，并且绝不会隐式分配云端算力。
 
-`--stdio` 使用换行分隔的 RPC；请求 ID 为字符串或有符号 64 位整数，输出不含 `jsonrpc`。客户端接收 `initialize` 结果后发送不带 ID 的 `initialized` 通知，再提交业务请求。服务端在 initialize 成功时提交初始化，initialized 无授权效果；重复初始化和 initialize 之前的业务请求拒绝。无有效 envelope 的消息丢弃，不编造 null-ID 错误响应。可以在不消耗模型 token 的情况下探测它：
+`--stdio` 使用换行分隔的 RPC；请求 ID 为字符串或有符号 64 位整数，输出不含 `jsonrpc`。客户端接收 `initialize` 结果后发送不带 ID 的 `initialized` 通知，再提交业务请求。服务器在 initialize 成功时提交初始化，initialized 无授权效果；重复初始化和 initialize 之前的业务请求拒绝。无有效 envelope 的消息丢弃，不编造 null-ID 错误响应。可以在不消耗模型 token 的情况下探测它：
 
 ```bash
 printf '%s\n' \
@@ -637,7 +637,7 @@ stdio 探针针对一份一次性配置运行，因此它从不读取真实密�
 
 ACP 以换行分隔的 stdio JSON-RPC 投影现有 RuntimeThreadManager 与 Engine。
 它不再维护独立的提供商/工具回合循环、可执行注册表、提示词组合器或会话写入器。
-服务端加载实际选定的配置、profile 与插件发现结果；每个提示词复用规范线程、
+服务器加载实际选定的配置、profile 与插件发现结果；每个提示词复用规范线程、
 Core 回合、事件时间线、审批等待器和完整 Engine 会话快照。
 
 编辑器接口支持 `initialize`、`session/new`、`session/list`、`session/load`
@@ -669,8 +669,8 @@ terminal 支持、操作者允许 `allow_shell`；指定的外部沙箱不可用
 `serve --acp` 附着到正在运行的 Runtime owner 时（见下文），其回合使用该 owner 的 MCP 池，
 其中包含同一工作区其他会话在运行时启动的服务器。内置工具覆盖会移除整个兼容别名族。
 最终派发再次校验 profile；伪造别名、hook 改写或目录中缺失的工具不能绕过限制。
-Full Access 下 Plan 仍只读。Full Access 与普通审批姿态是服务端拥有的只读选项，
-编辑器不能放宽。`approval_policy = "never"` 不是 ACP 审批姿态，服务端会拒绝
+Full Access 下 Plan 仍只读。Full Access 与普通审批姿态是服务器拥有的只读选项，
+编辑器不能放宽。`approval_policy = "never"` 不是 ACP 审批姿态，服务器会拒绝
 以该配置启动，而不是把它当作 Ask 提供。Core 的类型化规则、严格 hooks、仓库约束、Headless Auto-Review
 与硬性下限仍生效；工作区写入不享受免审批例外，需要 guardian 的裁决会明确拒绝。
 
@@ -701,7 +701,7 @@ owner 关闭或无法产生终态的存储故障会明确报错，不会重新�
 `codewhale serve --http`），ACP 通过其本地控制套接字以经过身份校验的访客身份
 附着到该 owner，并用 owner 的存储服务编辑器。该 owner 退出时，ACP 进程以说明
 该退出的错误结束；待决操作的结果可能不确定，且不会重放。存储已由另一个 ACP
-服务端持有时，第二个 `codewhale serve --acp` 在启动时拒绝，第一个继续服务。
+服务器持有时，第二个 `codewhale serve --acp` 在启动时拒绝，第一个继续服务。
 会话绑定另一 Runtime 存储时也拒绝；ACP 不把活跃会话复制到随机存储。它也不向
 编辑器提供全部 `/v1/*` 引导、任务或控制方法；完整运行时 API 请使用
 `codewhale app-server --http`。
@@ -1223,7 +1223,7 @@ fork 还可能包含 `backtrack_depth_from_tail` 与 `dropped_turn_id`，而
 有效权限发生变化时，会在线程最新回合追加一个已完成的 `status` 条目，并发布
 `thread.permissions_changed` 事件（`from`、`to`、`source`）。
 
-当运行中的回合安装、启用、停用或移除插件时，引擎会等待扩展宿主完成激活或停用（针对包含原生代码的插件），并在当前回合立即刷新插件工具目录以供下一次模型请求使用（无需重启线程），同时向该回合追加一个已完成的 `status` 条目并发布 `thread.plugin_changed` 事件（`plugin`、`action`、`content_hash`、`decided_by`、`services`、`tools_added`、`tools_removed`）。
+当运行中的回合安装、启用、停用或移除插件时，引擎会等待插件宿主完成激活或停用（针对包含原生代码的插件），并在当前回合立即刷新插件工具目录以供下一次模型请求使用（无需重启线程），同时向该回合追加一个已完成的 `status` 条目并发布 `thread.plugin_changed` 事件（`plugin`、`action`、`content_hash`、`decided_by`、`services`、`tools_added`、`tools_removed`）。
 
 **回合**（线程内的）
 - `POST /v1/threads/{id}/turns`
@@ -1422,7 +1422,7 @@ Runtime 重启后，线程的授权保持暂停，匹配的调用会再次提示
   一次性重试授权并返回 `{ ok, thread_id, grant }`，同时发出
   `auto_review.retry_approved`。重试用完即失效，并仍走全部非 Auto-Review 关卡
   （在守护者审查时附带 `person_approved_retry`，守护者明确拒绝或不可用时仍阻断）。
-  子智能体与扩展调用不可创建、读取或消费重试授权。若所有者在场的交互式运行时
+  子智能体与插件调用不可创建、读取或消费重试授权。若所有者在场的交互式运行时
   触发阈值（连续 3 次阻断、累计 20 次阻断或连续 3 次审查不可用），会自动将线程的
   `permission_posture` 切至 `ask` 并发出 `auto_review.paused` 与 `thread.updated`。
 
@@ -2065,7 +2065,7 @@ POST 前保留预期指纹，并在响应及按键 GET 恢复时核对，之后�
   `labels`（它添加的内容：`skill`、`connector`、`hook`、`command`、`tool`、`profile`）。插件条目另有 `adds`（`skills`、`connectors`、`hooks`、`commands`、
   `profiles`：只含名称），插件所添加的内容不会再作为独立条目重复列出。内置开关是带 `tier`、无 `labels` 的
   `plugin` 条目。`/v1/commands` 的行对插件添加的命令带有 `plugin_id`（与 `/v1/apps/plugins` 的 id 相同，即 `plugin:<id>` 条目），对从项目读取的命令带有 `workspace_sourced`；命令条目的 `plugin` 即该 id。某个所属路由失败时记入 `unavailable`，其余种类照常列出；`problems`
-  汇总各所属路由的加载警告。`adds` 中的名称是文件名，因此档案文件内部的 `id` 可能不同；通过扩展宿主注册的命令是 `source` 为 `plugin` 的条目。对已启用的插件，`adds.commands` 取自 `/v1/commands` 的行；其他插件以及 `hooks`、`profiles` 取自包内的文件名，每类最多 512 个，含控制字符的名称被略去，列表被截断时在 `problems` 中说明。钩子的行不带插件名，因此 `adds.hooks` 仍是文件名。`tool` 表示插件声明了原生或语言服务器组件；插件绘制的界面暂无标签。
+  汇总各所属路由的加载警告。`adds` 中的名称是文件名，因此档案文件内部的 `id` 可能不同；通过插件宿主注册的命令是 `source` 为 `plugin` 的条目。对已启用的插件，`adds.commands` 取自 `/v1/commands` 的行；其他插件以及 `hooks`、`profiles` 取自包内的文件名，每类最多 512 个，含控制字符的名称被略去，列表被截断时在 `problems` 中说明。钩子的行不带插件名，因此 `adds.hooks` 仍是文件名。`tool` 表示插件声明了原生或语言服务器组件；插件绘制的界面暂无标签。
 
 **钩子**
 - `GET /v1/hooks[?thread_id=...]` — `{workspace, enabled, hooks: [...],
@@ -2157,7 +2157,7 @@ Engine 0.10.4 为其他读取操作声明了该能力，对线程内的文件搜
   推送一个分支上的一个 commit（见下文 *Push*）；`POST /v1/git/branch`
   `{ "name", "create"? }`
 
-`POST /v1/worktrees/remove?thread_id=` 还会在当前运行时跟踪到启动目录与工作树重叠的运行中 shell 作业时，返回 `409 worktree_busy`。工作树删除与 API 作业启动使用和新轮次相同的准入锁；即使 HTTP 连接断开，也会持有保护直到修改完成。此保护覆盖同一个运行时管理器跟踪的作业；持久化客户端作业操作还会在共享存储中拦住重叠的未确认派发，包括 Engine 重启之后。启动目录不能证明命令后来切换到了哪里；脱离跟踪的后代进程、稍后独立启动的子代理以及其他运行时管理器或进程仍不在此保护范围内。这不是操作系统级的进程占用保留。
+`POST /v1/worktrees/remove?thread_id=` 还会在当前运行时跟踪到启动目录与工作树重叠的运行中 shell 作业时，返回 `409 worktree_busy`。工作树删除与 API 作业启动使用和新回合相同的准入锁；即使 HTTP 连接断开，也会持有保护直到修改完成。此保护覆盖同一个运行时管理器跟踪的作业；持久化客户端作业操作还会在共享存储中拦住重叠的未确认派发，包括 Engine 重启之后。启动目录不能证明命令后来切换到了哪里；脱离跟踪的后代进程、稍后独立启动的子智能体以及其他运行时管理器或进程仍不在此保护范围内。这不是操作系统级的进程占用保留。
 
 diff 与前置条件令牌的读取通过加固过的审阅命令运行（过滤器、fsmonitor、钩子、
 惰性抓取与 replace-objects 均被中和）。porcelain 状态使用普通 Git，与工作区的计数和
@@ -2497,8 +2497,8 @@ Runtime 的提供商或模型默认值。
 { "provider": "openai", "valid": true, "checked": true }
 ```
 
-只向服务商自己的 `/models` 端点询问一次是否接受该 key，不保存 key，也不切换服务商。服务商没有
-`/models` 端点可询问时 `checked` 为 `false`，key 会在未经验证的情况下被接受。服务商拒绝的 key
+只向提供商自己的 `/models` 端点询问一次是否接受该 key，不保存 key，也不切换提供商。提供商没有
+`/models` 端点可询问时 `checked` 为 `false`，key 会在未经验证的情况下被接受。提供商拒绝的 key
 （HTTP 401 或 403）返回 `422`；其他无法询问的情况（网络错误、超时、其他状态码）返回 `502`，客户端
 可视为“无法验证”，仍可 `PUT` 该 key。该路由遵循与 `PUT` 相同的凭据可写规则和 key 形状限制，并拒绝
 OpenAI Codex。没有此路由的 Engine 返回 `404`。
@@ -2526,7 +2526,7 @@ OpenAI Codex。没有此路由的 Engine 返回 `404`。
 Client Protocol 时通过 stdin 发送一次 `initialize`。`acp` 为 `native` 表示握手
 成功，`adapter` 表示需要单独的适配器进程，`unreachable` 表示握手没有回应，或回应了其他协议版本、不是 JSON-RPC 2.0，或返回了错误；`reason` 会说明属于哪种情况。
 `auth_methods` 来自握手结果；`type: "terminal"` 表示只能在该 agent 自己的终端里
-登录。探测超时为 8 秒（`--version` 为 5 秒），不会收到任何 Codewhale 或服务商
+登录。探测超时为 8 秒（`--version` 为 5 秒），不会收到任何 Codewhale 或提供商
 凭据，也不会保存任何内容。`runnable` 为 `true` 表示版本符合要求，且原生握手成功或所需适配器已经安装；
 它不代表智能体已经登录。该路由只做报告，不创建会话。
 
@@ -2630,7 +2630,7 @@ URL；任何状态、错误或日志都不携带它、key、授权码或 verifie
 仅应用于活动会话。未知提供商 id 与 `deepseek-cn` 别名
 以 `400` 被拒绝。
 
-### `GET` 与 `POST /v1/config`——回复风格与子代理上限
+### `GET` 与 `POST /v1/config`——回复风格与子智能体上限
 
 ```json
 // request
@@ -2646,7 +2646,7 @@ URL；任何状态、错误或日志都不携带它、key、授权码或 verifie
 - `verbosity`，根级回复风格键：`normal` 或 `concise`，比较时不区分大小写。
   未设置时读作 `normal`。
 - `subagents_max_concurrent`，即 `[subagents] max_concurrent`，同时运行的
-  子代理上限：`0` 到 `128` 的整数。更大的值按 `128` 保存，`0` 关闭子代理，
+  子智能体上限：`0` 到 `128` 的整数。更大的值按 `128` 保存，`0` 关闭子智能体，
   与 config.toml 中的 `max_concurrent = 0` 一致。未设置时读作引擎实际使用的
   上限（顶层 `max_subagents`，否则 64）；引擎不会替你写入该默认值。
 
@@ -2738,7 +2738,7 @@ URL；任何状态、错误或日志都不携带它、key、授权码或 verifie
   以自动批准模式运行，且派生的子智能体继承该设置。
 - 省略时，`auto_approve` 默认为 `false`。
 - [授权顺序](AUTHORIZATION_ORDER.md)描述了带类型的规则、
-  已注册的工具要求、安全底线、仓库法律、审批
+  已注册的工具要求、安全底线、仓库保护规则、审批
   传输与沙箱执行之间的相对位置。
 
 ### SSE 事件流
@@ -2881,7 +2881,7 @@ Fleet 流（`/v1/fleet/runs/{run_id}/events`）保留自己的结束帧，
 
 当该路由无法为这次调用用到的所有 token 类别定价时，`cost` 为 `null`；
 客户端不得把它读成“免费”。某币种的 `*_priced` 为 false 时，该币种未定价。
-这些回执覆盖父回合的模型调用；子代理和压缩用量通过其他路径到达。
+这些回执覆盖父回合的模型调用；子智能体和压缩用量通过其他路径到达。
 因此，逐调用价格之和只是部分估算，不是整个回合的完整账单。
 
 `turn.completed` 的 `payload.turn.usage` 携带回合的权威累计 token 用量，
@@ -3212,7 +3212,7 @@ Engine 自行读取的资料不可用或无效时，本回合改用未登录的�
 
 ### App Server wire 迁移状态
 
-stdio JSONL 与私有 WebSocket 文本消息共用请求、通知、响应、错误四种 RPC envelope 和 initialize/initialized 生命周期。请求 ID 是字符串或有符号 64 位整数，输出不含 jsonrpc；未知输入字段的行为遵循固定版本的解码器。客户端须先接收 initialize 结果并发送 initialized 通知；与固定版本实现一致，服务端在 initialize 成功时提交初始化，initialized 无确认或授权效果；重复初始化和 initialize 之前的业务请求拒绝。无效消息丢弃，不生成 null-ID 错误。私有 attach 之后仍须初始化，ACP 的 JSON-RPC 2.0 envelope、权限响应 ID 与 EOF 取消策略保持不变。
+stdio JSONL 与私有 WebSocket 文本消息共用请求、通知、响应、错误四种 RPC envelope 和 initialize/initialized 生命周期。请求 ID 是字符串或有符号 64 位整数，输出不含 jsonrpc；未知输入字段的行为遵循固定版本的解码器。客户端须先接收 initialize 结果并发送 initialized 通知；与固定版本实现一致，服务器在 initialize 成功时提交初始化，initialized 无确认或授权效果；重复初始化和 initialize 之前的业务请求拒绝。无效消息丢弃，不生成 null-ID 错误。私有 attach 之后仍须初始化，ACP 的 JSON-RPC 2.0 envelope、权限响应 ID 与 EOF 取消策略保持不变。
 
 兼容执行、历史、提供商目录、输出上限预检和配置 reload 直接调用同一个已持有的 Native frontend，不经回环 HTTP。chat completions 只接收一个非空 user 文本，记录真实 manager 回合；不支持的历史、工具、图片、流及其他选项在 admission 前拒绝。usage 与 finish_reason 暂为 null，不能推测为零或已完成。
 

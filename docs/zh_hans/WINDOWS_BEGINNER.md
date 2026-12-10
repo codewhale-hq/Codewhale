@@ -304,7 +304,7 @@ Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 - 批准一次调用不等于绕过后续的工具路径检查或其他安全限制
 - **新手第二步：方案满意后切到 Work，让它逐项实现**
 
-> Operate 模式已退役：旧配置里的 `operate` 会按 Work 加载并提示一次。需要多个智能体并行干活时用 `/fleet`（舰队）。
+> Operate 模式已退役：旧配置里的 `operate` 会按 Work 加载并提示一次。需要多个智能体并行干活时用 `/fleet`。
 
 > 模式会被记住：切过的模式写进配置，下次启动默认还是它。如果发现界面"停在奇怪的模式"，按 `Shift+Tab` 切回或输入 `/mode work`。
 

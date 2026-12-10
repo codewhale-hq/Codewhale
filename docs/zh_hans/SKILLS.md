@@ -277,7 +277,7 @@ ASCII 名称保留现有命令拼写。包含非 ASCII 字符的名称会获得�
 
 ## 配置项
 
-父代理和子代理均通过 `load_skill` 按需发现技能。`/context` 和 `codewhale doctor --context-json` 会估算技能目录预览的大小，并将该预览占用的提示词 token 数记为零。`[skills] listing_max_description_chars` 设置预览中单条描述的上限（1–40,000，默认 120）。`listing_budget_fraction` 设置预览占当前路由上下文窗口的比例（大于 0 且不大于 1，默认 0.002），按每 token 四个字符估算，最低 2,400 字符，最高 40,000 字符。配置档中的两个值分别覆盖继承值。
+父智能体和子智能体均通过 `load_skill` 按需发现技能。`/context` 和 `codewhale doctor --context-json` 会估算技能目录预览的大小，并将该预览占用的提示词 token 数记为零。`[skills] listing_max_description_chars` 设置预览中单条描述的上限（1–40,000，默认 120）。`listing_budget_fraction` 设置预览占当前路由上下文窗口的比例（大于 0 且不大于 1，默认 0.002），按每 token 四个字符估算，最低 2,400 字符，最高 40,000 字符。配置档中的两个值分别覆盖继承值。
 
 预览优先保留触发条件（`Use when:` 以及本地化标记，如 `Триггеры:`、`触发条件：`），先缩短描述，再退到仅显示名称。如果描述被缩短，上下文报告会在预览详情中显示条目数量。描述超过配置上限且没有可识别的触发条件时会产生加载警告。`/skills inspect` 会显示包含实际上限的本地化提示。
 

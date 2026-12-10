@@ -3,7 +3,7 @@
 > 英文原文：[LOCAL_MODEL_REASONING.md](../LOCAL_MODEL_REASONING.md)。
 > 最后与英文同步日期（last synced with English revision）：2026-12-06。
 
-`vllm` 的 Chat Completions 路由也服务于本地 SGLang 部署。服务端协议本身并未定义模型模板的推理强度档位（reasoning ladder）。经过审定的模板事实存放在 `crates/config/src/local_reasoning.json` 中，用于细化该路由的行为：
+`vllm` 的 Chat Completions 路由也服务于本地 SGLang 部署。服务器协议本身并未定义模型模板的思考强度档位（reasoning ladder）。经过审定的模板事实存放在 `crates/config/src/local_reasoning.json` 中，用于细化该路由的行为：
 
 | 服务的模型系列 | 可选控制项 | 协议传输值 |
 | --- | --- | --- |
