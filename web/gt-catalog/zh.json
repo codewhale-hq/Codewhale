@@ -972,7 +972,7 @@
             "lang": "终端"
           },
           {
-            "p": "该命令找到 `workflows/docs_readiness.workflow.js`，验证后启动需要模型的运行，因此请先连接提供商。`--runtime inline` 在当前终端等待完成。默认后端要求主机已安装 `tmux`，并在独立会话中运行。启动时加上 `--verify`，可在成功完成后执行已配置的验证关卡；`--fleet <name>` 选择已有的具名 Fleet。"
+            "p": "该命令找到 `workflows/docs_readiness.workflow.js`，验证后启动需要模型的运行，因此请先连接提供商。`--runtime inline` 在当前终端等待完成。默认后端要求主机已安装 `tmux`，并在独立会话中运行。启动时加上 `--verify`，可在成功完成后执行已配置的验证门禁；`--fleet <name>` 选择已有的具名 Fleet。"
           },
           {
             "p": "如果不想动到当前的工作副本，加上 `--worktree-repo . --branch <name>`：这次运行会拥有自己的 git 工作树和分支。"
@@ -1189,7 +1189,7 @@
               ],
               [
                 "本地命令失败",
-                "检查服务器程序、参数、工作目录和运行时。Windows 上的包运行器可能需要使用 `.cmd` 名称。请遵循服务器提供方的操作系统和依赖说明。"
+                "检查服务器程序、参数、工作目录和运行时。Windows 上的包运行器可能需要使用 `.cmd` 名称。请遵循服务器厂商的操作系统和依赖说明。"
               ],
               [
                 "插件服务器缺失",
@@ -1231,10 +1231,10 @@
           },
           {
             "list": [
-              "程序中的嵌套调用——原生工具、MCP 和插件工具都一样——与直接调用走同一道关卡：允许/拒绝名单、ask 规则和审查照常生效。需要审批的调用会弹出常规审批卡片并暂停程序；允许后程序继续，拒绝只让该次调用失败。批准程序本身不会获得任何权限。",
+              "程序中的嵌套调用——原生工具、MCP 和插件工具都一样——与直接调用走同一道门禁：允许/拒绝名单、ask 规则和审查照常生效。需要审批的调用会弹出常规审批卡片并暂停程序；允许后程序继续，拒绝只让该次调用失败。批准程序本身不会获得任何权限。",
               "MCP 调用经由会话的 MCP 连接池执行，插件工具也可以像内置工具一样在程序中调用。",
               "每个程序的上限：同时最多 4 次嵌套调用、返回 16 KiB。程序没有固定的 30 秒上限：它使用当前回合剩余的墙钟时间，除非设置了 `[tui].turn_wall_clock_secs`，否则不受限制。",
-              "Plan 模式下同样支持代码模式：程序内的每次嵌套调用仍须经过 Plan 的只读闸门。"
+              "Plan 模式下同样支持代码模式：程序内的每次嵌套调用仍须经过 Plan 的只读门禁。"
             ]
           }
         ]
@@ -1974,7 +1974,7 @@
     "metaDescription": "在你自己机器上的浏览器标签页里使用 Codewhale，或者用 /rc 在 Codewhale 网页应用中接着使用正在终端里运行的会话。",
     "bodyClassName": "text-ink-soft leading-[1.9] tracking-wide",
     "title": "打开浏览器客户端",
-    "lede": "比起终端，更喜欢浏览器窗口？Codewhale 可以在你的机器上提供自己的客户端。它只是同一个本地会话的另一种视图——审批相同、沙箱相同，也不需要账户。",
+    "lede": "比起终端，更喜欢浏览器窗口？Codewhale 可以在你的机器上提供自己的客户端。它只是同一个本地会话的另一种视图——审批相同、沙箱相同，也不需要账号。",
     "sections": [
       {
         "id": "start",
@@ -2019,7 +2019,7 @@
         "title": "在网页应用中接着使用会话",
         "blocks": [
           {
-            "p": "这是另一回事：它把已经在终端里运行的会话交给已登录的 Codewhale 网页应用，让你可以换一台设备继续。这需要一个 [Codewhale 账户](/docs/auth#account)。"
+            "p": "这是另一回事：它把已经在终端里运行的会话交给已登录的 Codewhale 网页应用，让你可以换一台设备继续。这需要一个 [Codewhale 账号](/docs/auth#account)。"
           },
           {
             "code": "/rc          # in the running session; approve the one-time code in your browser\n/rc status   # who controls the session now\n/rc link     # print the session link\n/rc stop     # hand control back to the terminal",
@@ -2078,10 +2078,10 @@
   },
   "docs-auth": {
     "metaTitle": "连接模型提供商 · Codewhale 文档",
-    "metaDescription": "为 Codewhale 接上模型：保存提供商密钥、查看当前使用的是哪把密钥，或者不用密钥直接运行本地模型。Codewhale 账户是可选的。",
+    "metaDescription": "为 Codewhale 接上模型：保存提供商密钥、查看当前使用的是哪把密钥，或者不用密钥直接运行本地模型。Codewhale 账号是可选的。",
     "bodyClassName": "text-ink-soft leading-[1.9] tracking-wide",
     "title": "连接模型提供商",
-    "lede": "Codewhale 需要一个模型来回答问题。你可以为云端提供商保存一把密钥，也可以让它连接你本机运行的模型。费用由你直接付给提供商，不经过 Codewhale 账户。",
+    "lede": "Codewhale 需要一个模型来回答问题。你可以为云端提供商保存一把密钥，也可以让它连接你本机运行的模型。费用由你直接付给提供商，不经过 Codewhale 账号。",
     "sections": [
       {
         "id": "save-key",
@@ -2160,10 +2160,10 @@
       },
       {
         "id": "account",
-        "title": "Codewhale 账户",
+        "title": "Codewhale 账号",
         "blocks": [
           {
-            "p": "提供商密钥和 Codewhale 账户是两回事。本地使用从不需要账户。Codewhale 账户尚未开放，云端计算机仅限受邀使用。提供商密钥通过 `codewhale auth set` 保存在你的机器上。"
+            "p": "提供商密钥和 Codewhale 账号是两回事。本地使用从不需要账号。Codewhale 账号尚未开放，云端计算机仅限受邀使用。提供商密钥通过 `codewhale auth set` 保存在你的机器上。"
           },
           {
             "rows": [
@@ -2173,7 +2173,7 @@
               ],
               [
                 "codewhale account status",
-                "查看当前配置档登录的是哪个账户。"
+                "查看当前配置档登录的是哪个账号。"
               ],
               [
                 "codewhale account logout",
@@ -2252,8 +2252,8 @@
                 "使用你自己运行的模型时，推理完全不离开你的机器。"
               ],
               [
-                "无需账户",
-                "在本地安装和运行 Codewhale 不需要 Codewhale 账户。"
+                "无需账号",
+                "在本地安装和运行 Codewhale 不需要 Codewhale 账号。"
               ],
               [
                 "Plan 模式",
