@@ -39,6 +39,16 @@ visible credit in commits, the changelog or release notes, and this contributor 
 ## Contributors by time
 
 <details open>
+<summary><strong>v0.10.6 (unreleased)</strong></summary>
+
+**Contributions**
+
+- **[laozidabo](https://github.com/laozidabo)** — updated `pet/tui/Cargo.lock` security dependencies ([#7742](https://github.com/codewhale-hq/Codewhale/pull/7742)) and reconciled bundled Models.dev curated selections and corrections ([#7744](https://github.com/codewhale-hq/Codewhale/issues/7744)).
+- **[SparkofSpike](https://github.com/SparkofSpike)** — unified Simplified Chinese documentation, glossary, website dictionary, and TUI `zh-Hans` locale terminology ([#7740](https://github.com/codewhale-hq/Codewhale/pull/7740), [#7741](https://github.com/codewhale-hq/Codewhale/pull/7741)).
+
+</details>
+
+<details open>
 <summary><strong>v0.10.5 — ACP agent picker, DSH compatibility, design sync, and reliability</strong></summary>
 
 **Contributions**

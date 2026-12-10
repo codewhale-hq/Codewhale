@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Reconciled curated Models.dev catalog selections and corrections with upstream rows (adding canonical rows for StepFun `step-5`, Z.ai `GLM-5.4`, OrcaRouter `deepseek/deepseek-v4.1-flash-1017`, and Moonshot highspeed variants; updating Z.ai `GLM-5-Turbo` and `GLM-5.1` context windows to 202,752 tokens; and retiring `dots-studio/dots-3-note-preview:free`). Thanks [@laozidabo](https://github.com/laozidabo) ([#7744](https://github.com/codewhale-hq/Codewhale/issues/7744)).
+- Unified Simplified Chinese documentation, website catalog, and TUI `zh-Hans` locale terminology against the expanded glossary (`docs/zh_hans/GLOSSARY.md`). Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7740](https://github.com/codewhale-hq/Codewhale/pull/7740), [#7741](https://github.com/codewhale-hq/Codewhale/pull/7741)).
+- Updated `pet/tui/Cargo.lock` (`serde_json` 1.0.157, `rustix` 1.1.6, `codewhale-app-server-protocol` 0.10.5) and bumped `protobufjs` to 7.6.6 in `integrations/feishu-bridge` to clear dependency advisories. Thanks [@laozidabo](https://github.com/laozidabo) ([#7742](https://github.com/codewhale-hq/Codewhale/pull/7742), [#7758](https://github.com/codewhale-hq/Codewhale/pull/7758)).
 - Refreshed release documentation and package metadata for 0.10.5: canonical GHCR image names, published-release facts, current SDK and WinGet versions, and timeless install examples.
 
 ## [0.10.5] - 2026-12-05
