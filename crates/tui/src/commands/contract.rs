@@ -650,12 +650,16 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
         app.session_write_receipt = session.write_receipt.clone();
         app.current_session_metadata = Some(session.metadata.clone());
         app.session_title = Some(session.metadata.title.clone());
-        if let Err(err) =
-            app.publish_saved_work_state(work_owner.as_deref(), session.work_state.as_ref())
-        {
-            return Err(format!(
-                "Session saved, but Work views were not published: {err}"
-            ));
+        match app.publish_saved_work_state(work_owner.as_deref(), session.work_state.as_ref()) {
+            Ok(crate::tui::app::WorkProjectionPublish::PendingNewerUpdate) => {
+                app.surface_work_projection_pending();
+            }
+            Ok(_) => {}
+            Err(err) => {
+                return Err(format!(
+                    "Session saved, but Work views were not published: {err}"
+                ));
+            }
         }
         Ok(SessionSaveReceipt {
             display_path,
@@ -737,13 +741,20 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
             Ok((forked, publication))
         })?;
         forked.adopt_publication(&publication);
-        if let Err(err) =
-            app.publish_saved_work_state(work_owner.as_deref(), parent.work_state.as_ref())
-        {
-            return Err(format!(
-                "Parent and fork {} were saved; the active session did not change because Work views were not published: {err}",
-                forked.metadata.id
-            ));
+        match app.publish_saved_work_state(work_owner.as_deref(), parent.work_state.as_ref()) {
+            Ok(crate::tui::app::WorkProjectionPublish::PendingNewerUpdate) => {
+                return Err(format!(
+                    "Parent and fork {} were saved; the active session did not change because a newer Work update remains pending",
+                    forked.metadata.id
+                ));
+            }
+            Ok(_) => {}
+            Err(err) => {
+                return Err(format!(
+                    "Parent and fork {} were saved; the active session did not change because Work views were not published: {err}",
+                    forked.metadata.id
+                ));
+            }
         }
 
         crate::tui::ui::install_offline_queue_transition(&mut app, queue_transition);
@@ -1391,12 +1402,16 @@ impl CommandSessionControlContext for SessionControlAdapter<'_> {
         app.session_write_receipt = session.write_receipt.clone();
         app.current_session_metadata = Some(session.metadata.clone());
         app.session_title = Some(new_title.to_string());
-        if let Err(err) =
-            app.publish_saved_work_state(Some(&session_id), session.work_state.as_ref())
-        {
-            return Err(format!(
-                "Session renamed, but Work views were not published: {err}"
-            ));
+        match app.publish_saved_work_state(Some(&session_id), session.work_state.as_ref()) {
+            Ok(crate::tui::app::WorkProjectionPublish::PendingNewerUpdate) => {
+                app.surface_work_projection_pending();
+            }
+            Ok(_) => {}
+            Err(err) => {
+                return Err(format!(
+                    "Session renamed, but Work views were not published: {err}"
+                ));
+            }
         }
         Ok(SessionTitleReceipt {
             title: new_title.to_string(),
@@ -1599,11 +1614,16 @@ fn persist_session_display(
     app.current_session_metadata = Some(session.metadata.clone());
     commit(app);
     app.needs_redraw = true;
-    if let Err(error) = app.publish_saved_work_state(Some(&session_id), session.work_state.as_ref())
-    {
-        return Err(format!(
-            "{saved} saved, but Work views were not published: {error}"
-        ));
+    match app.publish_saved_work_state(Some(&session_id), session.work_state.as_ref()) {
+        Ok(crate::tui::app::WorkProjectionPublish::PendingNewerUpdate) => {
+            app.surface_work_projection_pending();
+        }
+        Ok(_) => {}
+        Err(error) => {
+            return Err(format!(
+                "{saved} saved, but Work views were not published: {error}"
+            ));
+        }
     }
     Ok(())
 }

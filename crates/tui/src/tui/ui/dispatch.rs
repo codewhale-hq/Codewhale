@@ -1477,15 +1477,23 @@ pub(crate) fn build_dispatch_success_closure(
                 if app.current_session_id.is_none() {
                     app.current_session_id = Some(session.metadata.id.clone());
                 }
-                if let Err(err) = persist_with_pending_work_boundary(
+                match persist_with_pending_work_boundary(
                     app,
                     PersistRequest::SaveCheckpoint { session },
                     &projection,
                 ) {
-                    app.show_command_result(
-                        format!("To-do list update pending while saving turn checkpoint ({err})"),
-                        StatusToastLevel::Warning,
-                    );
+                    Ok(WorkProjectionPublish::PendingNewerUpdate) => {
+                        app.surface_work_projection_pending();
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        app.show_command_result(
+                            format!(
+                                "To-do list update pending while saving turn checkpoint ({err})"
+                            ),
+                            StatusToastLevel::Warning,
+                        );
+                    }
                 }
             }
 

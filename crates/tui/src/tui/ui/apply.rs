@@ -1489,9 +1489,13 @@ pub(super) async fn apply_conversation_undo(
             "the session save failed: {:?}",
             report.failures
         );
-        publish_saved_work_projection(app, &projection)
+        if publish_saved_work_projection(app, &projection)
             .await
-            .map_err(anyhow::Error::msg)?;
+            .map_err(anyhow::Error::msg)?
+            .is_pending()
+        {
+            app.surface_work_projection_pending();
+        }
         Ok::<(), anyhow::Error>(())
     }
     .await;

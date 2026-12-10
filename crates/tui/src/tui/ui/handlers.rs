@@ -1746,7 +1746,16 @@ pub(crate) async fn apply_plan_handoff(
     choice: crate::tui::plan_handoff::PlanHandoffChoice,
 ) -> Result<()> {
     apply_plan_handoff_with_checkpoint(app, config, engine_handle, request_id, choice, |app| {
-        Box::pin(persist_pending_work_checkpoint(app))
+        Box::pin(async move {
+            match persist_pending_work_checkpoint(app).await? {
+                WorkProjectionPublish::Published => Ok(true),
+                WorkProjectionPublish::Unchanged => Ok(false),
+                WorkProjectionPublish::PendingNewerUpdate => {
+                    app.surface_work_projection_pending();
+                    Ok(false)
+                }
+            }
+        })
     })
     .await
 }
@@ -2511,19 +2520,25 @@ pub(crate) async fn handle_view_events(
                     match build_session_snapshot(app, &manager) {
                         Ok(session) => {
                             let projection = saved_work_projection(app, &session);
-                            if let Err(err) = persist_with_pending_work_boundary(
+                            match persist_with_pending_work_boundary(
                                 app,
                                 PersistRequest::SessionSnapshot(session),
                                 &projection,
                             ) {
-                                tracing::warn!(
-                                    session_id = %session_id,
-                                    error = %err,
-                                    "Could not complete active session rename Work boundary"
-                                );
-                                work_snapshot_warning = Some(format!(
-                                    "Session renamed, but Work snapshot is pending ({err})"
-                                ));
+                                Ok(WorkProjectionPublish::PendingNewerUpdate) => {
+                                    app.surface_work_projection_pending();
+                                }
+                                Ok(_) => {}
+                                Err(err) => {
+                                    tracing::warn!(
+                                        session_id = %session_id,
+                                        error = %err,
+                                        "Could not complete active session rename Work boundary"
+                                    );
+                                    work_snapshot_warning = Some(format!(
+                                        "Session renamed, but Work snapshot is pending ({err})"
+                                    ));
+                                }
                             }
                         }
                         Err(err) => {

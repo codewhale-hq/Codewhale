@@ -247,21 +247,17 @@ pub(super) fn apply_engine_session_projection(
             request.fail("terminal persistence actor is unavailable");
             return false;
         }
-        if let Some(work) = app.runtime_services.work.as_ref()
-            && work.has_pending_publish()
+        if app
+            .runtime_services
+            .work
+            .as_ref()
+            .is_some_and(|work| work.has_pending_publish())
         {
-            match work.publish_pending_sync_matching(
-                projection.owner.as_deref(),
-                projection
-                    .state
-                    .as_ref()
-                    .and_then(|state| state.graph.as_ref()),
-            ) {
-                Ok(false) if work.has_pending_publish() => {
-                    app.show_event_notice(
-                        "A newer Work update remains pending".to_string(),
-                        StatusToastLevel::Warning,
-                    );
+            match app
+                .publish_saved_work_state(projection.owner.as_deref(), projection.state.as_ref())
+            {
+                Ok(WorkProjectionPublish::PendingNewerUpdate) => {
+                    app.surface_work_projection_pending();
                 }
                 Ok(_) => {}
                 Err(error) => {
@@ -299,15 +295,21 @@ pub(super) fn apply_engine_session_projection(
             // The engine's session id was pinned above, so
             // every checkpoint of this session lands in the
             // same per-session file.
-            if let Err(err) = persist_with_pending_work_boundary(
+            match persist_with_pending_work_boundary(
                 app,
                 PersistRequest::SaveCheckpoint { session },
                 &projection,
             ) {
-                app.show_event_notice(
-                    format!("To-do list update pending while saving checkpoint ({err})"),
-                    StatusToastLevel::Warning,
-                );
+                Ok(WorkProjectionPublish::PendingNewerUpdate) => {
+                    app.surface_work_projection_pending();
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    app.show_event_notice(
+                        format!("To-do list update pending while saving checkpoint ({err})"),
+                        StatusToastLevel::Warning,
+                    );
+                }
             }
         }
     } else if app.session_title.is_none() {
@@ -984,6 +986,13 @@ pub(crate) fn surface_session_save_health(
         // Standing, not timed: it must outlast the failure, and only the
         // recovery reading above withdraws it.
         surface_session_save_failure(app, Some(&session_id), &kind.to_string());
+    } else if !app
+        .runtime_services
+        .work
+        .as_ref()
+        .is_some_and(|work| work.has_pending_publish())
+    {
+        app.retire_work_projection_pending();
     }
 }
 
@@ -3380,22 +3389,31 @@ pub(crate) async fn run_event_loop(
                             );
                         }
 
-                        if result.is_ok()
-                            && is_work_graph_mutation_tool(&name)
-                            && let Err(err) = persist_pending_work_checkpoint(app).await
-                        {
-                            tracing::warn!(
-                                tool = %name,
-                                error = %err,
-                                "Work Graph checkpoint did not complete; projections remain unpublished"
-                            );
-                            app.push_status_toast(
-                                format!(
-                                    "To-do list update pending: checkpoint or Work update did not complete ({err})"
-                                ),
-                                StatusToastLevel::Error,
-                                Some(12_000),
-                            );
+                        if result.is_ok() && is_work_graph_mutation_tool(&name) {
+                            match persist_pending_work_checkpoint(app).await {
+                                Ok(WorkProjectionPublish::PendingNewerUpdate) => {
+                                    tracing::debug!(
+                                        tool = %name,
+                                        "Work Graph checkpoint saved; a newer Work update remains pending"
+                                    );
+                                    app.surface_work_projection_pending();
+                                }
+                                Ok(_) => {}
+                                Err(err) => {
+                                    tracing::warn!(
+                                        tool = %name,
+                                        error = %err,
+                                        "Work Graph checkpoint did not complete; projections remain unpublished"
+                                    );
+                                    app.push_status_toast(
+                                        format!(
+                                            "To-do list update pending: checkpoint or Work update did not complete ({err})"
+                                        ),
+                                        StatusToastLevel::Error,
+                                        Some(12_000),
+                                    );
+                                }
+                            }
                         }
 
                         // Immediately refresh the task panel sidebar when a
@@ -4104,16 +4122,26 @@ pub(crate) async fn run_event_loop(
                                 PersistRequest::CompletedCommit { session },
                             );
                             if queued {
-                                if let Err(err) =
-                                    publish_saved_work_projection(app, &projection).await
-                                {
-                                    tracing::warn!(
-                                        error = %err,
-                                        "completed-turn Work projections remain unpublished"
-                                    );
-                                    app.show_event_notice(format!(
-                                        "Session queued, but Work views could not publish ({err})"
-                                    ), StatusToastLevel::Warning);
+                                match publish_saved_work_projection(app, &projection).await {
+                                    Ok(WorkProjectionPublish::PendingNewerUpdate) => {
+                                        tracing::debug!(
+                                            "completed-turn snapshot queued; a newer Work update remains pending"
+                                        );
+                                        app.surface_work_projection_pending();
+                                    }
+                                    Ok(_) => {}
+                                    Err(err) => {
+                                        tracing::warn!(
+                                            error = %err,
+                                            "completed-turn Work projections remain unpublished"
+                                        );
+                                        app.show_event_notice(
+                                            format!(
+                                                "Session queued, but Work views could not publish ({err})"
+                                            ),
+                                            StatusToastLevel::Warning,
+                                        );
+                                    }
                                 }
                             } else if app
                                 .runtime_services
@@ -6297,10 +6325,19 @@ pub(crate) async fn run_event_loop(
                             {
                                 return Ok(());
                             }
-                            if let Err(err) = persist_pending_work_checkpoint(app).await {
-                                app.show_event_notice(format!(
-                                    "Hotbar change applied, but its Work receipt is pending ({err})"
-                                ), StatusToastLevel::Warning);
+                            match persist_pending_work_checkpoint(app).await {
+                                Ok(WorkProjectionPublish::PendingNewerUpdate) => {
+                                    app.surface_work_projection_pending();
+                                }
+                                Ok(_) => {}
+                                Err(err) => {
+                                    app.show_event_notice(
+                                        format!(
+                                            "Hotbar change applied, but its Work receipt is pending ({err})"
+                                        ),
+                                        StatusToastLevel::Warning,
+                                    );
+                                }
                             }
                             app.needs_redraw = true;
                         }
@@ -7049,10 +7086,19 @@ pub(crate) async fn run_event_loop(
                             {
                                 return Ok(());
                             }
-                            if let Err(err) = persist_pending_work_checkpoint(app).await {
-                                app.show_event_notice(format!(
-                                    "Hotbar change applied, but its Work receipt is pending ({err})"
-                                ), StatusToastLevel::Warning);
+                            match persist_pending_work_checkpoint(app).await {
+                                Ok(WorkProjectionPublish::PendingNewerUpdate) => {
+                                    app.surface_work_projection_pending();
+                                }
+                                Ok(_) => {}
+                                Err(err) => {
+                                    app.show_event_notice(
+                                        format!(
+                                            "Hotbar change applied, but its Work receipt is pending ({err})"
+                                        ),
+                                        StatusToastLevel::Warning,
+                                    );
+                                }
                             }
                             app.needs_redraw = true;
                         }
@@ -7157,13 +7203,19 @@ pub(crate) async fn run_event_loop(
             }
 
             if handle_reasoning_effort_key(app, &key) {
-                if let Err(err) = persist_pending_work_checkpoint(app).await {
-                    app.show_event_notice(
-                        format!(
-                            "Reasoning effort changed, but its Work receipt is pending ({err})"
-                        ),
-                        StatusToastLevel::Warning,
-                    );
+                match persist_pending_work_checkpoint(app).await {
+                    Ok(WorkProjectionPublish::PendingNewerUpdate) => {
+                        app.surface_work_projection_pending();
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        app.show_event_notice(
+                            format!(
+                                "Reasoning effort changed, but its Work receipt is pending ({err})"
+                            ),
+                            StatusToastLevel::Warning,
+                        );
+                    }
                 }
                 continue;
             }
