@@ -50,6 +50,7 @@ against the vendor's own docs before trusting any value here:
 | Host | Base URL | Example models | API key env |
 | --- | --- | --- | --- |
 | Thinking Machines Tinker (beta) | `https://tinker.thinkingmachines.dev/services/tinker-prod/oai/api/v1` | `thinkingmachines/Inkling-2-Small:peft:262144:sampling-nvfp4` | `TINKER_API_KEY` |
+| Cysuo | `https://api.cysuo.com/v1` | `deepseek-v4.1-flash-1017` | `CYSUO_API_KEY` |
 | SenseNova | `https://token.sensenova.cn/v1` | `deepseek-v4-flash` | `SENSENOVA_API_KEY` |
 | Baseten | `https://inference.baseten.co/v1` | `deepseek-ai/DeepSeek-V4-Pro` | `BASETEN_API_KEY` |
 | Groq | `https://api.groq.com/openai/v1` | `llama-3.3-70b-versatile` | `GROQ_API_KEY` |
@@ -163,6 +164,15 @@ pick the route per request; a `provider/model` id such as
 providers' rates with no markup. The authority is
 `GET https://api.opper.ai/v3/compat/models` with your key.
 Docs: <https://docs.opper.ai/build/gateway/drop-in-sdks>.
+
+Set `CYSUO_API_KEY` to a Guangzhou API key, then select Cysuo in
+`/provider` and save the prefilled settings. Codewhale loads models with
+`GET /v1/models` using that key. Open `/model` to pick a text model that
+supports Chat Completions. If the list is unavailable, use the default
+`deepseek-v4.1-flash-1017`, set `model` in `[providers.cysuo]`, or pass
+the exact ID with `--model`. Codewhale sends the model ID unchanged to
+`POST /v1/chat/completions`. Cost is unknown because rates depend on the
+supplier resource selected for the request. See the [Cysuo API guide](https://cysuo.com/docs/api-reference/guide).
 
 LLMTR publishes model IDs at <https://llmtr.com/v1/models>. Pick a model that lists `/v1/chat/completions` under `supported_endpoints`. Create a key at <https://llmtr.com/dashboard/keys> and set `LLMTR_API_KEY` for requests. For data residency, check the hosting location stated for that model in the [provider’s data handling guidance](https://llmtr.com/docs/security/).
 

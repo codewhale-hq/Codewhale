@@ -3343,6 +3343,24 @@
       }
     },
     {
+      "id": "cysuo",
+      "label": "Cysuo",
+      "wire": "openai-compatible",
+      "base_url": "https://api.cysuo.com/v1",
+      "api_key_env": "CYSUO_API_KEY",
+      "default_model": "deepseek-v4.1-flash-1017",
+      "discovery": "models_endpoint",
+      "docs_url": "https://cysuo.com/docs/api-reference/guide",
+      "credential_url": "https://cysuo.com/docs/userguide/apikey",
+      "models": {
+        "ids": "verbatim",
+        "accept": [],
+        "strip_prefixes": [],
+        "aliases": {},
+        "wire_slugs": {}
+      }
+    },
+    {
       "id": "dashscope",
       "label": "Alibaba Model Studio (DashScope)",
       "wire": "openai-compatible",
