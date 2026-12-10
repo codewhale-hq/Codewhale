@@ -15,4 +15,5 @@ jobs:
       - name: Emit review signal
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: printf 'zh-hans review signal emitted for PR #%s\n' "${PR_NUMBER}"
+        run: |
+          printf 'zh-hans review signal emitted for PR #%s\n' "${PR_NUMBER}"

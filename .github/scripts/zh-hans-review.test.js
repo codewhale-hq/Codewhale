@@ -415,6 +415,7 @@ test('workflow security and naming invariants hold for zh-hans-review, signal, a
   assert.match(signalWorkflow, /^permissions:\s*\{\}\s*$/m);
   assert.doesNotMatch(signalWorkflow, /actions\/checkout/);
   assert.doesNotMatch(signalWorkflow, /run:.*\$\{\{/);
+  assert.match(signalWorkflow, /^\s+run:\s*\|\s*$/m);
   assert.match(signalWorkflow, /PR_NUMBER:\s*\$\{\{\s*github\.event\.pull_request\.number\s*\}\}/);
   assert.match(signalWorkflow, /github\.event\.review\.user\.login == 'SparkofSpike'/);
 });
