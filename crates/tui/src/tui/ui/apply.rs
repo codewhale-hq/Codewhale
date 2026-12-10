@@ -3957,12 +3957,19 @@ pub(crate) fn apply_hotbar_setup_saved(
 ///
 /// The call card that asked the question is still an active-cell entry while
 /// the turn is parked on it, so the answer must not simply be appended to
-/// history — it would paint above the very call that asked for it. Flushing
-/// first lands that card, and only then does the answer become the next
-/// history cell. Flushing here rather than waiting for the turn to end is what
-/// makes the answer behave like an ordinary prompt: it is addressable at once,
-/// so the pinned header can carry it and jump back to it while the turn is
-/// still running.
+/// history — it would paint above the very call that asked for it. Landing
+/// that card first and then appending the answer makes the answer a real
+/// history cell at once, so the pinned header can carry it and jump back to it
+/// while the turn is still running.
+///
+/// That flush is only taken when the answered card is what the active cell
+/// holds. `flush_active_cell` finalizes the whole cell, not one entry: it
+/// clears `exploring_entries` and the completion timestamps a still-running
+/// sibling needs, and a card started after the flush would paint below the
+/// answer even though the model issued both calls in one message. So a cell
+/// that also holds other work keeps the answer beside the card instead, and
+/// the answer reaches history with the rest of the turn. The ordering promise
+/// holds either way; only how soon the answer becomes addressable differs.
 pub(crate) fn record_user_input_answer(app: &mut App, answer: Option<String>) {
     let Some(message) = answer
         .filter(|content| !content.trim().is_empty())
@@ -3970,8 +3977,17 @@ pub(crate) fn record_user_input_answer(app: &mut App, answer: Option<String>) {
     else {
         return;
     };
-    app.flush_active_cell();
-    app.add_message(message);
+    let answered_alone = app
+        .active_cell
+        .as_ref()
+        .is_none_or(|active| active.entry_count() <= 1);
+    if answered_alone {
+        app.flush_active_cell();
+        app.add_message(message);
+    } else if let Some(active_cell) = app.active_cell.as_mut() {
+        active_cell.push_untracked(message);
+        app.bump_active_cell_revision();
+    }
 }
 
 pub(crate) fn settle_user_input_request(app: &mut App, tool_id: &str) -> bool {

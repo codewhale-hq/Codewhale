@@ -36248,11 +36248,60 @@ fn a_delivered_choice_rejoins_the_transcript_as_the_persons_message() {
     }
 }
 
-/// The question parks the turn while its card is still an active-cell entry.
-/// Appending the answer straight to history would paint it above the very call
-/// that asked for it, so the card is landed first and the answer follows it.
-/// The answer must reach history at once — not at turn end — because that is
-/// what lets the pinned header carry it and jump back to it mid-turn.
+/// A mid-turn flush finalizes the whole active cell, so it must not run while
+/// another call in the same assistant message is still working: it would clear
+/// the maps that card's completion needs and paint a late card below the
+/// answer. The answer then waits beside the card for the turn's own flush.
+#[test]
+fn an_answer_waiting_beside_running_work_does_not_finalize_that_work() {
+    let _guard = crate::test_support::lock_test_env();
+    let mut app = create_test_app();
+    let history_before = app.history.len();
+
+    crate::tui::tool_routing::handle_tool_call_started(
+        &mut app,
+        "call-1",
+        "request_user_input",
+        &serde_json::json!({"questions": []}),
+    );
+    crate::tui::tool_routing::handle_tool_call_started(
+        &mut app,
+        "call-2",
+        "read_file",
+        &serde_json::json!({"path": "src/lib.rs"}),
+    );
+    assert!(
+        app.exploring_entries.contains_key("call-2"),
+        "the exploring call is still tracked while it runs"
+    );
+
+    crate::tui::ui::record_user_input_answer(&mut app, Some("Ship it".into()));
+
+    assert_eq!(
+        app.history.len(),
+        history_before,
+        "nothing is finalized while another call still runs"
+    );
+    assert!(
+        app.exploring_entries.contains_key("call-2"),
+        "the flush the answer skips is the one that would strand this entry"
+    );
+    let active = app.active_cell.as_ref().expect("active cell");
+    assert_eq!(active.entry_count(), 3);
+    assert!(
+        matches!(active.entries().last(), Some(crate::tui::history::HistoryCell::User { content }) if content == "Ship it"),
+        "the answer sits last, after both cards"
+    );
+
+    app.flush_active_cell();
+    let tail: Vec<_> = app.history[history_before..].to_vec();
+    assert_eq!(tail.len(), 3);
+    assert!(
+        matches!(&tail[2], crate::tui::history::HistoryCell::User { content } if content == "Ship it"),
+        "the turn's own flush keeps the answer after the cards"
+    );
+}
+
 #[test]
 fn an_answer_lands_after_the_call_that_asked_for_it_and_is_jumpable_at_once() {
     let _guard = crate::test_support::lock_test_env();
@@ -36306,8 +36355,8 @@ fn a_skipped_question_adds_no_message_to_the_transcript() {
     let mut app = create_test_app();
     let before = app.history.len();
 
-    crate::tui::ui::apply::record_user_input_answer(&mut app, None);
-    crate::tui::ui::apply::record_user_input_answer(&mut app, Some("   ".into()));
+    crate::tui::ui::record_user_input_answer(&mut app, None);
+    crate::tui::ui::record_user_input_answer(&mut app, Some("   ".into()));
 
     assert_eq!(
         app.history.len(),
