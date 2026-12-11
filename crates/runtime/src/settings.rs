@@ -862,6 +862,11 @@ pub fn preset_fields(name: &str) -> Option<&'static [(&'static str, &'static str
     }
 }
 
+enum ObservedOverride<'a> {
+    Value(Option<&'a str>),
+    DefaultMode(&'a str),
+}
+
 impl Settings {
     /// Get the canonical settings file path.
     ///
@@ -1676,7 +1681,15 @@ impl Settings {
     }
 
     pub fn remove_observed_override(key: &str, expected: Option<&str>) -> Result<PathBuf> {
-        Self::edit_observed_key(key, None, Some(expected))
+        Self::edit_observed_key(key, None, Some(ObservedOverride::Value(expected)))
+    }
+
+    pub fn remove_observed_default_mode(expected: &str) -> Result<PathBuf> {
+        Self::edit_observed_key(
+            "default_mode",
+            None,
+            Some(ObservedOverride::DefaultMode(expected)),
+        )
     }
 
     pub fn edit_persisted_key(key: &str, value: Option<&str>) -> Result<PathBuf> {
@@ -1686,7 +1699,7 @@ impl Settings {
     fn edit_observed_key(
         key: &str,
         value: Option<&str>,
-        expected: Option<Option<&str>>,
+        expected: Option<ObservedOverride<'_>>,
     ) -> Result<PathBuf> {
         let key = key.trim();
         let canonical = Self::canonical_key(key).context("unknown settings key")?;
@@ -1694,9 +1707,13 @@ impl Settings {
         with_settings_transaction(|transaction| {
             let mut settings = transaction.load()?;
             anyhow::ensure!(settings.load_error.is_none(), "settings.toml: invalid TOML");
-            if let Some(expected) = expected {
+            if let Some(expected) = &expected {
+                let value = match expected {
+                    ObservedOverride::Value(value) => *value,
+                    ObservedOverride::DefaultMode(value) => Some(*value),
+                };
                 anyhow::ensure!(
-                    settings.is_set(canonical) && settings.value(canonical).as_deref() == expected,
+                    settings.is_set(canonical) && settings.value(canonical).as_deref() == value,
                     "the saved setting changed; select the override again"
                 );
             }
@@ -1709,6 +1726,14 @@ impl Settings {
             let mut doc = raw
                 .parse::<toml_edit::DocumentMut>()
                 .map_err(|_| anyhow::anyhow!("settings.toml: invalid TOML"))?;
+            anyhow::ensure!(
+                !matches!(expected, Some(ObservedOverride::DefaultMode(_)))
+                    || !doc
+                        .get(field)
+                        .and_then(toml_edit::Item::as_str)
+                        .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("yolo")),
+                "the saved mode also controls legacy permissions"
+            );
             anyhow::ensure!(
                 expected.is_none()
                     || doc.contains_key(field)
