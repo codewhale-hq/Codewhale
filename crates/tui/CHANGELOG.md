@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `prune_context inspect` suggests up to four older tool-result groups to offload durably and estimates the context space each could free.
+- Lowercase `read` accepts `max_bytes` for a smaller numbered text window and provides the next line offset when more lines remain.
 - Added automated Simplified Chinese documentation and locale review routing (`zh-hans-review` check, PR/issue auto-labeling with `lang:zh` and `area:localization`, automatic `@SparkofSpike` review requests, and `zh-review:bypass` maintainer escape hatch).
 
 ### Fixed

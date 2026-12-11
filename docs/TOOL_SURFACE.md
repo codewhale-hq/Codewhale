@@ -59,7 +59,7 @@ The direct schemas deliberately stay small:
 
 | Tool | Input | Purpose |
 |---|---|---|
-| `read` | `path`, optional `offset`, optional `limit` | Read a bounded file window with explicit continuation or truncation notices. |
+| `read` | `path`, optional `offset`, `limit`, `max_bytes`, `pages` | Read a bounded file window with explicit continuation or truncation notices. |
 | `write` | `path`, `content` | Create or replace a file. |
 | `edit` | `path`, `edits` | Apply one or more unambiguous text replacements against one original snapshot. |
 | `file_search` | `query`, optional `path`, `limit`, `extensions`, `exclude` | Find files by name, path fragment or glob and return bounded, ranked matches. Respects ignore files; `exclude` replaces default exclusions. |
@@ -75,6 +75,20 @@ The direct schemas deliberately stay small:
 | `load_skill` | optional `name`, `query` | Load a named skill's `SKILL.md` body and companion-file list; omit `name` or use `name="list"` to list eligible skills, or use `query` to search names and descriptions. |
 | `execute_tools` | `code` | Run a Python program that discovers, loads and calls tools through one gate (code mode). |
 | `tool_search` | `query`, optional matching controls | Discover policy-allowed deferred tools and add selected schemas to this conversation's toolbox. Offered only where `execute_tools` is not eager. |
+
+For lowercase `read`, `max_bytes` accepts integers from 64 through 2,097,152.
+It can narrow the existing window. Omit it or pass `null` to use the existing
+cap of 51,200 bytes or the operator's `[workshop] read_result_max_bytes`.
+The cap covers numbered text, line breaks and truncation markers. The header
+and continuation footer are outside the cap. It applies to plain text and
+extracted PDF text.
+Inline images use their existing media limits.
+
+Continue with the footer's 1-based `offset` for the first omitted line. If
+the first line of a window cannot fit, `read` displays a marked UTF-8 prefix
+of that line and continues at the following line. Increase `max_bytes`
+within the operator's cap to see more of the same line. The existing
+2,000-character limit still applies to each line.
 
 Tools keep their names across modes. Plan omits shell tools such as `bash` from
 model requests, tool search and `execute_tools` discovery, and refuses shell calls and file mutations.
