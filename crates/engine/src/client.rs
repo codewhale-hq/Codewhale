@@ -2565,10 +2565,11 @@ impl CodewhaleClient {
         self.declared_wire_model(model)
             .map(str::to_string)
             .unwrap_or_else(|| {
-                codewhale_config::route::resolve_model(
+                codewhale_config::route::resolve_model_with_literal_auto(
                     self.api_provider,
                     model,
                     Some(self.catalog_base_url()),
+                    self.literal_auto,
                 )
                 .map_or_else(|_| model.trim().to_string(), |resolved| resolved.wire_id)
             })
@@ -3718,6 +3719,7 @@ impl CodewhaleClient {
                     self.context_window_for_model(&request.model),
                     strict_tools_disabled,
                     route_reasoning_options,
+                    self.literal_auto,
                 )?;
                 if let Some(effort) = published_wire_effort.as_deref() {
                     if wire.body.get("reasoning_effort").is_some() {

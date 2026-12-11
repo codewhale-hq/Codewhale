@@ -1540,6 +1540,7 @@ pub fn build_chat_wire_body_with_window_and_options(
     effective_window: Option<u32>,
     strict_tools_disabled: bool,
     reasoning_options: Option<&[Value]>,
+    literal_auto: bool,
 ) -> Result<ChatWireBody> {
     let messages = PromptBuilder::for_request(request).build_for_provider_and_route(
         provider,
@@ -1548,11 +1549,16 @@ pub fn build_chat_wire_body_with_window_and_options(
         effective_window,
     );
     let model = {
-        let wire = codewhale_config::route::resolve_model(provider, &request.model, Some(base_url))
-            .map_or_else(
-                |_| request.model.trim().to_string(),
-                |resolved| resolved.wire_id,
-            );
+        let wire = codewhale_config::route::resolve_model_with_literal_auto(
+            provider,
+            &request.model,
+            Some(base_url),
+            literal_auto,
+        )
+        .map_or_else(
+            |_| request.model.trim().to_string(),
+            |resolved| resolved.wire_id,
+        );
         codewhale_models::effective_muse_wire_id(&wire).to_string()
     };
     validate_google_thought_signature_replay(base_url, &model, &messages)?;

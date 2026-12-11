@@ -170,9 +170,10 @@ pub fn exact_route_inventory(
             })
             .map(|model| model.id.clone()),
     );
+    let literal_auto = config.literal_auto_for(identity);
     ids.retain(|id| {
         !id.is_empty()
-            && !id.eq_ignore_ascii_case("auto")
+            && (literal_auto || !id.eq_ignore_ascii_case("auto"))
             && (identity.provider != ProviderKind::Ollama
                 || !codewhale_runtime::config::is_unresolved_local_ollama_model(id))
     });
@@ -617,19 +618,20 @@ impl ModelInventory {
             let Some(auth_source) = auth_source_for_provider(config, &identity) else {
                 continue;
             };
+            let literal_auto = config.literal_auto_for(&identity);
             let default_model = provider_default_model(config, &identity);
             let mut models = Vec::<String>::new();
             if let Some(model) = configured_model_for_provider(config, &identity) {
-                push_model(&mut models, provider, &model);
+                push_model(&mut models, provider, &model, literal_auto);
             }
             if active_identity == identity {
                 let active_model = config.default_model();
-                if !active_model.trim().eq_ignore_ascii_case("auto") {
-                    push_model(&mut models, provider, &active_model);
+                if literal_auto || !active_model.trim().eq_ignore_ascii_case("auto") {
+                    push_model(&mut models, provider, &active_model, literal_auto);
                 }
             }
             for model in models_for_provider(config, &identity) {
-                push_model(&mut models, provider, &model);
+                push_model(&mut models, provider, &model, literal_auto);
             }
             for declaration in config.custom_models.as_deref().unwrap_or_default() {
                 if codewhale_runtime::config::configured_model_for_route(
@@ -646,7 +648,7 @@ impl ModelInventory {
                 }
             }
             if models.is_empty() {
-                push_model(&mut models, provider, &default_model);
+                push_model(&mut models, provider, &default_model, literal_auto);
             }
 
             for model in models {
@@ -1030,17 +1032,21 @@ impl ModelInventory {
     }
 }
 
-fn push_model(models: &mut Vec<String>, provider: ProviderKind, model: &str) {
+fn push_model(models: &mut Vec<String>, provider: ProviderKind, model: &str, literal_auto: bool) {
     if provider == ProviderKind::Ollama
         && codewhale_runtime::config::is_unresolved_local_ollama_model(model)
     {
         return;
     }
-    let Some(model) = codewhale_config::route::resolve_model(provider, model, None)
-        .ok()
-        .map(|resolved| resolved.wire_id)
-        .or_else(|| codewhale_runtime::config::normalize_custom_model_id(model))
-    else {
+    let Some(model) = codewhale_config::route::resolve_model_with_literal_auto(
+        provider,
+        model,
+        None,
+        literal_auto,
+    )
+    .ok()
+    .map(|resolved| resolved.wire_id)
+    .or_else(|| codewhale_runtime::config::normalize_custom_model_id(model)) else {
         return;
     };
     if !models
@@ -1066,8 +1072,9 @@ pub fn provider_default_model(config: &Config, identity: &ProviderIdentity) -> S
             && config.default_text_model.is_some())
         .then(|| config.default_model())
     });
+    let literal_auto = config.literal_auto_for(identity);
     let selector = configured.as_deref().filter(|model| {
-        !model.trim().eq_ignore_ascii_case("auto")
+        (literal_auto || !model.trim().eq_ignore_ascii_case("auto"))
             && !(provider == ProviderKind::Ollama
                 && codewhale_runtime::config::is_unresolved_local_ollama_model(model))
     });
