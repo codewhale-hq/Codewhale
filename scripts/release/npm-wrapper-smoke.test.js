@@ -13,9 +13,22 @@ const {
   packPackage,
   parsePackJson,
   removeSmokeWorkspace,
+  resolveWindowsNpmCommand,
   verifyPackedTarball,
   verifyTarballArchive,
 } = require("./npm-wrapper-smoke");
+
+test("Windows npm smoke prefers the shims installed beside Node", () => {
+  const nodePath = String.raw`C:\Program Files\nodejs\node.exe`;
+  for (const command of ["npm", "npx"]) {
+    const shim = path.win32.join(path.win32.dirname(nodePath), `${command}.cmd`);
+    assert.equal(resolveWindowsNpmCommand(command, nodePath, (file) => file === shim), shim);
+    assert.equal(resolveWindowsNpmCommand(command, nodePath, () => false), command);
+  }
+
+  const installedBin = String.raw`D:\fixture\node_modules\.bin\codewhale.cmd`;
+  assert.equal(resolveWindowsNpmCommand(installedBin, nodePath, () => true), installedBin);
+});
 
 test("npm wrapper cleanup bounds retries for transient Windows removal races", async () => {
   const calls = [];

@@ -31,6 +31,14 @@ function usesWindowsCommandShim(command) {
   );
 }
 
+function resolveWindowsNpmCommand(command, nodePath = process.execPath, exists = fs.existsSync) {
+  if (command !== "npm" && command !== "npx") {
+    return command;
+  }
+  const shim = path.win32.join(path.win32.dirname(nodePath), `${command}.cmd`);
+  return exists(shim) ? shim : command;
+}
+
 function quoteWindowsCmdArg(value) {
   const text = String(value);
   if (/[\r\n\0]/.test(text)) {
@@ -51,7 +59,7 @@ function runCommand(command, args, options = {}) {
   const useCmdShim = usesWindowsCommandShim(command);
   const spawnCmd = useCmdShim ? process.env.ComSpec || "cmd.exe" : command;
   const spawnArgs = useCmdShim
-    ? ["/d", "/s", "/c", buildWindowsCmdLine(command, args)]
+    ? ["/d", "/s", "/c", buildWindowsCmdLine(resolveWindowsNpmCommand(command), args)]
     : args;
   const child = spawn(spawnCmd, spawnArgs, {
     cwd,
@@ -841,6 +849,7 @@ module.exports = {
   parsePaxPath,
   readTarballEntries,
   removeSmokeWorkspace,
+  resolveWindowsNpmCommand,
   serveDirectory,
   verifyPackedTarball,
   verifyTarballArchive,
