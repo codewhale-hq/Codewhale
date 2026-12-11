@@ -342,6 +342,24 @@ model = "qwen3.8-max"
 
 将 `provider`、`api_key` 和 `base_url` 保存在用户配置或进程环境中。项目本地配置覆盖层刻意不能设置这些键，因此仓库无法静默地把提示或凭据重定向到另一个端点。
 
+### airub
+
+[airub](https://airub.ru) 是可在俄罗斯使用的 OpenAI 兼容 API 网关：一个 API 密钥即可调用 GPT、Claude、Gemini、Grok 等模型，账号以卢布付费。其[文档](https://airub.ru/docs)为俄语。
+
+Codewhale 未内置 airub 提供商条目，可参照英文文档中的 Tinker 示例，在 `config.toml` 中将其固定为命名的 OpenAI 兼容路由。在 airub 账号中创建 API 密钥，并将其导出为 `AIRUB_API_KEY`。
+
+```toml
+provider = "airub"
+
+[providers.airub]
+kind = "openai-compatible"
+base_url = "https://api.airub.ru/v1"
+api_key_env = "AIRUB_API_KEY"
+model = "claude-sonnet-5-5"
+```
+
+模型 ID 不带前缀，例如 `gpt-5.5`、`claude-sonnet-5-5` 或 `grok-4.7`。`model` 必须是 `GET https://api.airub.ru/v1/models` 为你的密钥列出的 ID。`gpt-5.4` 仅通过 OpenAI Responses 提供；使用该模型时，在表中添加 `wire = "responses"`，请求会发送到 `https://api.airub.ru/v1/responses`。Codewhale 没有此路由的价格数据，因此费用显示为未知。
+
 ## 本地模型（DS4、Ollama、vLLM、SGLang）
 
 自托管的 OpenAI 兼容运行时是一等路由，默认无密钥——只有当你的服务器需要密钥时才设置 API 密钥。启动你的运行时，然后用 `--provider` / `/provider` 或配置表把 Codewhale 指向它。
