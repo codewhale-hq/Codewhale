@@ -671,6 +671,20 @@ async fn apply_launch_action(
     config: &mut Config,
     action: crate::tui::underwater::LaunchAction,
 ) -> Result<bool> {
+    // Home stays reachable while a question is parked on the person, but a
+    // row that replaces the conversation would drop the pending request with
+    // the session that owns it. The card already hides those rows; this is
+    // the guard for any other path that reaches the same action.
+    let switches_session = matches!(
+        action,
+        crate::tui::underwater::LaunchAction::NewSession
+            | crate::tui::underwater::LaunchAction::ResumeSession(_)
+            | crate::tui::underwater::LaunchAction::BrowseSessions
+    );
+    if switches_session && app.session_transition_blocked() {
+        app.needs_redraw = true;
+        return Ok(false);
+    }
     match action {
         crate::tui::underwater::LaunchAction::None => {}
         crate::tui::underwater::LaunchAction::ConnectModel => {

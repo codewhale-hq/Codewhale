@@ -237,6 +237,20 @@ fn home_card_rows(
     // on this answer, so a person who wandered back to Home needs the way
     // back to it before anything else on the card.
     if let Some((_, request)) = app.pending_user_input_prompt.as_ref() {
+        // Every row that would replace the conversation is inert while the
+        // engine is parked here: switching sessions drops the pending request
+        // with the session that owns it. Only the way back to the question,
+        // the way back to the conversation, and surfaces that do not swap the
+        // session stay.
+        rows.retain(|row| {
+            !matches!(
+                row.id,
+                crate::tui::app::LaunchRowId::NewSession
+                    | crate::tui::app::LaunchRowId::Recent(_)
+                    | crate::tui::app::LaunchRowId::SeeAll
+                    | crate::tui::app::LaunchRowId::ShowRecent
+            )
+        });
         rows.insert(
             0,
             LaunchCardRow {
@@ -450,6 +464,10 @@ pub fn reopen_pending_question(app: &mut App) -> bool {
                 app.ui_locale,
             ));
     }
+    // The card was only a way station. Leaving Home visible would paint it
+    // back over the conversation as soon as the sheet closes, so the answer
+    // would land behind the card that sent the person to it.
+    app.launch.dismiss();
     app.needs_redraw = true;
     true
 }

@@ -3962,25 +3962,27 @@ pub(crate) fn apply_hotbar_setup_saved(
 /// history cell at once, so the pinned header can carry it and jump back to it
 /// while the turn is still running.
 ///
-/// That flush is only taken when the answered card is what the active cell
-/// holds. `flush_active_cell` finalizes the whole cell, not one entry: it
-/// clears `exploring_entries` and the completion timestamps a still-running
-/// sibling needs, and a card started after the flush would paint below the
-/// answer even though the model issued both calls in one message. So a cell
-/// that also holds other work keeps the answer beside the card instead, and
-/// the answer reaches history with the rest of the turn. The ordering promise
-/// holds either way; only how soon the answer becomes addressable differs.
-pub(crate) fn record_user_input_answer(app: &mut App, answer: Option<String>) {
+/// That flush is only taken when the answered card is the only thing the
+/// active cell holds. `flush_active_cell` finalizes the whole cell, not one
+/// entry: it clears `exploring_entries` and the completion timestamps a
+/// still-running sibling needs, and a card started after the flush would paint
+/// below the answer even though the model issued both calls in one message.
+/// A single entry that is not the answered call has the same problem — a
+/// nested `request_user_input` under `execute_tools` leaves `execute_tools`
+/// alone in the cell — so the test names the call rather than counting
+/// entries. A cell that holds other work keeps the answer beside its card, and
+/// the answer reaches history with the rest of the turn.
+pub(crate) fn record_user_input_answer(app: &mut App, tool_id: &str, answer: Option<String>) {
     let Some(message) = answer
         .filter(|content| !content.trim().is_empty())
-        .map(|content| HistoryCell::User { content })
+        .map(|content| HistoryCell::Answer { content })
     else {
         return;
     };
-    let answered_alone = app
-        .active_cell
-        .as_ref()
-        .is_none_or(|active| active.entry_count() <= 1);
+    let answered_alone = app.active_cell.as_ref().is_none_or(|active| {
+        active.is_empty()
+            || (active.entry_count() == 1 && active.entry_index_for_tool(tool_id).is_some())
+    });
     if answered_alone {
         app.flush_active_cell();
         app.add_message(message);

@@ -2162,10 +2162,12 @@ fn project_block(block: &ContentBlock) -> ExportBlock {
 
 fn project_history_cell(cell: &HistoryCell) -> HistoryEntry {
     match cell {
-        HistoryCell::User { content } => HistoryEntry::Sanitized {
-            role: "user".to_string(),
-            body: content.clone(),
-        },
+        HistoryCell::User { content } | HistoryCell::Answer { content } => {
+            HistoryEntry::Sanitized {
+                role: "user".to_string(),
+                body: content.clone(),
+            }
+        }
         HistoryCell::Assistant { content, .. } => HistoryEntry::Sanitized {
             role: "assistant".to_string(),
             body: content.clone(),

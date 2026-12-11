@@ -2379,7 +2379,7 @@ pub(crate) async fn handle_view_events(
                 let delivered = result.is_ok();
                 apply_user_input_submission_result(app, &tool_id, result);
                 if delivered {
-                    crate::tui::ui::apply::record_user_input_answer(app, answer);
+                    crate::tui::ui::apply::record_user_input_answer(app, &tool_id, answer);
                 }
             }
             ViewEvent::UserInputCancelled { tool_id } => {

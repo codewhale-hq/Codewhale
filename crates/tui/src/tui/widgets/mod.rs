@@ -1093,7 +1093,7 @@ fn scrolled_user_prompt_pin(
         // later, so the scan keeps walking to an older message that can head
         // the header instead of dropping out (review follow-up).
         let content = match history.get(original) {
-            Some(HistoryCell::User { content }) => content,
+            Some(HistoryCell::User { content } | HistoryCell::Answer { content }) => content,
             _ => return None,
         };
         if content.lines().next().unwrap_or("").trim().is_empty() {
@@ -1108,7 +1108,7 @@ fn scrolled_user_prompt_pin(
     // hand-over happens the instant it enters.
     let orig_idx = line_meta.iter().take(top).rev().find_map(user_first_line)?;
     let content = match history.get(orig_idx) {
-        Some(HistoryCell::User { content }) => content,
+        Some(HistoryCell::User { content } | HistoryCell::Answer { content }) => content,
         _ => return None,
     };
 
@@ -8934,7 +8934,7 @@ mod tests {
             });
         }
 
-        crate::tui::ui::record_user_input_answer(&mut app, Some("Ship it".into()));
+        crate::tui::ui::record_user_input_answer(&mut app, "call-1", Some("Ship it".into()));
         let answer = app.history.len() - 1;
         for index in 0..8 {
             app.add_message(HistoryCell::Assistant {
