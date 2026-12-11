@@ -1172,11 +1172,21 @@ struct ToolSearchScratch {
 
 impl ToolSearchScratch {
     fn load(&mut self, tool: &Tool) {
-        use std::fmt::Write as _;
-
         self.name_lower.clear();
         self.name_lower.push_str(&tool.name.to_lowercase());
         self.name_tokens = split_identifier_tokens(&tool.name);
+        self.load_hay(tool);
+
+        self.hay_tokens.clear();
+        self.hay_tokens.extend(self.name_tokens.iter().cloned());
+        self.hay_tokens
+            .extend(split_identifier_tokens(&tool.description));
+        self.hay_tokens
+            .extend(split_identifier_tokens(&self.schema_json));
+    }
+
+    fn load_hay(&mut self, tool: &Tool) {
+        use std::fmt::Write as _;
 
         self.schema_json.clear();
         // `Value`'s `Display` is what `to_string()` calls, so this is the same
@@ -1191,13 +1201,6 @@ impl ToolSearchScratch {
         self.hay.push_str(&tool.description.to_lowercase());
         self.hay.push('\n');
         self.hay.push_str(&self.schema_json.to_lowercase());
-
-        self.hay_tokens.clear();
-        self.hay_tokens.extend(self.name_tokens.iter().cloned());
-        self.hay_tokens
-            .extend(split_identifier_tokens(&tool.description));
-        self.hay_tokens
-            .extend(split_identifier_tokens(&self.schema_json));
     }
 }
 
@@ -1359,8 +1362,12 @@ fn discover_tools_with_regex_in<'a>(
     let mut matches = Vec::new();
     let mut scratch = ToolSearchScratch::default();
     for tool in tools {
-        scratch.load(tool);
-        if regex.is_match(&scratch.name_lower) || regex.is_match(&scratch.hay) {
+        scratch.name_lower.clear();
+        scratch.name_lower.push_str(&tool.name.to_lowercase());
+        if regex.is_match(&scratch.name_lower) || {
+            scratch.load_hay(tool);
+            regex.is_match(&scratch.hay)
+        } {
             matches.push(tool.name.clone());
         }
         if matches.len() >= max_results {

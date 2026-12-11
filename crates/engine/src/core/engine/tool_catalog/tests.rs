@@ -27,6 +27,32 @@ fn tool(name: &str) -> Tool {
     }
 }
 
+#[test]
+fn regex_search_keeps_name_and_full_schema_matches_in_catalog_order() {
+    let mut first = tool("Άλφα");
+    first.description = "First description".into();
+    first.input_schema = json!({"properties":{"liveState":{"enum":["ColdStorage"]}}});
+    let mut second = tool("Second");
+    second.input_schema = first.input_schema.clone();
+    let catalog = [first, second];
+    for (query, limit, expected) in [
+        ("^ΆΛΦΑ$", 2, &["Άλφα"][..]),
+        (
+            r#""livestate":\{"enum":\["coldstorage"\]"#,
+            2,
+            &["Άλφα", "Second"],
+        ),
+        (r"^άλφα\nfirst description\n\{", 2, &["Άλφα"]),
+        ("first description|second", 1, &["Άλφα"]),
+    ] {
+        assert_eq!(
+            super::discover_tools_with_regex_in(catalog.iter(), query, limit).unwrap(),
+            expected,
+            "{query}"
+        );
+    }
+}
+
 /// The shared launcher applies policy only where enforcement is available.
 /// The model-facing description must not promise unconditional isolation.
 #[test]
