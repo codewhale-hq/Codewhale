@@ -364,6 +364,26 @@ impl ConfigStore {
         Ok(())
     }
 
+    pub fn save_root_unset(&mut self, key: &str) -> Result<()> {
+        if matches!(key, "provider" | "model" | "default_text_model")
+            && !self.legacy_root.is_empty()
+        {
+            return self.save();
+        }
+        let Some(original) = self.original_raw.as_deref() else {
+            return Ok(());
+        };
+        let mut document = original
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|_| anyhow::anyhow!("failed to edit config; file contents were omitted"))?;
+        if config_document::unset_config_document_value(&mut document, &[key])? {
+            let body = document.to_string();
+            replace_config_document_if_unchanged(&self.path, Some(original), &body)?;
+            self.original_raw = Some(body);
+        }
+        Ok(())
+    }
+
     /// Refresh the typed value and byte snapshot after a targeted writer used
     /// the shared config lock. This keeps a long-lived command process from
     /// treating its own successful mutation as an external stale conflict.

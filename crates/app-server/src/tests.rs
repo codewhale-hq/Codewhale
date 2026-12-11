@@ -1491,6 +1491,73 @@ async fn config_unset_propagates_to_runtime_config() {
 }
 
 #[tokio::test]
+async fn config_unset_preserves_unrelated_root_config() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config_path = tmp.path().join("config.toml");
+    let untouched = "allow_shell = false # user override\n\n[stream]\nchunk_timeout_secs = 99\n";
+    fs::write(&config_path, format!("verbosity = 'quiet'\n{untouched}")).unwrap();
+    let state = build_state(Some(config_path.clone()), None).unwrap();
+
+    for _ in 0..2 {
+        let response = process_app_request(
+            &state,
+            AppRequest::ConfigUnset {
+                key: "verbosity".to_string(),
+            },
+            AppTransport::Stdio,
+        )
+        .await;
+        assert!(response.ok, "{:?}", response.data);
+        assert_eq!(fs::read_to_string(&config_path).unwrap(), untouched);
+        assert!(state.runtime.read().await.config.verbosity.is_none());
+    }
+}
+
+#[tokio::test]
+async fn config_unset_keeps_legacy_provider_values_with_their_route() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config_path = tmp.path().join("config.toml");
+    fs::write(
+        &config_path,
+        "provider = 'openai'\napi_key = 'fixture-key'\nbase_url = 'https://api.openai.com/v1'\n",
+    )
+    .unwrap();
+    let state = build_state(Some(config_path.clone()), None).unwrap();
+
+    let response = process_app_request(
+        &state,
+        AppRequest::ConfigUnset {
+            key: "provider".to_string(),
+        },
+        AppTransport::Stdio,
+    )
+    .await;
+    assert!(response.ok, "{:?}", response.data);
+    let store = ConfigStore::load(Some(config_path)).unwrap();
+    assert_eq!(store.config.provider_id(), "deepseek");
+    assert_eq!(state.runtime.read().await.config.provider_id(), "deepseek");
+    assert_eq!(
+        store
+            .config
+            .get_display_value("providers.openai.base_url")
+            .as_deref(),
+        Some("https://api.openai.com/v1")
+    );
+    assert!(
+        store
+            .config
+            .get_display_value("providers.openai.api_key")
+            .is_some()
+    );
+    assert!(
+        store
+            .config
+            .get_display_value("providers.deepseek.api_key")
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn config_reload_returns_error_when_disk_config_is_invalid() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let config_path = tmp.path().join("config.toml");
