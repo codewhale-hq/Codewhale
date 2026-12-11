@@ -316,6 +316,15 @@ pub(super) fn replacement_messages(
         retained.retain(|message| crate::runtime_handoff::constitution_display(message).is_none());
         retained.insert(0, snapshot.clone());
     }
+    if let Some(snapshot) = messages
+        .iter()
+        .rev()
+        .find(|message| crate::runtime_handoff::skills_context_display(message).is_some())
+    {
+        retained
+            .retain(|message| crate::runtime_handoff::skills_context_display(message).is_none());
+        retained.insert(0, snapshot.clone());
+    }
     retained
 }
 
@@ -740,6 +749,40 @@ mod tests {
         compaction_checkpoint_message(&SystemPrompt::Text(format!(
             "{COMPACTION_SUMMARY_MARKER}: {summary}"
         )))
+    }
+
+    #[test]
+    fn replacement_keeps_latest_skills_context_or_withdrawal() {
+        use crate::runtime_handoff::{skills_context_display, skills_context_runtime_message};
+        let old = skills_context_runtime_message(Some("old catalog"));
+        for current in [
+            skills_context_runtime_message(Some("current catalog and preloaded instructions")),
+            skills_context_runtime_message(None),
+        ] {
+            let quoted = msg("user", &user_text_of(&current).expect("snapshot text"));
+            let original = vec![
+                old.clone(),
+                current.clone(),
+                quoted.clone(),
+                msg("assistant", "Continuing."),
+            ];
+            for recent_tokens in [1, 20_000] {
+                let kept = build_replacement_history(
+                    &original,
+                    COMPACTION_SUMMARY_MARKER,
+                    None,
+                    1,
+                    recent_tokens,
+                )
+                .unwrap();
+                let snapshots: Vec<_> = kept
+                    .iter()
+                    .filter(|message| skills_context_display(message).is_some())
+                    .collect();
+                assert_eq!(snapshots, [&current], "recent_tokens={recent_tokens}");
+                assert!(kept.contains(&quoted));
+            }
+        }
     }
 
     #[test]
