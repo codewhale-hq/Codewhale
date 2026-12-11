@@ -1001,7 +1001,7 @@ fn format_hunk_no_match_error(
             let expected_preview = preview_expected_lines(hunk, HUNK_PREVIEW_LINES).join("\n");
             let file_preview = snippet_around(lines, *adjusted_line, SNIPPET_RADIUS).join("\n");
             format!(
-                "could not find matching context near line {expected_line} (searched around line {adjusted_line} with offset {offset:+} and fuzz up to {max_fuzz}). Expected context preview:\n{expected_preview}\nFile snippet near line {adjusted_line}:\n{file_preview}\nHints: the line numbers may be stale after earlier edits — call File with action=\"read\" to re-check the current contents, ensure the patch matches the file, increase `fuzz`, or regenerate the patch."
+                "could not find matching context near line {expected_line} (searched around line {adjusted_line} with offset {offset:+} and fuzz up to {max_fuzz}). Expected context preview:\n{expected_preview}\nFile snippet near line {adjusted_line}:\n{file_preview}\nHints: the line numbers may be stale after earlier edits — call `read` to re-check the current contents, ensure the patch matches the file, increase `fuzz`, or regenerate the patch."
             )
         }
         ApplyHunkError::ContextAmbiguous {
@@ -1014,7 +1014,7 @@ fn format_hunk_no_match_error(
                 .collect::<Vec<_>>()
                 .join(", ");
             format!(
-                "could not find matching context near line {expected_line}: the hunk's context appears at multiple locations (lines {candidates}), and the line numbers may be stale after earlier edits, so it is not safe to relocate automatically. Hints: call File with action=\"read\" to inspect the candidate locations above, then regenerate the patch with more surrounding context lines that uniquely identify the target block."
+                "could not find matching context near line {expected_line}: the hunk's context appears at multiple locations (lines {candidates}), and the line numbers may be stale after earlier edits, so it is not safe to relocate automatically. Hints: call `read` to inspect the candidate locations above, then regenerate the patch with more surrounding context lines that uniquely identify the target block."
             )
         }
     }
@@ -1582,6 +1582,7 @@ diff --git a/same.txt b/same.txt
 
         let mut offset: isize = 0;
         let err = apply_hunk(&mut lines, &hunk, 0, &mut offset).unwrap_err();
+        let message = format_hunk_no_match_error(&lines, &hunk, &err, 0);
         assert!(matches!(
             err,
             ApplyHunkError::NoMatch {
@@ -1589,6 +1590,11 @@ diff --git a/same.txt b/same.txt
                 ..
             }
         ));
+        assert!(
+            message.contains("call `read` to re-check the current contents"),
+            "{message}"
+        );
+        assert!(!message.contains("File with action=\"read\""), "{message}");
     }
 
     #[tokio::test]
@@ -2325,6 +2331,7 @@ diff --git a/b.txt b/b.txt
 
         let mut offset: isize = 0;
         let err = apply_hunk(&mut lines, &hunk, 1, &mut offset).unwrap_err();
+        let message = format_hunk_no_match_error(&lines, &hunk, &err, 1);
         match err {
             ApplyHunkError::ContextAmbiguous {
                 expected_line,
@@ -2333,6 +2340,11 @@ diff --git a/b.txt b/b.txt
                 assert_eq!(expected_line, 1);
                 // The two duplicate blocks start at 1-based lines 4 and 9.
                 assert_eq!(candidate_lines, vec![4, 9]);
+                assert!(
+                    message.contains("call `read` to inspect the candidate locations"),
+                    "{message}"
+                );
+                assert!(!message.contains("File with action=\"read\""), "{message}");
             }
             other => panic!("expected ContextAmbiguous, got: {other:?}"),
         }
@@ -2445,6 +2457,8 @@ diff --git a/b.txt b/b.txt
             message.contains("lines 4, 9"),
             "expected candidate lines, got: {message}"
         );
+        assert!(message.contains("call `read` to inspect"), "{message}");
+        assert!(!message.contains("File with action=\"read\""), "{message}");
         let unchanged = fs::read_to_string(tmp.path().join("dup.txt")).expect("read");
         assert_eq!(
             unchanged, content,

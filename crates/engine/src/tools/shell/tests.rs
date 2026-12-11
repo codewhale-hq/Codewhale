@@ -1880,7 +1880,11 @@ async fn read_only_refusal_names_child_alternatives_instead_of_mode_switch() {
         .expect_err("touch is not a read");
     assert!(message.contains(&rejection.to_string()), "{message}");
     assert!(message.contains("program: `touch`"), "{message}");
-    assert!(message.contains("File tool"), "{message}");
+    assert!(
+        message.contains("read or search files with `read` or `grep_files`"),
+        "{message}"
+    );
+    assert!(!message.contains("the File tool"), "{message}");
     assert!(
         message.contains("return your findings and the blocked probe to the parent"),
         "{message}"
