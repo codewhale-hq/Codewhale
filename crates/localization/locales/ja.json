@@ -661,6 +661,7 @@
   "CmdTreeDescription": "セッション履歴をツリー表示（末端がアクティブなブランチ）",
   "CmdBranchDescription": "履歴を書き換えずにブランチを項目へ移動",
   "CmdResumeDescription": "セッションを再開（エクスポート済みセッション JSON の読み込みにも対応）",
+  "CmdRoleDescription": "セッションロールを設定または表示",
   "CmdNewDescription": "新しい保存済みセッションを開始",
   "CmdSessionsDescription": "セッション履歴を開く — archive と prune で古いものを管理",
   "CmdSettingsDescription": "型付き設定エディターを開く",

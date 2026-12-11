@@ -70,6 +70,7 @@ pub mod session_peek;
 pub mod session_projection;
 pub mod session_reconcile;
 pub mod session_resume;
+pub mod session_roles;
 pub mod session_secret_scrub;
 pub mod superfast;
 pub mod task_manager;

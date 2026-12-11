@@ -660,6 +660,7 @@
   "CmdTreeDescription": "Sitzungsverlauf als Baum anzeigen (das Blatt ist der aktive Zweig)",
   "CmdBranchDescription": "Zweig auf einen Eintrag setzen, Verlauf bleibt unverändert",
   "CmdResumeDescription": "Sitzung fortsetzen, optional durch Import einer exportierten Sitzungs-JSON-Datei",
+  "CmdRoleDescription": "Sitzungsrolle festlegen oder anzeigen",
   "CmdNewDescription": "Neue gespeicherte Sitzung starten",
   "CmdSessionsDescription": "Sitzungsverlauf öffnen; Sitzungen archivieren/bereinigen",
   "CmdSettingsDescription": "Typisierten Einstellungs-Editor öffnen",

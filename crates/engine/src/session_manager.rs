@@ -2181,6 +2181,11 @@ pub struct SavedSession {
         deserialize_with = "read_saved_agent_preset"
     )]
     pub agent_preset: Option<String>,
+    /// Conversation-scoped identity saved with the session, so a resumed
+    /// conversation keeps the role it was created with. Absent for sessions
+    /// created before roles existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_role: Option<crate::session_roles::SessionRole>,
 }
 
 fn read_saved_agent_preset<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -2411,6 +2416,7 @@ impl SavedSession {
             turn_outcomes: Vec::new(),
             delegated_writes: std::collections::BTreeMap::new(),
             agent_preset: None,
+            session_role: None,
         })
     }
 }
@@ -9623,6 +9629,7 @@ fn create_saved_session_inner(
         turn_outcomes: Vec::new(),
         delegated_writes: std::collections::BTreeMap::new(),
         agent_preset: None,
+        session_role: None,
     }
 }
 

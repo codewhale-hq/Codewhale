@@ -149,8 +149,16 @@ pub enum SessionAction {
         sync: SessionSyncPayload,
         force: bool,
         draft: Option<String>,
+        /// Role id for the new conversation; the host resolves and installs it
+        /// before the first turn.
+        role_id: Option<String>,
     },
     SendMessage(String),
+    /// Install the conversation-scoped role before the first turn. `None` asks
+    /// the host to report the current role instead of changing it.
+    SetSessionRole {
+        role_id: Option<String>,
+    },
     RemoteControl(SessionRemoteControlAction),
     OpenExternalUrl {
         url: String,

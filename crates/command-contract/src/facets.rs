@@ -1526,14 +1526,17 @@ pub trait CommandSessionLifecycleContext {
     /// `/fork <session_id|prefix>`: explicit-source fork.
     fn fork_from(&mut self, session_id_or_prefix: &str) -> Result<SessionForkFromReceipt, String>;
 
-    /// `/new [<mode>] [--force]`: fresh-session transition. The caller has
-    /// already parsed the arguments and applied the transition-blocked gate;
-    /// `conversation_mode` is the id the person named, absent for Standard.
-    /// The host validates it against the Engine's mode table.
+    /// `/new [<mode>] [--force] [--role <id>]`: fresh-session transition. The
+    /// caller has already parsed the arguments and applied the
+    /// transition-blocked gate; `conversation_mode` is the id the person named,
+    /// absent for Standard. The host validates it against the Engine's mode
+    /// table. `role` is the role id the person named; the host resolves it
+    /// against the workspace and refuses the transition when it is unknown.
     fn fresh_session(
         &mut self,
         force: bool,
         conversation_mode: Option<&str>,
+        role: Option<&str>,
     ) -> Result<SessionNewReceipt, String>;
 
     /// `/load <path>`: resolve the path (separator-bearing direct vs

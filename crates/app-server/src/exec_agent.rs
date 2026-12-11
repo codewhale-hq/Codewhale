@@ -272,6 +272,7 @@ pub async fn run_exec_agent(
     // store.
     one_shot: bool,
     conversation_mode: Option<String>,
+    session_role: Option<codewhale_engine::session_roles::SessionRole>,
     receipt_written: &AtomicBool,
     json_schema: Option<ExecJsonSchema>,
 ) -> Result<()> {
@@ -743,6 +744,7 @@ pub async fn run_exec_agent(
     let engine_config = EngineConfig {
         model: effective_model.clone(),
         active_route_limits,
+        session_role,
         workspace: workspace.clone(),
         session_id: Some(exec_session_id.clone()),
         session_checkpoint_backend: Some(

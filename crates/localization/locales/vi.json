@@ -661,6 +661,7 @@
   "CmdTreeDescription": "Hiển thị lịch sử phiên dưới dạng cây (nút lá là nhánh đang hoạt động)",
   "CmdBranchDescription": "Trỏ nhánh tới một mục mà không ghi lại lịch sử",
   "CmdResumeDescription": "Tiếp tục một phiên, có thể nhập tệp JSON phiên đã xuất",
+  "CmdRoleDescription": "Đặt hoặc xem vai trò của phiên",
   "CmdNewDescription": "Bắt đầu một phiên lưu mới",
   "CmdSessionsDescription": "Mở lịch sử phiên; archive và prune quản lý phiên cũ",
   "CmdSettingsDescription": "Mở trình chỉnh sửa cài đặt có kiểu",

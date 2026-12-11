@@ -162,6 +162,12 @@ struct Cli {
     /// `creator`). With `--resume` or `--continue` it must match the saved mode.
     #[arg(long = "conversation-mode", value_name = "MODE")]
     conversation_mode: Option<String>,
+    /// Session role for a new interactive session: a role id resolved from
+    /// `.codewhale/roles/<id>.md` (or `.codewhale/agents/<id>.toml`) in the
+    /// workspace, or from `$CODEWHALE_HOME`. The role is the session's identity
+    /// and is fixed once the conversation starts.
+    #[arg(long = "role", value_name = "ROLE_ID")]
+    role: Option<String>,
     #[arg(
         long = "agent",
         value_name = "AGENT_ID",
@@ -3114,6 +3120,10 @@ fn root_tui_passthrough(cli: &Cli) -> Result<Vec<String>> {
     if let Some(mode) = cli.conversation_mode.as_deref() {
         forwarded.push("--conversation-mode".to_string());
         forwarded.push(mode.to_string());
+    }
+    if let Some(role) = cli.role.as_deref() {
+        forwarded.push("--role".to_string());
+        forwarded.push(role.to_string());
     }
     if let Some(agent) = cli.agent.as_deref() {
         forwarded.push("--agent".to_string());
