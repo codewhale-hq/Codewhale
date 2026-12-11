@@ -70,7 +70,7 @@ Plan 不向模型提供 shell 工具。`get_goal`、`update_goal` 和 `task_shel
 | `task_shell_wait` | `task_id`，以及可选的 `wait`、`timeout_ms`、`cancel`、`gate` | 轮询或停止一个后台 shell 任务。完成结果仍会作为运行时事件到达，因此只在需要提前输出、真正的依赖屏障或门禁证据时使用。 |
 | `present` | `files`、可选的 `note` | 把 1–32 个已有的工作区文件声明为最终交付物，并附只读的 SHA-256 交接回执；不复制也不移动任何内容。 |
 | `load_skill` | 可选的 `name`、`query` | 加载命名技能的 `SKILL.md` 正文及配套文件列表；省略 `name` 或使用 `name="list"` 列出可调用技能，也可用 `query` 搜索名称与描述。 |
-| `execute_tools` | `code` | 运行一个通过同一道门禁发现、加载并调用工具的 JavaScript 程序（代码模式）。 |
+| `execute_tools` | `code` | 运行一个通过同一道门禁发现、加载并调用工具的 Python 程序（代码模式）。 |
 | `tool_search` | `query`、可选的匹配控制项 | 发现策略允许的延迟工具，并把选中的 schema 加入本次对话的工具箱。仅在 `execute_tools` 未预加载时提供。 |
 
 工具名称在各模式中保持一致。Plan 的模型请求、工具搜索和 `execute_tools` 的发现接口隐藏 `bash` 等 shell
@@ -131,8 +131,8 @@ MCP 工具是动态的。连接成功的服务器会从 `~/.codewhale/mcp.json` 
 
 ### 代码模式（`execute_tools`）
 
-`execute_tools` 与合成的解释器工具一样由引擎注入。它运行一个 JavaScript 程序，
-该程序唯一的宿主表面是 `tools` 对象：`await tools.call(name, args)`、
+`execute_tools` 与合成的解释器工具一样由引擎注入。它运行一个 Python 程序，
+程序通过 `tools` 对象访问工具：`await tools.call(name, args)`、
 `await tools.<namespace>.<op>(args)`、发现调用 `tools.list`、`tools.search` 和
 `tools.describe`，以及 `tools.load`。它也是组合多次工具调用——包括 MCP 与插件工具——的默认方式，
 无需让每个中间结果都在对话里往返一遍。
@@ -156,9 +156,9 @@ MCP 工具是动态的。连接成功的服务器会从 `~/.codewhale/mcp.json` 
   每个嵌套结果是 `{content, metadata, truncated}`；过大的结果保持这一形状，
   `truncated` 会标出原始大小以及存放完整输出的溢写文件。
 - **发现而不重新固定。** 程序内的发现从不激活工具，因此请求的工具数组和会话固定的
-  前缀都不会改变。`tools.list(namespace?, {limit})` 返回由名称、签名和摘要组成的数组，
-  默认 200 条，最多 500 条；被截断的列表还带有 `total` 和 `truncated: true`。
-  `tools.search(query, {namespace, limit})` 返回排序后的匹配。
+  前缀都不会改变。`await tools.list()` 接受可选的关键字参数 `namespace` 和 `limit`，
+  返回工具名称、命名空间和摘要。默认 200 条，最多 500 条。被截断的列表还带有 `total` 和 `truncated: true`。
+  `await tools.search(query)` 返回带签名的排序匹配，也接受这两个可选的关键字参数。
   `tools.describe(names)` 为每个名称补上完整描述；不存在的名称会作为 `missing` 条目返回，
   并附带 `suggestions`。标有 `direct_only` 的条目存在，但不能在程序内调用。
 - **显式加载。** `tools.load(names)`（1 到 8 个名称）是唯一会改变请求的嵌套调用：
