@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Corrected the Simplified Chinese tool guide to describe Python code mode, discovery arguments, and search signatures.
 - Restore lint coverage for the TUI's resumed tool-card regression tests.
 - Clearing an App Server setting such as verbosity preserves unrelated saved settings and leaves inherited defaults implicit.
 - Restore CI coverage for authority recap omissions in /context and session checkpoints during pending Work updates.
