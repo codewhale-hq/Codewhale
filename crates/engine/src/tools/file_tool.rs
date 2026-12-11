@@ -4,7 +4,10 @@
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use super::file::{EditFileTool, ReadFileTool, WriteFileTool};
+use super::file::{
+    EditFileTool, READ_MIN_REQUEST_BYTES, READ_RESULT_ABSOLUTE_MAX_BYTES, ReadFileTool,
+    WriteFileTool,
+};
 use super::spec::{
     ApprovalRequirement, RichToolResult, ToolCapability, ToolContext, ToolError, ToolResult,
     ToolSpec,
@@ -22,7 +25,7 @@ impl ToolSpec for ReadTool {
     }
 
     fn description(&self) -> &'static str {
-        "Read a file. Returns a header with line range, total lines, byte size, and truncated flag followed by 1-based numbered lines (`N: <line>`), up to 2000 lines per call within a 51200-byte output cap; a line longer than 2000 chars is truncated with a marker. Use offset and limit to read a line range or continue a large file; the footer names the next offset. For PDFs, text is extracted when pdftotext is installed and optional pages (e.g. \"1-5\" or \"10\") selects a page range. PNG/JPEG/GIF/WebP return as visible image content on vision-capable routes (large images downscaled); read an image instead of OCR or screenshots, and use `read_media` for crop regions or explicit detail levels."
+        "Read text as 1-based numbered lines (`N: <line>`). The header gives the range, total lines, file bytes and truncation. Continue at the footer's offset, the first omitted line. Lines over 2000 chars or an oversized first line show a marked prefix. PDF text requires pdftotext. PNG/JPEG/GIF/WebP return as images on vision routes and may be downscaled. Use `read_media` for crops or detail."
     }
 
     fn input_schema(&self) -> Value {
@@ -31,19 +34,25 @@ impl ToolSpec for ReadTool {
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "Path to the file to read (relative or absolute)."
+                    "description": "Relative or absolute file path."
                 },
                 "offset": {
                     "type": "number",
-                    "description": "Line number to start reading from (1-indexed)."
+                    "description": "Start line (1-based)."
                 },
                 "limit": {
                     "type": "number",
-                    "description": "Maximum number of lines to return. Defaults to 2000."
+                    "description": "Maximum lines, default 2000."
+                },
+                "max_bytes": {
+                    "type": "integer",
+                    "minimum": READ_MIN_REQUEST_BYTES,
+                    "maximum": READ_RESULT_ABSOLUTE_MAX_BYTES,
+                    "description": "Narrow the workshop cap for numbered text (default 51200 bytes). Counts line breaks and markers, excluding header, footer and images."
                 },
                 "pages": {
                     "type": "string",
-                    "description": "Optional PDF page range (e.g. \"1-5\" or \"10\"); ignored for non-PDF files."
+                    "description": "PDF-only page range, e.g. \"1-5\" or \"10\"."
                 }
             },
             "required": ["path"],
