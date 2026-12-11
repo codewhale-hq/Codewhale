@@ -1527,6 +1527,7 @@ pub fn build_chat_wire_body(
         None,
         false,
         None,
+        /* literal_auto: test-only caller, plain resolve */ false,
     )
 }
 
