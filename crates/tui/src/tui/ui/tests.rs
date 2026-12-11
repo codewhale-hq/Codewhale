@@ -25947,7 +25947,7 @@ async fn stale_work_projection_race_surfaces_pending_warning_not_session_save_fa
     flush_offline_queue_test_actor(&handle).await;
     assert!(
         manager
-            .load_checkpoint(&session_id)
+            .load_session_checkpoint(&session_id)
             .expect("load checkpoint")
             .is_some(),
         "first checkpoint write must succeed on disk"
@@ -25977,7 +25977,7 @@ async fn stale_work_projection_race_surfaces_pending_warning_not_session_save_fa
     persist_recovery_snapshot(&mut app);
     flush_offline_queue_test_actor(&handle).await;
     let checkpoint = manager
-        .load_checkpoint(&session_id)
+        .load_session_checkpoint(&session_id)
         .expect("reload checkpoint")
         .expect("checkpoint persists after recovery snapshot");
     let messages = checkpoint
@@ -25995,8 +25995,8 @@ async fn stale_work_projection_race_surfaces_pending_warning_not_session_save_fa
         "latest Work graph must be persisted on subsequent checkpoint writes"
     );
 
-    drop(handle);
-    let _ = task.await;
+    assert!(handle.try_send(PersistRequest::Shutdown));
+    task.await.expect("persistence actor shutdown");
 }
 
 #[test]

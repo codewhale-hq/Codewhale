@@ -1620,11 +1620,11 @@ mod tests {
             assert_eq!(entry.estimated_tokens, 0);
             assert!(
                 entry
-                    .detail
+                    .truncation_reason
                     .as_deref()
-                    .is_some_and(|detail| detail.contains("### Whose word wins")),
-                "unexpected detail: {:?}",
-                entry.detail
+                    .is_some_and(|reason| reason.contains("### Whose word wins")),
+                "unexpected omission reason: {:?}",
+                entry.truncation_reason
             );
             return;
         }
