@@ -13140,6 +13140,10 @@ pub(crate) use context::filter_messages_mcp_server_instructions;
 use context::route_context_budget_for_provider;
 #[cfg(test)]
 use context::route_context_budget_for_route;
+/// Public for the same reason: hosts issuing their own one-shot requests on
+/// the engine's route put the same `max_tokens` on the wire as the main turn
+/// (see the wrapper's doc).
+pub use context::route_effective_max_output_tokens;
 #[cfg(test)]
 pub use context::tool_result_context_view;
 use context::{

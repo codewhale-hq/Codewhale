@@ -1099,6 +1099,50 @@ pub fn context_input_budget_for_route(
         .and_then(|budget| usize::try_from(budget.available_input_tokens).ok())
 }
 
+/// Public for the same reason as [`context_input_budget_for_route`]: hosts
+/// issuing their own one-shot requests on the engine's route must put the
+/// *same* `max_tokens` on the wire as the main turn — the route-effective
+/// request cap after explicit overrides, the documented ceiling intersected
+/// with the automatic per-request output cap, compatibility/route ceilings,
+/// and the route window are intersected (a concrete route cap replaces only
+/// the generic uncatalogued guess), the result clamping to the route window
+/// minus the input floor and headroom reserve, floored at 1 — instead of
+/// hard-coding a constant and silently drifting from the engine. The wire
+/// model is normalized exactly as a dispatched request resolves it
+/// (`codewhale_config::route::resolve_model` on the dispatched `base_url`);
+/// the composition is the shared copy in `route_budget`, and
+/// `route_budget::output_ceiling_source` names where each ceiling came from.
+///
+/// Pass the same effective [`RouteLimits`] the engine session resolved for the
+/// route (host-declared facts included); `None` falls back to catalogue
+/// defaults and diverges wherever the route carries declared facts. One
+/// residual: route metadata declaring the context field with an unknown value
+/// pushes no override, so the turn loop answers a 128,000 fallback window
+/// where this accessor still follows the capability matrix. Pass the
+/// same `base_url` the request will actually dispatch on. Ambient
+/// `CODEWHALE_MAX_OUTPUT_TOKENS` / `DEEPSEEK_MAX_OUTPUT_TOKENS` overrides move
+/// this value exactly as they move the main turn's. One divergence: at
+/// DeepSeek max/ultra reasoning effort the turn loop's automatic cap rises to
+/// 131,072 while this accessor answers the route-level 65,536 automatic cap.
+/// Per-dialect field shape (the Codex Responses route omits the field;
+/// Xiaomi MiMo, the OpenAI reasoning families, the MiniMax M3 route, and the
+/// exact direct Moonshot K3 route rename it `max_completion_tokens`) remains
+/// transport knowledge.
+#[must_use]
+pub fn route_effective_max_output_tokens(
+    provider: ProviderKind,
+    base_url: &str,
+    requested_model: &str,
+    route_limits: Option<RouteLimits>,
+) -> u32 {
+    crate::route_budget::route_effective_max_output_tokens(
+        provider,
+        base_url,
+        requested_model,
+        route_limits,
+    )
+}
+
 #[cfg(test)]
 pub(super) fn route_context_budget_for_provider(
     provider: ProviderKind,
@@ -1231,6 +1275,54 @@ mod tests {
     use codewhale_models::{ContentBlock, Message, Role};
     use serde_json::json;
     use std::collections::HashSet;
+
+    /// The host-facing wrapper must return the exact cap the turn loop
+    /// enforces for the same route: it normalizes the requested id as the
+    /// dispatch resolves it, then intersects the same layers, so a host
+    /// issuing a one-shot request puts the engine's `max_tokens` on the wire.
+    /// The turn-loop twin passes the dispatch-resolved wire model and the
+    /// route window to the same `route_budget` family — same inputs, same
+    /// number — and with no declared route facts the wrapper follows the
+    /// catalogue exactly like the internal math.
+    #[test]
+    fn route_effective_max_output_tokens_matches_the_turn_loop_composition() {
+        let _lock = crate::test_support::lock_test_env();
+        let _codewhale = crate::test_support::EnvVarGuard::remove("CODEWHALE_MAX_OUTPUT_TOKENS");
+        let _deepseek = crate::test_support::EnvVarGuard::remove("DEEPSEEK_MAX_OUTPUT_TOKENS");
+        let provider = ProviderKind::Deepseek;
+        let base_url = "https://api.deepseek.com/v1";
+        let limits = super::RouteLimits {
+            context_tokens: Some(262_144),
+            output_tokens: Some(16_384),
+            ..super::RouteLimits::default()
+        };
+        let via_wrapper = super::route_effective_max_output_tokens(
+            provider,
+            base_url,
+            "deepseek-v4-pro",
+            Some(limits),
+        );
+        assert_eq!(via_wrapper, 16_384);
+        let wire_model =
+            codewhale_config::route::resolve_model(provider, "deepseek-v4-pro", Some(base_url))
+                .unwrap()
+                .wire_id;
+        assert_eq!(
+            via_wrapper,
+            crate::route_budget::effective_max_output_tokens_for_turn_with_window(
+                provider,
+                &wire_model,
+                Some(limits),
+                Some(262_144),
+                None,
+                None,
+            )
+        );
+        assert_eq!(
+            super::route_effective_max_output_tokens(provider, base_url, "deepseek-v4-pro", None),
+            crate::route_budget::effective_max_output_tokens_for_route(provider, &wire_model, None)
+        );
+    }
 
     #[test]
     fn image_rejection_classifier_matches_provider_400s() {

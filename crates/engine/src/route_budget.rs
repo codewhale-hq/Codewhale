@@ -346,6 +346,31 @@ pub fn output_ceiling_source(provider: ProviderKind, model: &str) -> OutputCeili
     )
 }
 
+/// Effective request output cap for a `(provider, base_url, requested model)`
+/// route: normalize the requested id exactly as a dispatched request resolves
+/// it (`codewhale_config::route::resolve_model` on the dispatched `base_url` —
+/// official endpoints canonicalize known aliases to their wire ids, custom
+/// endpoints own their model-id namespace and keep the raw id), then apply
+/// [`effective_max_output_tokens_for_route`]. The host-facing
+/// `core::engine::route_effective_max_output_tokens` wrapper delegates here so
+/// the normalize-then-intersect composition has a single shared copy and hosts
+/// cannot silently drift from the engine.
+#[must_use]
+pub fn route_effective_max_output_tokens(
+    provider: ProviderKind,
+    base_url: &str,
+    requested_model: &str,
+    route_limits: Option<RouteLimits>,
+) -> u32 {
+    let wire_model =
+        codewhale_config::route::resolve_model(provider, requested_model, Some(base_url))
+            .map_or_else(
+                |_| requested_model.trim().to_string(),
+                |resolved| resolved.wire_id,
+            );
+    effective_max_output_tokens_for_route(provider, &wire_model, route_limits)
+}
+
 /// Effective request output cap for a fully resolved provider/model route.
 #[must_use]
 pub fn effective_max_output_tokens_for_route(
@@ -1223,6 +1248,63 @@ mod tests {
             effective_max_output_tokens("glm-5.2"),
             API_MAX_OUTPUT_TOKENS,
             "a 131K capability maximum must also remain a ceiling, not a default"
+        );
+    }
+
+    /// The host-facing wrapper and the internal composition must not drift:
+    /// the wrapper normalizes the requested id exactly as a dispatched request
+    /// resolves it, then intersects the same override/document/compat/window
+    /// layers. The 65,536 pin holds because a documented 384K DeepSeek
+    /// capability maximum is only a ceiling — the automatic per-request cap is
+    /// what a one-shot host puts on the wire — and an unrecognized wire alias
+    /// keeps the conservative automatic allowance instead of disabling the cap.
+    #[test]
+    fn route_effective_max_output_tokens_matches_the_dispatch_composition() {
+        let _lock = crate::test_support::lock_test_env();
+        let _codewhale = crate::test_support::EnvVarGuard::remove("CODEWHALE_MAX_OUTPUT_TOKENS");
+        let _deepseek = crate::test_support::EnvVarGuard::remove("DEEPSEEK_MAX_OUTPUT_TOKENS");
+        let provider = ProviderKind::Deepseek;
+        let base_url = "https://api.deepseek.com/v1";
+        let wire_model =
+            codewhale_config::route::resolve_model(provider, "deepseek-v4-pro", Some(base_url))
+                .unwrap()
+                .wire_id;
+        let via_wrapper =
+            route_effective_max_output_tokens(provider, base_url, "deepseek-v4-pro", None);
+        assert_eq!(via_wrapper, 65_536);
+        assert_eq!(
+            via_wrapper,
+            effective_max_output_tokens_for_route(provider, &wire_model, None)
+        );
+        assert_eq!(
+            route_effective_max_output_tokens(provider, base_url, "deepseek-v4flash", None),
+            route_effective_max_output_tokens(provider, base_url, "deepseek-v4-flash", None),
+        );
+        let limits = RouteLimits {
+            output_tokens: Some(1_000),
+            ..RouteLimits::default()
+        };
+        let via_limits =
+            route_effective_max_output_tokens(provider, base_url, "deepseek-v4-pro", Some(limits));
+        assert_eq!(via_limits, 1_000);
+        assert_eq!(
+            via_limits,
+            effective_max_output_tokens_for_route(provider, &wire_model, Some(limits))
+        );
+        assert_eq!(
+            route_effective_max_output_tokens(
+                provider,
+                base_url,
+                "deepseek-v4.1-flash-expires-on-0910",
+                None
+            ),
+            64_000
+        );
+        let _override =
+            crate::test_support::EnvVarGuard::set("CODEWHALE_MAX_OUTPUT_TOKENS", "16384");
+        assert_eq!(
+            route_effective_max_output_tokens(provider, base_url, "deepseek-v4-pro", None),
+            16_384
         );
     }
 
