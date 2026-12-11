@@ -1184,6 +1184,12 @@ impl Settings {
             s.sandbox_mode = s.sandbox_mode.as_deref().and_then(normalize_sandbox_mode);
             s
         };
+        // The provenance ledger: keys the document named itself came from
+        // user config; everything else is the schema default until `set()`,
+        // a CLI flag, or a higher layer says otherwise.
+        for key in &explicit_keys {
+            settings.provenance.insert(key.clone(), Layer::UserConfig);
+        }
         if migrate_legacy_file {
             migrate_settings_file_to_primary_if_needed(&write_path, &read_path);
         }
@@ -1210,12 +1216,6 @@ impl Settings {
             if !receipt.is_empty() {
                 settings.tui_prefs_migration = Some(receipt);
             }
-        }
-        // The provenance ledger: keys the document named itself came from
-        // user config; everything else is the schema default until `set()`,
-        // a CLI flag, or a higher layer says otherwise.
-        for key in &explicit_keys {
-            settings.provenance.insert(key.clone(), Layer::UserConfig);
         }
         Ok(settings)
     }
@@ -1593,12 +1593,20 @@ impl Settings {
 
         let mut serialized =
             toml::to_string_pretty(self).context("Failed to serialize settings")?;
-        if !self.auto_compact_explicit {
+        let inherited_default_mode = self.default_mode
+            == codewhale_config::AppMode::Agent.as_setting()
+            && self.provenance("default_mode") == Layer::Default;
+        if !self.auto_compact_explicit || inherited_default_mode {
             let mut document = serialized
                 .parse::<toml_edit::DocumentMut>()
                 .context("Failed to prepare settings for persistence")?;
-            document.remove("auto_compact");
-            document.remove("auto_compact_threshold_percent");
+            if !self.auto_compact_explicit {
+                document.remove("auto_compact");
+                document.remove("auto_compact_threshold_percent");
+            }
+            if inherited_default_mode {
+                document.remove("default_mode");
+            }
             serialized = document.to_string();
         }
         let body = if path.exists() {
@@ -5954,6 +5962,49 @@ zai = ["GLM-5.2", "GLM-5.3"]
         assert_eq!(loaded.default_mode, "agent");
         assert!(loaded.legacy_operate_default_detected());
         assert_eq!(loaded.permission_posture, None);
+    }
+
+    #[test]
+    fn unrelated_settings_save_preserves_inherited_default_mode() -> Result<()> {
+        let _lock = config_path_test_guard();
+        let root = tempfile::tempdir()?;
+        let _home = EnvVarRestore::set("CODEWHALE_HOME", root.path());
+        let _config = EnvVarRestore::set("CODEWHALE_CONFIG_PATH", root.path().join("config.toml"));
+        let path = root.path().join("settings.toml");
+        std::fs::write(&path, "default_mode = 'plan'\ncalm_mode = false\n")?;
+
+        Settings::remove_observed_default_mode("plan")?;
+        Settings::transact(|settings| settings.set("show_tool_details", "true"))?;
+        let settings = Settings::load_persisted_read_only()?;
+        assert_eq!(settings.default_mode, "agent");
+        assert!(!settings.is_set("default_mode"));
+        assert!(!settings.calm_mode);
+        assert!(settings.show_tool_details);
+        assert!(!std::fs::read_to_string(&path)?.contains("default_mode"));
+
+        Settings::transact(|settings| settings.set("default_mode", "agent"))?;
+        Settings::transact(|settings| settings.set("show_tool_details", "false"))?;
+        let settings = Settings::load_persisted_read_only()?;
+        assert_eq!(settings.default_mode, "agent");
+        assert!(settings.is_set("default_mode"));
+        assert!(!settings.show_tool_details);
+
+        std::fs::write(&path, "default_mode = 'agent'\n")?;
+        std::fs::write(root.path().join("tui.toml"), "theme = 'light'\n")?;
+        assert!(Settings::load_persisted()?.tui_prefs_migration().is_some());
+        let settings = Settings::load_persisted_read_only()?;
+        assert_eq!(settings.theme, "light");
+        assert_eq!(settings.default_mode, "agent");
+        assert!(settings.is_set("default_mode"));
+
+        std::fs::write(&path, "default_mode = 'yolo'\n")?;
+        Settings::transact(|settings| settings.set("show_tool_details", "true"))?;
+        let settings = Settings::load_persisted_read_only()?;
+        assert_eq!(settings.default_mode, "agent");
+        assert_eq!(settings.permission_posture.as_deref(), Some("full-access"));
+        assert!(settings.is_set("default_mode"));
+        assert!(settings.is_set("permission_posture"));
+        Ok(())
     }
 
     #[test]
