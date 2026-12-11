@@ -177,24 +177,27 @@ pub fn abort_pending_persistent_process_groups_for_exit() {
 
 fn validate_shell_working_dir(path: &Path, inherited_session_workspace: bool) -> Result<()> {
     let metadata = std::fs::metadata(path).with_context(|| {
-        let source = if inherited_session_workspace {
-            "saved session workspace"
+        if inherited_session_workspace {
+            format!(
+                "saved session workspace is unavailable: {}. Recreate the directory to continue here, or continue the session from a different workspace (/workspace <path>, or /fork after switching)",
+                path.display()
+            )
         } else {
-            "requested working directory"
-        };
-        format!(
-            "{source} is unavailable: {}. Restore or remap that directory, resume/fork the session from an existing workspace, or pass an explicit `cwd` to `bash`",
-            path.display()
-        )
+            format!(
+                "requested working directory is unavailable: {}. Recreate it, or use a directory that exists",
+                path.display()
+            )
+        }
     })?;
     if !metadata.is_dir() {
-        let source = if inherited_session_workspace {
-            "saved session workspace"
-        } else {
-            "requested working directory"
-        };
+        if inherited_session_workspace {
+            return Err(anyhow!(
+                "saved session workspace is not a directory: {}. Restore it as a directory to continue here, or continue the session from a different workspace (/workspace <path>, or /fork after switching)",
+                path.display()
+            ));
+        }
         return Err(anyhow!(
-            "{source} is not a directory: {}. Resume/fork from an existing workspace or pass an explicit `cwd` to `bash`",
+            "requested working directory is not a directory: {}. Use a directory that exists",
             path.display()
         ));
     }
@@ -9429,23 +9432,88 @@ mod working_dir_error_tests {
     use tempfile::tempdir;
 
     #[test]
-    fn working_dir_errors_name_bash_instead_of_exec_shell() {
+    fn missing_saved_workspace_advises_recreation_or_workspace_switch() {
         let tmp = tempdir().expect("tempdir");
         let missing = tmp.path().join("does-not-exist");
-        let missing_err = validate_shell_working_dir(&missing, true)
-            .expect_err("missing dir must fail")
+        let error = validate_shell_working_dir(&missing, true)
+            .expect_err("missing saved workspace must fail")
             .to_string();
-        assert!(missing_err.contains("`bash`"), "{missing_err}");
-        assert!(missing_err.contains("`cwd`"), "{missing_err}");
-        assert!(!missing_err.contains("exec_shell"), "{missing_err}");
+        assert!(
+            error.starts_with("saved session workspace is unavailable"),
+            "{error}"
+        );
+        assert!(error.contains(&missing.display().to_string()), "{error}");
+        assert!(
+            error.contains("Recreate the directory to continue here"),
+            "{error}"
+        );
+        assert!(
+            error.contains("(/workspace <path>, or /fork after switching)"),
+            "{error}"
+        );
+        assert!(!error.contains("exec_shell"), "{error}");
+    }
 
+    #[test]
+    fn missing_requested_working_dir_advises_recreation_or_existing_directory() {
+        let tmp = tempdir().expect("tempdir");
+        let missing = tmp.path().join("does-not-exist");
+        let error = validate_shell_working_dir(&missing, false)
+            .expect_err("missing requested working directory must fail")
+            .to_string();
+        assert!(
+            error.starts_with("requested working directory is unavailable"),
+            "{error}"
+        );
+        assert!(error.contains(&missing.display().to_string()), "{error}");
+        assert!(
+            error.contains("Recreate it, or use a directory that exists"),
+            "{error}"
+        );
+        assert!(!error.contains("saved session workspace"), "{error}");
+        assert!(!error.contains("/workspace"), "{error}");
+        assert!(!error.contains("/fork"), "{error}");
+        assert!(!error.contains("exec_shell"), "{error}");
+    }
+
+    #[test]
+    fn file_saved_workspace_advises_restore_or_workspace_switch() {
+        let tmp = tempdir().expect("tempdir");
         let file = tmp.path().join("plain.txt");
         std::fs::write(&file, "x").expect("write");
-        let not_dir_err = validate_shell_working_dir(&file, false)
+        let error = validate_shell_working_dir(&file, true)
             .expect_err("file path must fail")
             .to_string();
-        assert!(not_dir_err.contains("`bash`"), "{not_dir_err}");
-        assert!(not_dir_err.contains("`cwd`"), "{not_dir_err}");
-        assert!(!not_dir_err.contains("exec_shell"), "{not_dir_err}");
+        assert!(
+            error.starts_with("saved session workspace is not a directory"),
+            "{error}"
+        );
+        assert!(
+            error.contains("Restore it as a directory to continue here"),
+            "{error}"
+        );
+        assert!(
+            error.contains("(/workspace <path>, or /fork after switching)"),
+            "{error}"
+        );
+        assert!(!error.contains("exec_shell"), "{error}");
+    }
+
+    #[test]
+    fn file_requested_working_dir_advises_existing_directory() {
+        let tmp = tempdir().expect("tempdir");
+        let file = tmp.path().join("plain.txt");
+        std::fs::write(&file, "x").expect("write");
+        let error = validate_shell_working_dir(&file, false)
+            .expect_err("file path must fail")
+            .to_string();
+        assert!(
+            error.starts_with("requested working directory is not a directory"),
+            "{error}"
+        );
+        assert!(error.contains("Use a directory that exists"), "{error}");
+        assert!(!error.contains("saved session workspace"), "{error}");
+        assert!(!error.contains("Restore or remap"), "{error}");
+        assert!(!error.contains("exec_shell"), "{error}");
     }
 }
