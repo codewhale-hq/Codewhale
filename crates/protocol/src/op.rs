@@ -432,6 +432,17 @@ pub enum Op {
         load_error: Option<String>,
     },
 
+    /// Install or replace the conversation-scoped role before the first turn.
+    /// `role` names a workspace or personal role file; `role_text` supplies the
+    /// text inline and wins when both are present. Refused once the
+    /// conversation has messages.
+    SetSessionRole {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role_text: Option<String>,
+    },
+
     /// Sync engine session state (resume/load). `messages` are transcript
     /// `Message`s and `system_prompt` a `SystemPrompt`, both serialized.
     SyncSession {
@@ -587,6 +598,7 @@ impl Op {
             Self::SetSubagentRuntimeConfig { .. } => "set_subagent_runtime_config",
             Self::SetSearchProvider { .. } => "set_search_provider",
             Self::SetFleetRoster { .. } => "set_fleet_roster",
+            Self::SetSessionRole { .. } => "set_session_role",
             Self::SyncSession { .. } => "sync_session",
             Self::RewindConversation { .. } => "rewind_conversation",
             Self::CompactContext { .. } => "compact_context",

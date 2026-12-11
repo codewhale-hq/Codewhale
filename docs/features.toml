@@ -37,6 +37,16 @@
 # --- Flag-backed tools (crates/runtime/src/features.rs) ---
 
 [[feature]]
+id = "session-roles"
+name = "Session roles"
+summary = "A conversation starts with a named identity, injected into the constitution and fixed for the session."
+status = "experimental"
+surfaces = { tui = "preview", api = "preview" }
+since = "unreleased"
+docs = "docs/SESSION_ROLES.md"
+owner = "crates/engine/src/session_roles.rs"
+
+[[feature]]
 id = "undo-range"
 name = "Request range undo"
 summary = "/undo select rewinds a chosen request and its file changes; Runtime clients can preview and confirm an exact turn range."

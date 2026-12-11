@@ -137,6 +137,12 @@ struct Cli {
     /// With `--resume` or `--continue` it must match the session's saved mode.
     #[arg(long = "conversation-mode", value_name = "MODE")]
     conversation_mode: Option<String>,
+    /// Session role for a new interactive session: a role id resolved from
+    /// `.codewhale/roles/<id>.md` (or `.codewhale/agents/<id>.toml`) in the
+    /// workspace, or from `$CODEWHALE_HOME`. The role is the session's identity
+    /// and is fixed once the conversation starts.
+    #[arg(long = "role", value_name = "ROLE_ID")]
+    role: Option<String>,
     #[arg(long = "agent", value_name = "AGENT_ID")]
     agent: Option<String>,
     #[arg(long = "agent-transport", value_name = "TRANSPORT")]
@@ -639,6 +645,11 @@ struct ExecArgs {
     /// resumed session it must match the session's saved mode.
     #[arg(long = "conversation-mode", value_name = "MODE")]
     conversation_mode: Option<String>,
+    /// Session role for this headless run: a role id resolved from
+    /// `.codewhale/roles/<id>.md`, `.codewhale/agents/<id>.toml`, or the
+    /// personal equivalents. The role is fixed for the conversation.
+    #[arg(long = "role", value_name = "ROLE_ID")]
+    role: Option<String>,
     #[arg(long = "agent", value_name = "AGENT_ID")]
     agent: Option<String>,
     #[arg(long = "agent-transport", value_name = "TRANSPORT")]
@@ -16058,6 +16069,26 @@ async fn run_interactive_prepared(
             Err(message) => exit_refused("codewhale", &message),
         }
     };
+    let launch_session_role = match cli
+        .role
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        None => None,
+        Some(id) => {
+            if resume_session_id.is_some() || cli.continue_session {
+                exit_refused(
+                    "codewhale",
+                    "--role chooses the identity of a new session; it cannot be combined with --resume or --continue.",
+                );
+            }
+            match codewhale_engine::session_roles::resolve(id, &workspace) {
+                Ok(role) => Some(role),
+                Err(refusal) => exit_refused("codewhale", &refusal.to_string()),
+            }
+        }
+    };
     let initial_input = if cli.remote_control {
         Some(tui::InitialInput::RemoteControl)
     } else {
@@ -16271,6 +16302,7 @@ async fn run_interactive_prepared(
         plugin_registry,
         pending_telemetry_notice,
         launch_conversation_mode,
+        launch_session_role,
         cli.permission_mode,
         launch_external_agent,
     ))
@@ -16619,6 +16651,26 @@ async fn run_exec_command(
                 logging::warn(format!("System skills install task failed: {error}"));
             }
         }
+        let exec_session_role = match args
+            .role
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            None => None,
+            Some(id) => {
+                if resume_session.is_some() {
+                    exit_refused(
+                        "codewhale exec",
+                        "--role chooses the identity of a new session; it cannot be combined with --resume.",
+                    );
+                }
+                match codewhale_engine::session_roles::resolve(id, &workspace) {
+                    Ok(role) => Some(role),
+                    Err(refusal) => exit_refused("codewhale exec", &refusal.to_string()),
+                }
+            }
+        };
         run_exec_agent(
             &config,
             &model,
@@ -16644,6 +16696,7 @@ async fn run_exec_command(
             cli.permission_mode,
             !tool_surface_requested,
             exec_conversation_mode,
+            exec_session_role,
             receipt_written,
             exec_json_schema,
         )

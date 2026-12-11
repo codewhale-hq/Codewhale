@@ -1203,10 +1203,13 @@ fork 还可能包含 `backtrack_depth_from_tail` 与 `dropped_turn_id`，而
   "mode": "agent",
   "title": "User-set thread title",
   "system_prompt": "You are a useful assistant.",
+  "role": "reviewer",
   "model_provider": "custom",
   "model_provider_id": "lm-studio"
 }
 ```
+
+`role` 设置线程的**会话角色** —— 会话的身份，注入到具备缓存稳定性的宪法前缀中，并在该线程生命周期内固定不变。它依次从 `<workspace>/.codewhale/roles/<id>.md`、`<workspace>/.codewhale/agents/<id>.toml`、`$CODEWHALE_HOME/roles/<id>.md`、`$CODEWHALE_HOME/agents/<id>.toml` 解析角色 id（最具体的优先）；`role_text` 直接提供内联文本，两者同时存在时优先。`POST /v1/threads` 在建线程时也接受这两个字段。角色是**追加**的（不替换 system prompt），只在线程尚无首个回合时接受，且不能放宽权限、工具、路径、网络或审批策略。详见 [SESSION_ROLES.md](./SESSION_ROLES.md)。
 
 `system_prompt` 的修改从下一个回合开始生效：已加载的引擎会被卸载，并用新的提示词根据线程历史重建。与修改 `workspace` 一样，线程有正在运行的回合时会拒绝该修改。
 

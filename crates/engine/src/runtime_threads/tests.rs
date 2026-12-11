@@ -3014,6 +3014,81 @@ fn test_manager(data_dir: PathBuf) -> Result<RuntimeThreadManager> {
     )
 }
 
+#[tokio::test]
+async fn thread_role_is_snapshotted_and_unknown_ids_refuse_creation() -> Result<()> {
+    let _env = crate::test_support::lock_test_env();
+    let dir = tempfile::tempdir()?;
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", dir.path());
+    let manager = test_manager(dir.path().to_path_buf())?;
+
+    let thread = manager
+        .create_thread(CreateThreadRequest {
+            role_text: Some("# Reviewer\nRead diffs only.".to_string()),
+            ..CreateThreadRequest::default()
+        })
+        .await?;
+    let role = thread.session_role.expect("role snapshot");
+    assert_eq!(role.id, "session-role");
+    assert!(role.text.contains("Read diffs only."));
+    assert_eq!(role.display_name.as_deref(), Some("Reviewer"));
+    assert_eq!(
+        role.sha256,
+        codewhale_runtime::hashing::sha256_hex(role.text.as_bytes())
+    );
+
+    let refusal = manager
+        .create_thread(CreateThreadRequest {
+            role: Some("definitely-missing".to_string()),
+            ..CreateThreadRequest::default()
+        })
+        .await
+        .expect_err("an unknown role must refuse creation");
+    assert!(refusal.to_string().contains("unknown role"), "{refusal}");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn thread_role_change_is_refused_after_the_first_turn() -> Result<()> {
+    let _env = crate::test_support::lock_test_env();
+    let dir = tempfile::tempdir()?;
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", dir.path());
+    let manager = test_manager(dir.path().to_path_buf())?;
+
+    let mut thread = manager
+        .create_thread(CreateThreadRequest {
+            role_text: Some("First role".to_string()),
+            ..CreateThreadRequest::default()
+        })
+        .await?;
+    thread.latest_turn_id = Some("turn_in_progress".to_string());
+    manager.store.save_thread(&thread)?;
+
+    let refusal = manager
+        .update_thread_with_shell_policy(
+            &thread.id,
+            UpdateThreadRequest {
+                role_text: Some("Second role".to_string()),
+                ..UpdateThreadRequest::default()
+            },
+            None,
+            None,
+        )
+        .await
+        .expect_err("a started thread must refuse a role change");
+    assert!(
+        refusal.to_string().contains("session role is fixed"),
+        "{refusal}"
+    );
+
+    let stored = manager.get_thread(&thread.id).await?;
+    assert!(
+        stored.session_role.is_some(),
+        "the original role is retained"
+    );
+    Ok(())
+}
+
 struct EventAppendFaultGuard {
     restore: Option<EventAppendTestFaultRestore>,
 }
@@ -3075,6 +3150,7 @@ fn sample_thread(thread_id: &str) -> ThreadRecord {
         executor: None,
         environment: None,
         agent_preset: None,
+        session_role: None,
         disallowed_tools: Vec::new(),
     }
 }
@@ -20837,6 +20913,7 @@ fn opening_manager_recovers_stale_queued_and_in_progress_work() -> Result<()> {
         executor: None,
         environment: None,
         agent_preset: None,
+        session_role: None,
         disallowed_tools: Vec::new(),
     };
     manager.store.save_thread(&thread)?;

@@ -661,6 +661,7 @@
   "CmdTreeDescription": "세션 기록을 트리로 표시합니다(리프가 활성 브랜치입니다)",
   "CmdBranchDescription": "기록을 다시 쓰지 않고 브랜치를 항목으로 옮깁니다",
   "CmdResumeDescription": "세션을 재개하며, 내보낸 세션 JSON 파일을 가져올 수도 있습니다",
+  "CmdRoleDescription": "세션 역할 설정 또는 표시",
   "CmdNewDescription": "새 저장 세션을 시작합니다",
   "CmdSessionsDescription": "세션 기록을 엽니다 — archive 와 prune 은 오래된 세션을 관리",
   "CmdSettingsDescription": "형식화된 설정 편집기 열기",

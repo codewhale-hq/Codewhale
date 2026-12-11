@@ -500,6 +500,14 @@ pub enum Op {
         agent_preset: Option<String>,
     },
 
+    /// Install or replace the conversation-scoped role. Accepted only before
+    /// the conversation's first message: the role block lives in the
+    /// cache-stable constitution prefix, so a later change is refused rather
+    /// than silently migrating the prefix mid-session.
+    SetSessionRole {
+        role: Option<crate::session_roles::SessionRole>,
+    },
+
     /// Rewind only the exact conversation observed by the caller. The Engine
     /// compares the full expected state before changing history or caches.
     /// A rejected rewind returns None and performs no mutation or inference.

@@ -2146,7 +2146,8 @@ pub(crate) fn poll_fresh_session(app: &mut App, engine: &EngineHandle) -> bool {
             pending.previous_source = snapshot.source.clone();
             let first = engine.tx_op.clone().try_reserve_owned();
             let second = engine.tx_op.clone().try_reserve_owned();
-            let (Ok(first), Ok(second)) = (first, second) else {
+            let third = engine.tx_op.clone().try_reserve_owned();
+            let (Ok(first), Ok(second), Ok(third)) = (first, second, third) else {
                 surface_session_load_failure(app, "New session was not requested: the Engine mailbox is unavailable; retry when it is ready.".to_string());
                 return false;
             };
@@ -2166,6 +2167,29 @@ pub(crate) fn poll_fresh_session(app: &mut App, engine: &EngineHandle) -> bool {
                     agent_preset: pending.agent_preset.clone(),
                 },
             );
+            // A fresh conversation installs its role here: the SyncSession
+            // above emptied the Engine's messages, so `SetSessionRole` is
+            // accepted, and this runs before the first user turn. A `/new`
+            // without `--role` clears whatever role the previous conversation
+            // held instead of silently inheriting it.
+            let fresh_role_id = app.pending_fresh_role.take();
+            let fresh_role = match fresh_role_id.as_deref() {
+                Some(id) => match codewhale_engine::session_roles::resolve(id, &app.workspace) {
+                    Ok(role) => Some(role),
+                    Err(refusal) => {
+                        app.show_command_result(refusal.to_string(), StatusToastLevel::Error);
+                        None
+                    }
+                },
+                None => None,
+            };
+            engine.send_reserved_op(
+                third,
+                Op::SetSessionRole {
+                    role: fresh_role.clone(),
+                },
+            );
+            app.install_session_role(fresh_role);
             engine.send_reserved_op(
                 second,
                 Op::GetSessionSnapshot {

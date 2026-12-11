@@ -660,6 +660,7 @@
   "CmdTreeDescription": "सत्र इतिहास को वृक्ष के रूप में दिखाएँ (अंतिम नोड सक्रिय शाखा है)",
   "CmdBranchDescription": "इतिहास दोबारा लिखे बिना शाखा को किसी प्रविष्टि पर ले जाएँ",
   "CmdResumeDescription": "सत्र फिर से शुरू करें, और चाहें तो निर्यात की गई सत्र JSON फ़ाइल आयात करें",
+  "CmdRoleDescription": "सेशन रोल सेट करें या देखें",
   "CmdNewDescription": "नया सहेजा गया सत्र शुरू करें",
   "CmdSessionsDescription": "सत्र इतिहास खोलें; archive और prune पुराने सत्र सँभालते हैं",
   "CmdSettingsDescription": "टाइप किया सेटिंग्स संपादक खोलें",

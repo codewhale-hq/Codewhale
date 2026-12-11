@@ -1026,6 +1026,7 @@ pub async fn run_tui(
     plugin_registry: std::sync::Arc<codewhale_plugins::PluginRegistry>,
     pending_telemetry_notice: Option<codewhale_engine::telemetry_notice::PendingTelemetryNotice>,
     launch_conversation_mode: Option<String>,
+    launch_session_role: Option<codewhale_engine::session_roles::SessionRole>,
     permission_mode: Option<codewhale_engine::runtime_options::PermissionMode>,
     launch_external_agent: Option<Box<crate::tui::external_agent::ExternalAgentSession>>,
 ) -> Result<()> {
@@ -1444,6 +1445,12 @@ pub async fn run_tui(
 
     // Restore before admitting initial input, including resumed conversations.
     let engine_handle = spawn_tui_engine_with_session(&mut app, config, None).await?;
+    if let Some(role) = launch_session_role {
+        // The role belongs to the cache-stable constitution prefix. It is
+        // installed after the startup SyncSession and before the first user
+        // turn, so the conversation's first request already carries it.
+        let _ = engine_handle.try_send(Op::SetSessionRole { role: Some(role) });
+    }
     let _ = engine_handle.try_send(Op::ListSubAgents);
     codewhale_runtime::startup_trace::mark("engine_spawned");
     // The translation client is optional: it never crashes the TUI on

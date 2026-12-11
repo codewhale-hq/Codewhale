@@ -661,6 +661,7 @@
   "CmdTreeDescription": "Show session history as a tree (leaf = active branch)",
   "CmdBranchDescription": "Point the branch at an entry without rewriting history",
   "CmdResumeDescription": "Resume a session, or import a session JSON file",
+  "CmdRoleDescription": "Set or report the session role",
   "CmdNewDescription": "Start a fresh session",
   "CmdSessionsDescription": "Open session history; archive and prune manage old ones",
   "CmdSettingsDescription": "Open settings",

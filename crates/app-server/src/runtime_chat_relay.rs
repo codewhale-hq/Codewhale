@@ -569,6 +569,8 @@ impl RuntimeChatRelayHost {
                 executor: None,
                 environment: None,
                 agent_preset: None,
+                role: None,
+                role_text: None,
                 operation_key: None,
                 model: Some(command.model.clone()),
                 model_provider: Some(command.model_provider.clone()),
@@ -710,6 +712,8 @@ impl RuntimeChatRelayHost {
                 .create_thread(CreateThreadRequest {
                     whale_id: None,
                     child_posture: None,
+                    role: None,
+                    role_text: None,
                     route_selection: None,
                     parent_edge_kind: None,
                     run_id: None,

@@ -1147,6 +1147,9 @@ pub(crate) fn build_engine_config(app: &App, config: &Config) -> EngineConfig {
         skills_dir: app.skills_dir.clone(),
         skills_config: app.skills_config.clone(),
         agent_preset: app.agent_preset(),
+        // The TUI installs a role with `Op::SetSessionRole` before the first
+        // turn; it is not part of engine construction.
+        session_role: None,
         plugin_registry: Some(std::sync::Arc::clone(&app.plugin_registry)),
         instructions: configured_instruction_sources(config),
         project_context_pack_enabled: config.project_context_pack_enabled(),
@@ -1342,6 +1345,7 @@ pub(crate) fn build_app_system_prompt_with_goal(
         Some(&app.skills_dir),
         Some(&instructions),
         prompts::PromptSessionContext {
+            session_role: None,
             user_memory_block: user_memory_block.as_deref(),
             goal_objective,
             project_context_pack_enabled: config.project_context_pack_enabled(),
@@ -1456,6 +1460,7 @@ pub(crate) fn build_session_snapshot(
         Some(app.mode.as_setting()),
     );
     session.agent_preset = app.agent_preset();
+    session.session_role = app.session_role.clone();
     session.write_receipt = if app.current_session_id.is_none() {
         Some(
             manager
