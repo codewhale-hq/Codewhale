@@ -7627,9 +7627,9 @@ impl Engine {
                 .await,
             ));
         }
-        let whale_soul = if local_whale_turn {
+        let whale_soul = if local_whale_turn && !self.cancel_token.is_cancelled() {
             self.capture_local_whale_voice().await
-        } else if is_review || !provenance.can_authorize_work() {
+        } else if local_whale_turn || is_review || !provenance.can_authorize_work() {
             Ok(self
                 .session
                 .pinned_prompt_context
