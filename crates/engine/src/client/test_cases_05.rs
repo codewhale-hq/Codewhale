@@ -1892,10 +1892,9 @@
         }
     }
 
-    /// A host that merely resembles DeepSeek's does not inherit the dialect, and
-    /// neither does an http downgrade or a userinfo trick. The legacy typo host
-    /// is the one exception: it is in the host set on purpose, for continuity
-    /// with the strict-tools and Responses lists (see `docs/REBRAND.md`).
+    /// A host that merely resembles DeepSeek's does not inherit the dialect,
+    /// and neither does an http downgrade, a userinfo trick, or the retired
+    /// typo host `api.deepseeki.com`.
     #[test]
     fn a_lookalike_host_does_not_inherit_the_deepseek_dialect() {
         for base_url in [
@@ -1904,6 +1903,7 @@
             "https://relay.example?x=@api.deepseek.com/v1",
             "https://relay.example#@api.deepseek.com/v1",
             "http://api.deepseek.com/v1",
+            "https://api.deepseeki.com/v1",
         ] {
             let mut body = json!({});
             chat::apply_route_reasoning_controls(
@@ -1923,20 +1923,6 @@
                 "{base_url}"
             );
         }
-
-        let mut body = json!({});
-        chat::apply_route_reasoning_controls(
-            &mut body,
-            ProviderKind::Custom,
-            "https://api.deepseeki.com/v1",
-            "deepseek-flash",
-            Some("off"),
-        );
-        assert_eq!(
-            body.pointer("/thinking/type").and_then(Value::as_str),
-            Some("disabled"),
-            "the legacy typo host stays in the set: {body}"
-        );
     }
 
     /// The `deepseek` identity sends its toggle for any host: nothing in the
