@@ -291,6 +291,7 @@ pub struct CodewhaleClient {
     configured_models: Arc<Vec<codewhale_config::catalog::configured::ConfiguredModel>>,
     context_window_override: Option<u32>,
     model_context_windows: Option<std::collections::BTreeMap<String, u32>>,
+    literal_auto: bool,
     /// Non-secret limits frozen from the same resolved candidate as the
     /// endpoint and wire model. Auxiliary calls carry only this client, so
     /// they must not reconstruct output caps with `None` and discard a custom
@@ -618,6 +619,7 @@ impl Clone for CodewhaleClient {
             configured_models: Arc::clone(&self.configured_models),
             context_window_override: self.context_window_override,
             model_context_windows: self.model_context_windows.clone(),
+            literal_auto: self.literal_auto,
             route_limits: self.route_limits,
             context_window: self.context_window,
             route_facts: self.route_facts.clone(),
@@ -1926,6 +1928,7 @@ impl CodewhaleClient {
         let model_context_windows = config
             .model_context_windows_for(&admitted_identity)
             .cloned();
+        let literal_auto = config.literal_auto_for(&admitted_identity);
         let plugin_provider = admitted.plugin_provider;
         let base_url = admitted.base_url;
         let openrouter_vendor = admitted.openrouter_vendor;
@@ -2204,6 +2207,7 @@ impl CodewhaleClient {
             configured_models: Arc::new(config.custom_models.clone().unwrap_or_default()),
             context_window_override,
             model_context_windows,
+            literal_auto,
             route_limits,
             context_window: None,
             route_facts,
@@ -2530,9 +2534,12 @@ impl CodewhaleClient {
         );
         let resolver = &catalog.resolver;
         if catalog.endpoint_catalog_authoritative {
-            resolver.resolve_with_endpoint_catalog_authority(&request)
+            resolver.resolve_with_endpoint_catalog_authority_and_literal_auto(
+                &request,
+                self.literal_auto,
+            )
         } else {
-            resolver.resolve(&request)
+            resolver.resolve_with_literal_auto(&request, self.literal_auto)
         }
         .map_err(anyhow::Error::msg)
     }
@@ -2618,7 +2625,7 @@ impl CodewhaleClient {
             &self.configured_models,
             (self.api_provider == ProviderKind::Custom).then_some(self.wire_format),
             None,
-            false,
+            self.literal_auto,
         )
         .ok()
         .filter(|route| {
