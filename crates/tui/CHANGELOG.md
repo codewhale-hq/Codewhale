@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Instruction-loss notices identify project files by their path relative to the checkout, so files with the same name can be distinguished.
 - Corrected the Simplified Chinese tool guide to describe Python code mode, discovery arguments, and search signatures.
 - Restore lint coverage for the TUI's resumed tool-card regression tests.
 - Clearing an App Server setting such as verbosity preserves unrelated saved settings and leaves inherited defaults implicit.

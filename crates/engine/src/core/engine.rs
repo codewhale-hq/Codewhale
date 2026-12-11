@@ -11333,7 +11333,9 @@ impl Engine {
             budgets,
             &[],
         )
-        .map_err(|refusal| refusal.render(&self.config.locale_tag))?;
+        .map_err(|refusal| {
+            refusal.render_for_workspace(&self.config.locale_tag, &self.config.workspace)
+        })?;
         let pinned_text =
             codewhale_core::prefix_cache::system_prompt_text(self.session.system_prompt.as_ref());
         let known_text = self
@@ -11363,9 +11365,10 @@ impl Engine {
                     })
             })
             .and_then(|assembly| {
-                crate::project_context::render_notice_body(
+                crate::project_context::render_notice_body_for_workspace(
                     &assembly.notices,
                     &self.config.locale_tag,
+                    &self.config.workspace,
                 )
             });
         Ok(context::ObservedContextUpdate {
@@ -11530,9 +11533,10 @@ impl Engine {
             .instruction_assembly
             .as_deref()
             .and_then(|assembly| {
-                crate::project_context::render_notice_body(
+                crate::project_context::render_notice_body_for_workspace(
                     &assembly.notices,
                     &self.config.locale_tag,
+                    &self.config.workspace,
                 )
             });
         if let Some(body) = body {
@@ -11595,7 +11599,9 @@ impl Engine {
                 budgets,
                 tools,
             )
-            .map_err(|refusal| refusal.render(&self.config.locale_tag))?;
+            .map_err(|refusal| {
+                refusal.render_for_workspace(&self.config.locale_tag, &self.config.workspace)
+            })?;
             let changed = self.session.system_prompt != prompt;
             receipt_changed =
                 changed || self.session.instruction_assembly.as_deref() != assembly.as_ref();

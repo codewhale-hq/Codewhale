@@ -616,13 +616,20 @@ fn base_source_entries(
                 Some(5),
             ));
             let locale = codewhale_localization::resolve_locale(locale_tag);
+            let root = codewhale_engine::project_context::instruction_notice_root(
+                workspace,
+                &assembly.notices,
+            );
             for notice in assembly.notices.iter().filter(|notice| notice.is_loss()) {
                 builder.push(SourceEntry::diagnostic(
                     SourceKind::ProjectContextWarning,
-                    format!("Instruction source: {}", notice.label()),
+                    format!(
+                        "Instruction source: {}",
+                        notice.label_at_root(root.as_deref())
+                    ),
                     notice.path.as_ref().map(|path| path.display().to_string()),
                     ActivationReason::RuntimeState,
-                    notice.render(locale),
+                    notice.render_at_root(locale, root.as_deref()),
                     0,
                     Some(5),
                 ));

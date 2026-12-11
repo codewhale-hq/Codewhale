@@ -443,7 +443,9 @@ impl Engine {
                 instruction_budgets,
                 &active_tools,
             )
-            .map_err(|refusal| refusal.render(&self.config.locale_tag)),
+            .map_err(|refusal| {
+                refusal.render_for_workspace(&self.config.locale_tag, &self.config.workspace)
+            }),
         };
         let (system_prompt, preview_notice) = match guarded {
             Ok((system_prompt, guarded_assembly, unowned_notices)) => {
@@ -452,8 +454,11 @@ impl Engine {
                     .map_or(unowned_notices.as_slice(), |assembly| {
                         assembly.notices.as_slice()
                     });
-                let notice =
-                    crate::project_context::render_notice_body(notices, &self.config.locale_tag);
+                let notice = crate::project_context::render_notice_body_for_workspace(
+                    notices,
+                    &self.config.locale_tag,
+                    &self.config.workspace,
+                );
                 (system_prompt, notice)
             }
             Err(detail) => {
