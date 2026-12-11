@@ -156,8 +156,9 @@ fn read_byte_cap_is_workshop_then_default() {
 }
 
 #[tokio::test]
-async fn contract_read_has_no_model_byte_budget_knob() {
+async fn contract_read_byte_budget_can_narrow_but_not_raise_the_operator_cap() {
     let _workshop_guard = codewhale_runtime::active_workshop::active_workshop_test_guard();
+    codewhale_runtime::active_workshop::install_active_workshop(None);
     let temporary = tempfile::tempdir().expect("tempdir");
     let line = "y".repeat(199);
     let content = std::iter::repeat_n(line.as_str(), 1_500)
@@ -186,13 +187,45 @@ async fn contract_read_has_no_model_byte_budget_knob() {
         capped.content
     );
 
-    // The model cannot raise the cap: `max_bytes` is not a read parameter.
-    let refused = ReadFileTool::execute_contract_read(
-        json!({"path": "wide.txt", "max_bytes": 400_000}),
+    let capped_request = ReadFileTool::execute_contract_read(
+        json!({"path": "wide.txt", "max_bytes": READ_RESULT_ABSOLUTE_MAX_BYTES}),
         &context,
     )
-    .await;
-    assert!(refused.is_err(), "max_bytes must be refused: {refused:?}");
+    .await
+    .expect("request above default still uses the operator cap");
+    assert_eq!(capped_request.content, capped.content);
+
+    codewhale_runtime::active_workshop::install_active_workshop(Some(
+        &codewhale_config::WorkshopConfig {
+            read_result_max_bytes: Some(400_000),
+            ..Default::default()
+        },
+    ));
+    let wider = ReadFileTool::execute_contract_read(json!({"path": "wide.txt"}), &context)
+        .await
+        .expect("operator override");
+    assert!(wider.content.starts_with("[lines 1-1500 of 1500 "));
+    assert!(!wider.content.contains("Continue with offset="));
+
+    let smaller = ReadFileTool::execute_contract_read(
+        json!({"path": "wide.txt", "max_bytes": 405}),
+        &context,
+    )
+    .await
+    .expect("request can narrow the operator cap");
+    let (body_with_header, footer) = smaller.content.rsplit_once("\n\n").expect("footer");
+    let (_, body) = body_with_header.split_once('\n').expect("header");
+    assert_eq!(body, format!("1: {line}\n2: {line}"));
+    assert_eq!(body.len(), 405);
+    assert_eq!(
+        footer,
+        "[Showing lines 1-2 of 1500; output cap reached. Continue with offset=3.]"
+    );
+    assert_eq!(
+        smaller.metadata.as_ref().unwrap()["read_budget_bytes"],
+        smaller.content.len()
+    );
+    codewhale_runtime::active_workshop::install_active_workshop(None);
 }
 
 #[tokio::test]
@@ -1382,7 +1415,7 @@ async fn contract_read_handles_empty_file_and_pdf_pages() {
         let fake_pdf = temporary.path().join("fake-pdftotext");
         fs::write(
             &fake_pdf,
-            "#!/bin/sh\nprintf 'args:%s\\nsecond line\\n' \"$*\"\n",
+            "#!/bin/sh\nprintf 'args:%s followed by padding to make this extracted line oversized\\nsecond line\\n' \"$*\"\n",
         )
         .expect("fake pdftotext");
         fs::set_permissions(&fake_pdf, fs::Permissions::from_mode(0o755)).expect("chmod");
@@ -1413,6 +1446,24 @@ async fn contract_read_handles_empty_file_and_pdf_pages() {
         assert_eq!(meta["size"], 14);
         assert_eq!(meta["line_count"], 2);
         assert_eq!(meta["truncated"], false);
+
+        let budgeted = ReadFileTool::execute_contract_read_with_pdf(
+            json!({"path": "doc.pdf", "pages": "2-4", "max_bytes": 64}),
+            &context,
+            super::super::pdf::PdfTextCommand::test(
+                fake_pdf.as_os_str(),
+                Duration::from_secs(5),
+                None,
+            ),
+        )
+        .await
+        .expect("budgeted PDF read with the same page range");
+        let (body_with_header, footer) = budgeted.content.rsplit_once("\n\n").expect("footer");
+        let (_, body) = body_with_header.split_once('\n').expect("header");
+        assert!(body.starts_with("1: args:-layout -f 2 -l 4 "));
+        assert!(body.ends_with("... [line truncated by byte budget]"));
+        assert!(body.len() <= 64);
+        assert!(footer.ends_with("Continue with offset=2.]"));
     }
 }
 

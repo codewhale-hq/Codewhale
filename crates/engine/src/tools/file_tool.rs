@@ -4,7 +4,10 @@
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use super::file::{EditFileTool, ReadFileTool, WriteFileTool};
+use super::file::{
+    EditFileTool, READ_MIN_REQUEST_BYTES, READ_RESULT_ABSOLUTE_MAX_BYTES, ReadFileTool,
+    WriteFileTool,
+};
 use super::spec::{
     ApprovalRequirement, RichToolResult, ToolCapability, ToolContext, ToolError, ToolResult,
     ToolSpec,
@@ -22,7 +25,7 @@ impl ToolSpec for ReadTool {
     }
 
     fn description(&self) -> &'static str {
-        "Read a file. Returns a header with line range, total lines, byte size, and truncated flag followed by 1-based numbered lines (`N: <line>`), up to 2000 lines per call within a 51200-byte output cap; a line longer than 2000 chars is truncated with a marker. Use offset and limit to read a line range or continue a large file; the footer names the next offset. For PDFs, text is extracted when pdftotext is installed and optional pages (e.g. \"1-5\" or \"10\") selects a page range. PNG/JPEG/GIF/WebP return as visible image content on vision-capable routes (large images downscaled); read an image instead of OCR or screenshots, and use `read_media` for crop regions or explicit detail levels."
+        "Read a file. Returns a header with line range, total lines, byte size, and truncated flag followed by 1-based numbered lines (`N: <line>`), up to 2000 lines per call with a default 51200-byte window. Use offset and limit for line ranges and max_bytes for a smaller numbered-text window. The footer gives the first omitted line as the next offset. Lines longer than 2000 chars or a first line exceeding the byte budget show a marked prefix. For PDFs, text is extracted when pdftotext is installed and optional pages (e.g. \"1-5\" or \"10\") selects a page range. PNG/JPEG/GIF/WebP return as visible image content on vision-capable routes (large images downscaled); read an image instead of OCR or screenshots, and use `read_media` for crop regions or explicit detail levels."
     }
 
     fn input_schema(&self) -> Value {
@@ -40,6 +43,12 @@ impl ToolSpec for ReadTool {
                 "limit": {
                     "type": "number",
                     "description": "Maximum number of lines to return. Defaults to 2000."
+                },
+                "max_bytes": {
+                    "type": "integer",
+                    "minimum": READ_MIN_REQUEST_BYTES,
+                    "maximum": READ_RESULT_ABSOLUTE_MAX_BYTES,
+                    "description": "Optional byte cap for numbered text, including line breaks and truncation markers. Excludes header, footer and images. Cannot raise the operator's cap."
                 },
                 "pages": {
                     "type": "string",

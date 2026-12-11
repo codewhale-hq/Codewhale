@@ -1191,17 +1191,15 @@ synthesis sub-agent and no per-call `raw = true` escape.
 routing with `CODEWHALE_ADAPTIVE_OUTPUT_ROUTING=1`; they set where a result
 stops being inline and becomes handle-only evidence.
 
-Two optional byte ceilings (#5367) apply either way. They raise the
-model-visible floor and never lower it:
+Two optional byte ceilings (#5367) apply either way:
 
-- `read_result_max_bytes` — cap for a single `read` / `read_file`
-  result. Absent keeps the compile-time defaults (100000 bytes for
-  `read`, which has no line cap; 16KiB / 500 lines for `read_file`).
-  For `read` this is the middle of a three-layer budget: the model's
-  own per-call `max_bytes` (hard maximum 500000) raises the budget for
-  one call, this setting raises the floor for the whole process, and
-  either way 2MiB is the absolute ceiling. Highest wins; neither layer
-  can lower a budget the other granted.
+- `read_result_max_bytes` sets the process-wide text window cap for
+  `read` and `read_file`. The default for lowercase `read` is 51,200
+  bytes and up to 2,000 lines. The legacy `read_file` window defaults
+  to 16 KiB and 500 lines. This setting can raise each default up to
+  2 MiB. A lowercase `read` call can narrow its numbered text window
+  with `max_bytes`. See the [tool surface](TOOL_SURFACE.md#default-active-contract)
+  for continuation behavior.
 - `tool_result_max_bytes` — cap for a generic tool result after
   spillover. Absent keeps the 12K-character compact floor (48K on
   windows ≥500K tokens). Hard cap is 2MiB.
