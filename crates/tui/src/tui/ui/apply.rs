@@ -4216,7 +4216,7 @@ pub(crate) fn persist_setup_runtime_preset(
         let mut settings = settings_transaction
             .load()
             .context("failed to load settings")?;
-        settings.default_mode = preset.default_mode().to_string();
+        settings.set("default_mode", preset.default_mode())?;
         settings.permission_posture = Some(preset.permission_posture().to_string());
 
         // Persist into the same file Config::load actually selected. A missing

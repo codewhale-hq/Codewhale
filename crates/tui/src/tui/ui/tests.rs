@@ -9138,6 +9138,29 @@ fn setup_runtime_preset_apply_persists_settings_config_and_state() {
 }
 
 #[test]
+fn setup_runtime_preset_persists_explicit_work_from_default() {
+    let _home = SettingsHomeGuard::new();
+    let config_path =
+        codewhale_runtime::config_persistence::config_toml_path(None).expect("config path");
+    assert!(
+        !Settings::load_persisted_read_only()
+            .expect("load initial settings")
+            .is_set("default_mode")
+    );
+
+    super::apply::persist_setup_runtime_preset(
+        Some(config_path),
+        crate::tui::setup::SetupRuntimePreset::NormalAgent,
+        codewhale_config::SetupState::default(),
+    )
+    .expect("save Work preset");
+    let settings = Settings::load_persisted_read_only().expect("load saved settings");
+    assert_eq!(settings.default_mode, "agent");
+    assert_eq!(settings.permission_posture.as_deref(), Some("accept-edits"));
+    assert!(settings.is_set("default_mode"));
+}
+
+#[test]
 fn setup_runtime_presets_preserve_environment_authority_and_state() {
     use crate::test_support::EnvVarGuard;
 
