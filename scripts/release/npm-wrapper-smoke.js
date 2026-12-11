@@ -612,10 +612,8 @@ async function verifyPackedTarball(tarballPath, options = {}) {
           `Installed bin '${command} --version' fell back to missing-binary wrapper output:\n${combined}`,
         );
       }
-      if (
-        archive.expectedBinaryVersion &&
-        !result.stdout.includes(archive.expectedBinaryVersion)
-      ) {
+      const reportedVersion = result.stdout.trim().match(/^(?:\S+[ \t]+)?v?(\d\S*)/)?.[1];
+      if (archive.expectedBinaryVersion && reportedVersion !== archive.expectedBinaryVersion) {
         throw new Error(
           `Installed bin '${command} --version' output ${JSON.stringify(result.stdout.trim())} did not match expected version ${archive.expectedBinaryVersion}`,
         );
