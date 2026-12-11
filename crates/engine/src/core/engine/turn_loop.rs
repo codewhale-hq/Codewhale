@@ -6444,7 +6444,12 @@ impl Engine {
                         .iter()
                         .find(|tool| tool.name == outcome.name)
                         .map(|tool| &tool.input_schema);
-                    let error = format_tool_error_with_schema(&e, &outcome.name, input_schema);
+                    let error = format_tool_error_with_schema(
+                        &e,
+                        &outcome.name,
+                        terminal_status,
+                        input_schema,
+                    );
                     self.session.working_set.observe_tool_call(
                         &tool_name_for_ws,
                         &tool_input,

@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Restore lint coverage for the TUI's resumed tool-card regression tests.
 - Clearing an App Server setting such as verbosity preserves unrelated saved settings and leaves inherited defaults implicit.
 - Restore CI coverage for authority recap omissions in /context and session checkpoints during pending Work updates.
+- Direct tool errors report terminal status and recorded shell exit codes, with distinct guidance for user-input and command timeouts.
 - Restore every persisted tool card (including `read_file`, `grep_files`, `exec_shell`, `write_file`, `review`, MCP, `view_image`, `web_search`, and `update_plan`) when resuming a session, using the resumed session's workspace and honest failed/stopped `view_image` status. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7745](https://github.com/codewhale-hq/Codewhale/pull/7745), [#7755](https://github.com/codewhale-hq/Codewhale/issues/7755)).
 - Distinguish pending Work projection updates from true session save failures in the TUI warning and toast surface while preserving fail-closed `/fork` semantics ([#7752](https://github.com/codewhale-hq/Codewhale/issues/7752)).
 - Skip the dangling `## Authority Recap` trailer (and report it as omitted in `/context`) when an opted-in `prompts/constitution.md` base-prompt override does not declare `### Whose word wins`. Thanks [@asto18089](https://github.com/asto18089) ([#7720](https://github.com/codewhale-hq/Codewhale/issues/7720)).
