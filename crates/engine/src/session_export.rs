@@ -164,8 +164,16 @@ pub fn write_session_archive(
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-    fs::create_dir_all(&parent)?;
     let sessions_dir = sessions_dir.map(Path::canonicalize).transpose()?;
+    if let Some(root) = &sessions_dir
+        && existing_ancestor_of(&parent)?.starts_with(root)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "export output must be outside the session store",
+        ));
+    }
+    fs::create_dir_all(&parent)?;
     if let Some(root) = &sessions_dir
         && parent.canonicalize()?.starts_with(root)
     {
@@ -263,6 +271,21 @@ pub fn write_session_archive(
     })?;
 
     Ok(summary)
+}
+
+fn existing_ancestor_of(path: &Path) -> io::Result<PathBuf> {
+    let mut candidate = path.to_path_buf();
+    loop {
+        match candidate.canonicalize() {
+            Ok(resolved) => return Ok(resolved),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if !candidate.pop() {
+                    return Path::new(".").canonicalize().map_err(|_| error);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// Directory holding this session's artifacts, when it exists. `session_id`
@@ -756,6 +779,42 @@ mod tests {
         )
         .expect_err("level 10 must be rejected");
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn session_archive_rejects_nested_in_store_output_without_creating_directories() {
+        let session = fixture_session();
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        fs::create_dir(&sessions).unwrap();
+        let nested = sessions.join("a").join("b").join("inside.tar.xz");
+        let error = write_session_archive(
+            &session,
+            Some(&sessions),
+            &nested,
+            SessionArchiveOptions::default(),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(
+            !sessions.join("a").exists(),
+            "a rejected export must not create directories in the store"
+        );
+        assert_eq!(
+            fs::read_dir(&sessions).unwrap().count(),
+            0,
+            "a rejected export must leave the store empty"
+        );
+
+        let fresh = dir.path().join("fresh").join("nested").join("out.tar.xz");
+        write_session_archive(
+            &session,
+            Some(&sessions),
+            &fresh,
+            SessionArchiveOptions::default(),
+        )
+        .unwrap();
+        assert!(fresh.exists());
     }
 
     #[test]
