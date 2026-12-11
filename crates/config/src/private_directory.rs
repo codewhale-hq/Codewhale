@@ -1023,6 +1023,58 @@ pub(crate) fn validate_owned_file_handle(
 }
 
 #[cfg(windows)]
+const WINDOWS_OPEN_DIRECTORY_ATTEMPTS: u32 = 5;
+
+#[cfg(windows)]
+const WINDOWS_OPEN_DIRECTORY_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_secs(2);
+
+#[cfg(windows)]
+fn not_owned_hint(directory: &Path) -> String {
+    format!(
+        "Codewhale cannot make {} private: your account neither owns it nor has Full control \
+         of it. Take ownership of the folder, or grant your account Full control, and retry",
+        crate::quote_os_path(directory)
+    )
+}
+
+#[cfg(windows)]
+fn open_directory_for_owner_security(
+    directory: &Path,
+    open: impl Fn(u32) -> std::io::Result<File>,
+    wait_before_retry: impl Fn(),
+) -> Result<(File, bool)> {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_READ, WRITE_DAC, WRITE_OWNER};
+
+    let access = FILE_GENERIC_READ | WRITE_DAC;
+    let open_context = || {
+        format!(
+            "opening Codewhale credentials directory for owner-only security: {}",
+            crate::quote_os_path(directory)
+        )
+    };
+    let mut retries = WINDOWS_OPEN_DIRECTORY_ATTEMPTS - 1;
+    let (final_directory, holds_write_owner) = loop {
+        match open(access | WRITE_OWNER) {
+            Ok(handle) => break (handle, true),
+            Err(error) if error.raw_os_error() == Some(5) => match open(access) {
+                Ok(handle) => break (handle, false),
+                Err(reopen_error) if reopen_error.raw_os_error() == Some(5) && retries > 0 => {
+                    retries -= 1;
+                    wait_before_retry();
+                }
+                Err(reopen_error) => {
+                    return Err(reopen_error)
+                        .with_context(open_context)
+                        .with_context(|| not_owned_hint(directory));
+                }
+            },
+            Err(error) => return Err(error).with_context(open_context),
+        }
+    };
+    Ok((final_directory, holds_write_owner))
+}
+
+#[cfg(windows)]
 fn open_owned_directory(
     directory: &Path,
     protect: bool,
@@ -1031,8 +1083,7 @@ fn open_owned_directory(
 ) -> Result<PrivateDirectory> {
     use std::os::windows::fs::OpenOptionsExt as _;
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, WRITE_DAC, WRITE_OWNER,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
 
     anyhow::ensure!(
@@ -1097,43 +1148,17 @@ fn open_owned_directory(
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
         secure_options.open(directory)
     };
-    let not_owned_hint = || {
-        format!(
-            "Codewhale cannot make {} private: your account neither owns it nor has Full control \
-             of it. Take ownership of the folder, or grant your account Full control, and retry",
-            crate::quote_os_path(directory)
-        )
-    };
     let (final_directory, holds_write_owner) =
-        match open_final(FILE_GENERIC_READ | WRITE_DAC | WRITE_OWNER) {
-            Ok(handle) => (handle, true),
-            Err(error) if error.raw_os_error() == Some(5) => {
-                let handle = open_final(FILE_GENERIC_READ | WRITE_DAC)
-                    .with_context(|| {
-                        format!(
-                            "opening Codewhale credentials directory for owner-only security: {}",
-                            crate::quote_os_path(directory)
-                        )
-                    })
-                    .with_context(not_owned_hint)?;
-                (handle, false)
-            }
-            Err(error) => {
-                return Err(error).with_context(|| {
-                    format!(
-                        "opening Codewhale credentials directory for owner-only security: {}",
-                        crate::quote_os_path(directory)
-                    )
-                });
-            }
-        };
+        open_directory_for_owner_security(directory, open_final, || {
+            std::thread::sleep(WINDOWS_OPEN_DIRECTORY_RETRY_PAUSE)
+        })?;
     validate_windows_handle_path(&final_directory, directory, true)?;
     if protect || created_final {
         let secured = if holds_write_owner {
             secure_windows_owner_only_handle(&final_directory, true, true)
         } else {
             secure_windows_owner_only_handle(&final_directory, true, false)
-                .with_context(not_owned_hint)
+                .with_context(|| not_owned_hint(directory))
         };
         secured.context("securing the current-user private directory")?;
     }
@@ -1829,6 +1854,92 @@ mod windows_tests {
                 .expect("the owner secures its directory without WRITE_OWNER"),
         );
         PrivateDirectory::inspect(&state).expect("the secured directory is current-user-only");
+    }
+
+    #[test]
+    fn owner_security_open_retries_transient_denial_within_the_bound() {
+        use std::cell::{Cell, RefCell};
+        use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_READ, WRITE_DAC, WRITE_OWNER};
+
+        let root = tempfile::tempdir().expect("temporary root");
+        let directory = root.path().join("credentials");
+        let store = PrivateDirectory::open(&directory).expect("create the owned directory");
+        let narrow = FILE_GENERIC_READ | WRITE_DAC;
+        let strong = narrow | WRITE_OWNER;
+        for recovers in [true, false] {
+            let attempts = RefCell::new(Vec::new());
+            let waits = Cell::new(0u32);
+            let result = open_directory_for_owner_security(
+                &directory,
+                |access| {
+                    attempts.borrow_mut().push(access);
+                    if recovers && waits.get() == 1 {
+                        fs::OpenOptions::new()
+                            .access_mode(access)
+                            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                            .open(&directory)
+                    } else {
+                        Err(std::io::Error::from_raw_os_error(
+                            ERROR_ACCESS_DENIED as i32,
+                        ))
+                    }
+                },
+                || waits.set(waits.get() + 1),
+            );
+            if recovers {
+                let (handle, holds_write_owner) = result.expect("a transient denial recovers");
+                assert!(holds_write_owner);
+                verify_windows_owner_only_handle(&handle)
+                    .expect("the recovered directory remains owner-only");
+                assert_eq!(attempts.into_inner(), vec![strong, narrow, strong]);
+                assert_eq!(waits.get(), 1);
+            } else {
+                let error = result.expect_err("a permanent denial stops retrying");
+                assert_eq!(
+                    error
+                        .chain()
+                        .find_map(|cause| cause.downcast_ref::<std::io::Error>())
+                        .and_then(std::io::Error::raw_os_error),
+                    Some(ERROR_ACCESS_DENIED as i32),
+                );
+                assert_eq!(
+                    attempts.into_inner(),
+                    [strong, narrow].repeat(WINDOWS_OPEN_DIRECTORY_ATTEMPTS as usize)
+                );
+                assert_eq!(waits.get(), WINDOWS_OPEN_DIRECTORY_ATTEMPTS - 1);
+            }
+        }
+        verify_windows_owner_only_handle(store._component_handles.last().expect("final handle"))
+            .expect("the denied retries do not alter the protected directory");
+    }
+
+    #[test]
+    fn owner_security_open_does_not_retry_non_denial_errors() {
+        use std::cell::Cell;
+        use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+
+        let attempts = Cell::new(0u32);
+        let error = open_directory_for_owner_security(
+            Path::new("credentials"),
+            |_| {
+                attempts.set(attempts.get() + 1);
+                Err(std::io::Error::from_raw_os_error(
+                    ERROR_SHARING_VIOLATION as i32,
+                ))
+            },
+            || panic!("a sharing violation must not wait before retrying"),
+        )
+        .expect_err("a sharing violation is not an ownership denial");
+        assert_eq!(attempts.get(), 1);
+        assert_eq!(
+            error
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<std::io::Error>())
+                .and_then(std::io::Error::raw_os_error),
+            Some(ERROR_SHARING_VIOLATION as i32),
+        );
     }
 }
 
