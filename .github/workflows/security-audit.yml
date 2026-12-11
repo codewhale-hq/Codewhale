@@ -18,7 +18,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: dtolnay/rust-toolchain@1.120.0
       - name: Install cargo-audit
         run: cargo install cargo-audit@0.23.0 --locked
       - name: Run cargo audit
