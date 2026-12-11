@@ -2430,3 +2430,25 @@ fn https_endpoint_has_no_warning() {
         out.validation().messages
     );
 }
+
+#[test]
+fn literal_auto_sends_the_provider_auto_verbatim() {
+    let r = RouteResolver::new();
+    let request = req_with_base(
+        ProviderKind::Custom,
+        "Auto",
+        "https://relay.example.test/v1",
+    );
+
+    let sentinel = r.resolve(&request).expect("auto sentinel resolves");
+    assert_ne!(
+        sentinel.wire_model_id().as_str(),
+        "Auto",
+        "without literal_auto the provider's own Auto must stay the local sentinel"
+    );
+
+    let literal = r
+        .resolve_with_literal_auto(&request, true)
+        .expect("literal auto resolves");
+    assert_eq!(literal.wire_model_id().as_str(), "Auto");
+}

@@ -351,6 +351,7 @@ fn model_preference(entry: &ProviderConfig) -> Option<&str> {
             model: Some(model),
             context_window: None,
             model_context_windows: None,
+            literal_auto: None,
             mode: None,
             wire: None,
             auth_mode: None,

@@ -2618,6 +2618,7 @@ impl CodewhaleClient {
             &self.configured_models,
             (self.api_provider == ProviderKind::Custom).then_some(self.wire_format),
             None,
+            false,
         )
         .ok()
         .filter(|route| {

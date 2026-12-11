@@ -6976,6 +6976,7 @@ fn run_model_command(
                         &base,
                         store.config.custom_models.as_deref(),
                         model,
+                        false,
                     )
                     .map_err(|error| {
                         anyhow!(
@@ -7071,6 +7072,7 @@ fn run_model_command(
                     &base,
                     store.config.custom_models.as_deref(),
                     raw_arg,
+                    false,
                 )
                 .map_err(|error| {
                     anyhow!(
