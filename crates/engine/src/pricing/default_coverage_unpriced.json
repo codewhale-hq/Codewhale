@@ -14,6 +14,19 @@
   },
   {
     "reason": "unknown_billing_basis",
+    "review": "Cysuo's Guangzhou Market lists prices per supplier resource (https://cysuo.com/model-market/deepseek-v4.1-flash-1017). Requests to the shared endpoint are routed according to the resources and weights configured on the key (https://cysuo.com/docs/userguide/apikey). These sources do not establish a single rate for this default route.",
+    "routes": [
+      [
+        "cysuo",
+        "deepseek-v4.1-flash-1017",
+        "https://api.cysuo.com/v1",
+        "chat_completions",
+        "unknown"
+      ]
+    ]
+  },
+  {
+    "reason": "unknown_billing_basis",
     "review": "LLMTR publishes per-token catalog rates at https://llmtr.com/v1/models. This offline route has no captured pay mode or LLMTR quote. The matching MiniMax model ID does not establish this gateway's billing basis.",
     "routes": [
       [
