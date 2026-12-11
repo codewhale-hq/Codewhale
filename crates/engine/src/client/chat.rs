@@ -14,12 +14,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::timeout as tokio_timeout;
 
-use codewhale_config::catalog::reviewed::constants::TOGETHER_INKLING_MODEL;
+use codewhale_config::catalog::reviewed::constants::{
+    KIMI_CODE_HIGHSPEED_MODEL, MOONSHOT_KIMI_K2_6_MODEL, TOGETHER_INKLING_MODEL,
+};
+use codewhale_config::descriptors::defaults::{DEFAULT_KIMI_CODE_MODEL, DEFAULT_MOONSHOT_MODEL};
 use codewhale_runtime::config::{
-    is_exact_direct_moonshot_k3_route, is_exact_kimi_code_k3_route, is_exact_zai_chat_route,
-    is_exact_zai_forced_thinking_route, is_exact_zai_tiered_effort_route, is_kimi_code_k31_route,
-    is_kimi_code_membership_model, is_kimi_k31_on_direct_platform_route,
-    minimax_m3_route_uses_max_completion_tokens, moonshot_base_url_is_exact_kimi_code,
+    KIMI_CODE_K31_MODELS, KIMI_CODE_MEMBERSHIP_MODELS, MOONSHOT_DIRECT_PLATFORM_MODELS,
+    MOONSHOT_KIMI_K31_MODELS, is_exact_direct_moonshot_k3_route, is_exact_kimi_code_k3_route,
+    is_exact_zai_chat_route, is_exact_zai_forced_thinking_route, is_exact_zai_tiered_effort_route,
+    is_kimi_code_k31_route, is_kimi_code_membership_model, is_kimi_k31_on_direct_platform_route,
+    minimax_m3_route_uses_max_completion_tokens, moonshot_base_url_is_exact_direct_platform,
+    moonshot_base_url_is_exact_kimi_code,
 };
 
 use crate::llm_client::StreamEventBox;
@@ -1681,10 +1686,15 @@ pub fn build_chat_wire_body_with_window_and_options(
     }
     if let Some(choice) = request.tool_choice.as_ref() {
         validate_deepseek_web_tool_choice(choice, has_deepseek_web_tools)?;
-        let mapped = map_tool_choice_for_chat(choice);
+        let mapped = map_tool_choice_for_chat(
+            choice,
+            moonshot_route_supports_required_tool_choice(provider, base_url, &model),
+        );
         if let Some(mut mapped) = mapped
             && should_send_tool_choice_for_chat(
                 provider,
+                base_url,
+                &model,
                 request.reasoning_effort.as_deref(),
                 &mapped,
             )
@@ -3764,7 +3774,7 @@ fn deepseek_base_url_supports_strict_tools(base_url: &str) -> bool {
     !is_deepseek || trimmed.ends_with("/beta")
 }
 
-fn map_tool_choice_for_chat(choice: &Value) -> Option<Value> {
+fn map_tool_choice_for_chat(choice: &Value, map_any_to_required: bool) -> Option<Value> {
     if let Some(choice_str) = choice.as_str() {
         return Some(match forced_tool_name(choice) {
             Some(name) => json!({
@@ -3788,7 +3798,11 @@ fn map_tool_choice_for_chat(choice: &Value) -> Option<Value> {
 
     match choice_type {
         "auto" | "none" => Some(json!(choice_type)),
-        "any" => Some(json!("auto")),
+        "any" => Some(json!(if map_any_to_required {
+            "required"
+        } else {
+            "auto"
+        })),
         "tool" => choice.get("name").and_then(Value::as_str).map(|name| {
             json!({
                 "type": "function",
@@ -3801,13 +3815,135 @@ fn map_tool_choice_for_chat(choice: &Value) -> Option<Value> {
 
 fn should_send_tool_choice_for_chat(
     provider: ProviderKind,
+    base_url: &str,
+    model: &str,
     effort: Option<&str>,
     choice: &Value,
 ) -> bool {
-    if !matches!(provider, ProviderKind::Deepseek) {
+    if matches!(provider, ProviderKind::Deepseek) {
+        return !reasoning_effort_enables_thinking(effort) || choice.as_str() == Some("none");
+    }
+    if matches!(provider, ProviderKind::Moonshot)
+        && moonshot_route_on_supported_vendor_route(provider, base_url, model)
+    {
+        let choice_type = choice
+            .as_str()
+            .or_else(|| choice.get("type").and_then(Value::as_str));
+        if choice_type == Some("required")
+            && moonshot_route_refuses_forced_tool_choice(provider, base_url, model, effort)
+        {
+            return false;
+        }
+        let named = matches!(choice_type, Some("tool" | "function"))
+            || choice.pointer("/function/name").is_some();
+        if named && moonshot_route_effective_thinking(provider, base_url, model, effort) {
+            return false;
+        }
+    }
+    true
+}
+
+fn effort_explicitly_disables_thinking(effort: Option<&str>) -> bool {
+    effort.is_some_and(|effort| !reasoning_effort_enables_thinking(Some(effort)))
+}
+
+const MOONSHOT_KIMI_K2_7_CODE_HIGHSPEED_MODEL: &str = "kimi-k2.7-code-highspeed";
+
+fn moonshot_route_on_supported_vendor_route(
+    provider: ProviderKind,
+    base_url: &str,
+    model: &str,
+) -> bool {
+    if provider != ProviderKind::Moonshot {
+        return false;
+    }
+    let model = model.trim();
+    if moonshot_base_url_is_exact_direct_platform(base_url) {
+        return MOONSHOT_DIRECT_PLATFORM_MODELS
+            .iter()
+            .chain(MOONSHOT_KIMI_K31_MODELS.iter())
+            .chain(std::iter::once(&MOONSHOT_KIMI_K2_7_CODE_HIGHSPEED_MODEL))
+            .any(|id| model.eq_ignore_ascii_case(id));
+    }
+    if moonshot_base_url_is_exact_kimi_code(base_url) {
+        return KIMI_CODE_MEMBERSHIP_MODELS
+            .iter()
+            .chain(KIMI_CODE_K31_MODELS.iter())
+            .any(|id| model.eq_ignore_ascii_case(id));
+    }
+    false
+}
+
+fn moonshot_route_supports_required_tool_choice(
+    provider: ProviderKind,
+    base_url: &str,
+    model: &str,
+) -> bool {
+    is_exact_direct_moonshot_k3_route(provider, base_url, model)
+        || is_kimi_k31_on_direct_platform_route(provider, base_url, model)
+        || is_exact_kimi_code_k3_route(provider, base_url, model)
+        || is_kimi_code_k31_route(provider, base_url, model)
+}
+
+fn moonshot_route_refuses_forced_tool_choice(
+    provider: ProviderKind,
+    base_url: &str,
+    model: &str,
+    effort: Option<&str>,
+) -> bool {
+    if !moonshot_route_on_supported_vendor_route(provider, base_url, model) {
+        return false;
+    }
+    if is_exact_kimi_code_k3_route(provider, base_url, model)
+        && effort_explicitly_disables_thinking(effort)
+    {
         return true;
     }
-    !reasoning_effort_enables_thinking(effort) || choice.as_str() == Some("none")
+    !moonshot_route_supports_required_tool_choice(provider, base_url, model)
+}
+
+fn moonshot_route_effective_thinking(
+    provider: ProviderKind,
+    base_url: &str,
+    model: &str,
+    effort: Option<&str>,
+) -> bool {
+    if is_exact_kimi_code_k3_route(provider, base_url, model)
+        && effort_explicitly_disables_thinking(effort)
+    {
+        return false;
+    }
+    let direct_k2_7 = provider == ProviderKind::Moonshot
+        && moonshot_base_url_is_exact_direct_platform(base_url)
+        && {
+            let model = model.trim();
+            model.eq_ignore_ascii_case(DEFAULT_MOONSHOT_MODEL)
+                || model.eq_ignore_ascii_case(MOONSHOT_KIMI_K2_7_CODE_HIGHSPEED_MODEL)
+        };
+    if direct_k2_7 || moonshot_route_supports_required_tool_choice(provider, base_url, model) {
+        return true;
+    }
+    if is_moonshot_legacy_disableable_thinking_route(provider, base_url, model) {
+        return !effort_explicitly_disables_thinking(effort);
+    }
+    effort.is_some()
+}
+
+fn is_moonshot_legacy_disableable_thinking_route(
+    provider: ProviderKind,
+    base_url: &str,
+    model: &str,
+) -> bool {
+    if provider != ProviderKind::Moonshot {
+        return false;
+    }
+    let model = model.trim();
+    let direct_k2_6 = moonshot_base_url_is_exact_direct_platform(base_url)
+        && model.eq_ignore_ascii_case(MOONSHOT_KIMI_K2_6_MODEL);
+    let membership_coding = moonshot_base_url_is_exact_kimi_code(base_url)
+        && (model.eq_ignore_ascii_case(DEFAULT_KIMI_CODE_MODEL)
+            || model.eq_ignore_ascii_case(KIMI_CODE_HIGHSPEED_MODEL));
+    direct_k2_6 || membership_coding
 }
 
 fn reasoning_effort_enables_thinking(effort: Option<&str>) -> bool {
@@ -5486,15 +5622,33 @@ mod stream_diagnostics_tests {
         });
         for effort in [Some("high"), Some("max"), Some("medium"), Some("")] {
             assert!(
-                !should_send_tool_choice_for_chat(ProviderKind::Deepseek, effort, &required),
+                !should_send_tool_choice_for_chat(
+                    ProviderKind::Deepseek,
+                    "https://api.deepseek.com/v1",
+                    "deepseek-chat",
+                    effort,
+                    &required
+                ),
                 "DeepSeek thinking rejects required tool_choice for {effort:?}"
             );
             assert!(
-                !should_send_tool_choice_for_chat(ProviderKind::Deepseek, effort, &named),
+                !should_send_tool_choice_for_chat(
+                    ProviderKind::Deepseek,
+                    "https://api.deepseek.com/v1",
+                    "deepseek-chat",
+                    effort,
+                    &named
+                ),
                 "DeepSeek thinking rejects named tool_choice for {effort:?}"
             );
             assert!(
-                should_send_tool_choice_for_chat(ProviderKind::Deepseek, effort, &json!("none")),
+                should_send_tool_choice_for_chat(
+                    ProviderKind::Deepseek,
+                    "https://api.deepseek.com/v1",
+                    "deepseek-chat",
+                    effort,
+                    &json!("none")
+                ),
                 "DeepSeek thinking accepts tool_choice none for {effort:?}"
             );
         }
@@ -5508,12 +5662,16 @@ mod stream_diagnostics_tests {
         ] {
             assert!(should_send_tool_choice_for_chat(
                 ProviderKind::Deepseek,
+                "https://api.deepseek.com/v1",
+                "deepseek-chat",
                 effort,
                 &required
             ));
         }
         assert!(should_send_tool_choice_for_chat(
             ProviderKind::Openrouter,
+            "https://openrouter.ai/api/v1",
+            "deepseek/deepseek-v4-flash",
             Some("high"),
             &required
         ));
@@ -8470,6 +8628,241 @@ mod image_block_wire_tests {
         );
     }
 
+    fn moonshot_choice_request(model: &str) -> MessageRequest {
+        let mut request = request_with_image();
+        request.model = model.to_string();
+        request.tools = Some(vec![named_tool("probe")]);
+        request
+    }
+
+    #[test]
+    fn moonshot_k2_routes_drop_required_and_keep_any_on_auto() {
+        for (base_url, model) in [
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+                codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_MODEL,
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::MOONSHOT_KIMI_K2_6_MODEL,
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+                "kimi-k2.7-code-highspeed",
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_MODEL,
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::KIMI_CODE_HIGHSPEED_MODEL,
+            ),
+        ] {
+            let mut request = moonshot_choice_request(model);
+            request.tool_choice = Some(json!("required"));
+            let body =
+                build_chat_wire_body(&request, ProviderKind::Moonshot, base_url, false, None)
+                    .unwrap_or_else(|error| panic!("{model} wire body: {error}"));
+            assert!(
+                body.body.get("tool_choice").is_none(),
+                "{model} rejects required per its vendor contract, got {:?}",
+                body.body.get("tool_choice")
+            );
+
+            request.tool_choice = Some(json!({"type": "any"}));
+            let body =
+                build_chat_wire_body(&request, ProviderKind::Moonshot, base_url, false, None)
+                    .unwrap_or_else(|error| panic!("{model} wire body: {error}"));
+            assert_eq!(
+                body.body["tool_choice"],
+                json!("auto"),
+                "{model} has no required contract to map any onto"
+            );
+
+            request.tool_choice = Some(json!({"type": "auto"}));
+            let body =
+                build_chat_wire_body(&request, ProviderKind::Moonshot, base_url, false, None)
+                    .unwrap_or_else(|error| panic!("{model} wire body: {error}"));
+            assert_eq!(body.body["tool_choice"], json!("auto"), "{model}");
+        }
+    }
+
+    #[test]
+    fn moonshot_k3_series_routes_carry_required_and_map_any_onto_it() {
+        for (base_url, model) in [
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::MOONSHOT_KIMI_K3_MODEL,
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::MOONSHOT_KIMI_K31_PRO_MODEL,
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::MOONSHOT_KIMI_K31_PRO_HIGHSPEED_MODEL,
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::KIMI_CODE_K3_MODEL,
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::KIMI_CODE_K3_256K_MODEL,
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::KIMI_CODE_K31_PRO_MODEL,
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::KIMI_CODE_K31_PRO_HIGHSPEED_MODEL,
+            ),
+        ] {
+            let mut request = moonshot_choice_request(model);
+            request.tool_choice = Some(json!("required"));
+            let body = build_chat_wire_body(&request, ProviderKind::Moonshot, base_url, false, None)
+                .unwrap_or_else(|error| panic!("{model} must carry required: {error}"));
+            assert_eq!(body.body["tool_choice"], json!("required"), "{model}");
+
+            request.tool_choice = Some(json!({"type": "any"}));
+            let body = build_chat_wire_body(&request, ProviderKind::Moonshot, base_url, false, None)
+                .unwrap_or_else(|error| panic!("{model} wire body: {error}"));
+            assert_eq!(
+                body.body["tool_choice"],
+                json!("required"),
+                "{model} documents required, so any keeps its at-least-one-call semantics"
+            );
+        }
+
+        let mut request = moonshot_choice_request("gpt-5.5");
+        request.tool_choice = Some(json!({"type": "any"}));
+        let body = build_chat_wire_body(
+            &request,
+            ProviderKind::Openai,
+            "https://api.openai.com/v1",
+            false,
+            None,
+        )
+        .expect("Openai wire body");
+        assert_eq!(
+            body.body["tool_choice"],
+            json!("auto"),
+            "other providers keep their existing any mapping"
+        );
+    }
+
+    #[test]
+    fn membership_k3_thinking_off_stops_the_forced_choice() {
+        for model in [
+            codewhale_config::catalog::reviewed::constants::KIMI_CODE_K3_MODEL,
+            codewhale_config::catalog::reviewed::constants::KIMI_CODE_K3_256K_MODEL,
+        ] {
+            let mut request = moonshot_choice_request(model);
+            request.reasoning_effort = Some("off".to_string());
+            request.tool_choice = Some(json!("required"));
+            let body = build_chat_wire_body(
+                &request,
+                ProviderKind::Moonshot,
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                false,
+                None,
+            )
+            .unwrap_or_else(|error| panic!("{model} wire body: {error}"));
+            assert!(
+                body.body.get("tool_choice").is_none(),
+                "{model} with thinking off is served by K2.8 Preview, which rejects required"
+            );
+
+            let mut request = moonshot_choice_request(model);
+            request.tool_choice = Some(json!("required"));
+            let body = build_chat_wire_body(
+                &request,
+                ProviderKind::Moonshot,
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                false,
+                None,
+            )
+            .unwrap_or_else(|error| panic!("{model} wire body: {error}"));
+            assert_eq!(
+                body.body["tool_choice"],
+                json!("required"),
+                "{model} keeps the K3 forced-choice contract while thinking stays on"
+            );
+        }
+    }
+
+    #[test]
+    fn moonshot_named_choice_follows_effective_thinking() {
+        for (base_url, model, effort) in [
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+                codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_MODEL,
+                None,
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::MOONSHOT_KIMI_K3_MODEL,
+                Some("high"),
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::KIMI_CODE_K31_PRO_MODEL,
+                Some("off"),
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::MOONSHOT_KIMI_K2_6_MODEL,
+                None,
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_MODEL,
+                None,
+            ),
+        ] {
+            let mut request = moonshot_choice_request(model);
+            request.reasoning_effort = effort.map(str::to_string);
+            request.tool_choice = Some(json!({"type": "tool", "name": "probe"}));
+            let body =
+                build_chat_wire_body(&request, ProviderKind::Moonshot, base_url, false, None)
+                    .unwrap_or_else(|error| panic!("{model} {effort:?} wire body: {error}"));
+            assert!(
+                body.body.get("tool_choice").is_none(),
+                "{model} {effort:?} thinks, and thinking rejects named tool_choice: {:?}",
+                body.body.get("tool_choice")
+            );
+        }
+
+        for (base_url, model) in [
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::MOONSHOT_KIMI_K2_6_MODEL,
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_MODEL,
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::KIMI_CODE_K3_MODEL,
+            ),
+        ] {
+            let mut request = moonshot_choice_request(model);
+            request.reasoning_effort = Some("off".to_string());
+            request.tool_choice = Some(json!({"type": "tool", "name": "probe"}));
+            let body =
+                build_chat_wire_body(&request, ProviderKind::Moonshot, base_url, false, None)
+                    .unwrap_or_else(|error| panic!("{model} wire body: {error}"));
+            assert_eq!(
+                body.body["tool_choice"]["function"]["name"],
+                json!("probe"),
+                "{model} with thinking off can express a named choice"
+            );
+        }
+    }
+
     #[test]
     fn moonshot_wire_drops_the_digit_led_tool_when_its_wire_name_collides() {
         // Registry keys `3d_render` and `_3d_render` are distinct and can
@@ -8746,13 +9139,13 @@ mod image_block_wire_tests {
             json!("web.run"),
         ] {
             assert_eq!(
-                map_tool_choice_for_chat(&choice),
+                map_tool_choice_for_chat(&choice, false),
                 Some(expected.clone()),
                 "{choice}"
             );
         }
         assert_eq!(
-            map_tool_choice_for_chat(&json!("required")),
+            map_tool_choice_for_chat(&json!("required"), false),
             Some(json!("required"))
         );
 

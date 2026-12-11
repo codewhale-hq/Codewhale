@@ -9701,7 +9701,7 @@ fn deepseek_missing_key_message() -> &'static str {
 
 /// The Moonshot direct-platform roster, as one fact. Mirror of
 /// [`KIMI_CODE_MEMBERSHIP_MODELS`] for the pay-as-you-go product.
-pub(crate) const MOONSHOT_DIRECT_PLATFORM_MODELS: [&str; 3] = [
+pub const MOONSHOT_DIRECT_PLATFORM_MODELS: [&str; 3] = [
     MOONSHOT_KIMI_K3_MODEL,
     DEFAULT_MOONSHOT_MODEL,
     MOONSHOT_KIMI_K2_6_MODEL,
