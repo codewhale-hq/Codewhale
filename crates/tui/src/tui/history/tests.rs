@@ -4111,7 +4111,8 @@ fn resumed_transcript_rebuilds_every_tool_card_family() {
         }],
     };
 
-    let cases: Vec<(Message, Message, fn(&HistoryCell) -> bool, &str)> = vec![
+    type ReplayCase = (Message, Message, fn(&HistoryCell) -> bool, &'static str);
+    let cases: [ReplayCase; 9] = [
         (
             call("t1", "read_file", serde_json::json!({"path": "src/lib.rs"})),
             result("t1", "file body", None),
@@ -4185,7 +4186,7 @@ fn resumed_transcript_rebuilds_every_tool_card_family() {
     ];
 
     for (call, result, is_family, label) in cases {
-        let transcript = vec![call.clone(), result];
+        let transcript = [call.clone(), result];
         let cells = super::history_cells_from_message_with_results(&call, &transcript);
         let [cell] = cells.as_slice() else {
             panic!("{label}: a resumed tool call must render exactly one card, got {cells:?}");
@@ -4243,7 +4244,7 @@ fn resumed_tool_card_keeps_the_failure_it_recorded() {
             content_blocks: None,
         }],
     };
-    let cells = super::history_cells_from_message_with_results(&call, &vec![call.clone(), result]);
+    let cells = super::history_cells_from_message_with_results(&call, &[call.clone(), result]);
     let [HistoryCell::Tool(tool)] = cells.as_slice() else {
         panic!("expected one failed card, got {cells:?}");
     };
