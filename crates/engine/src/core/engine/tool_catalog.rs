@@ -364,7 +364,7 @@ pub fn ensure_advanced_tooling(
         });
     }
 
-    // execute_tools needs no dependency probe: QuickJS is compiled in.
+    // execute_tools needs no dependency probe: its Python interpreter is compiled in.
     // Under CodeMode it is eager (including Plan, where every nested call
     // still takes Plan's gates); under Direct it stays deferred.
     if !catalog.iter().any(|t| t.name == EXECUTE_TOOLS_TOOL_NAME) {
