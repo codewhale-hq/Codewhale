@@ -22,7 +22,7 @@ jobs:
     # Prevent sudden announcement of a new advisory from failing CI
     continue-on-error: ${{ matrix.checks == 'advisories' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       # rust-toolchain.toml pins `channel = "1.100.0"` with no target, so
       # inside the action's alpine (musl) container rustup resolves it to
       # `1.100.0-x86_64-unknown-linux-musl`, which the container does not
