@@ -31,6 +31,13 @@ pub(super) fn event_owner_is_active(
     !owner_session_id.is_empty() && current_session_id == Some(owner_session_id)
 }
 
+fn is_interrupted_assistant_append(app: &App, messages: &[Message]) -> bool {
+    messages.len().checked_sub(app.api_messages.len()) == Some(1)
+        && messages
+            .last()
+            .is_some_and(|message| message.role == Role::InterruptedAssistant)
+}
+
 fn apply_recovery_messages(
     app: &mut App,
     session_id: &str,
@@ -534,6 +541,54 @@ pub(crate) fn ensure_runtime_session_id(app: &mut App) -> String {
 pub(super) const LAUNCH_SESSION_SYNC_WAIT: Duration = Duration::from_secs(2);
 
 const TURN_COMPLETE_SNAPSHOT_WAIT: Duration = LAUNCH_SESSION_SYNC_WAIT;
+
+pub(super) fn reconcile_terminal_snapshot(
+    app: &mut App,
+    source: &codewhale_engine::core::ops::SessionSnapshotSource,
+    snapshot: codewhale_engine::core::ops::SessionSnapshot,
+) -> Result<()> {
+    let mismatch = if snapshot.source.as_ref() != Some(source) {
+        "source"
+    } else if !app.owns_session_projection(Some(source)) {
+        "owner"
+    } else if !event_owner_is_active(app.current_session_id.as_deref(), &snapshot.session_id) {
+        "session"
+    } else if app.workspace != snapshot.workspace {
+        "workspace"
+    } else if snapshot.messages.len() == app.api_messages.len() {
+        if snapshot.messages.as_slice() == app.api_messages.as_slice() {
+            return Ok(());
+        }
+        "divergent transcript"
+    } else if snapshot.messages.len() < app.api_messages.len() {
+        "shorter transcript"
+    } else if source.turn_id.is_none()
+        || !matches!(
+            app.session_write_owner,
+            Some(codewhale_engine::session_manager::SessionWriteOwner::Engine(_))
+        )
+        || app.api_messages.is_empty()
+        || app.dispatch_in_flight
+    {
+        "unconfirmed transcript prefix"
+    } else if app.suppress_stream_events_until_turn_complete
+        && !is_interrupted_assistant_append(app, &snapshot.messages)
+    {
+        "suppressed after local cancellation"
+    } else if apply_recovery_messages(
+        app,
+        &snapshot.session_id,
+        &snapshot.workspace,
+        Arc::new(snapshot.messages),
+    ) {
+        return Ok(());
+    } else {
+        "divergent transcript"
+    };
+    anyhow::bail!(
+        "Engine session snapshot no longer matches the active terminal session ({mismatch})"
+    )
+}
 
 async fn await_terminal_snapshot_with_timeout<T>(
     timeout: Duration,
@@ -2921,10 +2976,7 @@ pub(crate) async fn run_event_loop(
                         ..
                     } = &event
                         && app.owns_session_projection(source.as_ref())
-                        && messages.len().checked_sub(app.api_messages.len()) == Some(1)
-                        && messages
-                            .last()
-                            .is_some_and(|message| message.role == Role::InterruptedAssistant)
+                        && is_interrupted_assistant_append(app, messages)
                     {
                         apply_recovery_messages(app, session_id, workspace, Arc::clone(messages));
                     }
@@ -3585,24 +3637,42 @@ pub(crate) async fn run_event_loop(
                                 submission_id.clone(),
                                 compaction_id.clone(),
                             );
-                        let terminal_owner_matches =
-                            terminal_source.as_ref().is_some_and(|source| {
-                                app.session_write_owner
-                                    .as_ref()
-                                    .is_some_and(|owner| owner.matches_source(source))
-                            });
                         // A decision whose tool never reported completion
                         // still gets its receipt before the turn closes.
                         if flush_gate_receipts_for(app, None) {
                             transcript_batch_updated = true;
                         }
+                        let newer_dispatch_owns_turn_state =
+                            app.suppress_stream_events_until_turn_complete && app.is_loading;
+                        let turn_elapsed =
+                            app.turn_started_at.map(|t| t.elapsed()).unwrap_or_default();
+                        let terminal_snapshot = if let Some(source) = terminal_source.as_ref()
+                            && app.owns_session_projection(Some(source))
+                        {
+                            if newer_dispatch_owns_turn_state {
+                                Some(Err(anyhow::anyhow!(
+                                    "Engine session snapshot unavailable during a newer dispatch"
+                                )))
+                            } else {
+                                Some(
+                                    await_terminal_snapshot_with_timeout(
+                                        TURN_COMPLETE_SNAPSHOT_WAIT,
+                                        engine_handle.get_session_snapshot(),
+                                    )
+                                    .await
+                                    .and_then(|snapshot| {
+                                        reconcile_terminal_snapshot(app, source, snapshot)
+                                    }),
+                                )
+                            }
+                        } else {
+                            None
+                        };
                         // A steer the turn never accepted was dropped by the
                         // engine. Report it instead of leaving it "sending"
                         // (#6190).
                         crate::tui::ui::dispatch::settle_unaccepted_steers_at_turn_end(app);
                         let completed_turn = app.active_turn.take();
-                        let newer_dispatch_owns_turn_state =
-                            app.suppress_stream_events_until_turn_complete && app.is_loading;
                         if !newer_dispatch_owns_turn_state {
                             app.unanswered_submission = None;
                         }
@@ -3660,10 +3730,6 @@ pub(crate) async fn run_event_loop(
                         if was_locally_cancelled {
                             current_streaming_text.clear();
                         }
-                        // Capture elapsed before clearing turn_started_at so
-                        // notifications can use the real wall-clock duration.
-                        let turn_elapsed =
-                            app.turn_started_at.map(|t| t.elapsed()).unwrap_or_default();
                         app.turn_started_at = None;
                         let completed_user_index = if !newer_dispatch_owns_turn_state {
                             app.active_turn_user_index.take()
@@ -4066,51 +4132,9 @@ pub(crate) async fn run_event_loop(
                         // Auto-save completed turn and clear crash checkpoint.
                         // Offloaded to the persistence actor so the UI
                         // stays responsive.
-                        let mut snapshot_error = None;
-                        let terminal_snapshot = if terminal_owner_matches
-                            && !newer_dispatch_owns_turn_state
-                        {
-                            let snapshot = match await_terminal_snapshot_with_timeout(
-                                TURN_COMPLETE_SNAPSHOT_WAIT,
-                                engine_handle.get_session_snapshot(),
-                            )
-                            .await
-                            {
-                                Ok(snapshot) => Some(snapshot),
-                                Err(error) => {
-                                    snapshot_error = Some(error.to_string());
-                                    None
-                                }
-                            };
-                            let snapshot = snapshot.filter(|snapshot| {
-                                snapshot.source.as_ref() == terminal_source.as_ref()
-                                    && app.session_write_owner.as_ref().is_some_and(|owner| {
-                                        snapshot
-                                            .source
-                                            .as_ref()
-                                            .is_some_and(|source| owner.matches_source(source))
-                                    })
-                                    && app.current_session_id.as_deref()
-                                        == Some(snapshot.session_id.as_str())
-                                    && snapshot.workspace == app.workspace
-                                    && snapshot.messages.as_slice() == app.api_messages.as_slice()
-                            });
-                            if snapshot.is_none() && snapshot_error.is_none() {
-                                snapshot_error = Some(
-                                    "Engine session snapshot no longer matches the active terminal session"
-                                        .to_string(),
-                                );
-                            }
-                            snapshot
-                        } else {
-                            None
-                        };
-                        if terminal_owner_matches && terminal_snapshot.is_none() {
+                        if let Some(Err(error)) = &terminal_snapshot {
                             let session_id = app.current_session_id.clone();
-                            let error = snapshot_error.unwrap_or_else(|| {
-                                "Engine session snapshot was unavailable; checkpoint retained"
-                                    .to_string()
-                            });
+                            let error = error.to_string();
                             tracing::warn!(
                                 ?terminal_source,
                                 %error,
@@ -4123,7 +4147,7 @@ pub(crate) async fn run_event_loop(
                             }
                             surface_session_save_failure(app, session_id.as_deref(), &error);
                         }
-                        if terminal_snapshot.is_some()
+                        if matches!(terminal_snapshot, Some(Ok(())))
                             && let Ok(manager) = SessionManager::default_location()
                             && let Ok(session) = build_session_snapshot(app, &manager)
                         {

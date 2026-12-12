@@ -3138,9 +3138,11 @@ async fn run_async_main_dispatch(
                     skip_artifacts,
                     compression,
                     force,
-                }) => {
+                }) => tokio::task::spawn_blocking(move || {
                     run_sessions_export(&id, output.as_deref(), skip_artifacts, compression, force)
-                }
+                })
+                .await
+                .context("Session export failed to finish")?,
                 Some(SessionsCommand::Migrate {
                     old_path,
                     new_path,
@@ -9772,14 +9774,10 @@ enum DeepSeekBaseUrlKind {
 
 fn known_deepseek_base_url_kind(base_url: &str) -> Option<DeepSeekBaseUrlKind> {
     let normalized = base_url.trim_end_matches('/');
-    if normalized.eq_ignore_ascii_case("https://api.deepseek.com/beta")
-        || normalized.eq_ignore_ascii_case("https://api.deepseeki.com/beta")
-    {
+    if normalized.eq_ignore_ascii_case("https://api.deepseek.com/beta") {
         Some(DeepSeekBaseUrlKind::Beta)
     } else if normalized.eq_ignore_ascii_case("https://api.deepseek.com")
         || normalized.eq_ignore_ascii_case("https://api.deepseek.com/v1")
-        || normalized.eq_ignore_ascii_case("https://api.deepseeki.com")
-        || normalized.eq_ignore_ascii_case("https://api.deepseeki.com/v1")
     {
         Some(DeepSeekBaseUrlKind::NonBeta)
     } else {
@@ -9810,8 +9808,7 @@ fn doctor_timeout_recovery_lines(config: &Config) -> Vec<String> {
         .map(|identity| identity.provider)
     {
         Some(codewhale_config::ProviderKind::Deepseek)
-            if target.base_url.contains("api.deepseek.com")
-                && !target.base_url.contains("api.deepseeki.com") =>
+            if target.base_url.contains("api.deepseek.com") =>
         {
             lines.push(
                 "If this is a custom DeepSeek-compatible endpoint, set its HTTPS base URL in ~/.codewhale/config.toml and rerun `codewhale doctor`."

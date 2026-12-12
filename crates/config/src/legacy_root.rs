@@ -502,8 +502,6 @@ fn plan_scope(scope: &Scope<'_>, mode: Mode, ops: &mut Vec<PlannedOp>) {
         let lower = url.to_ascii_lowercase();
         let guess = if lower.contains("integrate.api.nvidia.com") {
             Some("nvidia-nim")
-        } else if lower.contains("api.deepseeki.com") {
-            Some("deepseek-cn")
         } else {
             None
         };

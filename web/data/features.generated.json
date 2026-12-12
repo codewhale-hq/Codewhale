@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "3affe18fa93be49de40c39d969fbc257bc37713cb78e2ae53322026e107aab77"
+    "sha256": "808c2262cdc5daa63062b20414b70e72ad8c78d457542ed3393dfcf42dcce862"
   },
   "features": [
     {
@@ -73,7 +73,7 @@
     {
       "id": "shell-tool",
       "name": "Shell tool",
-      "summary": "Runs shell commands through approval and sandbox controls and records explicitly launched skill companions.",
+      "summary": "Runs commands under approval and sandbox rules, tracks skill companions and explains working directory errors.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -99,7 +99,7 @@
     {
       "id": "subagents",
       "name": "Sub-agents",
-      "summary": "Delegates bounded work to background child agents with their own budgets.",
+      "summary": "Delegates work to child agents with separate budgets and suggests file tools after read-only shell refusals.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -140,7 +140,7 @@
     {
       "id": "apply-patch",
       "name": "apply_patch",
-      "summary": "Edits files with structured patches the user can review and undo.",
+      "summary": "Applies reviewable, reversible edits and suggests rereading files when patch context is missing or ambiguous.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -223,7 +223,7 @@
     {
       "id": "code-mode",
       "name": "Code mode",
-      "summary": "execute_tools programs compose MCP, plugin and native tool calls under the normal gate and discover tools in-program.",
+      "summary": "Python programs discover and call tools under normal permissions. Root sessions can inspect and prune older context.",
       "status": "experimental",
       "surfaces": {
         "tui": "stable"

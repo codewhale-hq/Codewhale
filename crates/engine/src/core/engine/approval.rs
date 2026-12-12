@@ -1349,6 +1349,11 @@ mod tests {
     /// What a nested-program turn adds to the default fixture.
     #[derive(Default)]
     struct NestedTurnOptions {
+        initially_active: Vec<&'static str>,
+        same_batch_call: Option<(&'static str, &'static str)>,
+        followup: Option<Vec<StreamEvent>>,
+        history: Vec<Message>,
+        disallowed_tools: Option<Vec<String>>,
         tools: Vec<Arc<dyn ToolSpec>>,
         tool_context: Option<ToolContext>,
         turn_wall_clock: Option<Duration>,
@@ -1431,10 +1436,21 @@ mod tests {
             )
         });
         let args = json!({ "code": code }).to_string();
-        let mock = Arc::new(MockLlmClient::new(vec![
-            canned::tool_call_turn("exec-1", EXECUTE_TOOLS_TOOL_NAME, &args),
-            canned::simple_text_turn("Program finished."),
-        ]));
+        let mut first = canned::tool_call_turn("exec-1", EXECUTE_TOOLS_TOOL_NAME, &args);
+        if let Some((name, input)) = options.same_batch_call {
+            first.splice(
+                4..4,
+                [
+                    canned::tool_use_block_start(1, "sibling-1", name),
+                    canned::tool_input_delta(1, input),
+                    canned::block_stop(1),
+                ],
+            );
+        }
+        let mut turns = vec![first];
+        turns.extend(options.followup);
+        turns.push(canned::simple_text_turn("Program finished."));
+        let mock = Arc::new(MockLlmClient::new(turns));
         let defaults = EngineConfig::default();
         let (mut engine, handle) = Engine::new_with_model_client(
             EngineConfig {
@@ -1454,6 +1470,9 @@ mod tests {
         engine.session.mcp_config_path = tmp.path().join("mcp.json");
         engine.session.workspace = tool_context.workspace.clone();
         engine.mcp_pool = None;
+        for message in options.history {
+            engine.session.add_message(message);
+        }
         engine.session.add_message(Message {
             role: Role::User,
             content: vec![ContentBlock::Text {
@@ -1474,22 +1493,25 @@ mod tests {
             registry.register(tool);
         }
         let catalog = registry.to_api_tools_with_cache(true);
-        let surface = ToolSurfacePolicy::new(
+        let mut surface = ToolSurfacePolicy::new(
             registry,
             Some(catalog),
             AppMode::Agent,
             &engine.config.tools_always_load,
             false,
             None,
-            None,
+            options.disallowed_tools,
             Some(8),
             crate::core::engine::tool_catalog::ToolMode::Direct,
         );
+        surface
+            .active_names
+            .extend(options.initially_active.into_iter().map(str::to_owned));
         let events = handle.rx_event.clone();
         let task = tokio::spawn(async move {
-            engine
-                .run_turn(&mut TurnContext::new(8), surface, None, None)
-                .await
+            let mut turn = TurnContext::new(8);
+            turn.unanswered_user_message = Some(engine.mark_unanswered_user_message());
+            engine.run_turn(&mut turn, surface, None, None).await
         });
         NestedProgramTurn {
             _tmp: tmp,
@@ -2023,6 +2045,224 @@ mod tests {
         };
         assert!(!advertises(0), "the fixture starts deferred");
         assert!(advertises(1), "tools.load activates it for the next step");
+    }
+
+    #[tokio::test]
+    async fn prune_context_load_inspect_and_apply_share_the_live_session() {
+        let code = r#"
+await tools.load(['prune_context'])
+loaded = await tools.load(['prune_context'])
+index = await tools.call('prune_context', {'action': 'inspect'})
+try:
+    await tools.call('prune_context', {'action':'apply','ops':[{'op':'remove','msg':5}]})
+except Exception as error:
+    first = await tools.call('prune_context', {'action':'apply','ops':[{'op':'remove','msg':1},{'op':'remove','msg':2}]})
+    return {'loaded':loaded['already_available'], 'index':index['content'], 'error':str(error), 'first': first['content']}
+"#;
+        let text = |role, text: &str| Message {
+            role,
+            content: vec![ContentBlock::Text {
+                text: text.into(),
+                cache_control: None,
+            }],
+        };
+        let mut turn = start_nested_program_turn_with(
+            code,
+            NestedTurnOptions {
+                history: vec![
+                    text(Role::User, "old request"),
+                    text(Role::Assistant, "old answer"),
+                    text(Role::User, "second request"),
+                    text(Role::Assistant, "second answer"),
+                ],
+                initially_active: vec!["prune_context"],
+                same_batch_call: Some((
+                    "prune_context",
+                    r#"{"action":"apply","ops":[{"op":"remove","msg":2}]}"#,
+                )),
+                followup: Some(canned::tool_call_turn(
+                    "prune-1",
+                    "prune_context",
+                    r#"{"action":"apply","ops":[{"op":"remove","msg":1},{"op":"remove","msg":2}]}"#,
+                )),
+                ..Default::default()
+            },
+        );
+        let mut seen = Vec::new();
+        let receipt = finish_nested_program_turn(&mut turn, &mut seen).await;
+        let value = &receipt["body"]["return"];
+        assert_eq!(value["loaded"], json!(["prune_context"]), "{receipt}");
+        assert!(value["index"].as_str().is_some_and(|v| v.contains("old answer") && v.contains("[protected: active turn]")), "{receipt}");
+        assert!(
+            value["error"]
+                .as_str()
+                .is_some_and(|v| v.contains("cannot modify active-turn messages")),
+            "{receipt}"
+        );
+        assert_eq!(receipt["calls"][2]["status"], "ok", "{receipt}");
+        assert_eq!(receipt["calls"][3]["status"], "refused", "{receipt}");
+        assert_eq!(receipt["calls"][4]["status"], "ok", "{receipt}");
+        assert!(
+            value["first"]
+                .as_str()
+                .is_some_and(|v| v.contains("2 removed")),
+            "{receipt}"
+        );
+        let requests = turn.mock.captured_requests();
+        assert!(requests.len() >= 3, "both batches reached the model");
+        for request in &requests[..2] {
+            assert!(
+                request
+                    .tools
+                    .iter()
+                    .flatten()
+                    .any(|tool| tool.name == "prune_context")
+            );
+        }
+        let contains_prompt = |step: usize, prompt: &str| {
+            requests[step].messages.iter().any(|message| {
+                message
+                    .content
+                    .iter()
+                    .any(|block| matches!(block, ContentBlock::Text { text, .. } if text == prompt))
+            })
+        };
+        assert!(!contains_prompt(1, "old request"));
+        assert!(contains_prompt(1, "second request"));
+        assert!(!contains_prompt(2, "second request"));
+        assert!(contains_prompt(2, "Compose the counter."));
+        assert!(seen.iter().any(|event| matches!(event,
+            Event::ToolCallComplete { name, result: Err(error), .. }
+                if name == "prune_context" && error.to_string().contains("Message IDs may have changed")
+        )));
+        assert!(seen.iter().any(|event| matches!(event,
+            Event::ToolCallComplete { name, result: Ok(result), .. }
+                if name == "prune_context" && result.content.contains("2 removed")
+        )));
+        let final_history = seen
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                Event::SessionUpdated { messages, .. } => Some(messages),
+                _ => None,
+            })
+            .expect("session history was updated");
+        assert!(
+            matches!(final_history.first().and_then(|msg| msg.content.first()),
+            Some(ContentBlock::Text { text, .. }) if text == "Compose the counter.")
+        );
+    }
+
+    #[tokio::test]
+    async fn prune_context_stays_denied_for_program_and_direct_calls() {
+        let mut turn = start_nested_program_turn_with(
+            "try:\n    await tools.call('prune_context', {'action':'inspect'})\nexcept Exception as e:\n    return str(e)",
+            NestedTurnOptions {
+                disallowed_tools: Some(vec!["prune_context".into()]),
+                followup: Some(canned::tool_call_turn(
+                    "prune-1",
+                    "prune_context",
+                    r#"{"action":"inspect"}"#,
+                )),
+                ..Default::default()
+            },
+        );
+        let mut seen = Vec::new();
+        let receipt = finish_nested_program_turn(&mut turn, &mut seen).await;
+        assert_eq!(receipt["calls"][0]["status"], "refused", "{receipt}");
+        assert!(
+            receipt["body"]["return"]
+                .as_str()
+                .is_some_and(|v| v.contains("disallowed-tools list")),
+            "{receipt}"
+        );
+        assert!(seen.iter().any(|event| matches!(event,
+            Event::ToolCallComplete { name, result: Err(error), .. }
+                if name == "prune_context" && error.to_string().contains("disallowed-tools list")
+        )));
+    }
+
+    #[tokio::test]
+    async fn prune_context_registry_collision_never_dispatches_either_handler() {
+        let executions = Arc::new(AtomicUsize::new(0));
+        let mut turn = start_nested_program_turn_with(
+            "try:\n    await tools.call('prune_context', {'action':'inspect'})\nexcept Exception as e:\n    return str(e)",
+            NestedTurnOptions {
+                tools: vec![Arc::new(NestedFixtureTool::new(
+                    "prune_context",
+                    &executions,
+                ))],
+                ..Default::default()
+            },
+        );
+        let mut seen = Vec::new();
+        let receipt = finish_nested_program_turn(&mut turn, &mut seen).await;
+        assert_eq!(receipt["calls"][0]["status"], "refused", "{receipt}");
+        assert!(
+            receipt["body"]["return"]
+                .as_str()
+                .is_some_and(|v| v.contains("root session")),
+            "{receipt}"
+        );
+        assert_eq!(executions.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn prune_context_honors_hook_approvals_for_nested_and_direct_calls() {
+        use codewhale_config::hooks::{Hook, HookCondition, HookEvent, HooksConfig};
+        let tmp = tempfile::tempdir().unwrap();
+        let command = if cfg!(windows) {
+            r#"echo {"decision":"ask"}"#
+        } else {
+            r#"echo '{"decision":"ask"}'"#
+        };
+        let hook =
+            Hook::new(HookEvent::ToolCallBefore, command).with_condition(HookCondition::ToolName {
+                name: "prune_context".into(),
+            });
+        let executor = crate::hooks::HookExecutor::new(
+            HooksConfig {
+                enabled: true,
+                hooks: vec![hook],
+                ..Default::default()
+            },
+            tmp.path().to_path_buf(),
+        );
+        let mut turn = start_nested_program_turn_with(
+            "loaded = await tools.load(['prune_context'])\nawait tools.call('prune_context', {'action':'inspect'})\nreturn loaded['tool_references']",
+            NestedTurnOptions {
+                hook_executor: Some(Arc::new(executor)),
+                followup: Some(canned::tool_call_turn(
+                    "prune-1",
+                    "prune_context",
+                    r#"{"action":"inspect"}"#,
+                )),
+                ..Default::default()
+            },
+        );
+        let mut seen = Vec::new();
+        let (nested_id, name, _) = next_approval(&turn.events, &mut seen).await;
+        assert_eq!(name, "prune_context");
+        turn.handle.approve_tool_call(&nested_id).await.unwrap();
+        let (direct_id, name, _) = next_approval(&turn.events, &mut seen).await;
+        assert_eq!(name, "prune_context");
+        turn.handle.deny_tool_call(&direct_id).await.unwrap();
+        let receipt = finish_nested_program_turn(&mut turn, &mut seen).await;
+        assert_eq!(
+            receipt["body"]["return"][0]["tool_name"], "prune_context",
+            "{receipt}"
+        );
+        assert_eq!(receipt["calls"][1]["decision"], "approved", "{receipt}");
+        assert_eq!(receipt["calls"][1]["status"], "ok", "{receipt}");
+        assert!(seen.iter().any(|event| matches!(event,
+            Event::ToolCallComplete { id, result: Err(error), .. }
+                if id == &direct_id && error.to_string().contains("denied by user")
+        )));
+        assert!(
+            !seen.iter().any(
+                |event| matches!(event, Event::ToolExecutionStarted { id } if id == &direct_id)
+            )
+        );
     }
 
     /// #6509: a gated program's deadline is what is left of the turn's own

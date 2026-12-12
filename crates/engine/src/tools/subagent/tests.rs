@@ -29738,7 +29738,11 @@ mod readonly_shell_6015 {
         assert_eq!(*is_error, Some(true), "{content}");
         assert!(content.contains("[shell.readonly.command]"), "{content}");
         assert!(content.contains("program: `touch`"), "{content}");
-        assert!(content.contains("File tool"), "{content}");
+        assert!(
+            content.contains("read or search files with `read` or `grep_files`"),
+            "{content}"
+        );
+        assert!(!content.contains("the File tool"), "{content}");
         for absent in ["Git", "Run tests", "/mode"] {
             assert!(!content.contains(absent), "{absent} in {content}");
         }

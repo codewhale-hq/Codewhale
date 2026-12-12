@@ -90,6 +90,12 @@ of that line and continues at the following line. Increase `max_bytes`
 within the operator's cap to see more of the same line. The existing
 2,000-character limit still applies to each line.
 
+If `apply_patch` cannot locate a hunk or finds several matches, use `read`
+to inspect the reported lines and regenerate the patch with unique context.
+For a shell working directory error, check the path in the message. Correct
+an explicitly requested directory directly. If the saved session workspace
+is gone, restore it or switch with `/workspace <path>`.
+
 Tools keep their names across modes. Plan omits shell tools such as `bash` from
 model requests, tool search and `execute_tools` discovery, and refuses shell calls and file mutations.
 Work routes those calls through approval, sandbox, trusted-path,
@@ -260,6 +266,13 @@ from a resumed session still runs. Set `code_mode = false` (or run with
 `--disable code_mode`) to defer `execute_tools` and offer `tool_search`
 instead. The flag is session configuration, so the prompt prefix stays stable
 within a session.
+
+In the root session, direct calls and Python programs can use
+`prune_context` to inspect older messages. Plan mode allows inspection only.
+In a mode that allows changes, combine all edits in one `apply` call per
+tool batch. Message numbers can change after an edit, so inspect again
+before the next batch of edits. The current turn stays protected, including
+any follow-up instructions sent while it runs.
 
 Sub-agents get `execute_tools` on the same terms, unless their role is limited
 to the read-only evidence tools or an explicit tool list leaves it out. A

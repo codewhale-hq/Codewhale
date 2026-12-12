@@ -120,6 +120,8 @@ impl Engine {
             tool_call_budget: &mut progress.tool_call_budget,
             fleet_denial_guard: progress.fleet_denial_guard.as_ref(),
             authority_changed: false,
+            prune_anchor: progress.prune_anchor.as_mut(),
+            prune_applied: false,
         };
         let (outcomes, authority_changed_during_tools) = self
             .execute_planned_tools(

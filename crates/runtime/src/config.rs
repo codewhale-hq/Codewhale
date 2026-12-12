@@ -10029,7 +10029,7 @@ pub fn base_url_uses_local_host(base_url: &str) -> bool {
 
 pub fn normalize_base_url(base: &str) -> String {
     let trimmed = base.trim_end_matches('/');
-    let deepseek_domains = ["api.deepseek.com", "api.deepseeki.com"];
+    let deepseek_domains = ["api.deepseek.com"];
     if deepseek_domains
         .iter()
         .any(|domain| trimmed.contains(domain))

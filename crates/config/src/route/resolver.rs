@@ -1197,10 +1197,13 @@ fn strip_http_scheme(base_url: &str) -> Option<&str> {
 }
 
 /// Extract the bare host from an authority+path string: take the authority up
-/// to the first `/`, drop any `user@` userinfo and `:port` suffix, and unwrap
-/// `[..]` IPv6 brackets.
+/// to the first `/`, `?`, or `#`, drop any `user@` userinfo and `:port`
+/// suffix, and unwrap `[..]` IPv6 brackets.
 fn host_of_authority(rest: &str) -> &str {
-    let authority = rest.split('/').next().unwrap_or(rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    if authority.contains('\\') {
+        return authority;
+    }
     // Drop userinfo (`user:pass@host`) if present.
     let authority = authority.rsplit('@').next().unwrap_or(authority);
     if let Some(inner) = authority.strip_prefix('[') {
@@ -1233,7 +1236,7 @@ fn is_loopback_host(host: &str) -> bool {
 
 #[cfg(test)]
 mod loopback_tests {
-    use super::{endpoint_uses_insecure_http, is_loopback_host};
+    use super::{endpoint_uses_insecure_http, host_of_authority, is_loopback_host};
 
     #[test]
     fn loopback_matches_only_real_loopback_addresses() {
@@ -1261,6 +1264,38 @@ mod loopback_tests {
         // a real remote host dressed up as 127.* is insecure http
         assert!(endpoint_uses_insecure_http(
             "http://127.evil.example.com/v1"
+        ));
+    }
+
+    #[test]
+    fn host_of_authority_ends_at_query_and_fragment() {
+        assert_eq!(host_of_authority("localhost/v1"), "localhost");
+        assert_eq!(host_of_authority("localhost:8000/v1"), "localhost");
+        assert_eq!(host_of_authority("me@localhost:8000/v1"), "localhost");
+        assert_eq!(host_of_authority("[::1]:9000/v1"), "::1");
+        assert_eq!(host_of_authority("localhost?x=1"), "localhost");
+        assert_eq!(host_of_authority("127.0.0.1#frag"), "127.0.0.1");
+        assert_eq!(host_of_authority("x#@localhost"), "x");
+        assert_eq!(host_of_authority("x:80?y@localhost"), "x");
+    }
+
+    #[test]
+    fn insecure_http_flags_query_and_fragment_disguises() {
+        assert!(endpoint_uses_insecure_http("http://x#@localhost"));
+        assert!(endpoint_uses_insecure_http("http://x?@localhost"));
+        assert!(endpoint_uses_insecure_http("http://x:80#y@localhost"));
+        assert!(!endpoint_uses_insecure_http("http://127.0.0.1#@x.example"));
+        assert!(!endpoint_uses_insecure_http("http://localhost?x=1"));
+        assert!(!endpoint_uses_insecure_http("http://[::1]:9000/v1"));
+    }
+
+    #[test]
+    fn insecure_http_flags_backslash_authorities() {
+        assert!(endpoint_uses_insecure_http("http://evil.com\\@localhost"));
+        assert!(endpoint_uses_insecure_http("http://localhost\\@evil.com"));
+        assert!(!endpoint_uses_insecure_http("http://localhost/\\@evil.com"));
+        assert!(!endpoint_uses_insecure_http(
+            "http://localhost/%5C@evil.com"
         ));
     }
 }

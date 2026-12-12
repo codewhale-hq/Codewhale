@@ -2244,7 +2244,8 @@ mod seal_tests {
                     request
                         .reply
                         .send(NestedCallVerdict::Answered {
-                            result: ToolResult::success(request.input.to_string()),
+                            result: Ok(ToolResult::success(request.input.to_string())),
+                            decision: crate::tools::codemode::NestedDecision::Auto,
                             hook_context: None,
                         })
                         .is_ok(),
