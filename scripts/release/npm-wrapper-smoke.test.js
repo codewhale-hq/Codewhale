@@ -212,6 +212,39 @@ test("verifyPackedTarball rejects a packed tarball with a missing declared launc
   }
 });
 
+test("verifyPackedTarball compares the complete native version reported by an alias", async (t) => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), "codewhale-npm-version-"));
+  t.after(() => removeSmokeWorkspace(root));
+  const pkgDir = path.join(root, "pkg");
+  await fsp.mkdir(pkgDir);
+  await fsp.writeFile(
+    path.join(pkgDir, "package.json"),
+    JSON.stringify({
+      name: "codewhale-version-fixture",
+      version: "1.0.0",
+      codewhaleBinaryVersion: "0.10.5",
+      bin: { codew: "cli.js" },
+    }),
+  );
+  await fsp.writeFile(
+    path.join(pkgDir, "cli.js"),
+    '#!/usr/bin/env node\nconsole.log("codewhale " + process.env.FIXTURE_NATIVE_VERSION);\n',
+    { mode: 0o755 },
+  );
+  const tarball = await packPackage(pkgDir, path.join(root, "pack"));
+  const verify = (version) =>
+    verifyPackedTarball(tarball, { env: { FIXTURE_NATIVE_VERSION: version } });
+
+  const receipt = await verify("0.10.5 (fbfb04730783)");
+  assert.equal(receipt.versions.codew, "codewhale 0.10.5 (fbfb04730783)");
+  for (const wrongVersion of ["0.10.50", "0.10.5-rc.1", "0.10.5+local"]) {
+    await assert.rejects(
+      verify(wrongVersion),
+      /'codew --version'.*did not match expected version 0\.10\.5/,
+    );
+  }
+});
+
 test("verifyTarballArchive rejects a non-executable launcher on POSIX", { skip: process.platform === "win32" }, async () => {
   const tempRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "codewhale-npm-nonexec-bin-"));
   try {
