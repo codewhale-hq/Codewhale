@@ -55,7 +55,7 @@
 use super::*;
 
 use crate::client::PreparedOutboundRequest;
-use crate::compaction::should_compact;
+use crate::compaction::{CompactionDecision, compaction_decision_with_todos};
 use crate::request_manifest::{
     Availability, BasePromptProvenance, BillingFacts, ManifestDraft, PreparedBodyInputs,
     PromptProvenance, ReasoningResolution, RequestManifest, RouteFacts, SessionFacts,
@@ -854,7 +854,14 @@ impl Engine {
 
         if crate::compaction::compaction_pressure_reached(messages, system_prompt, compaction) {
             let prepared = self.prepare_compaction_envelope(compaction.clone());
-            if should_compact(messages, system_prompt, &prepared) {
+            if compaction_decision_with_todos(
+                messages,
+                system_prompt,
+                &prepared,
+                None,
+                &self.compaction_todos().await,
+            ) == CompactionDecision::Compact
+            {
                 reasons.push("making room would summarize the conversation first");
             }
         }

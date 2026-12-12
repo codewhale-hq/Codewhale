@@ -897,6 +897,10 @@ async fn manual_compaction_reuses_the_last_turn_request_header() {
         },
         &route_config,
     );
+    engine.config.todos.lock().await.add(
+        "Run the migration once".into(),
+        crate::tools::todo::TodoStatus::InProgress,
+    );
     let run_task = tokio::spawn(engine.run());
     let wait_for_terminal = |expect_compaction: bool| {
         let handle = &handle;
@@ -943,6 +947,42 @@ async fn manual_compaction_reuses_the_last_turn_request_header() {
         .await
         .expect("send manual compaction");
     wait_for_terminal(true).await;
+    let snapshot = handle
+        .get_session_snapshot()
+        .await
+        .expect("compacted snapshot");
+    let checkpoint = snapshot
+        .messages
+        .iter()
+        .find(|message| crate::compaction::is_compaction_checkpoint_message(message))
+        .expect("stamped checkpoint");
+    let checkpoint_text = message_text_of(checkpoint);
+    assert_eq!(
+        checkpoint_text
+            .matches("[~] #1 Run the migration once")
+            .count(),
+        1
+    );
+    assert!(
+        !serde_json::to_string(&snapshot.system_prompt)
+            .unwrap()
+            .contains("Run the migration once")
+    );
+    let artifacts = codewhale_runtime::artifacts::artifact_sessions_root()
+        .unwrap()
+        .join(&snapshot.session_id)
+        .join("artifacts");
+    let transfer = fs::read_dir(artifacts)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name.starts_with("context-transfer-") && name.ends_with(".md")
+        })
+        .expect("context transfer document");
+    let handoff = fs::read_to_string(transfer).unwrap();
+    assert_eq!(handoff.matches("[~] #1 Run the migration once").count(), 1);
     run_task.abort();
 
     let bodies = server
@@ -975,6 +1015,7 @@ async fn manual_compaction_reuses_the_last_turn_request_header() {
     }
     let turn_messages = serde_json::to_string(&turn["messages"]).expect("serialize turn");
     let summary_messages = serde_json::to_string(&summary["messages"]).expect("serialize summary");
+    assert!(!summary_messages.contains("Run the migration once"));
     assert!(
         summary_messages.starts_with(turn_messages.strip_suffix(']').expect("JSON array")),
         "summary history diverges from the turn prefix:\nturn: {turn_messages}\nsummary: {summary_messages}"

@@ -55,6 +55,7 @@ struct TurnLoopProgress {
     active_tool_names: std::collections::HashSet<String>,
     fleet_denial_guard: Option<FleetDenialGuard>,
     tool_call_budget: ToolCallBudget,
+    todo_reminder: crate::todo_snapshot::TodoReminder,
     goal_continuations_this_turn: u32,
     consecutive_empty_repl_rounds: u32,
     reasoning_only_reprompts: u32,
@@ -2062,6 +2063,7 @@ impl Engine {
             active_tool_names,
             fleet_denial_guard,
             tool_call_budget,
+            todo_reminder: Default::default(),
             goal_continuations_this_turn,
             consecutive_empty_repl_rounds,
             reasoning_only_reprompts,
@@ -7798,10 +7800,7 @@ impl Engine {
 
     /// This session's authoritative To-do state (#3983).
     ///
-    /// Read at explicit seams only — forking a sub-agent, `/relay`, the UI.
-    /// The turn loop does not consult it: the model already has its own
-    /// `work_update` tool results in history, and Codewhale does not re-state
-    /// the list on model steps.
+    /// Used by forks, relay, compaction and the once-per-turn progress check.
     ///
     /// The graph projection wins when a `WorkRuntime` owns this session's list:
     /// a real `work_update` stages the new projection there and only publishes

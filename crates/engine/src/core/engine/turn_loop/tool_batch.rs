@@ -146,6 +146,14 @@ impl Engine {
             None,
             Some(super::turn_heartbeat::PREPARING_PHASE_BOUND),
         );
+        let mut successes = 0;
+        let mut wrote_list = false;
+        for outcome in outcomes.iter().flatten() {
+            if outcome.terminal.status == crate::tools::spec::ToolTerminalStatus::Succeeded {
+                successes += 1;
+                wrote_list |= matches!(outcome.name.as_str(), "todo_write" | "work_update");
+            }
+        }
         let denial_action = self
             .process_tool_results(
                 client.as_ref(),
@@ -241,6 +249,19 @@ impl Engine {
                 // BASE_PROMPT and the session's pinned prefix stay intact.
                 self.add_session_message(self.runtime_text_message_with_turn_metadata(
                     notice.to_string(),
+                    UserInputProvenance::Runtime,
+                ))
+                .await;
+            } else if !self.api_config.runtime_chat_isolated
+                && !self.cancel_token.is_cancelled()
+                && progress.active_tool_names.contains("todo_write")
+                && let Some(reminder) = progress
+                    .todo_reminder
+                    .observe(&self.todo_source(), successes, wrote_list)
+                    .await
+            {
+                self.add_session_message(self.runtime_text_message_with_turn_metadata(
+                    reminder,
                     UserInputProvenance::Runtime,
                 ))
                 .await;

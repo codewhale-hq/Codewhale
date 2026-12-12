@@ -49,6 +49,7 @@ visible credit in commits, the changelog or release notes, and this contributor 
 - **[asto18089](https://github.com/asto18089)** — reported and scoped omitting the dangling `## Authority Recap` trailer when a base-prompt constitution override lacks `### Whose word wins` ([#7720](https://github.com/codewhale-hq/Codewhale/issues/7720)). Added host APIs for inspecting route output ceilings ([#7783](https://github.com/codewhale-hq/Codewhale/pull/7783)) and cancelling a specific turn ([#7784](https://github.com/codewhale-hq/Codewhale/pull/7784)).
 - **[NginxL](https://github.com/NginxL)** — first contribution: clarified desktop (`codewhale-app`) and hosted-platform (`codewhale-platform`) repository boundaries in `CONTRIBUTING.md` and `docs/WEB.md` ([#7732](https://github.com/codewhale-hq/Codewhale/pull/7732), following [luochen211](https://github.com/luochen211)'s report in [#7724](https://github.com/codewhale-hq/Codewhale/issues/7724)).
 - **[thejayjetson](https://github.com/thejayjetson)** — measured how saved sessions fell behind checkpoints ([#7769](https://github.com/codewhale-hq/Codewhale/issues/7769)) and isolated the `prune_context` dispatch failure with tool-loading receipts ([#7770](https://github.com/codewhale-hq/Codewhale/issues/7770)).
+- **[wjq2026](https://github.com/wjq2026)** — traced stale To-do lists through long tool runs and proposed preserving the current list during compaction ([#7788](https://github.com/codewhale-hq/Codewhale/issues/7788)).
 
 </details>
 

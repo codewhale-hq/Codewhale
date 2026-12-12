@@ -26,7 +26,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::approval_log::ApprovalReceiptStore;
 use crate::client::CodewhaleClient;
-use crate::compaction::{CompactionConfig, PreparedCompactionEnvelope, compact_messages_safe};
+use crate::compaction::{
+    CompactionConfig, PreparedCompactionEnvelope, compact_messages_with_todos,
+};
 use crate::core::model_client::SharedModelClient;
 use crate::mcp::{McpPool, McpSupervisorUpdate};
 use crate::prompts;

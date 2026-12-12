@@ -318,6 +318,14 @@ impl Engine {
         self.learn_image_cap(&prepared.config.model, sent, rejection)
     }
 
+    pub(super) async fn compaction_todos(&self) -> String {
+        if self.api_config.runtime_chat_isolated {
+            String::new()
+        } else {
+            self.todo_source().unfinished_section().await
+        }
+    }
+
     pub(super) fn prepare_compaction_envelope(
         &self,
         mut config: CompactionConfig,
@@ -595,6 +603,7 @@ impl Engine {
         let mut turn_status = TurnOutcomeStatus::Completed;
         let mut turn_error = None;
 
+        let todos = self.compaction_todos().await;
         let mut prepared = self.prepare_compaction_envelope(self.config.compaction.clone());
         prepared.tools = match self.session.last_request_tools.clone() {
             Some(tools) => Some(tools),
@@ -627,12 +636,13 @@ impl Engine {
         let compaction_result = tokio::select! {
             biased;
             _ = cancel_token.cancelled() => None,
-            result = compact_messages_safe(
+            result = compact_messages_with_todos(
                 &client,
                 &self.session.messages,
                 self.session.system_prompt.as_ref(),
                 &prepared,
                 &mut compaction_usage,
+                &todos,
             ) => Some(result),
         };
         self.session.total_usage.add(&compaction_usage);
@@ -840,13 +850,19 @@ impl Engine {
             None
         };
 
+        let todos = if prepared.is_some() {
+            self.compaction_todos().await
+        } else {
+            String::new()
+        };
         let compaction_go = match prepared.as_ref() {
             None => false,
-            Some(prepared) => match crate::compaction::compaction_decision_with_billed(
+            Some(prepared) => match crate::compaction::compaction_decision_with_todos(
                 &self.session.messages,
                 self.session.system_prompt.as_ref(),
                 prepared,
                 billed_input_tokens,
+                &todos,
             ) {
                 crate::compaction::CompactionDecision::Compact => true,
                 crate::compaction::CompactionDecision::NotNeeded => false,
@@ -954,12 +970,13 @@ impl Engine {
                 biased;
                 _ = turn_cancel.cancelled() => (None, true),
                 _ = compaction_cancel.cancelled() => (None, false),
-                result = compact_messages_safe(
+                result = compact_messages_with_todos(
                     client,
                     &self.session.messages,
                     self.session.system_prompt.as_ref(),
                     &prepared,
                     &mut compaction_usage,
+                    &todos,
                 ) => (Some(result), false),
             };
             turn.add_usage(&compaction_usage);
@@ -1251,6 +1268,7 @@ impl Engine {
             .token_threshold
             .min(target_budget.saturating_sub(1))
             .max(1);
+        let todos = self.compaction_todos().await;
         let mut prepared = self.prepare_compaction_envelope(forced_config);
         prepared.input_token_ratio = turn.input_token_ratio;
         prepared.tools = tools.map(<[Tool]>::to_vec);
@@ -1282,12 +1300,13 @@ impl Engine {
             biased;
             _ = turn_cancel.cancelled() => (None, true),
             _ = compaction_cancel.cancelled() => (None, false),
-            result = compact_messages_safe(
+            result = compact_messages_with_todos(
                 client,
                 &self.session.messages,
                 self.session.system_prompt.as_ref(),
                 &prepared,
                 &mut compaction_usage,
+                &todos,
             ) => (Some(result), false),
         };
         turn.add_usage(&compaction_usage);

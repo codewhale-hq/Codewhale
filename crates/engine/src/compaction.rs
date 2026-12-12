@@ -935,6 +935,16 @@ pub fn compaction_decision_with_billed(
     prepared: &PreparedCompactionEnvelope,
     billed_input_tokens: Option<u64>,
 ) -> CompactionDecision {
+    compaction_decision_with_todos(messages, system_prompt, prepared, billed_input_tokens, "")
+}
+
+pub(crate) fn compaction_decision_with_todos(
+    messages: &[Message],
+    system_prompt: Option<&SystemPrompt>,
+    prepared: &PreparedCompactionEnvelope,
+    billed_input_tokens: Option<u64>,
+    todos: &str,
+) -> CompactionDecision {
     let config = &prepared.config;
     if !config.enabled {
         return CompactionDecision::NotNeeded;
@@ -1002,7 +1012,11 @@ pub fn compaction_decision_with_billed(
     // (system prompt + retained user messages + summary allowance)
     // cannot get below the trigger, or a large stable prefix would cause
     // auto-compaction on every tool step.
-    let floor = estimate_retained_floor_conservative(messages, system_prompt, prepared);
+    let floor = estimate_retained_floor_conservative(messages, system_prompt, prepared)
+        .saturating_add(calibrate_token_estimate(
+            estimate_text_tokens_conservative(todos),
+            prepared.input_token_ratio,
+        ));
     if floor >= config.token_threshold {
         return CompactionDecision::Refused(CompactionRefusal::RetainedFloor {
             floor,
@@ -1435,6 +1449,25 @@ pub async fn compact_messages_safe(
     prepared: &PreparedCompactionEnvelope,
     invocation_usage: &mut Usage,
 ) -> Result<CompactionResult> {
+    compact_messages_with_todos(
+        client,
+        messages,
+        system_prompt,
+        prepared,
+        invocation_usage,
+        "",
+    )
+    .await
+}
+
+pub(crate) async fn compact_messages_with_todos(
+    client: &dyn ModelClient,
+    messages: &[Message],
+    system_prompt: Option<&SystemPrompt>,
+    prepared: &PreparedCompactionEnvelope,
+    invocation_usage: &mut Usage,
+    todos: &str,
+) -> Result<CompactionResult> {
     // Persist the complete pre-compaction history before any pruning or provider
     // call. Failure leaves the original context intact. The model-authored
     // handoff is saved separately before replacement is returned to the engine.
@@ -1540,6 +1573,7 @@ pub async fn compact_messages_safe(
         prepared,
         &mut quality_retries,
         invocation_usage,
+        todos,
     )
     .await?;
     let kept = sanitize_retained_messages(msgs);
@@ -1717,6 +1751,7 @@ async fn compact_messages(
         &PreparedCompactionEnvelope::new(config.clone()),
         &mut quality_retries,
         &mut invocation_usage,
+        "",
     )
     .await?;
     Ok((messages, summary_prompt, Vec::new()))
@@ -1729,6 +1764,7 @@ async fn compact_messages_with_metadata(
     prepared: &PreparedCompactionEnvelope,
     quality_retries: &mut u32,
     invocation_usage: &mut Usage,
+    todos: &str,
 ) -> Result<(Vec<Message>, Option<SystemPrompt>, CompactionCoverage)> {
     if messages.is_empty() {
         return Ok((Vec::new(), None, CompactionCoverage::default()));
@@ -1814,7 +1850,7 @@ async fn compact_messages_with_metadata(
         None => None,
     };
     let anchors = format!(
-        "{}{}",
+        "{}{todos}{}",
         subagent_handles::section(&summary_messages),
         anchors_section_text(pinned_anchors.as_deref())
     );
@@ -4108,6 +4144,7 @@ mod tests {
                 &prepared,
                 &mut quality_retries,
                 &mut usage,
+                "",
             )
             .await
             .unwrap();
