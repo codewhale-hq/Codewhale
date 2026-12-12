@@ -1587,7 +1587,7 @@ pub struct TerminalSendTool;
 impl ToolSpec for TerminalSendTool {
     terminal_tool_common!(
         TERMINAL_SEND_NAME,
-        "Send raw input to a live persistent terminal session. To interrupt the running foreground command use terminal_cancel — raw ETX typed here can flush the queued completion sentinel and leave the session reporting a command that never finishes. A prior-process shell is reported as stale/lost rather than reattached. (Unix only)"
+        "Send raw input to a live persistent terminal session. Interrupt with terminal_cancel: raw ETX can flush the queued completion sentinel, so no wait ever sees completion. A prior-process shell is reported stale/lost, not reattached. (Unix only)"
     );
     fn input_schema(&self) -> serde_json::Value {
         json!({"type":"object","properties":{"session":{"type":"string"},"text":{"type":"string"},"wait_ms":{"type":"integer","default":250}},"required":["session","text"]})
@@ -1636,7 +1636,7 @@ pub struct TerminalWaitTool;
 impl ToolSpec for TerminalWaitTool {
     terminal_tool_common!(
         TERMINAL_WAIT_NAME,
-        "Wait for the current foreground command in a live persistent terminal session and return the output produced since the previous call — at most 12KiB per call; if more was produced the middle is omitted in-band and cannot be re-fetched, so poll promptly for chatty commands. A prior-process shell is reported as stale/lost rather than reattached. The session buffer holds at most 512KiB; older bytes are dropped silently. (Unix only)"
+        "Wait for the current foreground command in a live persistent terminal session and return output since the previous call: about 12KiB plus a truncation marker; the omitted middle is lost to later terminal_wait calls. A prior-process shell is reported stale/lost, not reattached. The session buffer holds at most 512KiB, dropping older bytes. (Unix only)"
     );
     fn input_schema(&self) -> serde_json::Value {
         json!({"type":"object","properties":{"session":{"type":"string"},"timeout_secs":{"type":"integer","default":120}},"required":["session"]})
@@ -1676,7 +1676,7 @@ pub struct TerminalCancelTool;
 impl ToolSpec for TerminalCancelTool {
     terminal_tool_common!(
         TERMINAL_CANCEL_NAME,
-        "Interrupt the running foreground command with ETX, resubmitting the completion sentinel until the shell acknowledges (up to two seconds). The live terminal session survives and can be reused; its non-secret summary persists. (Unix only)"
+        "Interrupt the foreground command with ETX, resubmitting the completion sentinel until the shell acknowledges (up to two seconds). The session survives; its non-secret summary persists. (Unix only)"
     );
     fn input_schema(&self) -> serde_json::Value {
         json!({"type":"object","properties":{"session":{"type":"string"}},"required":["session"]})
@@ -1951,9 +1951,14 @@ mod tests {
             !send.contains("literal ETX"),
             "terminal_send must not teach raw ETX as the interruption method: {send}"
         );
+        assert!(
+            send.contains("flush the queued completion sentinel"),
+            "terminal_send must disclose the sentinel-flush hazard of raw ETX: {send}"
+        );
         let wait = TerminalWaitTool.description();
         assert!(
-            wait.contains("12KiB per call") && wait.contains("cannot be re-fetched"),
+            wait.contains("about 12KiB plus a truncation marker")
+                && wait.contains("lost to later terminal_wait calls"),
             "terminal_wait must disclose the returned-output window: {wait}"
         );
         let cancel = TerminalCancelTool.description();
