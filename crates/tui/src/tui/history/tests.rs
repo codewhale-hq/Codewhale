@@ -4562,3 +4562,25 @@ fn a_resumed_answer_without_a_readable_request_is_not_replayed() {
         panic!("an undecodable request must not invent a headerless answer, got {cells:?}");
     };
 }
+
+#[test]
+fn a_resumed_answer_survives_context_its_call_got_from_a_hook() {
+    let call = Message {
+        role: Role::Assistant,
+        content: vec![answer_call("ask-1")],
+    };
+    let with_hook_context = format!(
+        "{}\n\n[hook context] prepared by the release hook",
+        shipped_answer()
+    );
+    let results = Message {
+        role: Role::User,
+        content: vec![answer_result("ask-1", with_hook_context, None)],
+    };
+    let transcript = vec![call.clone(), results];
+    let cells = super::history_cells_from_message_with_results(&call, &transcript);
+    let [HistoryCell::Tool(_), HistoryCell::Answer { content }] = cells.as_slice() else {
+        panic!("a hook's context must not swallow the answer, got {cells:?}");
+    };
+    assert_eq!(content, "Ship it");
+}

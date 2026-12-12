@@ -112,8 +112,15 @@ pub(crate) fn answer_transcript_text(
 /// guessed one, because a response without its request would lose the headers
 /// that say which question each answer belongs to. The card still shows the
 /// call.
+///
+/// A `tool_call_before` hook that returned `additionalContext` had it appended
+/// to the stored result as `[hook context]` text, so the answer JSON is read
+/// from what precedes that marker.
 pub(crate) fn restored_answer_text(input: &serde_json::Value, result: &str) -> Option<String> {
-    let response: UserInputResponse = serde_json::from_str(result).ok()?;
+    let answer = result
+        .split_once("\n\n[hook context] ")
+        .map_or(result, |(answer, _)| answer);
+    let response: UserInputResponse = serde_json::from_str(answer).ok()?;
     let request: UserInputRequest = serde_json::from_value(input.clone()).ok()?;
     answer_transcript_text(Some(&request), &response)
 }
