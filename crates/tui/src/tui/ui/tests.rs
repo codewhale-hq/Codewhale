@@ -35441,6 +35441,166 @@ fn fresh_session_turn_lifecycle_leaves_no_orphan_checkpoint() {
     codewhale_engine::session_manager::set_live_session(None);
 }
 
+fn terminal_snapshot_fixture(
+    app: &App,
+    source: &codewhale_engine::core::ops::SessionSnapshotSource,
+) -> codewhale_engine::core::ops::SessionSnapshot {
+    codewhale_engine::core::ops::SessionSnapshot {
+        session_id: app.current_session_id.clone().unwrap(),
+        source: Some(source.clone()),
+        messages: app.api_messages.to_vec(),
+        total_tokens: 0,
+        model: app.model.clone(),
+        model_provider: "fixture".into(),
+        model_provider_id: None,
+        workspace: app.workspace.clone(),
+        system_prompt: None,
+        instruction_assembly: None,
+        mode: "agent".into(),
+        agent_preset: None,
+    }
+}
+
+#[test]
+fn terminal_snapshot_after_cancel_accepts_only_the_interrupted_tail_and_fences_the_next_turn() {
+    use super::event_loop::reconcile_terminal_snapshot;
+    use codewhale_engine::core::ops::SessionSnapshotSource;
+    use codewhale_engine::session_manager::SessionWriteOwner;
+
+    let _lock = crate::test_support::lock_test_env();
+    let mut app = create_test_app();
+    super::event_loop::ensure_runtime_session_id(&mut app);
+    let source = SessionSnapshotSource::turn("first".into(), Some("first-input".into()));
+    app.session_write_owner = Some(SessionWriteOwner::Engine(source.clone()));
+    let mut snapshot = terminal_snapshot_fixture(&app, &source);
+    snapshot.messages.push(text_message("user", "prompt"));
+    assert!(reconcile_terminal_snapshot(&mut app, &source, snapshot.clone()).is_err());
+    assert!(app.api_messages.is_empty());
+    app.push_api_message(snapshot.messages[0].clone());
+    app.suppress_stream_events_until_turn_complete = true;
+    snapshot.messages.push(text_message("assistant", "partial"));
+    assert!(reconcile_terminal_snapshot(&mut app, &source, snapshot.clone()).is_err());
+    assert_eq!(app.api_messages.len(), 1);
+    snapshot.messages[1].role = Role::InterruptedAssistant;
+    reconcile_terminal_snapshot(&mut app, &source, snapshot.clone()).unwrap();
+    assert_eq!(app.api_messages.as_slice(), snapshot.messages.as_slice());
+    assert!(app.suppress_stream_events_until_turn_complete);
+    app.suppress_stream_events_until_turn_complete = false;
+    let next = SessionSnapshotSource::turn("next".into(), Some("second-input".into()));
+    app.session_write_owner = Some(SessionWriteOwner::Engine(next.clone()));
+    app.push_api_message(text_message("user", "continue"));
+    let mut completed = terminal_snapshot_fixture(&app, &next);
+    completed.messages.push(text_message("assistant", "done"));
+    assert!(reconcile_terminal_snapshot(&mut app, &source, snapshot).is_err());
+    reconcile_terminal_snapshot(&mut app, &next, completed.clone()).unwrap();
+    assert_eq!(app.api_messages.as_slice(), completed.messages.as_slice());
+    codewhale_engine::session_manager::set_live_session(None);
+}
+
+#[test]
+fn terminal_snapshot_reconciles_only_an_owned_append_before_committing_the_checkpoint() {
+    use super::event_loop::reconcile_terminal_snapshot;
+    use codewhale_engine::core::ops::SessionSnapshotSource;
+    use codewhale_engine::session_manager::SessionWriteOwner;
+
+    let _lock = crate::test_support::lock_test_env();
+    let store = TempDir::new().unwrap();
+    let manager = SessionManager::new(store.path().join("sessions")).unwrap();
+    let mut app = create_test_app();
+    let id = super::event_loop::ensure_runtime_session_id(&mut app);
+    let source = SessionSnapshotSource::turn("active".into(), Some("submission".into()));
+    let owner = SessionWriteOwner::Engine(source.clone());
+    app.session_write_owner = Some(owner.clone());
+    app.session_write_receipt = Some(manager.expect_absent_session(&id).unwrap());
+    app.push_api_message(text_message("user", "original prompt"));
+    let mut checkpoint = build_session_snapshot(&mut app, &manager).unwrap();
+    checkpoint.capture_publication(owner.clone()).unwrap();
+    app.session_write_receipt = Some(
+        manager
+            .publish_checkpoint_owned(checkpoint)
+            .unwrap()
+            .write_receipt(),
+    );
+
+    let original = app.api_messages.clone();
+    let mut snapshot = terminal_snapshot_fixture(&app, &source);
+    reconcile_terminal_snapshot(&mut app, &source, snapshot.clone()).unwrap();
+    assert!(Arc::ptr_eq(&app.api_messages, &original));
+    snapshot
+        .messages
+        .push(text_message("assistant", "late answer"));
+    snapshot
+        .messages
+        .push(text_message("user", "accepted steer"));
+    for conflict in [
+        "source",
+        "owner",
+        "unadmitted",
+        "session",
+        "workspace",
+        "short",
+        "changed",
+        "rewritten",
+        "pending",
+        "compaction",
+    ] {
+        let mut other = snapshot.clone();
+        let mut expected = source.clone();
+        match conflict {
+            "source" => {
+                other.source = Some(SessionSnapshotSource::turn(
+                    "later".into(),
+                    Some("submission".into()),
+                ))
+            }
+            "owner" => app.session_write_owner = Some(SessionWriteOwner::control()),
+            "unadmitted" => {
+                app.session_write_owner = Some(SessionWriteOwner::Submission("submission".into()))
+            }
+            "session" => other.session_id = "other".into(),
+            "workspace" => other.workspace.push("other"),
+            "short" => other.messages.clear(),
+            "changed" => other.messages = vec![text_message("user", "other prompt")],
+            "rewritten" => other.messages[0] = text_message("user", "other prompt"),
+            "pending" => app.dispatch_in_flight = true,
+            "compaction" => {
+                expected = SessionSnapshotSource::compaction("compact".into());
+                other.source = Some(expected.clone());
+                app.session_write_owner = Some(SessionWriteOwner::Engine(expected.clone()));
+            }
+            _ => unreachable!(),
+        }
+        assert!(
+            reconcile_terminal_snapshot(&mut app, &expected, other).is_err(),
+            "{conflict}"
+        );
+        assert!(Arc::ptr_eq(&app.api_messages, &original));
+        app.dispatch_in_flight = false;
+        app.session_write_owner = Some(owner.clone());
+    }
+    assert!(manager.load_session_checkpoint(&id).unwrap().is_some());
+    assert!(!manager.session_document_exists(&id));
+    app.inflight_steers
+        .push_back(crate::tui::app::InflightSteer {
+            message: QueuedMessage::new("accepted steer".into(), None),
+            content: "accepted steer".into(),
+            sent_after_index: 1,
+            references: Vec::new(),
+        });
+    let expected = snapshot.messages.clone();
+    reconcile_terminal_snapshot(&mut app, &source, snapshot).unwrap();
+    super::dispatch::settle_unaccepted_steers_at_turn_end(&mut app);
+    assert!(app.queued_messages.is_empty());
+    assert!(app.inflight_steers.is_empty());
+    let mut session = build_session_snapshot(&mut app, &manager).unwrap();
+    session.capture_publication(owner).unwrap();
+    let (_, cleared) = manager.publish_completed_session(session).unwrap();
+    cleared.unwrap();
+    assert!(manager.load_session_checkpoint(&id).unwrap().is_none());
+    assert_eq!(manager.load_session(&id).unwrap().messages, expected);
+    codewhale_engine::session_manager::set_live_session(None);
+}
+
 #[test]
 fn resumed_launch_keeps_the_loaded_session_id_for_the_engine() {
     let mut app = create_test_app();

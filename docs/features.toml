@@ -204,7 +204,7 @@ owner = "crates/engine/src/vision"
 [[feature]]
 id = "code-mode"
 name = "Code mode"
-summary = "execute_tools programs compose MCP, plugin and native tool calls under the normal gate and discover tools in-program."
+summary = "execute_tools programs compose MCP, plugin and native tool calls under the normal gate and discover tools in-program. Root sessions can also inspect and prune older context."
 status = "experimental"
 surfaces = { tui = "stable" }
 since = "0.10.0"

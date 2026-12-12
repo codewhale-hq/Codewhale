@@ -267,6 +267,13 @@ from a resumed session still runs. Set `code_mode = false` (or run with
 instead. The flag is session configuration, so the prompt prefix stays stable
 within a session.
 
+In the root session, direct calls and Python programs can use
+`prune_context` to inspect older messages. Plan mode allows inspection only.
+In a mode that allows changes, combine all edits in one `apply` call per
+tool batch. Message numbers can change after an edit, so inspect again
+before the next batch of edits. The current turn stays protected, including
+any follow-up instructions sent while it runs.
+
 Sub-agents get `execute_tools` on the same terms, unless their role is limited
 to the read-only evidence tools or an explicit tool list leaves it out. A
 child's nested call is planned by the child's own gate, so its grant and its

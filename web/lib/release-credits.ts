@@ -58,6 +58,7 @@ export const UNRELEASED_CONTRIBUTORS: string[] = [
   "@SparkofSpike",
   "@asto18089",
   "@laozidabo",
+  "@thejayjetson",
 ];
 
 /**

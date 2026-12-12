@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "09d890fad18a30da9875180678da427e23a4009fdb8fab47ef8f485d90581819"
+    "sha256": "d127078aab9e0fe2e7b8170389d7493600ee6f1d1b2b3c3f892f808c71bff6ce"
   },
   "features": [
     {
@@ -223,7 +223,7 @@
     {
       "id": "code-mode",
       "name": "Code mode",
-      "summary": "execute_tools programs compose MCP, plugin and native tool calls under the normal gate and discover tools in-program.",
+      "summary": "execute_tools programs compose MCP, plugin and native tool calls under the normal gate and discover tools in-program. Root sessions can also inspect and prune older context.",
       "status": "experimental",
       "surfaces": {
         "tui": "stable"

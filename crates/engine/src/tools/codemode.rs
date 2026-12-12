@@ -207,9 +207,10 @@ pub enum NestedCallVerdict {
         /// on the call's receipt so it reaches the model.
         hook_context: Option<String>,
     },
-    /// The engine answered in place (describe-only `tool_search`, a guard).
+    /// The engine answered in place (discovery, context pruning or a guard).
     Answered {
-        result: ToolResult,
+        result: Result<ToolResult, ToolError>,
+        decision: NestedDecision,
         hook_context: Option<String>,
     },
     /// Do not run it; the error is what the program sees.
@@ -1384,6 +1385,7 @@ impl CodemodeInvoker {
                     } => (name, input, supports_parallel, decision, hook_context),
                     NestedCallVerdict::Answered {
                         result,
+                        decision,
                         hook_context,
                     } => {
                         self.finish(seq, |receipt| receipt.hook_context = hook_context);
@@ -1392,8 +1394,8 @@ impl CodemodeInvoker {
                             started,
                             &tool,
                             None,
-                            NestedDecision::Auto,
-                            Ok(RichToolResult::plain(result)),
+                            decision,
+                            result.map(RichToolResult::plain),
                         );
                     }
                     NestedCallVerdict::Refused { error, decision } => {
