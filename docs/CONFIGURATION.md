@@ -1501,11 +1501,10 @@ by one rule, per file and per `[profiles.<name>]`:
 The key goes with DeepSeek (or the literal custom route). It follows the
 endpoint to another vendor only when the same table sets `provider` to that
 vendor, the host is that vendor's own, and the vendor's table has no key. When
-no `provider` is set, a NIM host still selects `nvidia-nim` and
-`api.deepseeki.com` still selects `deepseek-cn`. A `[vision_model]` without a
-key of its own keeps using the top-level key. A profile's top-level
-`base_url` now overrides the base file's `[providers.deepseek] base_url`
-(before, the base table silently won).
+no `provider` is set, a NIM host still selects `nvidia-nim`. A
+`[vision_model]` without a key of its own keeps using the top-level key.
+A profile's top-level `base_url` now overrides the base file's
+`[providers.deepseek] base_url` (before, the base table silently won).
 
 When a top-level value and its table disagree, the table's `base_url` and the
 top-level `api_key` are used, which is what the runtime sent before.

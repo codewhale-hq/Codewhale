@@ -401,7 +401,7 @@ fn prune_context_tool() -> Tool {
                 },
                 "ops": {
                     "type": "array",
-                    "description": "Required when action is 'apply'. List of offload/remove operations targeting 1-based message IDs from 'inspect'.",
+                    "description": "For apply, group all ops on 1-based inspect IDs in one call per batch. Re-inspect afterward as IDs shift.",
                     "items": {
                         "type": "object",
                         "properties": {

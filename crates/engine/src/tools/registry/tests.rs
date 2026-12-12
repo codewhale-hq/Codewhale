@@ -1255,7 +1255,11 @@ async fn fleet_authority_allows_only_classifier_proven_readonly_bash() {
         // The refusal names the rule, from the same classifier every
         // read-only gate uses.
         assert!(error.contains("[shell.readonly.command]"), "{error}");
-        assert!(error.contains("File tool"), "{error}");
+        assert!(
+            error.contains("read or search files with `read` or `grep_files`"),
+            "{error}"
+        );
+        assert!(!error.contains("the File tool"), "{error}");
     }
     assert!(!tmp.path().join("src/no.txt").exists());
 

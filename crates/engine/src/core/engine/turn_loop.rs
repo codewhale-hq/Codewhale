@@ -16,6 +16,7 @@ use super::*;
 use crate::core::authority::{ToolPermission, resolve_tool_permission};
 use crate::core::events::TurnErrorSource;
 use crate::core::ops::UserInputProvenance;
+use crate::core::turn::UnansweredUserMessage;
 use crate::llm_client::LlmError;
 use crate::runtime_handoff::{
     shell_completion_runtime_message, subagent_completion_runtime_message,
@@ -29,6 +30,7 @@ use codewhale_core::request::{PrimaryTurnRequest, prepare_primary_turn_request};
 use codewhale_execpolicy::canonical_action::canonical_action_alias;
 use codewhale_models::Role;
 use codewhale_runtime::prompt_zones::PinnedPrefix;
+use codewhale_tools::names::PRUNE_CONTEXT_NAME;
 
 const MAX_APPROVAL_INTENT_SUMMARY_CHARS: usize = 2_000;
 const MAX_IMAGE_COUNT_RECOVERIES: u8 = 3;
@@ -36,6 +38,7 @@ const MAX_IMAGE_COUNT_RECOVERIES: u8 = 3;
 // Private bookkeeping for this one outer loop. The existing TurnContext,
 // Engine session, clocks, event queue, prompt and approval owners remain authoritative.
 struct TurnLoopProgress {
+    prune_anchor: Option<UnansweredUserMessage>,
     turn_error: Option<String>,
     /// Set and cleared exactly where `turn_error` is, so the paired source
     /// travels with the error to the funnel that finally returns it. `None`
@@ -156,6 +159,8 @@ struct NestedGateEnv<'a> {
     /// program's tool context was built under the old posture), and the
     /// turn loop reports the change like any other mid-batch change.
     authority_changed: bool,
+    prune_anchor: Option<&'a mut UnansweredUserMessage>,
+    prune_applied: bool,
 }
 
 struct StreamOutcome {
@@ -2043,6 +2048,7 @@ impl Engine {
         let image_omission_notified = false;
 
         let mut progress = TurnLoopProgress {
+            prune_anchor: turn.unanswered_user_message.clone(),
             turn_error,
             turn_error_source: None,
             step_budget_exhaustion_is_terminal,
@@ -2434,7 +2440,7 @@ impl Engine {
             }
 
             // Fail closed: a tool with no execution path — not MCP, not
-            // code/js/search, and with no registry spec — must be blocked,
+            // an admitted Engine handler, and with no registry spec — must be blocked,
             // NOT run unguarded. Previously this only checked
             // `tool_def.is_none()`, so a tool present in the model-facing
             // catalog but absent from the execution registry (or when the
@@ -2442,8 +2448,23 @@ impl Engine {
             // with approval_required=false and executed with no gate.
             let registry_has_spec =
                 tool_registry.is_some_and(|registry| registry.get(&tool_name).is_some());
-            if blocked_error.is_none()
-                && !registry_has_spec
+            if blocked_error.is_none() && tool_name == PRUNE_CONTEXT_NAME && tool_def.is_some() {
+                if registry_has_spec
+                    || source == ToolCallSource::Extension
+                    || self.child_host.is_some()
+                    || tool_registry.is_none_or(|registry| {
+                        let context = registry.context();
+                        context.tool_authority.is_some()
+                            || context.child_host.is_some()
+                            || context.acp_host.is_some()
+                    })
+                {
+                    blocked_error = Some(ToolError::permission_denied(
+                        "Only the root session can use the built-in prune_context tool",
+                    ));
+                }
+            } else if blocked_error.is_none()
+                && (!registry_has_spec || tool_name == PRUNE_CONTEXT_NAME)
                 && !McpPool::is_mcp_tool(&tool_name)
                 && tool_name != CODE_EXECUTION_TOOL_NAME
                 && tool_name != EXECUTE_TOOLS_TOOL_NAME
@@ -3710,64 +3731,49 @@ impl Engine {
         }
     }
 
-    async fn execute_prune_context_plan(
+    async fn execute_prune_context(
         &mut self,
-        plan: ToolExecutionPlan,
-        nested_gate_env: &mut NestedGateEnv<'_>,
-    ) -> ToolExecOutcome {
-        let started_at = Instant::now();
-        let _ = self
-            .send_event(Event::ToolExecutionStarted {
-                id: plan.id.clone(),
-            })
-            .await;
+        id: &str,
+        input: &Value,
+        batch: &mut NestedGateEnv<'_>,
+    ) -> Result<ToolResult, ToolError> {
         let activity_tx = self.tx_event.clone();
         let activity = super::tool_execution::OperationSpanGuard::start(
             &activity_tx,
-            &plan.id,
+            id,
             codewhale_protocol::engine_owner::OwnerActivityKind::Tool,
-            Some(crate::tools::activity::action_id(&plan.name, &plan.input)),
+            Some(crate::tools::activity::action_id(PRUNE_CONTEXT_NAME, input)),
             Some(self.cancel_token.clone()),
         )
         .await;
-
-        let result = self
-            .run_prune_context_tool(&plan.input, nested_gate_env.turn)
-            .await;
-
+        let result = if self.cancel_token.is_cancelled() || self.has_pending_turn_steer() {
+            Err(ToolError::cancelled(
+                "Context pruning was interrupted before execution.",
+            ))
+        } else if batch.prune_applied && input["action"] == "apply" {
+            Err(ToolError::invalid_input(
+                "Message IDs may have changed after pruning in this batch. Inspect again and combine all operations in one apply call in the next batch.",
+            ))
+        } else {
+            let result = self.run_prune_context_tool(input, batch).await;
+            if result.is_ok() && input["action"] == "apply" {
+                batch.prune_applied = true;
+            }
+            result
+        };
         activity
             .complete(crate::tools::activity::operation_outcome(
                 &result.clone().map(RichToolResult::plain),
                 self.cancel_token.is_cancelled(),
             ))
             .await;
-
-        let _ = self
-            .send_event(Event::ToolCallComplete {
-                model_call: plan.model_call.clone(),
-                id: plan.id.clone(),
-                name: plan.name.clone(),
-                result: result.clone(),
-            })
-            .await;
-
-        ToolExecOutcome {
-            model_call: plan.model_call,
-            index: plan.index,
-            id: plan.id,
-            name: plan.name,
-            input: plan.input,
-            started_at,
-            terminal: ToolExecutionOutcome::from_legacy(result),
-            content_blocks: Vec::new(),
-            original_content_digest: None,
-        }
+        result
     }
 
     async fn run_prune_context_tool(
         &mut self,
         input: &serde_json::Value,
-        turn: &mut TurnContext,
+        batch: &mut NestedGateEnv<'_>,
     ) -> Result<ToolResult, ToolError> {
         let action = input
             .get("action")
@@ -3775,7 +3781,8 @@ impl Engine {
             .ok_or_else(|| {
                 ToolError::invalid_input("prune_context requires 'action' ('inspect' or 'apply')")
             })?;
-        let protected_from = active_turn_protected_start(&self.session.messages);
+        let protected_from =
+            active_turn_protected_start(&self.session.messages, batch.prune_anchor.as_deref());
 
         match action {
             "inspect" => Ok(ToolResult::success(
@@ -3798,16 +3805,34 @@ impl Engine {
                     &self.session.messages,
                     self.session.system_prompt.as_ref(),
                 ) as u64;
-                let purged = crate::purge::execute_purge_operations(
-                    &self.session.messages,
-                    &ops,
-                    &self.session.id,
-                )
+                let messages = self.session.messages.snapshot();
+                let session_id = self.session.id.clone();
+                #[cfg(any(test, feature = "test-support"))]
+                let env_ticket = crate::test_support::env_scope_ticket();
+                let purged = tokio::task::spawn_blocking(move || {
+                    #[cfg(any(test, feature = "test-support"))]
+                    let _membership = crate::test_support::join_env_scope(env_ticket);
+                    crate::purge::execute_purge_operations(&messages, &ops, &session_id)
+                })
+                .await
+                .map_err(|error| {
+                    ToolError::execution_failed(format!("Context pruning failed: {error}"))
+                })?
                 .map_err(ToolError::execution_failed)?;
+                if self.cancel_token.is_cancelled() || self.has_pending_turn_steer() {
+                    return Err(ToolError::cancelled(
+                        "Context pruning interrupted; history unchanged.",
+                    ));
+                }
                 let messages_after = purged.messages.len();
+                if let Some(anchor) = batch.prune_anchor.as_deref_mut() {
+                    anchor.index = anchor
+                        .index
+                        .saturating_sub(messages_before.saturating_sub(messages_after));
+                }
                 self.session.replace_messages(purged.messages);
                 self.session.latest_parent_input_tokens = None;
-                turn.clear_parent_input_tokens();
+                batch.turn.clear_parent_input_tokens();
                 self.emit_session_updated().await;
 
                 let tokens_after = crate::compaction::estimate_input_tokens_for_pressure(
@@ -4064,7 +4089,6 @@ impl Engine {
                     .collect();
                 let mut tool_tasks = FuturesUnordered::new();
                 let mut tool_searches = Vec::new();
-                let mut prune_plans = Vec::new();
                 let steer_stop = CancellationToken::new();
                 let batch_posture = batch_tool_context
                     .as_ref()
@@ -4095,10 +4119,6 @@ impl Engine {
                     }
                     if is_tool_search_tool(&plan.name) {
                         tool_searches.push(plan);
-                        continue;
-                    }
-                    if plan.name == codewhale_tools::names::PRUNE_CONTEXT_NAME {
-                        prune_plans.push(plan);
                         continue;
                     }
                     let registry = tool_registry;
@@ -4282,13 +4302,6 @@ impl Engine {
                 let posture_before_search = self.applied_runtime_authority();
                 let mut settled = Vec::new();
                 let mut tools_cancelled = false;
-                for plan in prune_plans {
-                    if self.cancel_token.is_cancelled() {
-                        tools_cancelled = true;
-                        break;
-                    }
-                    settled.push(self.execute_prune_context_plan(plan, nested_gate_env).await);
-                }
                 let (searched, searches_cancelled) = if tool_searches.is_empty() {
                     (Vec::new(), false)
                 } else {
@@ -4385,13 +4398,6 @@ impl Engine {
                                 active_tool_names,
                             )
                             .await;
-                        outcomes[index] = Some(outcome);
-                        continue;
-                    }
-
-                    if tool_name == codewhale_tools::names::PRUNE_CONTEXT_NAME {
-                        let index = plan.index;
-                        let outcome = self.execute_prune_context_plan(plan, nested_gate_env).await;
                         outcomes[index] = Some(outcome);
                         continue;
                     }
@@ -4899,6 +4905,16 @@ impl Engine {
                         result_override
                     {
                         (result_override.map(RichToolResult::plain), false)
+                    } else if tool_name == PRUNE_CONTEXT_NAME {
+                        let _ = self
+                            .send_event(Event::ToolExecutionStarted {
+                                id: tool_id.clone(),
+                            })
+                            .await;
+                        let result = self
+                            .execute_prune_context(&tool_id, &tool_input, nested_gate_env)
+                            .await;
+                        (result.map(RichToolResult::plain), false)
                     } else if (tool_name == EXECUTE_TOOLS_TOOL_NAME
                         || tool_name == crate::tools::rlm::RLM_TOOL_NAME
                         || extension_caller.is_some())
@@ -5594,7 +5610,8 @@ impl Engine {
         let hook_context = hook_contexts.remove(&nested_id);
         if let Some(result) = plan.guard_result {
             return NestedCallVerdict::Answered {
-                result,
+                result: Ok(result),
+                decision: NestedDecision::Auto,
                 hook_context,
             };
         }
@@ -5617,7 +5634,8 @@ impl Engine {
             }))
             .await;
             return NestedCallVerdict::Answered {
-                result,
+                result: Ok(result),
+                decision: NestedDecision::Auto,
                 hook_context,
             };
         }
@@ -5637,7 +5655,8 @@ impl Engine {
                     nested_gate_env.tool_call_budget.refund();
                     return match result {
                         Ok(result) => NestedCallVerdict::Answered {
-                            result,
+                            result: Ok(result),
+                            decision: NestedDecision::Auto,
                             hook_context,
                         },
                         Err(error) => NestedCallVerdict::Refused {
@@ -5781,6 +5800,16 @@ impl Engine {
             }
         }
 
+        if plan.name == PRUNE_CONTEXT_NAME {
+            return NestedCallVerdict::Answered {
+                result: self
+                    .execute_prune_context(&nested_id, &plan.input, nested_gate_env)
+                    .await,
+                decision,
+                hook_context,
+            };
+        }
+
         // Discovery inside a program went through the same gates as a direct
         // search (budget, allow/deny lists, hooks). list/search/describe only
         // describe tools, so the session-pinned tool array and prefix never
@@ -5858,7 +5887,8 @@ impl Engine {
                 .await;
             return match result {
                 Ok(result) => NestedCallVerdict::Answered {
-                    result,
+                    result: Ok(result),
+                    decision,
                     hook_context,
                 },
                 Err(error) => NestedCallVerdict::Refused {
@@ -7961,9 +7991,10 @@ fn mode_blocks_write_capable_tool(
         && (matches!(
             canonical_action_alias(tool_name, input),
             "write_file" | "edit_file" | "apply_patch"
-        ) || ((McpPool::is_mcp_tool(tool_name)
-            || crate::extension_host::dsh_broker::is_gate_tool(tool_name))
-            && !read_only))
+        ) || (tool_name == PRUNE_CONTEXT_NAME && input["action"] == "apply")
+            || ((McpPool::is_mcp_tool(tool_name)
+                || crate::extension_host::dsh_broker::is_gate_tool(tool_name))
+                && !read_only))
 }
 
 /// Synthesize the tool result recorded for a tool call that never executed
@@ -8964,18 +8995,18 @@ pub(super) fn approval_timed_out_error(tool_name: &str) -> ToolError {
     ))
 }
 
-fn active_turn_protected_start(messages: &[Message]) -> usize {
-    messages
-        .iter()
-        .rposition(|msg| {
-            msg.role == codewhale_models::Role::User
-                && !msg.content.is_empty()
-                && !msg
-                    .content
-                    .iter()
-                    .all(|block| matches!(block, ContentBlock::ToolResult { .. }))
+fn active_turn_protected_start(
+    messages: &[Message],
+    anchor: Option<&UnansweredUserMessage>,
+) -> usize {
+    anchor
+        .filter(|mark| {
+            messages.get(mark.index).is_some_and(|message| {
+                message.role == Role::User
+                    && Engine::message_content_sha256(message) == mark.content_sha256
+            })
         })
-        .unwrap_or(messages.len())
+        .map_or(0, |mark| mark.index)
 }
 
 fn parse_prune_context_ops(
@@ -9029,6 +9060,29 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn prune_context_plan_allows_inspection_without_history_changes() {
+        let apply = json!({"action":"apply"});
+        assert!(mode_blocks_write_capable_tool(
+            AppMode::Plan,
+            PRUNE_CONTEXT_NAME,
+            &apply,
+            false
+        ));
+        assert!(!mode_blocks_write_capable_tool(
+            AppMode::Agent,
+            PRUNE_CONTEXT_NAME,
+            &apply,
+            false
+        ));
+        assert!(!mode_blocks_write_capable_tool(
+            AppMode::Plan,
+            PRUNE_CONTEXT_NAME,
+            &json!({"action":"inspect"}),
+            false
+        ));
+    }
+
+    #[test]
     fn prune_context_protects_active_turn_and_parses_ops() {
         let messages = vec![
             Message {
@@ -9073,9 +9127,26 @@ mod tests {
                     content_blocks: None,
                 }],
             },
+            crate::runtime_handoff::deferred_toolbox_runtime_message(&["prune_context"]),
+            Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "steering instruction".to_string(),
+                    cache_control: None,
+                }],
+            },
         ];
 
-        assert_eq!(active_turn_protected_start(&messages), 2);
+        let anchor = UnansweredUserMessage {
+            index: 2,
+            content_sha256: Engine::message_content_sha256(&messages[2]),
+        };
+        assert_eq!(active_turn_protected_start(&messages, Some(&anchor)), 2);
+        assert_eq!(
+            active_turn_protected_start(&messages[1..], Some(&anchor)),
+            0
+        );
+        assert_eq!(active_turn_protected_start(&messages, None), 0);
 
         let ops = parse_prune_context_ops(&json!({
             "action": "apply",
@@ -11622,6 +11693,8 @@ impl Engine {
             tool_call_budget: &mut budget,
             fleet_denial_guard: None,
             authority_changed: false,
+            prune_anchor: None,
+            prune_applied: false,
         };
         let turn_id = gate.turn.id.clone();
         let (outcomes, _) = self

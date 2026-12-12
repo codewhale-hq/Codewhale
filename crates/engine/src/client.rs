@@ -1313,10 +1313,9 @@ fn chat_completions_url(
 }
 
 fn is_official_deepseek_beta_base_url(base_url: &str) -> bool {
-    matches!(
-        base_url.trim_end_matches('/').to_ascii_lowercase().as_str(),
-        "https://api.deepseek.com/beta" | "https://api.deepseeki.com/beta"
-    )
+    base_url
+        .trim_end_matches('/')
+        .eq_ignore_ascii_case("https://api.deepseek.com/beta")
 }
 
 fn body_uses_strict_tools(body: &Value) -> bool {

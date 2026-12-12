@@ -942,8 +942,10 @@ fn deleted_saved_workspace_reports_path_and_recovery_before_spawn() {
     let message = error.to_string();
     assert!(message.contains("saved session workspace is unavailable"));
     assert!(message.contains(&stale.display().to_string()));
-    assert!(message.contains("working_dir") || message.contains("cwd"));
-    assert!(message.contains("resume/fork"));
+    assert!(message.contains("Recreate the directory to continue here"));
+    assert!(message.contains("(/workspace <path>, or /fork after switching)"));
+    assert!(!message.contains("resume/fork"));
+    assert!(!message.contains("Restore or remap"));
 }
 
 #[test]
@@ -963,7 +965,10 @@ fn explicit_missing_working_dir_is_not_misreported_as_session_corruption() {
     let message = error.to_string();
     assert!(message.contains("requested working directory is unavailable"));
     assert!(message.contains(&missing.display().to_string()));
+    assert!(message.contains("Recreate it, or use a directory that exists"));
     assert!(!message.contains("saved session workspace"));
+    assert!(!message.contains("resume/fork"));
+    assert!(!message.contains("/fork after switching"));
 }
 
 #[cfg(not(target_env = "ohos"))]
@@ -1880,7 +1885,11 @@ async fn read_only_refusal_names_child_alternatives_instead_of_mode_switch() {
         .expect_err("touch is not a read");
     assert!(message.contains(&rejection.to_string()), "{message}");
     assert!(message.contains("program: `touch`"), "{message}");
-    assert!(message.contains("File tool"), "{message}");
+    assert!(
+        message.contains("read or search files with `read` or `grep_files`"),
+        "{message}"
+    );
+    assert!(!message.contains("the File tool"), "{message}");
     assert!(
         message.contains("return your findings and the blocked probe to the parent"),
         "{message}"

@@ -757,7 +757,7 @@ model = "gpt-oss:120b"
 2. 位于另一家厂商官方主机上的端点（例如 `integrate.api.nvidia.com`、`xiaomimimo.com`、`openrouter.ai` 或 ChatGPT Codex 端点）属于该厂商的表，因此 DeepSeek 路由绝不会向那里发送请求。
 3. 其他一切都属于 `[providers.deepseek]`，DeepSeek-CN 也会读取它的端点和 key。
 
-key 跟随 DeepSeek（或字面的 custom 路由）。只有当同一张表把 `provider` 设为另一家厂商、主机是该厂商自己的、并且该厂商的表没有 key 时，它才会跟随端点去往另一家厂商。没有设置 `provider` 时，NIM 主机仍会选中 `nvidia-nim`，`api.deepseeki.com` 仍会选中 `deepseek-cn`。没有自己 key 的 `[vision_model]` 继续使用顶层 key。profile 的顶层 `base_url` 现在会覆盖基础文件的 `[providers.deepseek] base_url`（此前是基础表悄悄胜出）。
+key 跟随 DeepSeek（或字面的 custom 路由）。只有当同一张表把 `provider` 设为另一家厂商、主机是该厂商自己的、并且该厂商的表没有 key 时，它才会跟随端点去往另一家厂商。没有设置 `provider` 时，NIM 主机仍会选中 `nvidia-nim`。没有自己 key 的 `[vision_model]` 继续使用顶层 key。profile 的顶层 `base_url` 现在会覆盖基础文件的 `[providers.deepseek] base_url`（此前是基础表悄悄胜出）。
 
 当顶层值与它的表不一致时，使用表中的 `base_url` 和顶层的 `api_key`，这正是运行时此前所发送的。
 
