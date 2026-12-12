@@ -104,6 +104,17 @@ pub(crate) fn answer_transcript_text(
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
+/// Rebuild the message a saved `request_user_input` call recorded.
+///
+/// `/resume` replays the conversation from API messages, where the choice
+/// exists only as the call's tool result. A result that no longer parses
+/// yields no message rather than a guessed one; the card still shows the call.
+pub(crate) fn restored_answer_text(input: &serde_json::Value, result: &str) -> Option<String> {
+    let response: UserInputResponse = serde_json::from_str(result).ok()?;
+    let request: Option<UserInputRequest> = serde_json::from_value(input.clone()).ok();
+    answer_transcript_text(request.as_ref(), &response)
+}
+
 fn push_option_lines(
     lines: &mut Vec<Line<'static>>,
     selected: bool,

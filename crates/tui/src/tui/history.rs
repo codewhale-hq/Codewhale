@@ -1052,6 +1052,13 @@ pub fn history_cells_from_message_in_workspace(
                 cells.push(crate::tui::tool_routing::restored_tool_cell(
                     name, input, restored, workspace, locale,
                 ));
+                if name == codewhale_tools::names::REQUEST_USER_INPUT_NAME
+                    && let Some(content) = restored.and_then(|restored| {
+                        crate::tui::user_input::restored_answer_text(input, restored.content)
+                    })
+                {
+                    cells.push(HistoryCell::Answer { content });
+                }
             }
             _ => {}
         }

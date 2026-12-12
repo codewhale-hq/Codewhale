@@ -4312,3 +4312,148 @@ fn resumed_view_image_failure_and_unpaired_call_do_not_fabricate_success() {
     assert_eq!(unpaired_tool.status(), Some(ToolStatus::Stopped));
     assert!(!unpaired_tool.is_success());
 }
+
+#[test]
+fn a_resumed_answer_rejoins_the_transcript_after_its_call() {
+    let call = Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            execution_id: None,
+            id: "ask-1".to_string(),
+            name: "request_user_input".to_string(),
+            input: serde_json::json!({
+                "questions": [{
+                    "id": "pick",
+                    "question": "Which one?",
+                    "options": [{"label": "Ship it"}, {"label": "Hold"}],
+                }],
+            }),
+            caller: None,
+            thought_signature: None,
+        }],
+    };
+    let result = Message {
+        role: Role::User,
+        content: vec![ContentBlock::ToolResult {
+            execution_id: None,
+            tool_use_id: "ask-1".to_string(),
+            content: serde_json::json!({
+                "answers": [{"id": "pick", "kind": "choice", "label": "Ship it", "value": "Ship it"}],
+            })
+            .to_string(),
+            is_error: None,
+            content_blocks: None,
+        }],
+    };
+    let transcript = vec![call.clone(), result];
+    let cells = super::history_cells_from_message_with_results(&call, &transcript);
+    let [HistoryCell::Tool(_), HistoryCell::Answer { content }] = cells.as_slice() else {
+        panic!("the call must land before its restored answer, got {cells:?}");
+    };
+    assert_eq!(content, "Ship it");
+}
+
+#[test]
+fn a_resumed_answer_names_the_header_that_asked_each_question() {
+    let call = Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            execution_id: None,
+            id: "ask-many".to_string(),
+            name: "request_user_input".to_string(),
+            input: serde_json::json!({
+                "questions": [
+                    {"id": "a", "header": "Scope", "question": "How wide?", "options": [{"label": "Narrow"}]},
+                    {"id": "b", "header": "Ship", "question": "When?", "options": [{"label": "Now"}]},
+                ],
+            }),
+            caller: None,
+            thought_signature: None,
+        }],
+    };
+    let result = Message {
+        role: Role::User,
+        content: vec![ContentBlock::ToolResult {
+            execution_id: None,
+            tool_use_id: "ask-many".to_string(),
+            content: serde_json::json!({
+                "answers": [
+                    {"id": "a", "kind": "choice", "label": "Narrow", "value": "Narrow"},
+                    {"id": "b", "kind": "choice", "label": "Now", "value": "Now"},
+                ],
+            })
+            .to_string(),
+            is_error: None,
+            content_blocks: None,
+        }],
+    };
+    let transcript = vec![call.clone(), result];
+    let cells = super::history_cells_from_message_with_results(&call, &transcript);
+    let [HistoryCell::Tool(_), HistoryCell::Answer { content }] = cells.as_slice() else {
+        panic!("expected one restored answer, got {cells:?}");
+    };
+    assert_eq!(content, "Scope: Narrow\nShip: Now");
+}
+
+#[test]
+fn a_resumed_answer_that_no_longer_parses_leaves_only_the_call() {
+    let call = Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            execution_id: None,
+            id: "ask-big".to_string(),
+            name: "request_user_input".to_string(),
+            input: serde_json::json!({"questions": [{"id": "pick", "question": "Which?", "options": []}]}),
+            caller: None,
+            thought_signature: None,
+        }],
+    };
+    let result = Message {
+        role: Role::User,
+        content: vec![ContentBlock::ToolResult {
+            execution_id: None,
+            tool_use_id: "ask-big".to_string(),
+            content: "[output spilled to art_abc123]".to_string(),
+            is_error: None,
+            content_blocks: None,
+        }],
+    };
+    let transcript = vec![call.clone(), result];
+    let cells = super::history_cells_from_message_with_results(&call, &transcript);
+    let [HistoryCell::Tool(_)] = cells.as_slice() else {
+        panic!("an unreadable result must not invent a message, got {cells:?}");
+    };
+}
+
+#[test]
+fn a_resumed_skipped_question_leaves_no_message_behind() {
+    let call = Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            execution_id: None,
+            id: "ask-skip".to_string(),
+            name: "request_user_input".to_string(),
+            input: serde_json::json!({"questions": [{"id": "pick", "question": "Which?", "options": []}]}),
+            caller: None,
+            thought_signature: None,
+        }],
+    };
+    let result = Message {
+        role: Role::User,
+        content: vec![ContentBlock::ToolResult {
+            execution_id: None,
+            tool_use_id: "ask-skip".to_string(),
+            content: serde_json::json!({
+                "answers": [{"id": "pick", "kind": "skipped", "label": "", "value": ""}],
+            })
+            .to_string(),
+            is_error: None,
+            content_blocks: None,
+        }],
+    };
+    let transcript = vec![call.clone(), result];
+    let cells = super::history_cells_from_message_with_results(&call, &transcript);
+    let [HistoryCell::Tool(_)] = cells.as_slice() else {
+        panic!("a skipped question is not an answer, got {cells:?}");
+    };
+}
