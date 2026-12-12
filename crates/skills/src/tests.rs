@@ -615,6 +615,124 @@ fn render_available_skills_context_truncates_long_descriptions() {
 }
 
 #[test]
+fn trigger_description_respects_cap_in_catalog_and_tool_listing() {
+    let tmp = TempDir::new().unwrap();
+    let description = format!("{} Use when: 识别图像", "文".repeat(100));
+    create_skill_dir(
+        &tmp,
+        "vision",
+        &format!("---\nname: vision\ndescription: {description}\n---\nbody"),
+    );
+    let root = tmp.path().join("skills");
+    let registry = super::SkillRegistry::discover(&root);
+    for cap in [1, 9, 40, 80, 113] {
+        let config = super::SkillListingConfig {
+            max_description_chars: cap,
+            ..Default::default()
+        };
+        let block = super::render_skills_block_with_configured_root(
+            &registry,
+            "en",
+            tmp.path(),
+            Some(&root),
+            config,
+            config.budget_chars(None),
+        )
+        .unwrap();
+        let preview = block
+            .lines()
+            .find_map(|line| line.strip_prefix("- vision: "))
+            .unwrap();
+        assert!(preview.chars().count() <= cap, "{preview} exceeds {cap}");
+        assert_eq!(preview, super::compact_description(&description, cap));
+        assert_eq!(
+            super::shortened_skills_note(&block).as_deref(),
+            Some("descriptions shortened for 1 of 1 skills")
+        );
+        if cap >= 40 {
+            assert!(preview.ends_with("Use when: 识别图像"));
+        }
+    }
+    let trigger_only = "Use when: 发生网络故障时查阅日志";
+    for cap in 1..trigger_only.chars().count() {
+        assert!(
+            super::compact_description(trigger_only, cap)
+                .chars()
+                .count()
+                <= cap
+        );
+    }
+}
+
+#[test]
+fn catalog_keeps_visible_trigger_text_as_description_cap_grows() {
+    for (description, trigger, default_preview) in [
+        (
+            "一。 Use when: 检查凭证",
+            "检查凭证",
+            "一 — Use when: 检查凭证",
+        ),
+        ("使用时机：😼🍵👾", "😼🍵👾", "Use when: 😼🍵👾"),
+        (
+            "Review. Use when: testing local and global project configuration",
+            "testing local and global project configuration",
+            "Review — Use when: testing local and global project configuration",
+        ),
+        (
+            "Summarize the build configuration and environment. Use when: testing configuration",
+            "testing configuration",
+            "Summarize the build configuration and environment — Use when: testing configuration",
+        ),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("skills");
+        write_skill(&root, "review", description, "body");
+        let registry = super::SkillRegistry::discover(&root);
+        let mut previous = 0;
+        for cap in 1..=super::DEFAULT_SKILL_DESCRIPTION_CHARS {
+            let config = super::SkillListingConfig {
+                max_description_chars: cap,
+                ..Default::default()
+            };
+            let block = super::render_skills_block_with_configured_root(
+                &registry,
+                "en",
+                tmp.path(),
+                Some(&root),
+                config,
+                config.budget_chars(None),
+            )
+            .unwrap();
+            let preview = block
+                .lines()
+                .find_map(|line| line.strip_prefix("- review: "))
+                .unwrap();
+            let payload = preview
+                .rsplit_once("Use when: ")
+                .map_or(preview, |(_, payload)| payload)
+                .trim_end_matches('…');
+            let visible = payload.chars().count();
+            assert!(trigger.starts_with(payload), "cap={cap}: {preview}");
+            assert!(preview.chars().count() <= cap);
+            assert!(
+                visible >= previous,
+                "cap={cap}: {previous} -> {visible}: {preview}"
+            );
+            if cap == 10 && trigger.chars().count() <= cap {
+                assert_eq!(payload, trigger);
+            }
+            if cap == super::MIN_SHORTENED_DESCRIPTION_CHARS {
+                assert!(preview.contains("Use when: "), "{preview}");
+            }
+            if cap == super::DEFAULT_SKILL_DESCRIPTION_CHARS {
+                assert_eq!(preview, default_preview);
+            }
+            previous = visible;
+        }
+    }
+}
+
+#[test]
 fn render_available_skills_context_collapses_internal_whitespace() {
     let tmpdir = TempDir::new().unwrap();
     create_skill_dir(
@@ -666,6 +784,27 @@ fn render_available_skills_context_keeps_every_name_when_descriptions_overflow()
         rendered.chars().count() <= super::MAX_AVAILABLE_SKILLS_CHARS,
         "rendered length must stay within the complete block budget"
     );
+}
+
+#[test]
+fn names_only_index_omits_skills_only_when_bare_names_overflow() {
+    let tmpdir = TempDir::new().unwrap();
+    let root = tmpdir.path().join("skills");
+    for i in 0..130 {
+        write_skill(&root, &format!("skill-{i:03}"), "Test routing", "body");
+    }
+
+    let rendered = crate::render_available_skills_context(&root).unwrap();
+    assert_eq!(
+        rendered
+            .lines()
+            .filter(|line| line.starts_with("- skill-"))
+            .count(),
+        130,
+        "{rendered}"
+    );
+    assert!(!rendered.contains("additional skills omitted"));
+    assert!(rendered.chars().count() <= super::MIN_AVAILABLE_SKILLS_CHARS);
 }
 
 /// `Use when:` triggers survive shortening ahead of the summary — they are
