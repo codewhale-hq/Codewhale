@@ -1811,7 +1811,17 @@ fn contract_edit_not_found_includes_closest_match_snippet() {
     .expect_err("mismatch must fail");
     let message = error.to_string();
     assert!(
-        message.contains("Could not find the exact text in src/lib.rs."),
+        message.contains("Could not find the text in src/lib.rs."),
+        "{message}"
+    );
+    assert!(
+        message.contains("The old text must match the file exactly"),
+        "{message}"
+    );
+    assert!(message.contains("NFKC"), "{message}");
+    assert!(message.contains("normalized automatically"), "{message}");
+    assert!(
+        message.contains("per-line trailing whitespace"),
         "{message}"
     );
     assert!(message.contains("Closest match (lines 1-4"), "{message}");
@@ -1841,6 +1851,53 @@ fn contract_edit_not_found_includes_closest_match_snippet() {
     assert!(
         first_msg.contains("first differing line is line 1"),
         "{first_msg}"
+    );
+}
+
+#[test]
+fn contract_edit_not_found_for_multi_edit_names_the_edit_and_the_real_contract() {
+    let base = "alpha\nbeta\n";
+    let error = apply_contract_edits(
+        base,
+        &[
+            ContractEdit {
+                index: 0,
+                old_text: "alpha".to_string(),
+                new_text: "ALPHA".to_string(),
+            },
+            ContractEdit {
+                index: 1,
+                old_text: "beta with drifted indentation".to_string(),
+                new_text: "BETA".to_string(),
+            },
+        ],
+        "multi.txt",
+        false,
+    )
+    .expect_err("second-edit miss must fail the batch");
+    let message = error.to_string();
+    assert!(
+        message.contains("Could not find edits[1] in multi.txt."),
+        "{message}"
+    );
+    assert!(
+        message.contains("The oldText must match the file exactly"),
+        "{message}"
+    );
+    assert!(message.contains("NFKC"), "{message}");
+    assert!(message.contains("normalized automatically"), "{message}");
+    assert!(
+        message.contains("per-line trailing whitespace"),
+        "{message}"
+    );
+}
+
+#[test]
+fn edit_file_description_discloses_the_punctuation_and_line_ending_fallback() {
+    let d = EditFileTool.description();
+    assert!(
+        d.contains("punctuation/line-ending normalization fallbacks"),
+        "{d}"
     );
 }
 

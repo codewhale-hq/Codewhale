@@ -491,6 +491,17 @@ fn every_required_parameter_is_also_an_allowed_one() {
 }
 
 #[test]
+fn edit_description_discloses_only_the_contract_fallback() {
+    let d = EditTool.description();
+    assert!(d.contains("NFKC"));
+    assert!(d.contains("punctuation"));
+    assert!(d.contains("Unicode spaces"));
+    assert!(d.contains("trailing whitespace"));
+    assert!(d.contains("indentation is preserved"));
+    assert!(!d.contains("leading-whitespace-tolerant"));
+}
+
+#[test]
 fn primitive_schemas_are_separate_and_small_contract_shaped() {
     assert_eq!(ReadTool.name(), "read");
     assert_eq!(WriteTool.name(), "write");
