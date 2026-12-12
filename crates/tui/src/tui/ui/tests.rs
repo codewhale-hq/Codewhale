@@ -17668,8 +17668,16 @@ fn fixed_model_auto_thinking_skips_auto_model_router() {
     app.model = "deepseek-v4-pro".to_string();
     app.reasoning_effort = ReasoningEffort::Auto;
 
+    let identity = app.provider_identity.clone().unwrap_or_else(|| {
+        codewhale_runtime::config::ProviderIdentity::test_exact_identity(app.api_provider, "test")
+    });
+
     assert!(
-        !crate::tui::auto_router::should_resolve_auto_model_selection(&app),
+        !crate::tui::auto_router::effective_auto_model_selection(
+            &app,
+            &Config::default(),
+            &identity,
+        ),
         "fixed-model auto thinking must stay local instead of starting a hidden router request"
     );
 }
@@ -17680,10 +17688,44 @@ fn auto_model_still_uses_auto_model_router() {
     app.auto_model = true;
     app.reasoning_effort = ReasoningEffort::Auto;
 
+    let identity = app.provider_identity.clone().unwrap_or_else(|| {
+        codewhale_runtime::config::ProviderIdentity::test_exact_identity(app.api_provider, "test")
+    });
+
     assert!(
-        crate::tui::auto_router::should_resolve_auto_model_selection(&app),
+        crate::tui::auto_router::effective_auto_model_selection(
+            &app,
+            &Config::default(),
+            &identity,
+        ),
         "auto model still needs the router to choose the concrete model"
     );
+}
+
+#[test]
+fn literal_auto_provider_converges_auto_spelling_to_fixed_model() {
+    let mut config = Config::default();
+    config
+        .providers
+        .get_or_insert_with(Default::default)
+        .deepseek
+        .literal_auto = Some(true);
+    let identity = ProviderIdentity::test_exact_identity(ProviderKind::Deepseek, "deepseek");
+
+    let mut app = create_test_app();
+    app.auto_model = true;
+
+    assert!(
+        !crate::tui::auto_router::effective_auto_model_selection(&app, &config, &identity),
+        "literal_auto providers give `auto` a provider-specific meaning: the router must stay out"
+    );
+
+    // Without literal_auto the same app state still routes.
+    assert!(crate::tui::auto_router::effective_auto_model_selection(
+        &app,
+        &Config::default(),
+        &identity
+    ));
 }
 
 #[tokio::test]

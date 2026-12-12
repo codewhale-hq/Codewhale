@@ -1066,6 +1066,7 @@ impl ConfigToml {
             default_text_model: self.default_text_model.as_deref(),
             legacy_root_model: self.model.as_deref(),
             custom_models: self.custom_models.as_deref(),
+            literal_auto: provider_cfg.literal_auto.unwrap_or(false),
             codex_preferred_model: None,
             descriptor_default,
         });
@@ -1086,8 +1087,14 @@ impl ConfigToml {
                     Some(models) if !models.is_empty() => crate::route::RouteResolver::bundled()
                         .clone()
                         .with_configured_models(models, provider_identity, provider, &base_url)
-                        .resolve(&route_request),
-                    _ => crate::route::RouteResolver::bundled().resolve(&route_request),
+                        .resolve_with_literal_auto(
+                            &route_request,
+                            provider_cfg.literal_auto.unwrap_or(false),
+                        ),
+                    _ => crate::route::RouteResolver::bundled().resolve_with_literal_auto(
+                        &route_request,
+                        provider_cfg.literal_auto.unwrap_or(false),
+                    ),
                 };
                 (wire_id, None, route)
             }
@@ -1192,6 +1199,7 @@ pub struct ConfiguredModelInputs<'a> {
     pub default_text_model: Option<&'a str>,
     pub legacy_root_model: Option<&'a str>,
     pub custom_models: Option<&'a [crate::catalog::configured::ConfiguredModel]>,
+    pub literal_auto: bool,
     pub codex_preferred_model: Option<&'a dyn Fn() -> Option<String>>,
     pub descriptor_default: Option<&'a str>,
 }
@@ -1237,12 +1245,13 @@ pub fn resolve_model_for_configured_route(
     base_url: &str,
     custom_models: Option<&[crate::catalog::configured::ConfiguredModel]>,
     raw: &str,
+    literal_auto: bool,
 ) -> std::result::Result<crate::route::ResolvedModel, crate::route::RouteError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(crate::route::RouteError::EmptyModel);
     }
-    if !trimmed.eq_ignore_ascii_case("auto")
+    if (!trimmed.eq_ignore_ascii_case("auto") || literal_auto)
         && let Some(declared) = declared_configured_model(
             provider,
             provider_identity,
@@ -1264,7 +1273,7 @@ pub fn resolve_model_for_configured_route(
             is_auto: false,
         });
     }
-    crate::route::resolve_model(provider, raw, Some(base_url))
+    crate::route::resolve_model_with_literal_auto(provider, raw, Some(base_url), literal_auto)
 }
 
 #[must_use]
@@ -1352,6 +1361,7 @@ pub fn resolve_configured_model(inputs: &ConfiguredModelInputs<'_>) -> Configure
         base_url,
         inputs.custom_models,
         &raw,
+        inputs.literal_auto,
     );
     ConfiguredModelSelection {
         raw,

@@ -77,6 +77,15 @@ pub fn resolve_model(
     raw: &str,
     base_url: Option<&str>,
 ) -> Result<ResolvedModel, RouteError> {
+    resolve_model_with_literal_auto(provider, raw, base_url, false)
+}
+
+pub fn resolve_model_with_literal_auto(
+    provider: ProviderKind,
+    raw: &str,
+    base_url: Option<&str>,
+    literal_auto: bool,
+) -> Result<ResolvedModel, RouteError> {
     let pulled = crate::cloud_facts::overlay::pulled_registry();
     let offerings: &[ProviderModelOffering] = match pulled.as_deref() {
         Some(reg) => reg.compiled.route_offerings.as_slice(),
@@ -85,7 +94,15 @@ pub fn resolve_model(
     let naming = pulled
         .as_deref()
         .and_then(|reg| reg.compiled.naming.get(provider.as_str()));
-    resolve_model_against_offerings(provider, raw, base_url, offerings, &[], naming)
+    resolve_model_against_offerings(
+        provider,
+        raw,
+        base_url,
+        offerings,
+        &[],
+        naming,
+        literal_auto,
+    )
 }
 
 #[must_use]
@@ -183,12 +200,13 @@ fn resolve_model_against_offerings(
     offerings: &[ProviderModelOffering],
     configured_offerings: &[(String, ProviderModelOffering)],
     pulled_naming: Option<&CompiledNamingRules>,
+    literal_auto: bool,
 ) -> Result<ResolvedModel, RouteError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
         return Err(RouteError::EmptyModel);
     }
-    if trimmed.eq_ignore_ascii_case(AUTO_SENTINEL) {
+    if !literal_auto && trimmed.eq_ignore_ascii_case(AUTO_SENTINEL) {
         return Ok(ResolvedModel {
             logical: AUTO_SENTINEL.to_string(),
             wire_id: AUTO_SENTINEL.to_string(),
@@ -605,7 +623,15 @@ impl RouteResolver {
     /// Returns [`RouteError`] when the model is empty, the provider is invalid,
     /// or a clearly-foreign model is requested for a strict direct provider.
     pub fn resolve(&self, req: &RouteRequest) -> Result<ReadyRouteCandidate, RouteError> {
-        self.resolve_inner(req, false)
+        self.resolve_inner(req, false, false)
+    }
+
+    pub fn resolve_with_literal_auto(
+        &self,
+        req: &RouteRequest,
+        literal_auto: bool,
+    ) -> Result<ReadyRouteCandidate, RouteError> {
+        self.resolve_inner(req, false, literal_auto)
     }
 
     /// Resolve with catalog facts authenticated against this exact endpoint.
@@ -620,13 +646,22 @@ impl RouteResolver {
         &self,
         req: &RouteRequest,
     ) -> Result<ReadyRouteCandidate, RouteError> {
-        self.resolve_inner(req, true)
+        self.resolve_inner(req, true, false)
+    }
+
+    pub fn resolve_with_endpoint_catalog_authority_and_literal_auto(
+        &self,
+        req: &RouteRequest,
+        literal_auto: bool,
+    ) -> Result<ReadyRouteCandidate, RouteError> {
+        self.resolve_inner(req, true, literal_auto)
     }
 
     fn resolve_inner(
         &self,
         req: &RouteRequest,
         endpoint_catalog_authoritative: bool,
+        literal_auto: bool,
     ) -> Result<ReadyRouteCandidate, RouteError> {
         let pulled = self
             .follow_registry_overlay
@@ -643,6 +678,7 @@ impl RouteResolver {
             return self.resolve_scoped(
                 req,
                 endpoint_catalog_authoritative,
+                literal_auto,
                 active_offerings,
                 active_naming,
             );
@@ -681,6 +717,7 @@ impl RouteResolver {
         scoped.resolve_scoped(
             req,
             endpoint_catalog_authoritative,
+            literal_auto,
             &scoped.offerings,
             active_naming,
         )
@@ -690,6 +727,7 @@ impl RouteResolver {
         &self,
         req: &RouteRequest,
         endpoint_catalog_authoritative: bool,
+        literal_auto: bool,
         offerings: &[ProviderModelOffering],
         pulled_naming: Option<&CompiledNamingRules>,
     ) -> Result<ReadyRouteCandidate, RouteError> {
@@ -742,7 +780,7 @@ impl RouteResolver {
 
         // 3. `auto` is an opt-in sentinel: resolve to the provider default wire
         //    id without treating "auto" as a literal model name.
-        let is_auto = logical_model.is_auto();
+        let is_auto = logical_model.is_auto() && !literal_auto;
 
         // 4. Map the selector to a wire id within provider scope.
         //    Prefixed selectors are preserved VERBATIM as the wire id.
@@ -779,6 +817,7 @@ impl RouteResolver {
                 require_catalog_match,
                 offerings,
                 pulled_naming,
+                literal_auto,
             )?
         };
         let connection_base = req
@@ -1022,6 +1061,7 @@ impl RouteResolver {
         require_catalog_match: bool,
         offerings: &[ProviderModelOffering],
         pulled_naming: Option<&CompiledNamingRules>,
+        literal_auto: bool,
     ) -> Result<ResolvedOffering, RouteError> {
         let resolved = resolve_model_against_offerings(
             provider_kind,
@@ -1030,6 +1070,7 @@ impl RouteResolver {
             offerings,
             &self.configured_offerings,
             pulled_naming,
+            literal_auto,
         )?;
         if let Some(offering) = resolved.offering {
             return Ok(ResolvedOffering::from_offering(&offering));

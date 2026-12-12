@@ -65,10 +65,14 @@ impl CodewhaleClient {
         request: &MessageRequest,
         stream: bool,
     ) -> Result<(Value, Vec<String>)> {
-        let model = codewhale_config::route::resolve_model(
+        // Keep the provider's own casing for `auto` when the route opted
+        // into `literal_auto`: the same verbatim pass-through the OpenAI-style
+        // chat wire applies, so both wire formats agree on the wire model.
+        let model = codewhale_config::route::resolve_model_with_literal_auto(
             self.api_provider,
             &request.model,
             Some(&self.base_url),
+            self.literal_auto,
         )
         .map_or_else(
             |_| request.model.trim().to_string(),
@@ -2005,6 +2009,13 @@ mod tests {
     }
 
     fn anthropic_test_client(base_url: Option<&str>) -> CodewhaleClient {
+        anthropic_test_client_with_literal_auto(base_url, false)
+    }
+
+    fn anthropic_test_client_with_literal_auto(
+        base_url: Option<&str>,
+        literal_auto: bool,
+    ) -> CodewhaleClient {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let config = {
             let __cw_config_init_0_0 = Some("anthropic".to_string());
@@ -2012,6 +2023,7 @@ mod tests {
                 anthropic: codewhale_runtime::config::ProviderConfig {
                     api_key: Some("test-key".to_string()),
                     base_url: base_url.map(str::to_string),
+                    literal_auto: Some(literal_auto),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -4078,5 +4090,27 @@ mod tests {
             .await
             .expect_err("200 error envelope must surface as Err");
         assert!(err.to_string().contains("bad file"), "{err}");
+    }
+
+    /// The Anthropic Messages wire must honor `literal_auto` exactly like the
+    /// OpenAI-style chat wire: when the route opts in, the user's spelling of
+    /// `auto` reaches the provider verbatim instead of collapsing to the
+    /// local `auto` sentinel.
+    #[test]
+    fn anthropic_wire_keeps_auto_verbatim_when_literal_auto_is_enabled() {
+        let request = request_with("Auto", None, None, None);
+
+        let default_body = anthropic_test_client(None).build_anthropic_body(&request, true);
+        assert_eq!(
+            default_body["model"], "auto",
+            "without literal_auto the wire carries the local auto sentinel: {default_body}"
+        );
+
+        let literal_body = anthropic_test_client_with_literal_auto(None, true)
+            .build_anthropic_body(&request, true);
+        assert_eq!(
+            literal_body["model"], "Auto",
+            "literal_auto passes the provider's own auto spelling verbatim: {literal_body}"
+        );
     }
 }

@@ -891,6 +891,7 @@ impl ProviderDashboardRow {
                     config.custom_models.as_deref().unwrap_or_default(),
                     wire_override,
                     responses_profile_override,
+                    config.literal_auto_for(&identity),
                 )
             } else {
                 // Browsing a provider is a snapshot projection, not execution

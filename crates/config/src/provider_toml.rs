@@ -119,6 +119,8 @@ pub struct ProviderConfigToml {
     )]
     pub model_context_windows: BTreeMap<String, u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub literal_auto: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
     /// Wire dialect preference for dual-protocol vendors (DeepSeek, MiniMax,
     /// Model Studio): `openai` (Chat Completions, default) or `anthropic`
