@@ -1128,12 +1128,15 @@ fn is_request_user_input(name: &str) -> bool {
             snake.push(ch);
         }
     }
-    // The registry strips `_tool` up to twice before matching.
+    // The registry strips a tool suffix up to twice, and `tool` alone counts.
     let mut base = snake.as_str();
     for _ in 0..2 {
-        match base.strip_suffix("_tool") {
-            Some(stripped) => base = stripped,
-            None => break,
+        match ["_tool", "-tool", "tool"]
+            .iter()
+            .find_map(|suffix| base.strip_suffix(suffix))
+        {
+            Some(stripped) if !stripped.is_empty() => base = stripped,
+            _ => break,
         }
     }
     base == wanted

@@ -4619,27 +4619,38 @@ fn a_reused_provider_id_does_not_replay_an_earlier_turns_answer() {
 
 #[test]
 fn a_resumed_answer_recognises_another_spelling_of_the_tool_name() {
-    let call = Message {
-        role: Role::Assistant,
-        content: vec![ContentBlock::ToolUse {
-            execution_id: None,
-            id: "ask-alias".to_string(),
-            name: "RequestUserInput".to_string(),
-            input: serde_json::json!({
-                "questions": [{"id": "pick", "question": "Which?", "options": [{"label": "Ship it"}]}],
-            }),
-            caller: None,
-            thought_signature: None,
-        }],
-    };
-    let results = Message {
-        role: Role::User,
-        content: vec![answer_result("ask-alias", shipped_answer(), None)],
-    };
-    let transcript = vec![call.clone(), results];
-    let cells = super::history_cells_from_message_with_results(&call, &transcript);
-    let [HistoryCell::Tool(_), HistoryCell::Answer { content }] = cells.as_slice() else {
-        panic!("a spelling the engine resolved must still restore, got {cells:?}");
-    };
-    assert_eq!(content, "Ship it");
+    for spelling in [
+        "RequestUserInput",
+        "request-user-input",
+        "request_user_input_tool",
+        "request_user_inputtool",
+    ] {
+        let call = Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolUse {
+                execution_id: None,
+                id: format!("ask-{spelling}"),
+                name: spelling.to_string(),
+                input: serde_json::json!({
+                    "questions": [{"id": "pick", "question": "Which?", "options": [{"label": "Ship it"}]}],
+                }),
+                caller: None,
+                thought_signature: None,
+            }],
+        };
+        let results = Message {
+            role: Role::User,
+            content: vec![answer_result(
+                &format!("ask-{spelling}"),
+                shipped_answer(),
+                None,
+            )],
+        };
+        let transcript = vec![call.clone(), results];
+        let cells = super::history_cells_from_message_with_results(&call, &transcript);
+        let [HistoryCell::Tool(_), HistoryCell::Answer { content }] = cells.as_slice() else {
+            panic!("{spelling}: a spelling the engine resolved must still restore, got {cells:?}");
+        };
+        assert_eq!(content, "Ship it", "{spelling}");
+    }
 }
