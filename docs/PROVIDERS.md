@@ -702,10 +702,8 @@ endpoint.
 
 ### airub
 
-[airub](https://airub.ru) is an OpenAI-compatible API gateway available from
-Russia: one key reaches GPT, Claude, Gemini, Grok and other models, and the
-account is paid in roubles. Its [documentation](https://airub.ru/docs) is in
-Russian.
+[airub](https://airub.ru) provides an OpenAI-compatible API. Its
+[documentation](https://airub.ru/docs) is in Russian.
 
 airub has no bundled provider row, so pin it as a named OpenAI-compatible
 route in `config.toml`, as in the Tinker example above. Create a key in your
@@ -718,13 +716,13 @@ provider = "airub"
 kind = "openai-compatible"
 base_url = "https://api.airub.ru/v1"
 api_key_env = "AIRUB_API_KEY"
-model = "claude-sonnet-5-5"
+model = "model-id-from-your-list"
 ```
 
-Model IDs are unprefixed, for example `gpt-5.5`, `claude-sonnet-5-5` or
-`grok-4.7`. Set `model` to an ID that `GET https://api.airub.ru/v1/models`
-lists for your key. `gpt-5.4` is served only on OpenAI Responses; for that
-model add `wire = "responses"` to the table so requests go to
+Set `model` to an ID that `GET https://api.airub.ru/v1/models` lists for your
+key. Some models are served only on OpenAI Responses, as the
+[airub documentation](https://airub.ru/docs/clients/github-copilot) notes; for
+such a model add `wire = "responses"` to the table so requests go to
 `https://api.airub.ru/v1/responses`. Codewhale has no price data for this
 route, so cost stays unknown.
 
