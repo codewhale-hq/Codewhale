@@ -1123,51 +1123,18 @@ pub fn history_cells_from_message_in_workspace(
     cells
 }
 
-/// Whether a saved call asked `request_user_input`.
+/// Whether a saved call asked the built-in `request_user_input`.
 ///
-/// The engine resolves a tool name through a ladder, so several spellings of
-/// one name run and show their answer live while persisted history keeps what
-/// the model wrote. This walks the same ladder in the same order rather than a
-/// superset of it: a name the registry would not resolve must not be treated as
-/// this tool, and a name it does resolve must not be missed.
+/// Only the exact built-in name counts. The registry resolves other spellings
+/// to this tool when nothing else holds them, but a name as close as
+/// `request-user-input` is not reserved (`is_reserved_tool_name` compares
+/// case-insensitively only), so a plugin or dynamic tool can register it and
+/// return its own `{"answers": …}` shape. Normalising the name here would turn
+/// that tool's output into a message attributed to the person — words they
+/// never said, written into the verbatim record. Exactness is the guarantee that
+/// keeps a third party out of the person's voice.
 fn is_request_user_input(name: &str) -> bool {
-    let wanted = codewhale_tools::names::REQUEST_USER_INPUT_NAME;
-    // 1. ASCII case-insensitive exact.
-    if name.eq_ignore_ascii_case(wanted) {
-        return true;
-    }
-    // 2. lowercase, then hyphen/space → underscore. This runs before the
-    // CamelCase step, so `REQUEST-USER-INPUT` lands here, not there.
-    if name.to_lowercase().replace(['-', ' '], "_") == wanted {
-        return true;
-    }
-    // 3. CamelCase → snake_case.
-    let mut snake = String::with_capacity(name.len() + 4);
-    for ch in name.chars() {
-        if ch.is_uppercase() {
-            if !snake.is_empty() && !snake.ends_with('_') {
-                snake.push('_');
-            }
-            snake.extend(ch.to_lowercase());
-        } else {
-            snake.push(ch);
-        }
-    }
-    if snake == wanted {
-        return true;
-    }
-    // 4. Strip a tool suffix up to twice; `tool` alone counts.
-    let mut base = snake.as_str();
-    for _ in 0..2 {
-        let Some(stripped) = ["_tool", "-tool", "tool"]
-            .iter()
-            .find_map(|suffix| base.strip_suffix(suffix))
-        else {
-            break;
-        };
-        base = stripped;
-    }
-    base == wanted
+    name == codewhale_tools::names::REQUEST_USER_INPUT_NAME
 }
 
 // === Tool Cells ===

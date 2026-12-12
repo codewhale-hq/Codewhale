@@ -4649,11 +4649,15 @@ fn a_call_whose_earlier_twin_answered_alone_is_not_replayed() {
 }
 
 #[test]
-fn a_resumed_answer_recognises_another_spelling_of_the_tool_name() {
-    for spelling in [
+fn a_near_name_a_third_party_could_register_is_not_replayed_as_an_answer() {
+    // `is_reserved_tool_name` compares case-insensitively only, so a plugin or
+    // dynamic tool can own these and return its own `{"answers": …}` shape.
+    // Reading it as the person's words would put text they never said into the
+    // verbatim record.
+    for name in [
         "RequestUserInput",
-        "request-user-input",
         "REQUEST-USER-INPUT",
+        "request-user-input",
         "request_user_input_tool",
         "request_user_inputtool",
     ] {
@@ -4661,8 +4665,8 @@ fn a_resumed_answer_recognises_another_spelling_of_the_tool_name() {
             role: Role::Assistant,
             content: vec![ContentBlock::ToolUse {
                 execution_id: None,
-                id: format!("ask-{spelling}"),
-                name: spelling.to_string(),
+                id: format!("ask-{name}"),
+                name: name.to_string(),
                 input: serde_json::json!({
                     "questions": [{"id": "pick", "question": "Which?", "options": [{"label": "Ship it"}]}],
                 }),
@@ -4673,16 +4677,17 @@ fn a_resumed_answer_recognises_another_spelling_of_the_tool_name() {
         let results = Message {
             role: Role::User,
             content: vec![answer_result(
-                &format!("ask-{spelling}"),
+                &format!("ask-{name}"),
                 shipped_answer(),
                 None,
             )],
         };
         let transcript = vec![call.clone(), results];
         let cells = super::history_cells_from_message_with_results(&call, &transcript);
-        let [HistoryCell::Tool(_), HistoryCell::Answer { content }] = cells.as_slice() else {
-            panic!("{spelling}: a spelling the engine resolved must still restore, got {cells:?}");
+        let [HistoryCell::Tool(_)] = cells.as_slice() else {
+            panic!(
+                "{name}: a tool outside the built-in name must not speak for the person, got {cells:?}"
+            );
         };
-        assert_eq!(content, "Ship it", "{spelling}");
     }
 }
