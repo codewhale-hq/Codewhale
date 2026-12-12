@@ -1166,7 +1166,9 @@ pub fn resolve_runtime_route_for_identity(
     let configured_default = (config
         .active_provider_identity()
         .is_ok_and(|active| active == *original_identity)
-        && config.default_text_model.is_some())
+        && (config.default_text_model.is_some()
+            || (route_config.literal_auto_for(&identity)
+                && config.default_model_uses_root_default_text_model())))
     .then(|| config.default_model())
     .filter(|model| {
         let model = model.trim();

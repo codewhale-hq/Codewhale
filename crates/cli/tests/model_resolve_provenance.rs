@@ -555,3 +555,24 @@ fn without_literal_auto_the_lowercase_spelling_stays_the_sentinel() {
         "the existing case-sensitive report is unchanged off the switch: {upper:?}"
     );
 }
+
+#[test]
+fn named_provider_does_not_inherit_the_legacy_literal_auto_switch() {
+    let config = r#"provider = "relay"
+[providers.custom]
+kind = "openai-compatible"
+base_url = "https://legacy.example.test/v1"
+literal_auto = true
+[providers.relay]
+kind = "openai-compatible"
+base_url = "https://relay.example.test/v1"
+api_key = "k"
+"#;
+    let normal = resolve_with_config(config, &["auto"]);
+    assert_eq!(
+        normal.get("used_fallback").map(String::as_str),
+        Some("true")
+    );
+    let literal = resolve_with_config(&format!("{config}literal_auto = true\n"), &["Auto"]);
+    assert_eq!(literal.get("resolved").map(String::as_str), Some("Auto"));
+}

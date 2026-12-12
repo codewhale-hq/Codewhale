@@ -846,15 +846,11 @@ impl ProviderDashboardRow {
         // the generic catalog's unknown-model fallback.
         let route_base = config.base_url_for_route(&identity);
         let configured_model = configured_model.or_else(|| {
-            config
-                .default_text_model
-                .as_deref()
-                .filter(|model| {
-                    is_active
-                        && config.literal_auto_for(&identity)
-                        && model.trim().eq_ignore_ascii_case("auto")
-                })
-                .map(|model| model.trim().to_string())
+            (is_active
+                && config.literal_auto_for(&identity)
+                && config.default_model_uses_root_default_text_model())
+            .then(|| config.default_model())
+            .filter(|model| model.eq_ignore_ascii_case("auto"))
         });
         let declared_default = configured_model
             .as_deref()

@@ -6895,12 +6895,15 @@ fn route_literal_auto(
     kind: ProviderKind,
     identity: &str,
 ) -> bool {
-    providers
-        .extras
-        .get(identity)
-        .and_then(|table| table.get("literal_auto"))
-        .and_then(toml::Value::as_bool)
-        .unwrap_or_else(|| providers.for_provider(kind).literal_auto.unwrap_or(false))
+    if kind == ProviderKind::Custom && identity != kind.as_str() {
+        return providers
+            .extras
+            .get(identity)
+            .and_then(|table| table.get("literal_auto"))
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(false);
+    }
+    providers.for_provider(kind).literal_auto.unwrap_or(false)
 }
 
 fn run_model_command(
