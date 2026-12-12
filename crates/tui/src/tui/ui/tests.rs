@@ -34367,6 +34367,51 @@ fn backtrack_cut_index_skips_tool_result_user_messages() {
     assert_eq!(super::backtrack_api_cut_index(&app, 2), None);
 }
 
+/// An answer cell has no entry in `api_messages`, so it must not be counted
+/// as a prompt: doing so would shift every backtrack depth after it and could
+/// fail to resolve at all when the answered text matches an earlier prompt.
+#[test]
+fn backtrack_depths_ignore_answer_cells() {
+    let msgs = vec![
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text {
+                text: "Yes".into(),
+                cache_control: None,
+            }],
+        },
+        Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::Text {
+                text: "working".into(),
+                cache_control: None,
+            }],
+        },
+    ];
+    let mut app = create_test_app();
+    for msg in &msgs {
+        for cell in history_cells_from_message(msg) {
+            app.add_message(cell);
+        }
+    }
+    app.set_api_messages(Arc::new(msgs));
+    // The same text as the real prompt, so a naive text count would miscount.
+    app.add_message(crate::tui::history::HistoryCell::Answer {
+        content: "Yes".into(),
+    });
+
+    assert_eq!(
+        super::backtrack_api_cut_index(&app, 0),
+        Some(0),
+        "the only real prompt is the answer's neighbour, not the answer"
+    );
+    assert_eq!(
+        super::backtrack_api_cut_index(&app, 1),
+        None,
+        "the answer supplies no extra depth"
+    );
+}
+
 /// The idle BlueWhale needs 16 transcript rows. Everything above the
 /// transcript is paid out of those rows, so a rail strip that reserves a
 /// fixed band evicts the whale on exactly the terminal sizes the release
@@ -36668,6 +36713,140 @@ async fn notification_approval_settlement_retires_the_prompt_and_preserves_warni
             "Keep this receipt".into(),
             codewhale_palette::ChromeInk::Attention
         ))
+    );
+}
+
+#[test]
+fn a_delivered_choice_rejoins_the_transcript_as_the_persons_message() {
+    let _guard = crate::test_support::lock_test_env();
+    let mut app = create_test_app();
+    let before = app.history.len();
+
+    crate::tui::ui::record_user_input_answer(&mut app, "call-1", Some("Ship it".into()));
+
+    assert_eq!(app.history.len(), before + 1);
+    match app.history.last() {
+        Some(crate::tui::history::HistoryCell::Answer { content }) => {
+            assert_eq!(content, "Ship it");
+        }
+        other => panic!("expected an answer message, got {other:?}"),
+    }
+}
+
+/// A mid-turn flush finalizes the whole active cell, so it must not run while
+/// another call in the same assistant message is still working: it would clear
+/// the maps that card's completion needs and paint a late card below the
+/// answer. The answer then waits beside the card for the turn's own flush.
+#[test]
+fn an_answer_waiting_beside_running_work_does_not_finalize_that_work() {
+    let _guard = crate::test_support::lock_test_env();
+    let mut app = create_test_app();
+    let history_before = app.history.len();
+
+    crate::tui::tool_routing::handle_tool_call_started(
+        &mut app,
+        "call-1",
+        "request_user_input",
+        &serde_json::json!({"questions": []}),
+    );
+    crate::tui::tool_routing::handle_tool_call_started(
+        &mut app,
+        "call-2",
+        "read_file",
+        &serde_json::json!({"path": "src/lib.rs"}),
+    );
+    assert!(
+        app.exploring_entries.contains_key("call-2"),
+        "the exploring call is still tracked while it runs"
+    );
+
+    crate::tui::ui::record_user_input_answer(&mut app, "call-1", Some("Ship it".into()));
+
+    assert_eq!(
+        app.history.len(),
+        history_before,
+        "nothing is finalized while another call still runs"
+    );
+    assert!(
+        app.exploring_entries.contains_key("call-2"),
+        "the flush the answer skips is the one that would strand this entry"
+    );
+    let active = app.active_cell.as_ref().expect("active cell");
+    assert_eq!(active.entry_count(), 3);
+    assert!(
+        matches!(active.entries().last(), Some(crate::tui::history::HistoryCell::Answer { content }) if content == "Ship it"),
+        "the answer sits last, after both cards"
+    );
+
+    app.flush_active_cell();
+    let tail: Vec<_> = app.history[history_before..].to_vec();
+    assert_eq!(tail.len(), 3);
+    assert!(
+        matches!(&tail[2], crate::tui::history::HistoryCell::Answer { content } if content == "Ship it"),
+        "the turn's own flush keeps the answer after the cards"
+    );
+}
+
+#[test]
+fn an_answer_lands_after_the_call_that_asked_for_it_and_is_jumpable_at_once() {
+    let _guard = crate::test_support::lock_test_env();
+    let mut app = create_test_app();
+    app.add_message(crate::tui::history::HistoryCell::User {
+        content: "ask me something".into(),
+    });
+    let history_before = app.history.len();
+
+    crate::tui::tool_routing::handle_tool_call_started(
+        &mut app,
+        "call-1",
+        "request_user_input",
+        &serde_json::json!({"questions": []}),
+    );
+    assert_eq!(
+        app.active_cell
+            .as_ref()
+            .map_or(0, |active| active.entry_count()),
+        1,
+        "the call card is still in the active cell while it waits"
+    );
+
+    crate::tui::ui::record_user_input_answer(&mut app, "call-1", Some("Ship it".into()));
+
+    let tail: Vec<_> = app.history[history_before..].to_vec();
+    assert_eq!(tail.len(), 2, "the card and the answer, both in history");
+    assert!(
+        matches!(
+            tail.first(),
+            Some(crate::tui::history::HistoryCell::Tool(_))
+        ),
+        "the call card lands before its answer"
+    );
+    assert!(
+        matches!(&tail[1], crate::tui::history::HistoryCell::Answer { content } if content == "Ship it"),
+        "the answer is a real history cell while the turn is still running"
+    );
+    assert_eq!(
+        app.active_cell
+            .as_ref()
+            .map_or(0, |active| active.entry_count()),
+        0,
+        "the turn keeps running with an empty active cell"
+    );
+}
+
+#[test]
+fn a_skipped_question_adds_no_message_to_the_transcript() {
+    let _guard = crate::test_support::lock_test_env();
+    let mut app = create_test_app();
+    let before = app.history.len();
+
+    crate::tui::ui::record_user_input_answer(&mut app, "call-1", None);
+    crate::tui::ui::record_user_input_answer(&mut app, "call-1", Some("   ".into()));
+
+    assert_eq!(
+        app.history.len(),
+        before,
+        "nothing was said, so nothing joins the transcript"
     );
 }
 

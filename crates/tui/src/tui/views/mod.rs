@@ -1945,6 +1945,25 @@ impl ViewStack {
         tracing::debug!(target: "codewhale_tui::view_stack", action = "push_boxed", kind = ?kind, depth = self.views.len(), "view pushed");
     }
 
+    /// Bring an existing view to the top of the stack without rebuilding it.
+    ///
+    /// An unanswered question can be buried under other views. Re-pushing a
+    /// fresh `UserInputView` would lose the questions already answered in
+    /// this request, so the same boxed view is moved instead.
+    pub fn raise_matching(&mut self, predicate: impl Fn(&dyn ModalView) -> bool) -> bool {
+        let Some(index) = self.views.iter().position(|view| predicate(view.as_ref())) else {
+            return false;
+        };
+        if index + 1 == self.views.len() {
+            return true;
+        }
+        let top = self.top_identity();
+        let view = self.views.remove(index);
+        self.views.push(view);
+        self.note_top_change(top);
+        true
+    }
+
     pub(crate) fn top_model_picker(
         &mut self,
     ) -> Option<&mut crate::tui::model_picker::ModelPickerView> {

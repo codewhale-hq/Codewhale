@@ -3949,6 +3949,53 @@ pub(crate) fn apply_hotbar_setup_saved(
     app.needs_redraw = true;
 }
 
+/// Rejoin a delivered choice to the conversation as the person's own message.
+///
+/// A choice is something they said, so it belongs in the transcript rather
+/// than only inside the tool card that asked for it. As a real message it also
+/// becomes a jump target: the pinned prompt header carries it once it scrolls
+/// above the viewport, and a click returns to it.
+///
+/// The text is resolved before the request is settled, because settling drops
+/// the question headers the text is built from.
+///
+/// The call card that asked the question is still an active-cell entry while
+/// the turn is parked on it, so the answer must not simply be appended to
+/// history — it would paint above the very call that asked for it. Landing
+/// that card first and then appending the answer makes the answer a real
+/// history cell at once, so the pinned header can carry it and jump back to it
+/// while the turn is still running.
+///
+/// That flush is only taken when the answered card is the only thing the
+/// active cell holds. `flush_active_cell` finalizes the whole cell, not one
+/// entry: it clears `exploring_entries` and the completion timestamps a
+/// still-running sibling needs, and a card started after the flush would paint
+/// below the answer even though the model issued both calls in one message.
+/// A single entry that is not the answered call has the same problem — a
+/// nested `request_user_input` under `execute_tools` leaves `execute_tools`
+/// alone in the cell — so the test names the call rather than counting
+/// entries. A cell that holds other work keeps the answer beside its card, and
+/// the answer reaches history with the rest of the turn.
+pub(crate) fn record_user_input_answer(app: &mut App, tool_id: &str, answer: Option<String>) {
+    let Some(message) = answer
+        .filter(|content| !content.trim().is_empty())
+        .map(|content| HistoryCell::Answer { content })
+    else {
+        return;
+    };
+    let answered_alone = app.active_cell.as_ref().is_none_or(|active| {
+        active.is_empty()
+            || (active.entry_count() == 1 && active.entry_index_for_tool(tool_id).is_some())
+    });
+    if answered_alone {
+        app.flush_active_cell();
+        app.add_message(message);
+    } else if let Some(active_cell) = app.active_cell.as_mut() {
+        active_cell.push_untracked(message);
+        app.bump_active_cell_revision();
+    }
+}
+
 pub(crate) fn settle_user_input_request(app: &mut App, tool_id: &str) -> bool {
     app.retire_action_notices(Some(tool_id));
     let removed_view = app.view_stack.remove_user_input_by_id(tool_id);

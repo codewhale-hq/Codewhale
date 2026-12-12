@@ -44,6 +44,9 @@ pub enum ShellTier {
 pub enum LaunchAction {
     None,
     ConnectModel,
+    /// Reopen the unanswered `request_user_input` card at the top of the
+    /// stack, keeping any questions already answered in this request.
+    AnswerQuestion,
     /// The prominent new-session entry: begin a fresh session in the
     /// current workspace.
     NewSession,
@@ -230,6 +233,39 @@ fn home_card_rows(
             },
         );
     }
+    // An unanswered question outranks every other row: the engine is parked
+    // on this answer, so a person who wandered back to Home needs the way
+    // back to it before anything else on the card.
+    if let Some((_, request)) = app.pending_user_input_prompt.as_ref() {
+        // Every row that would replace the conversation is inert while the
+        // engine is parked here: switching sessions drops the pending request
+        // with the session that owns it. Only the way back to the question,
+        // the way back to the conversation, and surfaces that do not swap the
+        // session stay.
+        rows.retain(|row| {
+            !matches!(
+                row.id,
+                crate::tui::app::LaunchRowId::NewSession
+                    | crate::tui::app::LaunchRowId::Recent(_)
+                    | crate::tui::app::LaunchRowId::SeeAll
+                    | crate::tui::app::LaunchRowId::ShowRecent
+            )
+        });
+        rows.insert(
+            0,
+            LaunchCardRow {
+                id: crate::tui::app::LaunchRowId::AnswerQuestion,
+                label: tr(app.ui_locale, MessageId::UserInputActionRequired).into_owned(),
+                detail: request
+                    .questions
+                    .first()
+                    .map(|question| question.header.clone())
+                    .unwrap_or_default(),
+                prominent: false,
+                warning: true,
+            },
+        );
+    }
     rows
 }
 
@@ -349,6 +385,7 @@ pub fn refresh_launch_row_hitboxes(app: &mut App, area: Rect) {
 pub fn launch_row_click_action(id: &crate::tui::app::LaunchRowId) -> LaunchAction {
     match id {
         crate::tui::app::LaunchRowId::ConnectModel => LaunchAction::ConnectModel,
+        crate::tui::app::LaunchRowId::AnswerQuestion => LaunchAction::AnswerQuestion,
         crate::tui::app::LaunchRowId::NewSession => LaunchAction::NewSession,
         crate::tui::app::LaunchRowId::ReturnToSession => LaunchAction::ReturnToSession,
         crate::tui::app::LaunchRowId::Recent(session_id) => {
@@ -401,6 +438,40 @@ pub fn open_launch_resume_confirm(app: &mut App, session_id: &str) {
     );
     app.needs_redraw = true;
 }
+
+/// Bring the unanswered `request_user_input` card back to the front.
+///
+/// A question is answerable only when its card holds the top of the stack.
+/// The card can be buried under another view (a picker opened from the
+/// composer), and a failed or cancelled submit can leave the request pending
+/// with no card at all. Both cases need one way back, so this raises the
+/// existing card when there is one and otherwise rebuilds it from the
+/// request retained on [`App`].
+///
+/// Returns whether a question was actually waiting to be answered.
+pub fn reopen_pending_question(app: &mut App) -> bool {
+    let Some((tool_id, request)) = app.pending_user_input_prompt.clone() else {
+        return false;
+    };
+    let raised = app
+        .view_stack
+        .raise_matching(|view| view.user_input_request_id() == Some(tool_id.as_str()));
+    if !raised {
+        app.view_stack
+            .push(crate::tui::user_input::UserInputView::new(
+                tool_id,
+                request,
+                app.ui_locale,
+            ));
+    }
+    // The card was only a way station. Leaving Home visible would paint it
+    // back over the conversation as soon as the sheet closes, so the answer
+    // would land behind the card that sent the person to it.
+    app.launch.dismiss();
+    app.needs_redraw = true;
+    true
+}
+
 /// Run the card's highlighted row. Enter on the card is the list's runner;
 /// an untouched list runs nothing.
 pub fn run_launch_card_row(rows: &[LaunchCardRow], menu_selected: Option<usize>) -> LaunchAction {
@@ -1387,6 +1458,9 @@ struct LaunchFit {
     whats_new: usize,
     /// The "no model connected · run /provider" line (UX-3).
     setup: bool,
+    /// The unanswered-question row. Shed only after every other optional
+    /// line: the engine is parked on it.
+    question: bool,
     heading: bool,
     blanks: usize,
     shown: usize,
@@ -1408,6 +1482,7 @@ impl LaunchFit {
             + (self.notice as usize)
             + self.whats_new
             + (self.setup as usize)
+            + (self.question as usize)
             + self.blanks * self.gap
             + 1
             + (self.heading as usize)
@@ -1435,6 +1510,7 @@ fn launch_fit(
     whats_new: usize,
     extensions: usize,
     setup: bool,
+    question: bool,
 ) -> LaunchFit {
     let expanded = recent.is_some();
     let recent = recent.unwrap_or_default();
@@ -1445,6 +1521,7 @@ fn launch_fit(
         notice,
         whats_new,
         setup,
+        question,
         heading: expanded && (recent > 0 || has_more),
         blanks: if expanded { LAUNCH_SEPARATORS } else { 1 },
         shown: recent,
@@ -1483,6 +1560,7 @@ fn launch_fit(
             10 => fit.extensions = 0,
             11 => fit.see_all = false,
             12 => fit.setup = false,
+            13 => fit.question = false,
             _ => break,
         }
         step += 1;
@@ -1591,6 +1669,7 @@ fn build_launch_card(app: &App, area: Rect, build_version: &str) -> LaunchEmptyS
         whats_new_lines.len(),
         extensions.len(),
         no_model_connected,
+        app.pending_user_input_prompt.is_some(),
     );
     let ascii = crate::tui::color_compat::ascii_safe_enabled();
     let mark = if fit.brand && fit.context && !ascii {
@@ -1606,6 +1685,9 @@ fn build_launch_card(app: &App, area: Rect, build_version: &str) -> LaunchEmptyS
     let spacious = fit.blanks == LAUNCH_SEPARATORS;
     let visible: Vec<LaunchRecentEntry> = entries.into_iter().take(fit.shown).collect();
     let mut card_rows = home_card_rows(app, &visible, fit.see_all, fit.setup);
+    if !fit.question {
+        card_rows.retain(|row| row.id != crate::tui::app::LaunchRowId::AnswerQuestion);
+    }
     card_rows.extend(extensions.into_iter().take(fit.extensions));
 
     // The text column, in order. `None` is a blank row.
@@ -1964,7 +2046,8 @@ fn build_launch_card(app: &App, area: Rect, build_version: &str) -> LaunchEmptyS
 mod launch_card_tests {
     use super::{
         LAUNCH_CARD_MEASURE, LaunchAction, launch_empty_state, launch_fit, launch_recent_entries,
-        launch_rows_for_app, refresh_launch_row_hitboxes, run_launch_card_row, text_display_width,
+        launch_rows_for_app, refresh_launch_row_hitboxes, reopen_pending_question,
+        run_launch_card_row, text_display_width,
     };
     use crate::tui::app::{App, LaunchRecentSession, LaunchRowId};
     use codewhale_localization::{Locale, MessageId, tr};
@@ -2388,30 +2471,45 @@ mod launch_card_tests {
                     for (notice, whats_new) in [(false, 0), (true, 0), (false, 3), (true, 2)] {
                         for mcp in 0usize..=4 {
                             for setup in [false, true] {
-                                let fit = launch_fit(
-                                    height,
-                                    Some(recent),
-                                    has_more,
-                                    notice,
-                                    whats_new,
-                                    mcp,
-                                    setup,
-                                );
-                                assert!(fit.rows() <= height.max(1), "{height} {recent}: {fit:?}");
-                                assert!(fit.shown <= recent);
-                                assert!(fit.extensions <= mcp);
-                                if fit.shown < recent {
+                                for question in [false, true] {
+                                    let fit = launch_fit(
+                                        height,
+                                        Some(recent),
+                                        has_more,
+                                        notice,
+                                        whats_new,
+                                        mcp,
+                                        setup,
+                                        question,
+                                    );
                                     assert!(
-                                        fit.see_all || fit.rows() >= height,
-                                        "shed rows became unreachable: {fit:?}",
+                                        fit.rows() <= height.max(1),
+                                        "{height} {recent}: {fit:?}"
                                     );
-                                }
-                                if setup && !fit.setup {
-                                    assert_eq!(
-                                        (fit.shown, fit.extensions, fit.see_all),
-                                        (0, 0, false),
-                                        "the no-model line outlived other rows: {fit:?}",
-                                    );
+                                    assert!(fit.shown <= recent);
+                                    assert!(fit.extensions <= mcp);
+                                    if fit.shown < recent {
+                                        assert!(
+                                            fit.see_all || fit.rows() >= height,
+                                            "shed rows became unreachable: {fit:?}",
+                                        );
+                                    }
+                                    if setup && !fit.setup {
+                                        assert_eq!(
+                                            (fit.shown, fit.extensions, fit.see_all),
+                                            (0, 0, false),
+                                            "the no-model line outlived other rows: {fit:?}",
+                                        );
+                                    }
+                                    if question && !fit.question {
+                                        // The question row is the last optional
+                                        // line shed, so it goes only when the
+                                        // card has nothing left to give.
+                                        assert!(
+                                            !fit.setup && !fit.see_all && fit.whats_new == 0,
+                                            "the question row outlived a fuller card: {fit:?}"
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -2448,9 +2546,103 @@ mod launch_card_tests {
         assert!(text.contains("New session"));
         assert!(!text.contains("Recent"));
         assert!(!text.contains("No recent sessions"));
-        assert!(!launch_fit(24, Some(0), false, false, 0, 0, false).heading);
-        assert!(launch_fit(24, Some(0), true, false, 0, 0, false).heading);
-        assert!(launch_fit(24, Some(0), true, false, 0, 0, false).see_all);
+        assert!(!launch_fit(24, Some(0), false, false, 0, 0, false, false).heading);
+        assert!(launch_fit(24, Some(0), true, false, 0, 0, false, false).heading);
+        assert!(launch_fit(24, Some(0), true, false, 0, 0, false, false).see_all);
+    }
+
+    #[test]
+    fn a_pending_question_gets_its_own_row_and_reopens_its_card() {
+        let mut app = app_with_recent(&["Ship the launch card"], 1);
+        app.onboarding_needs_api_key = false;
+        refresh_launch_row_hitboxes(&mut app, Rect::new(0, 0, 100, 30));
+        assert!(!row_ids(&app).contains(&LaunchRowId::AnswerQuestion));
+
+        app.pending_user_input_prompt = Some((
+            "tool-call-1".to_string(),
+            codewhale_engine::tools::user_input::UserInputRequest {
+                require_typed_answers: false,
+                questions: vec![codewhale_engine::tools::user_input::UserInputQuestion {
+                    id: "pick".into(),
+                    header: "Which provider".into(),
+                    question: "Pick one".into(),
+                    detail: None,
+                    intent: None,
+                    options: Vec::new(),
+                    multi_select: false,
+                    allow_free_text: true,
+                }],
+            },
+        ));
+        refresh_launch_row_hitboxes(&mut app, Rect::new(0, 0, 100, 30));
+        let ids = row_ids(&app);
+        assert_eq!(ids.first(), Some(&LaunchRowId::AnswerQuestion), "{ids:?}");
+        assert!(
+            painted(&app, 100, 30)
+                .join("\n")
+                .contains("Action required")
+        );
+
+        // The row runs the same action the engine's question needs: the card
+        // is rebuilt from the retained request when the stack holds none.
+        assert_eq!(
+            run_launch_card_row(&launch_rows_for_app(&app), Some(0)),
+            LaunchAction::AnswerQuestion
+        );
+        assert!(reopen_pending_question(&mut app));
+        assert_eq!(
+            app.view_stack.top_kind(),
+            Some(crate::tui::views::ModalKind::UserInput)
+        );
+    }
+
+    #[test]
+    fn a_buried_question_is_raised_rather_than_rebuilt() {
+        let mut app = app_with_recent(&[], 0);
+        app.onboarding_needs_api_key = false;
+        app.pending_user_input_prompt = Some((
+            "tool-call-2".to_string(),
+            codewhale_engine::tools::user_input::UserInputRequest {
+                require_typed_answers: false,
+                questions: vec![codewhale_engine::tools::user_input::UserInputQuestion {
+                    id: "pick".into(),
+                    header: "Which provider".into(),
+                    question: "Pick one".into(),
+                    detail: None,
+                    intent: None,
+                    options: Vec::new(),
+                    multi_select: false,
+                    allow_free_text: true,
+                }],
+            },
+        ));
+        assert!(reopen_pending_question(&mut app));
+        // A second surface sits above the question, as a picker opened from
+        // the composer would.
+        app.view_stack.push(
+            crate::tui::launch_resume_confirm::LaunchResumeConfirmView::new(
+                "sess-1".to_string(),
+                "title".to_string(),
+                String::new(),
+                app.ui_locale,
+            ),
+        );
+        assert_eq!(
+            app.view_stack.top_kind(),
+            Some(crate::tui::views::ModalKind::LaunchResumeConfirm)
+        );
+
+        assert!(reopen_pending_question(&mut app));
+        assert_eq!(
+            app.view_stack.top_kind(),
+            Some(crate::tui::views::ModalKind::UserInput)
+        );
+        // Raising must move the one card: the surface that covered it comes
+        // back below, and no second question card is stacked underneath.
+        assert!(
+            app.view_stack
+                .contains_kind(crate::tui::views::ModalKind::LaunchResumeConfirm)
+        );
     }
 
     // --- the row reads as one object -----------------------------------
