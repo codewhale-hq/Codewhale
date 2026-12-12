@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "23a13d9eb9b0da7ef5c7a19a65cc51641dd2399c99cb4e4708c93bf10a4d32d1"
+    "sha256": "c3062f7b89d91c7cc14ce2d5662a1dbe673df53179426cae2df77e1167ef536f"
   },
   "features": [
     {
@@ -1062,6 +1062,32 @@
       "registryLine": 792
     },
     {
+      "id": "home-question-resume",
+      "name": "Answer-required row on Home",
+      "summary": "An unanswered request_user_input shows a row on Home that reopens the same question sheet.",
+      "status": "stable",
+      "surfaces": {
+        "tui": "stable"
+      },
+      "since": "unreleased",
+      "flag": null,
+      "docs": "docs/GUIDE.md",
+      "registryLine": 801
+    },
+    {
+      "id": "answer-message",
+      "name": "Answer as a transcript message",
+      "summary": "A chosen request_user_input answer becomes the person's own message and a pinned jump target, rebuilt on resume.",
+      "status": "stable",
+      "surfaces": {
+        "tui": "stable"
+      },
+      "since": "unreleased",
+      "flag": null,
+      "docs": "docs/GUIDE.md",
+      "registryLine": 811
+    },
+    {
       "id": "account-login",
       "name": "Account login",
       "summary": "Cancellable account sign-in inside the TUI; account sign-out preserves local model connections and work.",
@@ -1072,7 +1098,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 801
+      "registryLine": 821
     },
     {
       "id": "claude-org-billing",
@@ -1086,7 +1112,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/PROVIDERS.md",
-      "registryLine": 809
+      "registryLine": 829
     },
     {
       "id": "account-computer-files",
@@ -1099,7 +1125,7 @@
       "since": "0.10.2",
       "flag": null,
       "docs": null,
-      "registryLine": 818
+      "registryLine": 838
     },
     {
       "id": "context-anchors",
@@ -1112,7 +1138,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 827
+      "registryLine": 847
     },
     {
       "id": "window-pin",
@@ -1125,7 +1151,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 835
+      "registryLine": 855
     },
     {
       "id": "structured-copy",
@@ -1138,7 +1164,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 843
+      "registryLine": 863
     },
     {
       "id": "conversation-export",
@@ -1151,7 +1177,7 @@
       "since": "0.3.31",
       "flag": null,
       "docs": "docs/GUIDE.md#exporting-a-conversation",
-      "registryLine": 851
+      "registryLine": 871
     },
     {
       "id": "live-thinking",
@@ -1164,7 +1190,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 861
+      "registryLine": 881
     },
     {
       "id": "local-model-reasoning",
@@ -1179,7 +1205,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/LOCAL_MODEL_REASONING.md",
-      "registryLine": 869
+      "registryLine": 889
     },
     {
       "id": "workbar",
@@ -1192,7 +1218,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 879
+      "registryLine": 899
     },
     {
       "id": "terminal-dock",
@@ -1205,7 +1231,7 @@
       "since": "0.10.2",
       "flag": null,
       "docs": null,
-      "registryLine": 887
+      "registryLine": 907
     },
     {
       "id": "telemetry",
@@ -1218,7 +1244,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/TELEMETRY.md",
-      "registryLine": 898
+      "registryLine": 918
     },
     {
       "id": "docker",
@@ -1231,7 +1257,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/DOCKER.md",
-      "registryLine": 907
+      "registryLine": 927
     },
     {
       "id": "termux",
@@ -1244,7 +1270,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/TERMUX.md",
-      "registryLine": 916
+      "registryLine": 936
     },
     {
       "id": "harmonyos-native",
@@ -1257,7 +1283,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/HarmonyOS.md",
-      "registryLine": 925
+      "registryLine": 945
     },
     {
       "id": "chatgpt-plan-sign-in",
@@ -1272,7 +1298,7 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/PROVIDERS.md#sign-in-with-chatgpt",
-      "registryLine": 934
+      "registryLine": 954
     },
     {
       "id": "plugin-oauth-providers",
@@ -1287,7 +1313,7 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/PLUGIN_PROVIDERS.md",
-      "registryLine": 944
+      "registryLine": 964
     },
     {
       "id": "orcarouter-sign-in",
@@ -1302,7 +1328,7 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/PROVIDERS.md",
-      "registryLine": 954
+      "registryLine": 974
     },
     {
       "id": "merch-interest",
@@ -1317,7 +1343,7 @@
       "since": "unreleased",
       "flag": null,
       "docs": "web/lib/merch/README.md",
-      "registryLine": 965
+      "registryLine": 985
     },
     {
       "id": "local-whale-voice",
@@ -1331,7 +1357,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/RUNTIME_API.md#local-whale-voice",
-      "registryLine": 975
+      "registryLine": 995
     },
     {
       "id": "profile-constitution",
@@ -1345,7 +1371,7 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/RUNTIME_API.md#profile-constitution",
-      "registryLine": 985
+      "registryLine": 1005
     },
     {
       "id": "plugin-shell-install",
@@ -1358,7 +1384,7 @@
       "since": "0.10.2",
       "flag": null,
       "docs": "docs/PLUGINS.md",
-      "registryLine": 995
+      "registryLine": 1015
     },
     {
       "id": "herdr-agent-state",
@@ -1371,7 +1397,7 @@
       "since": "0.10.2",
       "flag": null,
       "docs": null,
-      "registryLine": 1005
+      "registryLine": 1025
     },
     {
       "id": "instruction-budgets",
@@ -1384,7 +1410,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#instruction-budget-instruction_budget-6526",
-      "registryLine": 1014
+      "registryLine": 1034
     },
     {
       "id": "github-action-review",
@@ -1397,7 +1423,7 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/GITHUB_ACTION.md",
-      "registryLine": 1024
+      "registryLine": 1044
     },
     {
       "id": "telegram-agent",
@@ -1410,7 +1436,7 @@
       "since": "0.8.53",
       "flag": null,
       "docs": "integrations/telegram-bridge/README.md",
-      "registryLine": 1034
+      "registryLine": 1054
     },
     {
       "id": "dingtalk-agent",
@@ -1423,7 +1449,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "integrations/dingtalk-bridge/README.md",
-      "registryLine": 1044
+      "registryLine": 1064
     },
     {
       "id": "compaction-archive-recall",
@@ -1436,7 +1462,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": null,
-      "registryLine": 1054
+      "registryLine": 1074
     },
     {
       "id": "usage-statistics",
@@ -1449,7 +1475,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#usage-and-execution-statistics",
-      "registryLine": 1063
+      "registryLine": 1083
     },
     {
       "id": "cache-call-receipts",
@@ -1462,7 +1488,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#usage-and-execution-statistics",
-      "registryLine": 1073
+      "registryLine": 1093
     },
     {
       "id": "local-proxy-fallback",
@@ -1476,7 +1502,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/INSTALL.md#a-local-proxy-that-closed-after-the-session-started",
-      "registryLine": 1083
+      "registryLine": 1103
     },
     {
       "id": "rate-limit-recovery",
@@ -1491,7 +1517,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/rate-limit-retries.md",
-      "registryLine": 1093
+      "registryLine": 1113
     },
     {
       "id": "custom-responses-profile",
@@ -1504,7 +1530,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/CONFIGURATION.md",
-      "registryLine": 1102
+      "registryLine": 1122
     },
     {
       "id": "native-runtime-attachment",
@@ -1517,7 +1543,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/NATIVE_RUNTIME.md",
-      "registryLine": 1112
+      "registryLine": 1132
     },
     {
       "id": "workspace-customizations",
@@ -1530,7 +1556,7 @@
       "since": "0.10.5",
       "flag": null,
       "docs": "docs/RUNTIME_API.md",
-      "registryLine": 1122
+      "registryLine": 1142
     }
   ]
 }

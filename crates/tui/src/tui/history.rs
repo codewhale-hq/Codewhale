@@ -161,6 +161,19 @@ pub enum HistoryCell {
     User {
         content: String,
     },
+    /// The choice a person made in a `request_user_input` sheet, rejoined to
+    /// the transcript under the call that asked.
+    ///
+    /// A distinct variant rather than `User` because several surfaces treat
+    /// every `User` cell as a real prompt that has a matching entry in
+    /// `api_messages`: `/undo` truncates at one, `Esc Esc` backtrack counts
+    /// them to find its cut index, and turn ranges start at one. An answer has
+    /// no such record — the engine holds it as a tool result — so counting it
+    /// as a prompt desyncs all three. It still renders and copies as a
+    /// message, and it is still a pinned-header jump target.
+    Answer {
+        content: String,
+    },
     Assistant {
         content: String,
         streaming: bool,
@@ -331,6 +344,7 @@ impl HistoryCell {
             HistoryCell::Tool(ToolCell::Exec(exec)) if exec.waiting.is_some() => false,
             HistoryCell::Tool(tool) => tool.status() == Some(ToolStatus::Running),
             HistoryCell::User { .. }
+            | HistoryCell::Answer { .. }
             | HistoryCell::System { .. }
             | HistoryCell::Error { .. }
             | HistoryCell::Thinking { .. }
@@ -426,6 +440,7 @@ impl HistoryCell {
     pub fn lines(&self, width: u16) -> Vec<Line<'static>> {
         match self {
             HistoryCell::User { content } => render_user_message(content, width, false),
+            HistoryCell::Answer { content } => render_user_message(content, width, false),
             HistoryCell::Assistant { content, streaming } => render_message(
                 ASSISTANT_GLYPH,
                 assistant_label_style_for(*streaming, /*low_motion*/ false),
@@ -590,6 +605,9 @@ impl HistoryCell {
             HistoryCell::User { content } => {
                 render_user_message(content, width, options.newest_user_turn)
             }
+            HistoryCell::Answer { content } => {
+                render_user_message(content, width, options.newest_user_turn)
+            }
             HistoryCell::Assistant { content, streaming } => {
                 let mut lines: Vec<Line<'static>> = render_message_with_copy_metadata_for_palette(
                     ASSISTANT_GLYPH,
@@ -667,6 +685,11 @@ impl HistoryCell {
         }
         let mut lines = match self {
             HistoryCell::User { content } => hard_break_copy_lines(render_user_message(
+                content,
+                options.prose_width(width),
+                options.newest_user_turn,
+            )),
+            HistoryCell::Answer { content } => hard_break_copy_lines(render_user_message(
                 content,
                 options.prose_width(width),
                 options.newest_user_turn,
@@ -752,6 +775,13 @@ impl HistoryCell {
     pub fn transcript_lines(&self, width: u16) -> Vec<Line<'static>> {
         match self {
             HistoryCell::User { content } => render_plain_message(
+                USER_GLYPH,
+                user_label_style(),
+                user_body_style(),
+                content,
+                width,
+            ),
+            HistoryCell::Answer { content } => render_plain_message(
                 USER_GLYPH,
                 user_label_style(),
                 user_body_style(),
@@ -866,6 +896,9 @@ pub fn history_cells_from_message_in_workspace(
     }
 
     let mut cells = Vec::new();
+    // Answers trail every card the message drew, where the live path leaves
+    // them: it appends to an active cell that already holds the whole message.
+    let mut deferred_answers: Vec<String> = Vec::new();
     let runtime_owned = codewhale_models::turn_classify::is_runtime_owned_user_message(msg);
 
     for (block_index, block) in msg.content.iter().enumerate() {
@@ -1000,34 +1033,125 @@ pub fn history_cells_from_message_in_workspace(
                 )));
             }
             ContentBlock::ToolUse { name, input, .. } => {
-                let restored = block
+                let key = block
                     .tool_call_key()
-                    .filter(|key| !key.as_str().trim().is_empty())
-                    .and_then(|key| {
-                        messages
-                            .iter()
-                            .flat_map(|message| &message.content)
-                            .find_map(|candidate| match candidate {
-                                ContentBlock::ToolResult {
-                                    content, is_error, ..
-                                } if candidate.tool_call_key() == Some(key) => {
-                                    Some(crate::tui::tool_routing::RestoredToolResult {
-                                        content: content.as_str(),
-                                        is_error: *is_error,
-                                    })
-                                }
-                                _ => None,
-                            })
-                    });
+                    .filter(|key| !key.as_str().trim().is_empty());
+                let restored = key.and_then(|key| {
+                    messages
+                        .iter()
+                        .flat_map(|message| &message.content)
+                        .find_map(|candidate| match candidate {
+                            ContentBlock::ToolResult {
+                                content, is_error, ..
+                            } if candidate.tool_call_key() == Some(key) => {
+                                Some(crate::tui::tool_routing::RestoredToolResult {
+                                    content: content.as_str(),
+                                    is_error: *is_error,
+                                })
+                            }
+                            _ => None,
+                        })
+                });
                 cells.push(crate::tui::tool_routing::restored_tool_cell(
                     name, input, restored, workspace, locale,
                 ));
+                // A provider id is only unique within one request. Legacy
+                // history falls back to it, so two turns can carry the same
+                // one and a plain first-match would replay the other turn's
+                // choice as this person's words. Both halves have to be unique
+                // for this key: one call and one result. Counting only results
+                // still pairs a reused id when the later call has no result yet.
+                let unique_reply = key.and_then(|key| {
+                    let all: Vec<&ContentBlock> = messages
+                        .iter()
+                        .flat_map(|message| &message.content)
+                        .filter(|candidate| candidate.tool_call_key() == Some(key))
+                        .collect();
+                    let calls = all
+                        .iter()
+                        .filter(|candidate| matches!(candidate, ContentBlock::ToolUse { .. }))
+                        .count();
+                    let replies = all
+                        .iter()
+                        .filter(|candidate| matches!(candidate, ContentBlock::ToolResult { .. }))
+                        .count();
+                    if calls != 1 || replies != 1 {
+                        return None;
+                    }
+                    all.iter().find_map(|candidate| match candidate {
+                        ContentBlock::ToolResult {
+                            content, is_error, ..
+                        } => Some((content.as_str(), *is_error)),
+                        _ => None,
+                    })
+                });
+                if is_request_user_input(name)
+                    && let Some((content, is_error)) = unique_reply
+                    && is_error != Some(true)
+                    && let Some(answer) =
+                        crate::tui::user_input::restored_answer_text(input, content)
+                {
+                    deferred_answers.push(answer);
+                }
             }
             _ => {}
         }
     }
 
+    cells.extend(
+        deferred_answers
+            .into_iter()
+            .map(|content| HistoryCell::Answer { content }),
+    );
+
     cells
+}
+
+/// Whether a saved call asked `request_user_input`.
+///
+/// The engine resolves a tool name through a ladder, so several spellings of
+/// one name run and show their answer live while persisted history keeps what
+/// the model wrote. This walks the same ladder in the same order rather than a
+/// superset of it: a name the registry would not resolve must not be treated as
+/// this tool, and a name it does resolve must not be missed.
+fn is_request_user_input(name: &str) -> bool {
+    let wanted = codewhale_tools::names::REQUEST_USER_INPUT_NAME;
+    // 1. ASCII case-insensitive exact.
+    if name.eq_ignore_ascii_case(wanted) {
+        return true;
+    }
+    // 2. lowercase, then hyphen/space → underscore. This runs before the
+    // CamelCase step, so `REQUEST-USER-INPUT` lands here, not there.
+    if name.to_lowercase().replace(['-', ' '], "_") == wanted {
+        return true;
+    }
+    // 3. CamelCase → snake_case.
+    let mut snake = String::with_capacity(name.len() + 4);
+    for ch in name.chars() {
+        if ch.is_uppercase() {
+            if !snake.is_empty() && !snake.ends_with('_') {
+                snake.push('_');
+            }
+            snake.extend(ch.to_lowercase());
+        } else {
+            snake.push(ch);
+        }
+    }
+    if snake == wanted {
+        return true;
+    }
+    // 4. Strip a tool suffix up to twice; `tool` alone counts.
+    let mut base = snake.as_str();
+    for _ in 0..2 {
+        let Some(stripped) = ["_tool", "-tool", "tool"]
+            .iter()
+            .find_map(|suffix| base.strip_suffix(suffix))
+        else {
+            break;
+        };
+        base = stripped;
+    }
+    base == wanted
 }
 
 // === Tool Cells ===
