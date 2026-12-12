@@ -172,6 +172,7 @@ fn visible_message_window(world: &CoreCommandWorld) -> String {
         .iter()
         .filter_map(|cell| match cell {
             HistoryCell::User { content }
+            | HistoryCell::Answer { content }
             | HistoryCell::Assistant { content, .. }
             | HistoryCell::System { content }
             | HistoryCell::Thinking { content, .. } => Some(content.clone()),
