@@ -34,6 +34,7 @@ DeepSeek 仍是默认提供商，但 `ProviderKind::ALL` 中的每个条目都�
 | WorldRouter | `https://inference-api.worldrouter.ai/v1` | `claude-sonnet-5-5`、`deepseek-v4-flash`、`gemini-4-neon` | `WORLDROUTER_API_KEY` |
 | TrustedRouter | `https://api.trustedrouter.com/v1` | `deepseek/deepseek-v4-flash`、`anthropic/claude-sonnet-4.5`；`trustedrouter/auto`（路由） | `TRUSTEDROUTER_API_KEY` |
 | Prime Intellect | `https://api.pinference.ai/api/v1` | `thinkingmachines/inkling-2-small`、`z-ai/glm-5.4`、`deepseek/deepseek-v4.1-flash-1017` | `PRIME_API_KEY` |
+| Inference.net | `https://api.inference.net/v1` | `deepseek-v4.1-flash-1017`、`glm-5.3`、`moonshotai/kimi-k3.1-pro` | `INFERENCE_API_KEY` |
 
 **内置提供商收录标准：** `provider_descriptors.json` 中的内置条目仅保留给 API 稳定、文档完善且有明确社区需求的成熟提供商。任何 OpenAI 兼容或 Anthropic 兼容端点都无需内置条目，可直接在 `config.toml` 中配置 `[providers.<name>]` 或在 `/provider` 中选择自定义立即使用。
 
@@ -50,6 +51,8 @@ Runcrate 是 OpenAI 兼容网关，一个密钥即可使用来自多家实验室
 Opper 是托管在欧盟的 OpenAI 兼容网关，一个密钥即可使用来自 50 多家提供商的 700 多个模型。`claude-sonnet-4-6` 这类不带前缀的池名称由 Opper 按请求选择路由；`anthropic/claude-sonnet-4-6` 这类 `provider/model` ID 则固定使用单条路由。Token 价格即模型提供商的价格，不加价。以带密钥请求 `GET https://api.opper.ai/v3/compat/models` 的结果为准，文档见 <https://docs.opper.ai/build/gateway/drop-in-sdks>。
 
 TrustedRouter 是 OpenAI 兼容网关，一个密钥即可使用来自多家实验室的模型。模型 ID 带厂商前缀，例如 `deepseek/deepseek-v4-flash`（默认）或 `anthropic/claude-sonnet-4.5`；`trustedrouter/auto` 会在多个模型之间路由每个请求。模型列表以公开的 `GET https://api.trustedrouter.com/v1/models` 为准。推理需要 `TRUSTEDROUTER_API_KEY`；公开列表请求成功并不代表密钥有效。
+
+Inference.net（`inference-net`，别名 `inferencenet`、`inference_net`）是 OpenAI 兼容端点，提供 `deepseek-v4.1-flash-1017`（默认）、`glm-5.3` 与 `moonshotai/kimi-k3.1-pro` 等模型。模型列表以公开的 `GET https://api.inference.net/v1/models` 为准。推理需要 `INFERENCE_API_KEY`；公开列表请求成功并不代表密钥有效。在 <https://inference.net/dashboard> 创建密钥，文档见 <https://inference.net/docs>。
 
 Prime Intellect（`prime`，别名 `prime-intellect`、`pinference`）是 OpenAI 兼容的无服务器推理与网关端点，提供 Prime 托管模型（如默认模型 `thinkingmachines/inkling-2-small`、`z-ai/glm-5.4`、`deepseek/deepseek-v4.1-flash-1017`）及多厂商网关模型。模型列表以公开的 `GET https://api.pinference.ai/api/v1/models` 为准，Codewhale 会自动过滤向量、重排、语音转写与决策类非对话条目，并解析目录中的百万 token 价格、上下文上限、模态与推理能力。推理需要带 Inference 权限范围的 `PRIME_API_KEY`（公开列表不能验证密钥）；团队计费账号可在 `[providers.prime.http_headers]` 中配置 `X-Prime-Team-ID`。文档见 <https://docs.primeintellect.ai/inference/overview>。
 

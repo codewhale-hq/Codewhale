@@ -3637,6 +3637,29 @@
         "aliases": {},
         "wire_slugs": {}
       }
+    },
+    {
+      "id": "inference-net",
+      "label": "Inference.net",
+      "wire": "openai-compatible",
+      "base_url": "https://api.inference.net/v1",
+      "api_key_env": "INFERENCE_API_KEY",
+      "default_model": "deepseek-v4.1-flash-1017",
+      "discovery": "public_models_endpoint",
+      "docs_url": "https://inference.net/docs",
+      "credential_url": "https://inference.net/dashboard",
+      "guidance": "OpenAI-compatible endpoint (Chat Completions + public GET /v1/models). Model ids include deepseek-v4.1-flash-1017, glm-5.3, and moonshotai/kimi-k3.1-pro. Live /v1/models is the model authority. Store INFERENCE_API_KEY, not a raw key. A public listing does not verify the key.",
+      "aliases": [
+        "inferencenet",
+        "inference_net"
+      ],
+      "models": {
+        "ids": "catalog",
+        "accept": [],
+        "strip_prefixes": [],
+        "aliases": {},
+        "wire_slugs": {}
+      }
     }
   ],
   "constant_refs": {

@@ -500,6 +500,25 @@ mod tests {
     }
 
     #[test]
+    fn inference_net_is_a_descriptor_row() {
+        let row = provider_descriptor("inference-net").expect("inference-net");
+        assert_eq!(row.id, "inference-net");
+        assert_eq!(row.label, "Inference.net");
+        assert_eq!(row.wire, DescriptorWire::OpenaiCompatible);
+        assert_eq!(row.base_url, "https://api.inference.net/v1");
+        assert_eq!(row.api_key_env, "INFERENCE_API_KEY");
+        assert_eq!(row.default_model, "deepseek-v4.1-flash-1017");
+        assert_eq!(row.discovery, DescriptorDiscovery::PublicModelsEndpoint);
+        for alias in ["inferencenet", "inference_net"] {
+            assert_eq!(
+                provider_descriptor(alias).map(|item| item.id).as_deref(),
+                Some("inference-net"),
+                "alias {alias}"
+            );
+        }
+    }
+
+    #[test]
     fn prime_intellect_is_a_descriptor_row() {
         let row = provider_descriptor("prime").expect("prime");
         assert_eq!(row.id, "prime");
@@ -616,7 +635,7 @@ mod tests {
         // reusing its name; compatible-host lookup remains separately scoped.
         assert!(provider_descriptor("openai").is_none());
         assert!(provider_descriptor("deepseek").is_none());
-        assert_eq!(bundled_provider_descriptors().len(), 20);
+        assert_eq!(bundled_provider_descriptors().len(), 21);
         let wafer = provider_descriptor("wafer").expect("wafer");
         assert_eq!(wafer.base_url, "https://pass.wafer.ai/v1");
         assert_eq!(wafer.default_model, "GLM-5.3");
