@@ -2370,6 +2370,19 @@ async fn list_dir_refuses_post_plan_symlink_swap_for_workspace_and_outside_targe
     );
 }
 
+#[test]
+fn list_dir_description_pins_the_listing_cap_disclosure() {
+    let description = ListDirTool.description();
+    assert!(
+        description.contains("Over 500 entries"),
+        "the listing cap must stay disclosed: {description}"
+    );
+    assert!(
+        description.contains("`entries`, `listed_entries`, `total_entries` and `truncated`"),
+        "the truncation keys must stay disclosed: {description}"
+    );
+}
+
 #[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn non_strict_write_and_edit_refuse_credential_and_denied_pre_reads() {

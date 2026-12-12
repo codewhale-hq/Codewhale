@@ -5384,7 +5384,7 @@ impl ToolSpec for ListDirTool {
     }
 
     fn description(&self) -> &'static str {
-        "List entries in a workspace directory, bounded and sandbox-aware."
+        "List a workspace directory. Over 500 entries, returns an object with `entries`, `listed_entries`, `total_entries` and `truncated`."
     }
 
     fn input_schema(&self) -> Value {

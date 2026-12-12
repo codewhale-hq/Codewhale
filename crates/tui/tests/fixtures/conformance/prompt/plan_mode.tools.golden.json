@@ -181,7 +181,7 @@
   },
   {
     "name": "list_dir",
-    "description": "List entries in a workspace directory, bounded and sandbox-aware.",
+    "description": "List a workspace directory. Over 500 entries, returns an object with `entries`, `listed_entries`, `total_entries` and `truncated`.",
     "input_schema": {
       "properties": {
         "path": {
