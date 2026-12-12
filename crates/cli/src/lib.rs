@@ -6890,6 +6890,19 @@ fn project_config_model(workspace: &Path) -> Result<Option<String>> {
     }
 }
 
+fn route_literal_auto(
+    providers: &codewhale_config::ProvidersToml,
+    kind: ProviderKind,
+    identity: &str,
+) -> bool {
+    providers
+        .extras
+        .get(identity)
+        .and_then(|table| table.get("literal_auto"))
+        .and_then(toml::Value::as_bool)
+        .unwrap_or_else(|| providers.for_provider(kind).literal_auto.unwrap_or(false))
+}
+
 fn run_model_command(
     store: &mut ConfigStore,
     command: ModelCommand,
@@ -6976,6 +6989,7 @@ fn run_model_command(
                         &base,
                         store.config.custom_models.as_deref(),
                         model,
+                        route_literal_auto(&store.config.providers, kind, identity),
                     )
                     .map_err(|error| {
                         anyhow!(
@@ -7071,6 +7085,7 @@ fn run_model_command(
                     &base,
                     store.config.custom_models.as_deref(),
                     raw_arg,
+                    route_literal_auto(&store.config.providers, provider, identity),
                 )
                 .map_err(|error| {
                     anyhow!(
@@ -7090,7 +7105,9 @@ fn run_model_command(
             println!("provider: {identity}");
             println!(
                 "used_fallback: {}",
-                queried.is_none() || queried == Some("auto")
+                queried.is_none()
+                    || (!route_literal_auto(&store.config.providers, provider, identity)
+                        && queried == Some("auto"))
             );
             if let Some(canonical) = candidate.canonical_model() {
                 println!("canonical_model: {}", canonical.as_str());

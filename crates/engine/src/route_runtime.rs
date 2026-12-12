@@ -657,6 +657,7 @@ pub fn resolve_declared_model_candidate(
         models,
         None,
         None,
+        false,
     )
 }
 
@@ -699,6 +700,7 @@ pub fn resolve_declared_model_candidate_with_wire_override(
     models: &[codewhale_config::catalog::configured::ConfiguredModel],
     wire_override: Option<codewhale_config::provider::WireFormat>,
     responses_profile_override: Option<String>,
+    literal_auto: bool,
 ) -> Result<RouteCandidateResolution, String> {
     let (resolver, endpoint_catalog_authoritative, resolver_reads_models_dev) =
         live_route_resolver(provider, Some(identity), base_url);
@@ -717,6 +719,7 @@ pub fn resolve_declared_model_candidate_with_wire_override(
         resolver_reads_models_dev,
         wire_override,
         responses_profile_override,
+        literal_auto,
     )
 }
 
@@ -774,6 +777,7 @@ pub fn resolve_route_candidate_with_context_metadata_and_wire_override(
         resolver_reads_models_dev,
         wire_override,
         responses_profile_override,
+        false,
     )
 }
 
@@ -815,6 +819,7 @@ fn resolve_route_candidate_with_catalog_resolver(
     resolver_reads_models_dev: bool,
     wire_override: Option<codewhale_config::provider::WireFormat>,
     responses_profile_override: Option<String>,
+    literal_auto: bool,
 ) -> Result<RouteCandidateResolution, String> {
     let effective_base_url = base_url_override
         .as_deref()
@@ -840,9 +845,9 @@ fn resolve_route_candidate_with_catalog_resolver(
     // their provenance on it.
     let resolve = |request: &RouteRequest| {
         if endpoint_catalog_authoritative {
-            resolver.resolve_with_endpoint_catalog_authority(request)
+            resolver.resolve_with_endpoint_catalog_authority_and_literal_auto(request, literal_auto)
         } else {
-            resolver.resolve(request)
+            resolver.resolve_with_literal_auto(request, literal_auto)
         }
     };
     let route_error = |err: RouteError| route_error_text(provider, resolver_reads_models_dev, &err);
@@ -1238,6 +1243,7 @@ pub fn resolve_runtime_route_for_identity(
             true,
             wire_override,
             responses_profile_override.clone(),
+            route_config.literal_auto_for(&identity),
         )?
     } else {
         resolve_route_candidate_with_catalog_resolver(
@@ -1254,6 +1260,7 @@ pub fn resolve_runtime_route_for_identity(
             false,
             wire_override,
             responses_profile_override,
+            route_config.literal_auto_for(&identity),
         )?
     };
     let candidate = resolution.candidate;

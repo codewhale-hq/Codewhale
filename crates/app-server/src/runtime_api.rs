@@ -4271,6 +4271,7 @@ fn runtime_request_model(config: &Config, requested: Option<&str>) -> Result<Str
             &base_url,
             config.custom_models.as_deref(),
             model,
+            config.literal_auto_for(&identity),
         )
         .map(|resolved| resolved.wire_id)
         .map_err(|error| {

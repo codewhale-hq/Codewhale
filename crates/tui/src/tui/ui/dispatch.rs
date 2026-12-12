@@ -895,7 +895,11 @@ pub(crate) fn prepare_user_dispatch(
     let (app_route_identity, route_config) =
         app_scoped_runtime_config(app, config).map_err(anyhow::Error::msg)?;
 
-    let should_auto_resolve = auto_router::should_resolve_auto_model_selection(app);
+    // Providers with `literal_auto` give `auto` a provider-specific meaning:
+    // any spelling stays a fixed model selection instead of routing.
+    let auto_model_enabled =
+        auto_router::effective_auto_model_selection(app, &route_config, &app_route_identity);
+    let should_auto_resolve = auto_model_enabled;
     let auto_router_context = auto_router::recent_auto_router_context(&app.api_messages);
 
     // Capture the App state before any optimistic mutation so a failure can
@@ -972,7 +976,7 @@ pub(crate) fn prepare_user_dispatch(
         mode: app.mode,
         api_provider: app.api_provider,
         app_model: app.model.clone(),
-        auto_model: app.auto_model,
+        auto_model: auto_model_enabled,
         reasoning_effort: app.reasoning_effort,
         allow_shell: app.allow_shell,
         trust_mode: app.trust_mode,

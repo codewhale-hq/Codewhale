@@ -2596,6 +2596,8 @@ pub struct ProviderConfig {
     /// gateway can front models with heterogeneous windows.
     #[serde(default, alias = "modelContextWindows")]
     pub model_context_windows: Option<std::collections::BTreeMap<String, u32>>,
+    #[serde(default, alias = "literalAuto")]
+    pub literal_auto: Option<bool>,
     pub mode: Option<String>,
     /// Dual-wire dialect toggle: `openai` (default) or `anthropic`.
     /// Not a separate catalog provider — config only (DeepSeek / MiniMax /
@@ -5290,6 +5292,13 @@ impl Config {
         None
     }
 
+    #[must_use]
+    pub fn literal_auto_for(&self, identity: &ProviderIdentity) -> bool {
+        self.provider_config_for(identity)
+            .and_then(|entry| entry.literal_auto)
+            .unwrap_or(false)
+    }
+
     pub fn set_model_context_window_for(
         &mut self,
         identity: &ProviderIdentity,
@@ -5471,6 +5480,7 @@ impl Config {
             default_text_model: self.default_text_model.as_deref(),
             legacy_root_model: self.legacy_model.as_deref(),
             custom_models: self.custom_models.as_deref(),
+            literal_auto: self.literal_auto_for(identity),
             codex_preferred_model: (provider == ProviderKind::OpenaiCodex)
                 .then_some(&codex_preferred as &dyn Fn() -> Option<String>),
             descriptor_default,
@@ -10480,6 +10490,7 @@ fn merge_provider_config(base: ProviderConfig, override_cfg: ProviderConfig) -> 
         model_context_windows: override_cfg
             .model_context_windows
             .or(base.model_context_windows),
+        literal_auto: override_cfg.literal_auto.or(base.literal_auto),
         mode: override_cfg.mode.or(base.mode),
         wire: override_cfg.wire.or(base.wire),
         responses_profile: override_cfg.responses_profile.or(base.responses_profile),

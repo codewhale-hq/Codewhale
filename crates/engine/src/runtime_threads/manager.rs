@@ -16730,7 +16730,11 @@ impl RuntimeThreadManager {
                 && !requested_model.chars().any(|c| c.is_whitespace() || c.is_control()),
                 "The agent model requires an exact account provider and model");
         }
-        let auto_model = requested_model.trim().eq_ignore_ascii_case("auto");
+        let literal_auto = self
+            .provider_identity_for_thread(&cfg_snapshot, &route_thread)
+            .map(|identity| cfg_snapshot.literal_auto_for(&identity))
+            .unwrap_or(false);
+        let auto_model = !literal_auto && requested_model.trim().eq_ignore_ascii_case("auto");
         if !auto_model
             && let Ok(identity) = self.provider_identity_for_thread(&cfg_snapshot, &route_thread)
         {
