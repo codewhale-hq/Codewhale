@@ -1058,26 +1058,32 @@ pub fn history_cells_from_message_in_workspace(
                 // A provider id is only unique within one request. Legacy
                 // history falls back to it, so two turns can carry the same
                 // one and a plain first-match would replay the other turn's
-                // choice as this person's words. Rebuild only when the saved
-                // history holds exactly one result for this call.
+                // choice as this person's words. Both halves have to be unique
+                // for this key: one call and one result. Counting only results
+                // still pairs a reused id when the later call has no result yet.
                 let unique_reply = key.and_then(|key| {
-                    let mut matches =
-                        messages
-                            .iter()
-                            .flat_map(|message| &message.content)
-                            .filter(|candidate| {
-                                matches!(candidate, ContentBlock::ToolResult { .. })
-                                    && candidate.tool_call_key() == Some(key)
-                            });
-                    match (matches.next(), matches.next()) {
-                        (Some(result), None) => match result {
-                            ContentBlock::ToolResult {
-                                content, is_error, ..
-                            } => Some((content.as_str(), *is_error)),
-                            _ => None,
-                        },
-                        _ => None,
+                    let all: Vec<&ContentBlock> = messages
+                        .iter()
+                        .flat_map(|message| &message.content)
+                        .filter(|candidate| candidate.tool_call_key() == Some(key))
+                        .collect();
+                    let calls = all
+                        .iter()
+                        .filter(|candidate| matches!(candidate, ContentBlock::ToolUse { .. }))
+                        .count();
+                    let replies = all
+                        .iter()
+                        .filter(|candidate| matches!(candidate, ContentBlock::ToolResult { .. }))
+                        .count();
+                    if calls != 1 || replies != 1 {
+                        return None;
                     }
+                    all.iter().find_map(|candidate| match candidate {
+                        ContentBlock::ToolResult {
+                            content, is_error, ..
+                        } => Some((content.as_str(), *is_error)),
+                        _ => None,
+                    })
                 });
                 if is_request_user_input(name)
                     && let Some((content, is_error)) = unique_reply
@@ -1103,18 +1109,23 @@ pub fn history_cells_from_message_in_workspace(
 
 /// Whether a saved call asked `request_user_input`.
 ///
-/// The engine resolves a tool name case-insensitively and accepts the snake,
-/// hyphen, CamelCase and `_tool`-suffixed spellings, so a call the model wrote
-/// as `RequestUserInput` still ran and still showed its answer live. Persisted
-/// history keeps that spelling, so the replay has to recognise it too. This
-/// mirrors `ToolRegistry::resolve`'s normalisation rather than the registry
-/// itself, which the replay does not hold.
+/// The engine resolves a tool name through a ladder, so several spellings of
+/// one name run and show their answer live while persisted history keeps what
+/// the model wrote. This walks the same ladder in the same order rather than a
+/// superset of it: a name the registry would not resolve must not be treated as
+/// this tool, and a name it does resolve must not be missed.
 fn is_request_user_input(name: &str) -> bool {
     let wanted = codewhale_tools::names::REQUEST_USER_INPUT_NAME;
+    // 1. ASCII case-insensitive exact.
     if name.eq_ignore_ascii_case(wanted) {
         return true;
     }
-    // CamelCase and hyphen/space spellings collapse to the snake name.
+    // 2. lowercase, then hyphen/space → underscore. This runs before the
+    // CamelCase step, so `REQUEST-USER-INPUT` lands here, not there.
+    if name.to_lowercase().replace(['-', ' '], "_") == wanted {
+        return true;
+    }
+    // 3. CamelCase → snake_case.
     let mut snake = String::with_capacity(name.len() + 4);
     for ch in name.chars() {
         if ch.is_uppercase() {
@@ -1122,22 +1133,23 @@ fn is_request_user_input(name: &str) -> bool {
                 snake.push('_');
             }
             snake.extend(ch.to_lowercase());
-        } else if matches!(ch, '-' | ' ') {
-            snake.push('_');
         } else {
             snake.push(ch);
         }
     }
-    // The registry strips a tool suffix up to twice, and `tool` alone counts.
+    if snake == wanted {
+        return true;
+    }
+    // 4. Strip a tool suffix up to twice; `tool` alone counts.
     let mut base = snake.as_str();
     for _ in 0..2 {
-        match ["_tool", "-tool", "tool"]
+        let Some(stripped) = ["_tool", "-tool", "tool"]
             .iter()
             .find_map(|suffix| base.strip_suffix(suffix))
-        {
-            Some(stripped) if !stripped.is_empty() => base = stripped,
-            _ => break,
-        }
+        else {
+            break;
+        };
+        base = stripped;
     }
     base == wanted
 }

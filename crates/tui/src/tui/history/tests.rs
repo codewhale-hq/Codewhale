@@ -4618,10 +4618,34 @@ fn a_reused_provider_id_does_not_replay_an_earlier_turns_answer() {
 }
 
 #[test]
+fn a_call_whose_earlier_twin_answered_alone_is_not_replayed() {
+    let first_call = Message {
+        role: Role::Assistant,
+        content: vec![answer_call("call_0")],
+    };
+    let first_answer = Message {
+        role: Role::User,
+        content: vec![answer_result("call_0", shipped_answer(), None)],
+    };
+    // The reused id's second call has not answered, so the history holds one
+    // result for two calls.
+    let second_call = Message {
+        role: Role::Assistant,
+        content: vec![answer_call("call_0")],
+    };
+    let transcript = vec![first_call, first_answer, second_call.clone()];
+    let cells = super::history_cells_from_message_with_results(&second_call, &transcript);
+    let [HistoryCell::Tool(_)] = cells.as_slice() else {
+        panic!("two calls and one result must not replay the answered one, got {cells:?}");
+    };
+}
+
+#[test]
 fn a_resumed_answer_recognises_another_spelling_of_the_tool_name() {
     for spelling in [
         "RequestUserInput",
         "request-user-input",
+        "REQUEST-USER-INPUT",
         "request_user_input_tool",
         "request_user_inputtool",
     ] {
