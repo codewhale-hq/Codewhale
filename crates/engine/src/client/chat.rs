@@ -651,21 +651,9 @@ fn modelstudio_reasoning_effort_for_model(effort: &str) -> Option<&'static str> 
 /// `reasoning_effort: "none"` to the real endpoint, which documents no such tier
 /// on this wire. Scheme stays exact so an http downgrade cannot claim the
 /// dialect.
-///
-/// The host set deliberately includes the legacy typo host `api.deepseeki.com`,
-/// which `docs/REBRAND.md` records as not an official endpoint and kept only for
-/// existing configs (#1079). `deepseek_base_url_supports_strict_tools`, the beta
-/// path guard, and the Responses dialect all accept it too; excluding it here
-/// would make the same host DeepSeek for strict tools and Responses but not for
-/// reasoning, silently dropping the toggle those configs rely on.
 fn is_deepseek_chat_host(base_url: &str) -> bool {
-    reqwest::Url::parse(base_url.trim()).is_ok_and(|url| {
-        url.scheme() == "https"
-            && matches!(
-                url.host_str(),
-                Some("api.deepseek.com" | "api.deepseeki.com")
-            )
-    })
+    reqwest::Url::parse(base_url.trim())
+        .is_ok_and(|url| url.scheme() == "https" && url.host_str() == Some("api.deepseek.com"))
 }
 
 /// Final reasoning-control pass shared by streaming and non-streaming Chat
@@ -3757,10 +3745,7 @@ fn deepseek_base_url_supports_strict_tools(base_url: &str) -> bool {
     let trimmed = base_url.trim_end_matches('/').to_ascii_lowercase();
     let is_deepseek = trimmed == "https://api.deepseek.com"
         || trimmed == "https://api.deepseek.com/v1"
-        || trimmed == "https://api.deepseek.com/beta"
-        || trimmed == "https://api.deepseeki.com"
-        || trimmed == "https://api.deepseeki.com/v1"
-        || trimmed == "https://api.deepseeki.com/beta";
+        || trimmed == "https://api.deepseek.com/beta";
     !is_deepseek || trimmed.ends_with("/beta")
 }
 
