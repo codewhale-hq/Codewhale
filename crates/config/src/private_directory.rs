@@ -1037,9 +1037,11 @@ fn not_owned_hint(directory: &Path) -> String {
     )
 }
 
+/// Retries apply only when this call created the final component: observed transient denials are AV/indexer scans of freshly created directories.
 #[cfg(windows)]
 fn open_directory_for_owner_security(
     directory: &Path,
+    created_final: bool,
     open: impl Fn(u32) -> std::io::Result<File>,
     wait_before_retry: impl Fn(),
 ) -> Result<(File, bool)> {
@@ -1052,7 +1054,11 @@ fn open_directory_for_owner_security(
             crate::quote_os_path(directory)
         )
     };
-    let mut retries = WINDOWS_OPEN_DIRECTORY_ATTEMPTS - 1;
+    let mut retries = if created_final {
+        WINDOWS_OPEN_DIRECTORY_ATTEMPTS - 1
+    } else {
+        0
+    };
     let (final_directory, holds_write_owner) = loop {
         match open(access | WRITE_OWNER) {
             Ok(handle) => break (handle, true),
@@ -1149,7 +1155,7 @@ fn open_owned_directory(
         secure_options.open(directory)
     };
     let (final_directory, holds_write_owner) =
-        open_directory_for_owner_security(directory, open_final, || {
+        open_directory_for_owner_security(directory, created_final, open_final, || {
             std::thread::sleep(WINDOWS_OPEN_DIRECTORY_RETRY_PAUSE)
         })?;
     validate_windows_handle_path(&final_directory, directory, true)?;
@@ -1872,6 +1878,7 @@ mod windows_tests {
             let waits = Cell::new(0u32);
             let result = open_directory_for_owner_security(
                 &directory,
+                true,
                 |access| {
                     attempts.borrow_mut().push(access);
                     if recovers && waits.get() == 1 {
@@ -1923,6 +1930,7 @@ mod windows_tests {
         let attempts = Cell::new(0u32);
         let error = open_directory_for_owner_security(
             Path::new("credentials"),
+            true,
             |_| {
                 attempts.set(attempts.get() + 1);
                 Err(std::io::Error::from_raw_os_error(
@@ -1940,6 +1948,83 @@ mod windows_tests {
                 .and_then(std::io::Error::raw_os_error),
             Some(ERROR_SHARING_VIOLATION as i32),
         );
+    }
+
+    #[test]
+    fn owner_security_open_on_an_existing_directory_never_waits() {
+        use std::cell::{Cell, RefCell};
+        use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_READ, WRITE_DAC, WRITE_OWNER};
+
+        let narrow = FILE_GENERIC_READ | WRITE_DAC;
+        let strong = narrow | WRITE_OWNER;
+        let attempts = RefCell::new(Vec::new());
+        let waits = Cell::new(0u32);
+        let error = open_directory_for_owner_security(
+            Path::new("credentials"),
+            false,
+            |access| {
+                attempts.borrow_mut().push(access);
+                Err(std::io::Error::from_raw_os_error(
+                    ERROR_ACCESS_DENIED as i32,
+                ))
+            },
+            || waits.set(waits.get() + 1),
+        )
+        .expect_err("a denial of an existing directory fails without waiting");
+        assert_eq!(attempts.into_inner(), vec![strong, narrow]);
+        assert_eq!(waits.get(), 0);
+        assert_eq!(
+            error
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<std::io::Error>())
+                .and_then(std::io::Error::raw_os_error),
+            Some(ERROR_ACCESS_DENIED as i32),
+        );
+        assert!(
+            error
+                .chain()
+                .any(|cause| cause.to_string().contains("Take ownership of the folder")),
+            "the failure explains the not-owned state"
+        );
+    }
+
+    #[test]
+    fn owner_security_open_falls_back_immediately_without_waiting_when_narrow_open_succeeds() {
+        use std::cell::RefCell;
+        use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_READ, WRITE_DAC, WRITE_OWNER};
+
+        let root = tempfile::tempdir().expect("temporary root");
+        let directory = root.path().join("credentials");
+        fs::create_dir(&directory).expect("an existing directory");
+        let narrow = FILE_GENERIC_READ | WRITE_DAC;
+        let strong = narrow | WRITE_OWNER;
+        let attempts = RefCell::new(Vec::new());
+        let (handle, holds_write_owner) = open_directory_for_owner_security(
+            &directory,
+            false,
+            |access| {
+                attempts.borrow_mut().push(access);
+                if access & WRITE_OWNER != 0 {
+                    Err(std::io::Error::from_raw_os_error(
+                        ERROR_ACCESS_DENIED as i32,
+                    ))
+                } else {
+                    fs::OpenOptions::new()
+                        .access_mode(access)
+                        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                        .open(&directory)
+                }
+            },
+            || panic!("a successful fallback must not wait before retrying"),
+        )
+        .expect("the narrow fallback opens the existing directory");
+        assert!(!holds_write_owner);
+        assert_eq!(attempts.into_inner(), vec![strong, narrow]);
+        validate_windows_handle_path(&handle, &directory, true)
+            .expect("the fallback handle identifies the same directory");
     }
 }
 
