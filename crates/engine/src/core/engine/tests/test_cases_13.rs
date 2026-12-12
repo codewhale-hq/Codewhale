@@ -1709,14 +1709,24 @@ async fn todo_reminder_reaches_the_model_once_as_persisted_runtime_history() {
     assert_eq!(requests.len(), 19);
     for (index, request) in requests.iter().enumerate() {
         assert_eq!(request.system, requests[0].system);
-        assert_eq!(
-            request
-                .messages
-                .iter()
-                .filter(|m| *m == reminders[0])
-                .count(),
-            usize::from(index >= 9),
-            "request {index}"
-        );
+        let visible = request
+            .messages
+            .iter()
+            .filter(|message| message_text_of(message).contains("<codewhale:todo_snapshot>"))
+            .collect::<Vec<_>>();
+        assert_eq!(visible.len(), usize::from(index >= 9), "request {index}");
+        if let Some(message) = visible.first() {
+            assert_eq!(message.role, reminders[0].role);
+            let suffix = message
+                .content
+                .strip_prefix(reminders[0].content.as_slice())
+                .expect("the entire persisted reminder must reach the model");
+            assert!(
+                suffix.is_empty()
+                    || (index == 9
+                        && matches!(suffix, [ContentBlock::Text { text, .. }] if text.starts_with("\n[harness] "))),
+                "unexpected reminder suffix on request {index}"
+            );
+        }
     }
 }

@@ -3192,6 +3192,7 @@ async fn agent_mail_recovers_the_admitted_turn_at_the_attempt_limit() -> Result<
     claim.attempt_count = MAX_AGENT_MAIL_DELIVERY_ATTEMPTS;
     manager.store.save_agent_mail(&claim)?;
     drop(worker);
+    tokio::time::timeout(Duration::from_secs(10), manager.shutdown_and_wait()).await??;
     drop(manager);
 
     let reopened = test_manager(root)?;
