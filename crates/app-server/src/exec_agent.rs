@@ -3147,13 +3147,19 @@ pub async fn resolve_cli_exec_route(
     force_configured_route: bool,
     accounting_origin: Option<codewhale_engine::cost_status::NativeUsageOrigin>,
 ) -> Result<CliAutoRoute> {
+    let literal_auto = model.trim().eq_ignore_ascii_case("auto")
+        && config
+            .active_provider_identity()
+            .is_ok_and(|identity| config.literal_auto_for(&identity));
     let mut local_default = None;
     if let Ok(identity) = config.active_provider_identity()
         && identity.provider == codewhale_config::ProviderKind::Ollama
     {
         codewhale_engine::provider_lake::refresh_local_ollama_catalog(config, &identity).await;
         if codewhale_runtime::config::is_unresolved_local_ollama_model(model)
-            || (force_configured_route && model.trim().eq_ignore_ascii_case("auto"))
+            || (force_configured_route
+                && !literal_auto
+                && model.trim().eq_ignore_ascii_case("auto"))
         {
             local_default = Some(
                 codewhale_engine::route_runtime::resolve_runtime_route_for_identity(
@@ -3165,7 +3171,7 @@ pub async fn resolve_cli_exec_route(
         }
     }
     let model = local_default.as_deref().unwrap_or(model);
-    if force_configured_route && !model.trim().eq_ignore_ascii_case("auto") {
+    if literal_auto || (force_configured_route && !model.trim().eq_ignore_ascii_case("auto")) {
         let reasoning_effort = config
             .reasoning_effort()
             .map(codewhale_engine::reasoning_preference::ReasoningEffort::from_setting);
@@ -4712,6 +4718,31 @@ wire = "{wire}"
         assert!(message.contains("/provider"));
         assert!(message.contains("/model"));
         assert!(message.contains("/setup"));
+    }
+
+    #[tokio::test]
+    async fn cli_exec_preserves_literal_auto_on_fresh_and_resumed_routes() {
+        let mut config = Config::default();
+        let relay = config
+            .providers
+            .get_or_insert_with(Default::default)
+            .custom
+            .entry("fixture".to_string())
+            .or_default();
+        relay.kind = Some("openai-compatible".to_string());
+        relay.base_url = Some("http://127.0.0.1:9/v1".to_string());
+        relay.auth_mode = Some("none".to_string());
+        relay.model = Some("Auto".to_string());
+        relay.literal_auto = Some(true);
+        config.provider = Some("fixture".to_string());
+        for forced in [false, true] {
+            let route = resolve_cli_exec_route(&config, "Auto", "sample", forced, None)
+                .await
+                .unwrap();
+            assert!(!route.auto_model);
+            assert_eq!(route.model, "Auto");
+            assert_eq!(route.provider.key.as_str(), "fixture");
+        }
     }
 
     #[tokio::test]

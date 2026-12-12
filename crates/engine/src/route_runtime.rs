@@ -1237,7 +1237,8 @@ pub fn resolve_runtime_route_for_identity(
         // while preserving an explicit or saved real tag verbatim.
         let needs_local_default = provider == ProviderKind::Ollama
             && model_selector.or(saved_provider_model).is_none_or(|model| {
-                model.trim().eq_ignore_ascii_case("auto")
+                (!route_config.literal_auto_for(&identity)
+                    && model.trim().eq_ignore_ascii_case("auto"))
                     || codewhale_runtime::config::is_unresolved_local_ollama_model(model)
             });
         if needs_local_default && !catalog.endpoint_catalog_authoritative {
