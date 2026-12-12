@@ -896,6 +896,9 @@ pub fn history_cells_from_message_in_workspace(
     }
 
     let mut cells = Vec::new();
+    // Answers trail every card the message drew, where the live path leaves
+    // them: it appends to an active cell that already holds the whole message.
+    let mut deferred_answers: Vec<String> = Vec::new();
     let runtime_owned = codewhale_models::turn_classify::is_runtime_owned_user_message(msg);
 
     for (block_index, block) in msg.content.iter().enumerate() {
@@ -1053,16 +1056,23 @@ pub fn history_cells_from_message_in_workspace(
                     name, input, restored, workspace, locale,
                 ));
                 if name == codewhale_tools::names::REQUEST_USER_INPUT_NAME
+                    && restored.is_none_or(|restored| restored.is_error != Some(true))
                     && let Some(content) = restored.and_then(|restored| {
                         crate::tui::user_input::restored_answer_text(input, restored.content)
                     })
                 {
-                    cells.push(HistoryCell::Answer { content });
+                    deferred_answers.push(content);
                 }
             }
             _ => {}
         }
     }
+
+    cells.extend(
+        deferred_answers
+            .into_iter()
+            .map(|content| HistoryCell::Answer { content }),
+    );
 
     cells
 }

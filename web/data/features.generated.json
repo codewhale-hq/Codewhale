@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "a9752344a272ebb9bafb5066887527d0e3e457dfbbf5d189611653a33dc3955d"
+    "sha256": "3affe18fa93be49de40c39d969fbc257bc37713cb78e2ae53322026e107aab77"
   },
   "features": [
     {
@@ -1077,7 +1077,7 @@
     {
       "id": "answer-message",
       "name": "Answer as a transcript message",
-      "summary": "Live conversation only: the answer joins the transcript as the person's own message and a pinned jump target.",
+      "summary": "A chosen request_user_input answer becomes the person's own message and a pinned jump target, rebuilt on resume.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"

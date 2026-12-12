@@ -269,15 +269,17 @@ when it had been dropped entirely, it is rebuilt from the request and starts
 at the first question again.
 
 Your answer is recorded in the transcript as your own message, directly under
-the call that asked, so a choice stays readable after the sheet closes. In the
-live conversation it behaves like any prompt: the pinned header carries it once
-it scrolls above the viewport, and clicking that header returns to it. When the
-request asked more than one question, each answer is prefixed with the header
-that asked it; skipped questions are left out.
+the call that asked, so a choice stays readable after the sheet closes. It
+behaves like any prompt: the pinned header carries it once it scrolls above the
+viewport, and clicking that header returns to it. When the request asked more
+than one question, each answer is prefixed with the header that asked it;
+skipped questions are left out.
 
-The message itself is not part of the saved record. After `/resume` or a branch
-switch the choice is still visible as the result of the `request_user_input`
-call, but the separate message and its pinned jump target are gone.
+The message is rebuilt when a session is resumed, from the request and the
+answer saved with the call, so the choice and its jump target survive `/resume`
+and a branch switch. It is wording rather than a replayed recording: a saved
+answer that can no longer be read leaves the call and its result on screen
+without that message.
 
 The bottom chrome is configurable. Run `/statusline` to choose what is
 visible, or set `[tui].status_items` in `config.toml`. Each key owns exactly

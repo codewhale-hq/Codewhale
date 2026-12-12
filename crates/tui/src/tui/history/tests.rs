@@ -4457,3 +4457,108 @@ fn a_resumed_skipped_question_leaves_no_message_behind() {
         panic!("a skipped question is not an answer, got {cells:?}");
     };
 }
+
+fn answer_call(id: &str) -> ContentBlock {
+    ContentBlock::ToolUse {
+        execution_id: None,
+        id: id.to_string(),
+        name: "request_user_input".to_string(),
+        input: serde_json::json!({
+            "questions": [{"id": "pick", "header": "Pick", "question": "Which?", "options": [{"label": "Ship it"}]}],
+        }),
+        caller: None,
+        thought_signature: None,
+    }
+}
+
+fn answer_result(id: &str, content: String, is_error: Option<bool>) -> ContentBlock {
+    ContentBlock::ToolResult {
+        execution_id: None,
+        tool_use_id: id.to_string(),
+        content,
+        is_error,
+        content_blocks: None,
+    }
+}
+
+fn shipped_answer() -> String {
+    serde_json::json!({
+        "answers": [{"id": "pick", "kind": "choice", "label": "Ship it", "value": "Ship it"}],
+    })
+    .to_string()
+}
+
+#[test]
+fn a_resumed_answer_trails_every_card_from_the_same_message() {
+    let read = ContentBlock::ToolUse {
+        execution_id: None,
+        id: "read-1".to_string(),
+        name: "read_file".to_string(),
+        input: serde_json::json!({"path": "src/lib.rs"}),
+        caller: None,
+        thought_signature: None,
+    };
+    let call = Message {
+        role: Role::Assistant,
+        content: vec![answer_call("ask-1"), read],
+    };
+    let results = Message {
+        role: Role::User,
+        content: vec![
+            answer_result("ask-1", shipped_answer(), None),
+            answer_result("read-1", "file body".to_string(), None),
+        ],
+    };
+    let transcript = vec![call.clone(), results];
+    let cells = super::history_cells_from_message_with_results(&call, &transcript);
+    let [
+        HistoryCell::Tool(_),
+        HistoryCell::Tool(_),
+        HistoryCell::Answer { content },
+    ] = cells.as_slice()
+    else {
+        panic!("the answer must trail both cards, as the live path leaves it, got {cells:?}");
+    };
+    assert_eq!(content, "Ship it");
+}
+
+#[test]
+fn a_resumed_answer_with_a_failed_call_is_not_replayed() {
+    let call = Message {
+        role: Role::Assistant,
+        content: vec![answer_call("ask-1")],
+    };
+    let results = Message {
+        role: Role::User,
+        content: vec![answer_result("ask-1", shipped_answer(), Some(true))],
+    };
+    let transcript = vec![call.clone(), results];
+    let cells = super::history_cells_from_message_with_results(&call, &transcript);
+    let [HistoryCell::Tool(_)] = cells.as_slice() else {
+        panic!("a failed call recorded no answer, got {cells:?}");
+    };
+}
+
+#[test]
+fn a_resumed_answer_without_a_readable_request_is_not_replayed() {
+    let call = Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            execution_id: None,
+            id: "ask-1".to_string(),
+            name: "request_user_input".to_string(),
+            input: serde_json::json!({}),
+            caller: None,
+            thought_signature: None,
+        }],
+    };
+    let results = Message {
+        role: Role::User,
+        content: vec![answer_result("ask-1", shipped_answer(), None)],
+    };
+    let transcript = vec![call.clone(), results];
+    let cells = super::history_cells_from_message_with_results(&call, &transcript);
+    let [HistoryCell::Tool(_)] = cells.as_slice() else {
+        panic!("an undecodable request must not invent a headerless answer, got {cells:?}");
+    };
+}
