@@ -455,7 +455,13 @@ impl App {
         if let Some(identity) = &provider_identity {
             provider_models.insert(identity.key.to_string(), model.clone());
         }
-        let auto_model = model.trim().eq_ignore_ascii_case("auto");
+        // Providers with `literal_auto` give `auto` a provider-specific
+        // meaning: any spelling stays a fixed model selection.
+        let auto_model = provider_identity
+            .as_ref()
+            .map(|identity| !config.literal_auto_for(identity))
+            .unwrap_or(true)
+            && model.trim().eq_ignore_ascii_case("auto");
         // `settings.toml [enabled_models]` is no longer read (#6533): the
         // picker ranks by use, which this index derives from saved sessions.
         let route_usage = codewhale_engine::model_relevance::SharedRouteUsage::default();

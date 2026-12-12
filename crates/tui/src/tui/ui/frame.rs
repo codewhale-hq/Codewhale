@@ -965,7 +965,19 @@ pub(crate) fn build_preview_request_inputs(
         PreviewNextTurn, PreviewRequestInputs, PreviewUnresolved,
     };
 
-    let requested_model = if app.auto_model {
+    // Providers with `literal_auto` give `auto` a provider-specific meaning:
+    // any spelling stays a fixed model selection instead of routing. Resolve
+    // the scoped config up front so the preview agrees with turn dispatch.
+    let scoped_route = app_scoped_runtime_config(app, config);
+    let auto_model_enabled = match &scoped_route {
+        Ok((identity, route_config)) => {
+            auto_router::effective_auto_model_selection(app, route_config, identity)
+        }
+        // The async plan path reports the failure; keep the spelling-only
+        // semantics until then.
+        Err(_) => app.auto_model,
+    };
+    let requested_model = if auto_model_enabled {
         "auto".to_string()
     } else {
         app.model.clone()
@@ -982,19 +994,19 @@ pub(crate) fn build_preview_request_inputs(
         provenance: codewhale_engine::core::ops::UserInputProvenance::ExternalUser,
         requested_model,
         requested_reasoning: app.reasoning_effort.as_setting().to_string(),
-        auto_model: app.auto_model,
+        auto_model: auto_model_enabled,
         hypothetical_prompt_supplied: prompt_supplied,
         next_turn: None,
         unresolved: PreviewUnresolved::NoPrompt,
     };
 
     let Some(prompt) = hypothetical_prompt else {
-        if app.auto_model {
+        if auto_model_enabled {
             inputs.unresolved = PreviewUnresolved::AutoRouteNeedsPrompt;
         }
         return Box::pin(std::future::ready(inputs));
     };
-    if auto_router::should_resolve_auto_model_selection(app) {
+    if auto_model_enabled {
         inputs.unresolved = PreviewUnresolved::AutoRouteClassificationNotExecuted;
         return Box::pin(std::future::ready(inputs));
     }
@@ -1025,7 +1037,7 @@ pub(crate) fn build_preview_request_inputs(
     let goal_budget = app.goal.token_budget;
     let translation = app.translation_enabled;
     let verbosity = app.verbosity.clone();
-    let route = app_scoped_runtime_config(app, config);
+    let route = scoped_route;
     let provider = app.api_provider;
     let app_model = app.model.clone();
     let reasoning_effort = app.reasoning_effort;

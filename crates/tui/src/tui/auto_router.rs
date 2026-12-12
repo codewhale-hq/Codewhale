@@ -7,10 +7,21 @@
 
 use crate::tui::app::App;
 use codewhale_models::{ContentBlock, Message};
+use codewhale_runtime::config::{Config, ProviderIdentity};
 
-/// Whether the next turn should consult the auto-route flash model.
-pub(super) fn should_resolve_auto_model_selection(app: &App) -> bool {
-    app.auto_model
+/// Whether the next turn may treat `auto` as auto-routing.
+///
+/// Providers with `literal_auto` give the `auto` model name a
+/// provider-specific meaning, so every spelling of `auto` must stay a fixed
+/// model selection instead of starting a router request. Dispatch prepare
+/// and preview inputs both converge here so the TUI turn path agrees with
+/// the runtime-API path.
+pub(super) fn effective_auto_model_selection(
+    app: &App,
+    route_config: &Config,
+    identity: &ProviderIdentity,
+) -> bool {
+    !route_config.literal_auto_for(identity) && app.auto_model
 }
 
 /// Build a compact recent-context summary for the auto-route prompt.

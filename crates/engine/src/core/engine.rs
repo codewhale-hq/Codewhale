@@ -2408,6 +2408,27 @@ impl Engine {
         resolve_runtime_route_for_identity(&config, identity, Some(&self.session.model))
     }
 
+    /// Whether `auto` may act as auto-routing for `model` on the current
+    /// route.
+    ///
+    /// Providers with `literal_auto` give the `auto` model name a
+    /// provider-specific meaning, so every spelling stays a fixed model
+    /// selection. SetModel, SetRoute and SyncSession converge here so the
+    /// engine-side session state agrees with the route resolver.
+    fn effective_auto_model_for(&self, model: &str) -> bool {
+        let config = self
+            .authoritative_route_config
+            .as_ref()
+            .map(|config| config.read().clone())
+            .unwrap_or_else(|| self.api_config.clone());
+        let literal_auto = self
+            .api_provider_identity
+            .as_ref()
+            .map(|identity| config.literal_auto_for(identity))
+            .unwrap_or(false);
+        !literal_auto && model.trim().eq_ignore_ascii_case("auto")
+    }
+
     /// Create a new engine with the given configuration
     pub fn new(config: EngineConfig, api_config: &Config) -> (Self, EngineHandle) {
         Self::new_admitted(config, api_config, None)
@@ -4872,7 +4893,7 @@ impl Engine {
                                 &model,
                                 route_limits,
                             );
-                            self.session.auto_model = model.trim().eq_ignore_ascii_case("auto");
+                            self.session.auto_model = self.effective_auto_model_for(&model);
                             let switched = self.session.model != model;
                             if switched || self.active_route_limits != route_limits {
                                 self.active_context_window = None;
@@ -4909,7 +4930,7 @@ impl Engine {
                                     .await;
                             } else {
                                 self.session.auto_model =
-                                    self.session.model.trim().eq_ignore_ascii_case("auto");
+                                    self.effective_auto_model_for(&self.session.model);
                                 self.refresh_system_prompt_with_reason("model");
                                 self.emit_session_updated().await;
                                 if previous_model != self.session.model
@@ -5091,7 +5112,7 @@ impl Engine {
                             );
                             self.session.snapshot_source =
                                 Some(crate::core::ops::SessionSnapshotSource::control(control));
-                            self.session.auto_model = model.trim().eq_ignore_ascii_case("auto");
+                            self.session.auto_model = self.effective_auto_model_for(&model);
                             self.session.model = model;
                             self.session.workspace = workspace.clone();
                             self.current_mode = mode;
