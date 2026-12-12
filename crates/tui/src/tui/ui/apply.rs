@@ -864,7 +864,8 @@ pub(crate) async fn apply_model_picker_choice(
     }
     let target_provider = target_identity.provider;
     let target_key = target_identity.key.to_string();
-    let model_is_auto = model.trim().eq_ignore_ascii_case("auto");
+    let model_is_auto =
+        !config.literal_auto_for(&target_identity) && model.trim().eq_ignore_ascii_case("auto");
     let preserve_auto_effort =
         app.reasoning_effort_preference.is_some() || effort != previous_effort;
     if app.admitted_provider_identity().ok() != Some(&target_identity) {
@@ -3587,7 +3588,7 @@ pub(crate) async fn apply_active_model_context_window_override(
     };
     if app.auto_model
         || app.model.trim().is_empty()
-        || app.model.trim().eq_ignore_ascii_case("auto")
+        || (!app.uses_literal_auto() && app.model.trim().eq_ignore_ascii_case("auto"))
     {
         app.show_command_result(
             "Select a concrete model before setting a per-model context window override."
@@ -3725,7 +3726,7 @@ fn apply_validated_profile_config(
 ) {
     *config = next_config;
     app.config_profile = Some(profile.to_string());
-    app.configured_models = config.custom_models.clone().unwrap_or_default();
+    app.refresh_model_settings(config);
     app.refresh_notification_settings(config);
     app.set_provider_identity_record(route.identity.clone());
     app.billing_presentation = codewhale_engine::route_billing::for_route(config, &route.identity);
@@ -5529,6 +5530,7 @@ pub(crate) fn apply_loaded_session_with_goal(
         let _ = apply_goal_snapshot_to_app(app, &snapshot);
     }
     restore_loaded_session_provider(app, config, provider_identity)?;
+    app.refresh_model_settings(config);
     // Session records do not own a reasoning preference. `set_model_selection`
     // restores the raw explicit global preference for Auto (or releases an
     // implicit fixed-route default) instead of reusing normalized live state.
@@ -5763,7 +5765,7 @@ async fn apply_loaded_session_config_snapshot_inner(
             &previous_workspace,
         );
     *config = next_config;
-    app.configured_models = config.custom_models.clone().unwrap_or_default();
+    app.refresh_model_settings(config);
     codewhale_runtime::config::initialize_cloud_facts(config);
     app.refresh_notification_settings(config);
     Ok(LoadedSessionOutcome { respawn })

@@ -1894,6 +1894,32 @@ fn cycle_effort_scenario() {
 }
 
 #[test]
+fn literal_auto_selection_preserves_case_on_save_replay_and_route_changes() {
+    let mut config = Config::default();
+    config
+        .providers
+        .get_or_insert_with(Default::default)
+        .deepseek
+        .literal_auto = Some(true);
+    let mut app = App::new(test_options(false), &config);
+    app.set_provider_identity(ProviderKind::Deepseek, "deepseek");
+    for id in ["Auto", "AUTO", "auto"] {
+        app.set_model_selection(id.to_string());
+        assert!(!app.auto_model);
+        assert_eq!(app.model_selection_for_persistence(), id);
+        assert_eq!(app.cache_replay_target().unwrap().model, id);
+    }
+    app.set_provider_identity(ProviderKind::Openai, "openai");
+    app.set_model_selection("Auto".to_string());
+    assert!(app.auto_model);
+    assert_eq!(app.model_selection_for_persistence(), "auto");
+    app.set_provider_identity(ProviderKind::Deepseek, "deepseek");
+    app.refresh_model_settings(&Config::default());
+    app.set_model_selection("Auto".to_string());
+    assert!(app.auto_model);
+}
+
+#[test]
 fn set_model_selection_normalizes_codex_fixed_model_effort() {
     let mut app = App::new(test_options(false), &Config::default());
     app.api_provider = ProviderKind::OpenaiCodex;

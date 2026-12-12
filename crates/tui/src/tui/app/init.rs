@@ -444,7 +444,11 @@ impl App {
         // Remembered route choices were resolved once into Config. The
         // chooser and hotbar must not revive archived Settings values.
         let mut provider_models = HashMap::new();
+        let mut literal_auto_providers = std::collections::HashSet::new();
         for identity in config.provider_identities() {
+            if config.literal_auto_for(&identity) {
+                literal_auto_providers.insert(identity.key.to_string());
+            }
             if let Some(model) = config
                 .provider_config_for(&identity)
                 .and_then(|entry| entry.model.as_ref())
@@ -893,6 +897,7 @@ impl App {
             plugin_cta: crate::tui::plugin_suggestions::PluginCtaState::from_settings(&settings),
             model,
             provider_models,
+            literal_auto_providers,
             route_usage,
             configured_models: config.custom_models.clone().unwrap_or_default(),
             pinned_models: settings.pinned_models.clone(),

@@ -1960,7 +1960,9 @@ pub(super) async fn ready_provider_route(
     identity: &ProviderIdentity,
     model: Option<&str>,
 ) -> Result<crate::route_runtime::ResolvedRuntimeRoute> {
-    let model = model.filter(|model| !model.trim().eq_ignore_ascii_case("auto"));
+    let model = model.filter(|model| {
+        config.literal_auto_for(identity) || !model.trim().eq_ignore_ascii_case("auto")
+    });
     resolve_runtime_thread_route_for_identity(config, identity, model)?
         .preflight_async()
         .await
@@ -4437,7 +4439,9 @@ impl RuntimeThreadManager {
         thread: &ThreadRecord,
     ) -> Result<ResolvedRuntimeRoute> {
         let provider_identity = self.provider_identity_for_thread(config, thread)?;
-        if !thread.model.trim().eq_ignore_ascii_case("auto") {
+        if config.literal_auto_for(&provider_identity)
+            || !thread.model.trim().eq_ignore_ascii_case("auto")
+        {
             return resolve_runtime_thread_route_for_identity(
                 config,
                 &provider_identity,
@@ -10999,12 +11003,14 @@ impl RuntimeThreadManager {
                         .await
                         .map_err(anyhow::Error::msg)?;
                     }
-                    let current_model = self.get_thread(id).await?.model;
+                    let current = self.get_thread(id).await?;
                     let requested_model = req.model.clone().or_else(|| {
-                        current_model
-                            .trim()
-                            .eq_ignore_ascii_case("auto")
-                            .then_some(current_model)
+                        (current.model.trim().eq_ignore_ascii_case("auto")
+                            && !config.literal_auto_for(&identity)
+                            && self
+                                .provider_identity_for_thread(&config, &current)
+                                .is_ok_and(|previous| !config.literal_auto_for(&previous)))
+                        .then_some(current.model)
                     });
                     let route =
                         ready_provider_route(&config, &identity, requested_model.as_deref())
@@ -16710,7 +16716,10 @@ impl RuntimeThreadManager {
                 route_thread.model_provider_id = identity.persisted_id().map(str::to_string);
                 match req.model.as_deref() {
                     Some(model) => model.to_string(),
-                    None if thread.model.trim().eq_ignore_ascii_case("auto") => {
+                    None if thread.model.trim().eq_ignore_ascii_case("auto")
+                        && !cfg_snapshot.literal_auto_for(identity)
+                        && self.provider_identity_for_thread(&cfg_snapshot, &thread)
+                            .is_ok_and(|previous| !cfg_snapshot.literal_auto_for(&previous)) => {
                         thread.model.clone()
                     }
                     None => {

@@ -52,7 +52,7 @@ fn model<A: for<'a> TryFrom<ModelAction<'a>, Error = String>>(
     if name.eq_ignore_ascii_case("save-default") {
         return CommandResult::message(model.save_session_route_default());
     }
-    let selection = if trimmed.eq_ignore_ascii_case("auto") {
+    let selection = if !model.uses_literal_auto() && trimmed.eq_ignore_ascii_case("auto") {
         ModelSelection::Auto
     } else {
         ModelSelection::Named(name)

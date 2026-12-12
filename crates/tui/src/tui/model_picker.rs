@@ -2812,8 +2812,10 @@ fn picker_pins_for_app(app: &App) -> Vec<PinnedModel> {
 
 fn picker_model_rows_for_app(app: &App, config: &Config) -> Vec<ModelPickerRow> {
     let mut rows = Vec::new();
-    let auto_hint = auto_picker_hint(app, config);
-    push_auto_model_row(&mut rows, app, config, &auto_hint);
+    if !app.uses_literal_auto() {
+        let auto_hint = auto_picker_hint(app, config);
+        push_auto_model_row(&mut rows, app, config, &auto_hint);
+    }
     // One snapshot supplies both IDs, capabilities, and freshness so a cache
     // replacement cannot produce mixed-generation picker rows.
     let codex_roster = codex_model_cache::model_roster_for(config);
@@ -3242,7 +3244,10 @@ fn assign_default_sections(
         let Some(default) = default
             .as_deref()
             .map(str::trim)
-            .filter(|model| !model.is_empty() && !model.eq_ignore_ascii_case("auto"))
+            .filter(|model| {
+                !model.is_empty()
+                    && (config.literal_auto_for(&admitted) || !model.eq_ignore_ascii_case("auto"))
+            })
             .map(|model| {
                 picker_visible_model_id(
                     *provider,
@@ -3652,7 +3657,9 @@ fn provider_scoped_model_ids_for_app(app: &App, include_current_model: bool) -> 
     // `include_current_model` is for completion surfaces that do not have a
     // separate custom/current-model row.
     let mut models = Vec::new();
-    push_model_id(&mut models, "auto");
+    if !app.uses_literal_auto() {
+        push_model_id(&mut models, "auto");
+    }
     for id in provider_catalog_model_ids(
         app.api_provider,
         app.provider_identity_for_persistence(),

@@ -13718,7 +13718,7 @@ async fn stream_turn(
         let identity = config
             .active_provider_identity()
             .map_err(ApiError::bad_request)?;
-        if model.eq_ignore_ascii_case("auto")
+        if (!config.literal_auto_for(&identity) && model.eq_ignore_ascii_case("auto"))
             || provider_model_output_token_limit_for_api(&config, &identity, &model)
                 != codewhale_config::route::CapabilityState::Supported
         {

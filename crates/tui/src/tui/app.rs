@@ -1836,6 +1836,7 @@ pub struct App {
     /// Persisted model selections by provider name. Loaded from settings so
     /// `/model` and the picker can surface saved provider-specific choices.
     pub provider_models: HashMap<String, String>,
+    literal_auto_providers: std::collections::HashSet<String>,
     /// Which routes this person actually used recently (#6533): built from
     /// saved sessions off the UI thread at startup, bumped on route switches.
     /// The `/model` picker's default view ranks by it.
@@ -8021,8 +8022,23 @@ impl App {
             })
     }
 
+    pub(crate) fn refresh_model_settings(&mut self, config: &Config) {
+        self.configured_models = config.custom_models.clone().unwrap_or_default();
+        self.literal_auto_providers = config
+            .provider_identities()
+            .into_iter()
+            .filter(|identity| config.literal_auto_for(identity))
+            .map(|identity| identity.key.to_string())
+            .collect();
+    }
+
+    pub(crate) fn uses_literal_auto(&self) -> bool {
+        self.literal_auto_providers
+            .contains(self.provider_identity_for_persistence())
+    }
+
     pub fn set_model_selection(&mut self, model: String) {
-        let auto_model = model.trim().eq_ignore_ascii_case("auto");
+        let auto_model = !self.uses_literal_auto() && model.trim().eq_ignore_ascii_case("auto");
         let model_changed = self.model != model || self.auto_model != auto_model;
         self.model = if auto_model {
             "auto".to_string()
@@ -8070,7 +8086,9 @@ impl App {
     }
 
     pub fn model_selection_for_persistence(&self) -> String {
-        if self.auto_model || self.model.trim().eq_ignore_ascii_case("auto") {
+        if self.auto_model
+            || (!self.uses_literal_auto() && self.model.trim().eq_ignore_ascii_case("auto"))
+        {
             "auto".to_string()
         } else {
             self.model.clone()
@@ -8493,7 +8511,8 @@ impl App {
     pub(crate) fn cache_replay_target(&self) -> Option<CacheReplayTarget> {
         if !self.auto_model {
             let model = self.model.trim();
-            if model.is_empty() || model.eq_ignore_ascii_case("auto") {
+            if model.is_empty() || (!self.uses_literal_auto() && model.eq_ignore_ascii_case("auto"))
+            {
                 return None;
             }
             let base_url = (!self.active_route_base_url.trim().is_empty())
