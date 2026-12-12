@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Headless startup now refreshes provider-owned model lists in the background, including on a cold start. Thanks [@gaord](https://github.com/gaord) ([#7766](https://github.com/codewhale-hq/Codewhale/pull/7766)).
 - A provider that uses `Auto` as a literal model name can now opt in with `literal_auto`, including in the picker. Thanks [@gaord](https://github.com/gaord) ([#7767](https://github.com/codewhale-hq/Codewhale/pull/7767)).
 - Moonshot Chat requests respect the selected route’s thinking and tool choice rules, including K3.1 aliases. Thanks [@asto18089](https://github.com/asto18089) ([#7786](https://github.com/codewhale-hq/Codewhale/pull/7786)).
 - Return to an unanswered question from Home and jump back to a delivered answer, including after resume when the saved question and reply match. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7762](https://github.com/codewhale-hq/Codewhale/pull/7762), [#7789](https://github.com/codewhale-hq/Codewhale/pull/7789)).

@@ -2245,18 +2245,25 @@ pub(crate) fn open_runtime_threads_for_host(
     // its capabilities available to route resolution.
     codewhale_engine::models_dev_live::maybe_load_persisted_cache();
     codewhale_engine::provider_catalog_live::maybe_load_persisted_cache_for_config(config);
-    if let Ok(identity) = config.active_provider_identity()
-        && identity.provider == ProviderKind::Ollama
-        && let Ok(handle) = tokio::runtime::Handle::try_current()
-    {
-        let config = config.clone();
-        handle.spawn(async move {
-            codewhale_engine::provider_lake::refresh_local_ollama_catalog(&config, &identity).await;
-        });
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        if let Ok(identity) = config.active_provider_identity()
+            && identity.provider == ProviderKind::Ollama
+        {
+            let config = config.clone();
+            handle.spawn(async move {
+                codewhale_engine::provider_lake::refresh_local_ollama_catalog(&config, &identity)
+                    .await;
+            });
+        } else {
+            codewhale_engine::client::CodewhaleClient::spawn_active_provider_catalog_refresh(
+                config,
+            );
+        }
+        codewhale_engine::client::CodewhaleClient::spawn_configured_provider_catalog_refresh(
+            config,
+        );
     }
     codewhale_engine::models_dev_live::spawn_background_refresh();
-    codewhale_engine::client::CodewhaleClient::spawn_active_provider_catalog_refresh(config);
-    codewhale_engine::client::CodewhaleClient::spawn_configured_provider_catalog_refresh(config);
     Ok((manager, workshop_activation))
 }
 

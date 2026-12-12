@@ -223,7 +223,7 @@ fn config_with_loopback_and_unreachable_routes(loopback_endpoint: &str) -> Confi
     config
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn startup_probe_publishes_a_cold_loopback_roster_and_survives_an_unreachable_route()
 -> Result<()> {
     let _workshop = codewhale_runtime::active_workshop::active_workshop_test_guard();
