@@ -13140,6 +13140,10 @@ pub(crate) use context::filter_messages_mcp_server_instructions;
 use context::route_context_budget_for_provider;
 #[cfg(test)]
 use context::route_context_budget_for_route;
+/// Public for the same reason: read the route ceiling the main turn starts
+/// from (see the wrapper's doc for the input-accounting step hosts must
+/// mirror on shared-window routes).
+pub use context::route_effective_max_output_tokens;
 #[cfg(test)]
 pub use context::tool_result_context_view;
 use context::{
