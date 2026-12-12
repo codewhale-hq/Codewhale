@@ -205,7 +205,6 @@ const UNREACHABLE_ENDPOINT: &str = "http://127.0.0.1:9/unreachable/v1";
 
 fn config_with_loopback_and_unreachable_routes(loopback_endpoint: &str) -> Config {
     let mut config = Config::default();
-    config.provider = Some("loopback".to_string());
     let providers = config.providers.get_or_insert_with(Default::default);
     let loopback = providers.custom.entry("loopback".to_string()).or_default();
     loopback.kind = Some("openai-compatible".to_string());
@@ -220,6 +219,7 @@ fn config_with_loopback_and_unreachable_routes(loopback_endpoint: &str) -> Confi
     unreachable.base_url = Some(UNREACHABLE_ENDPOINT.to_string());
     unreachable.auth_mode = Some("none".to_string());
     unreachable.model = Some("unreachable-model".to_string());
+    config.provider = Some("loopback".to_string());
     config
 }
 

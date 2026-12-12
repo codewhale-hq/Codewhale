@@ -30632,7 +30632,6 @@ async fn update_fleet_worker_thread_model_enforces_worker_pool_before_save() -> 
 #[tokio::test]
 async fn ready_provider_route_preserves_explicit_literal_auto_over_a_saved_model() {
     let mut config = Config::default();
-    config.provider = Some("relay".to_string());
     let relay = config
         .providers
         .get_or_insert_with(Default::default)
@@ -30644,6 +30643,7 @@ async fn ready_provider_route_preserves_explicit_literal_auto_over_a_saved_model
     relay.auth_mode = Some("none".to_string());
     relay.model = Some("other-model".to_string());
     relay.literal_auto = Some(true);
+    config.provider = Some("relay".to_string());
     let identity = config.active_provider_identity().unwrap();
     let route = ready_provider_route(&config, &identity, Some("Auto"))
         .await

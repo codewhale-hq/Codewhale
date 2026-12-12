@@ -3588,7 +3588,7 @@ pub(crate) async fn apply_active_model_context_window_override(
     };
     if app.auto_model
         || app.model.trim().is_empty()
-        || (!app.uses_literal_auto() && app.model.trim().eq_ignore_ascii_case("auto"))
+        || app.model.trim().eq_ignore_ascii_case("auto")
     {
         app.show_command_result(
             "Select a concrete model before setting a per-model context window override."

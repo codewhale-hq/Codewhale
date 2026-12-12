@@ -8432,8 +8432,6 @@ api_key = "fixture-moonshot-key"
     fn provider_snapshot_honors_literal_auto_without_a_declared_model() {
         for saved in [None, Some("Auto".to_string())] {
             let mut config = Config::default();
-            config.provider = Some("gateway".to_string());
-            config.default_text_model = Some("Auto".to_string());
             let gateway = config
                 .providers
                 .get_or_insert_with(Default::default)
@@ -8445,6 +8443,8 @@ api_key = "fixture-moonshot-key"
             gateway.model = saved;
             gateway.auth_mode = Some("no-auth".to_string());
             gateway.literal_auto = Some(true);
+            config.provider = Some("gateway".to_string());
+            config.default_text_model = Some("Auto".to_string());
             let picker = ProviderPickerView::new(ProviderKind::Custom, &config);
             let row = picker
                 .rows
