@@ -48,7 +48,7 @@ jobs:
             echo "::error::Dispatch resolved to ${actual}, not requested ${EXPECTED_SHA}." >&2
             exit 1
           fi
-      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: dtolnay/rust-toolchain@1.120.0
       - uses: taiki-e/install-action@b6620ca104fb7b50dafa1109be9622abc1fdd381
         with:
           tool: cargo-nextest@0.9.151

@@ -98,7 +98,7 @@ jobs:
         if: inputs.os == 'windows-latest'
         shell: pwsh
         run: ./scripts/installer/installer-path-regression.tests.ps1 -AllowUserPathMutation
-      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: dtolnay/rust-toolchain@1.120.0
       - name: Install macOS LLVM tools
         if: inputs.os == 'macos-latest'
         run: rustup component add llvm-tools
@@ -327,7 +327,7 @@ jobs:
       - name: Point terminal failure diagnostics at the runner temp directory
         shell: bash
         run: echo "QA_PTY_DIAGNOSTICS_DIR=${RUNNER_TEMP}/pty-failures" >> "${GITHUB_ENV}"
-      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: dtolnay/rust-toolchain@1.120.0
       - name: Install Linux system dependencies
         if: inputs.os == 'ubuntu-latest'
         run: |
