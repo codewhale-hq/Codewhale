@@ -19,10 +19,10 @@ use codewhale_config::catalog::reviewed::constants::{
 };
 use codewhale_config::descriptors::defaults::{DEFAULT_KIMI_CODE_MODEL, DEFAULT_MOONSHOT_MODEL};
 use codewhale_runtime::config::{
-    KIMI_CODE_K31_MODELS, KIMI_CODE_MEMBERSHIP_MODELS, MOONSHOT_DIRECT_PLATFORM_MODELS,
-    MOONSHOT_KIMI_K31_MODELS, is_exact_direct_moonshot_k3_route, is_exact_kimi_code_k3_route,
-    is_exact_zai_chat_route, is_exact_zai_forced_thinking_route, is_exact_zai_tiered_effort_route,
-    is_kimi_code_k31_route, is_kimi_code_membership_model, is_kimi_k31_on_direct_platform_route,
+    KIMI_CODE_MEMBERSHIP_MODELS, MOONSHOT_DIRECT_PLATFORM_MODELS,
+    is_exact_direct_moonshot_k3_route, is_exact_kimi_code_k3_route, is_exact_zai_chat_route,
+    is_exact_zai_forced_thinking_route, is_exact_zai_tiered_effort_route, is_kimi_code_k31_route,
+    is_kimi_code_membership_model, is_kimi_k31_on_direct_platform_route,
     minimax_m3_route_uses_max_completion_tokens, moonshot_base_url_is_exact_direct_platform,
     moonshot_base_url_is_exact_kimi_code,
 };
@@ -3842,18 +3842,21 @@ fn moonshot_route_on_supported_vendor_route(
     if provider != ProviderKind::Moonshot {
         return false;
     }
+    if is_kimi_k31_on_direct_platform_route(provider, base_url, model)
+        || is_kimi_code_k31_route(provider, base_url, model)
+    {
+        return true;
+    }
     let model = model.trim();
     if moonshot_base_url_is_exact_direct_platform(base_url) {
         return MOONSHOT_DIRECT_PLATFORM_MODELS
             .iter()
-            .chain(MOONSHOT_KIMI_K31_MODELS.iter())
             .chain(std::iter::once(&MOONSHOT_KIMI_K2_7_CODE_HIGHSPEED_MODEL))
             .any(|id| model.eq_ignore_ascii_case(id));
     }
     if moonshot_base_url_is_exact_kimi_code(base_url) {
         return KIMI_CODE_MEMBERSHIP_MODELS
             .iter()
-            .chain(KIMI_CODE_K31_MODELS.iter())
             .any(|id| model.eq_ignore_ascii_case(id));
     }
     false
@@ -8792,6 +8795,16 @@ mod image_block_wire_tests {
     #[test]
     fn moonshot_named_choice_follows_effective_thinking() {
         for (base_url, model, effort) in [
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::MOONSHOT_KIMI_K31_PRO_MODEL,
+                Some("off"),
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::KIMI_CODE_K31_PRO_MODEL,
+                Some("off"),
+            ),
             (
                 codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
                 codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_MODEL,

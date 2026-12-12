@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Moonshot Chat requests respect the selected route’s thinking and tool choice rules, including K3.1 aliases. Thanks [@asto18089](https://github.com/asto18089) ([#7786](https://github.com/codewhale-hq/Codewhale/pull/7786)).
 - Return to an unanswered question from Home and jump back to a delivered answer, including after resume when the saved question and reply match. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7762](https://github.com/codewhale-hq/Codewhale/pull/7762), [#7789](https://github.com/codewhale-hq/Codewhale/pull/7789)).
 - Skill and plugin suggestions recognize C++, .NET and Chinese keywords in sentences. Thanks [@nurlanmnn](https://github.com/nurlanmnn) ([#7793](https://github.com/codewhale-hq/Codewhale/pull/7793)).
 - Windows retries a transient access denial only when opening a private directory it just created. Thanks [@asto18089](https://github.com/asto18089) ([#7782](https://github.com/codewhale-hq/Codewhale/pull/7782)).
