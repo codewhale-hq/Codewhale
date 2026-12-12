@@ -1064,42 +1064,43 @@ pub fn history_cells_from_message_in_workspace(
                 // choice as this person's words. Both halves have to be unique
                 // for this key: one call and one result. Counting only results
                 // still pairs a reused id when the later call has no result yet.
-                let unique_reply = key.and_then(|key| {
-                    let all: Vec<&ContentBlock> = messages
-                        .iter()
-                        .flat_map(|message| &message.content)
-                        .filter(|candidate| candidate.tool_call_key() == Some(key))
-                        .collect();
-                    let calls = all
-                        .iter()
-                        .filter(|candidate| matches!(candidate, ContentBlock::ToolUse { .. }))
-                        .count();
-                    let replies = all
-                        .iter()
-                        .filter(|candidate| matches!(candidate, ContentBlock::ToolResult { .. }))
-                        .count();
-                    if calls != 1 || replies != 1 {
-                        return None;
+                if !is_request_user_input(name) {
+                    continue;
+                }
+                let (Some(key), Some(result)) = (key, restored) else {
+                    continue;
+                };
+                if result.is_error == Some(true) {
+                    continue;
+                }
+                let mut calls = 0;
+                let mut replies = 0;
+                for candidate in messages.iter().flat_map(|message| &message.content) {
+                    if candidate.tool_call_key() != Some(key) {
+                        continue;
                     }
-                    all.iter().find_map(|candidate| match candidate {
-                        ContentBlock::ToolResult {
-                            content, is_error, ..
-                        } => Some((content.as_str(), *is_error)),
-                        _ => None,
-                    })
-                });
-                if is_request_user_input(name)
-                    && let Some((content, is_error)) = unique_reply
-                    && is_error != Some(true)
+                    match candidate {
+                        ContentBlock::ToolUse { .. } => calls += 1,
+                        ContentBlock::ToolResult { .. } => replies += 1,
+                        _ => {}
+                    }
+                    if calls > 1 || replies > 1 {
+                        break;
+                    }
+                }
+                if calls != 1 || replies != 1 {
+                    continue;
+                }
+                if let Some((request, response)) =
+                    crate::tui::user_input::restored_answer(input, result.content)
                 {
-                    match crate::tui::user_input::restored_answer_text(input, content) {
-                        Some(answer) => deferred_answers.push(answer),
-                        // Nothing was said (every question skipped) is not a
-                        // record that rotted; only the latter is worth naming.
-                        None if crate::tui::user_input::restored_answer_decodes(input, content) => {
-                        }
-                        None => unrebuildable_answers += 1,
+                    if let Some(answer) =
+                        crate::tui::user_input::answer_transcript_text(Some(&request), &response)
+                    {
+                        deferred_answers.push(answer);
                     }
+                } else {
+                    unrebuildable_answers += 1;
                 }
             }
             _ => {}

@@ -4498,6 +4498,29 @@ fn shipped_answer() -> String {
 }
 
 #[test]
+fn a_resumed_answer_must_match_the_saved_question_and_choices() {
+    let call = Message {
+        role: Role::Assistant,
+        content: vec![answer_call("ask")],
+    };
+    for content in [
+        shipped_answer().replace("pick", "other"),
+        shipped_answer().replace("Ship it", "Unknown"),
+    ] {
+        let result = Message {
+            role: Role::User,
+            content: vec![answer_result("ask", content, None)],
+        };
+        let transcript = vec![call.clone(), result];
+        let cells = super::history_cells_from_message_with_results(&call, &transcript);
+        assert!(matches!(
+            cells.as_slice(),
+            [HistoryCell::Tool(_), HistoryCell::System { .. }]
+        ));
+    }
+}
+
+#[test]
 fn a_resumed_answer_trails_every_card_from_the_same_message() {
     let read = ContentBlock::ToolUse {
         execution_id: None,

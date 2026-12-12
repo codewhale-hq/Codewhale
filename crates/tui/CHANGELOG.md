@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Return to an unanswered question from Home and jump back to a delivered answer, including after resume when the saved question and reply match. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7762](https://github.com/codewhale-hq/Codewhale/pull/7762), [#7789](https://github.com/codewhale-hq/Codewhale/pull/7789)).
 - Skill and plugin suggestions recognize C++, .NET and Chinese keywords in sentences. Thanks [@nurlanmnn](https://github.com/nurlanmnn) ([#7793](https://github.com/codewhale-hq/Codewhale/pull/7793)).
 - Windows retries a transient access denial only when opening a private directory it just created. Thanks [@asto18089](https://github.com/asto18089) ([#7782](https://github.com/codewhale-hq/Codewhale/pull/7782)).
 - The latest skill catalog survives automatic compaction. Mixed-length descriptions share the listing budget without losing every preview. Thanks [@laozidabo](https://github.com/laozidabo) and [@7jrxt42BxFZo4iAnN4CX](https://github.com/7jrxt42BxFZo4iAnN4CX) ([#7768](https://github.com/codewhale-hq/Codewhale/pull/7768), [#7432](https://github.com/codewhale-hq/Codewhale/issues/7432)).
