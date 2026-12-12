@@ -1212,6 +1212,8 @@
   "UserInputConfirmDescription": "Submit {count} selected",
   "UserInputCustomPrompt": "Custom response:",
   "UserInputCustomPlaceholder": "(type your response)",
+
+  "UserInputAnswerUnrebuildable": "The answer to this request could not be rebuilt; the choice remains readable in the result above.",
   "UserInputHintSubmit": "submit",
   "UserInputHintBack": "back",
   "UserInputHintMove": "move",

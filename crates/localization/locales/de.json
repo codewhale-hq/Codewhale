@@ -1193,6 +1193,8 @@
   "UserInputConfirmDescription": "Auswahl senden ({count})",
   "UserInputCustomPrompt": "Eigene Antwort:",
   "UserInputCustomPlaceholder": "(Antwort eingeben)",
+
+  "UserInputAnswerUnrebuildable": "Die Antwort auf diese Anfrage konnte nicht wiederhergestellt werden; die Auswahl bleibt im Ergebnis oben lesbar.",
   "UserInputHintSubmit": "senden",
   "UserInputHintBack": "zurück",
   "UserInputHintMove": "bewegen",

@@ -1193,6 +1193,8 @@
   "UserInputConfirmDescription": "Envia la selecció ({count})",
   "UserInputCustomPrompt": "Resposta personalitzada:",
   "UserInputCustomPlaceholder": "(escriu la teva resposta)",
+
+  "UserInputAnswerUnrebuildable": "No s'ha pogut reconstruir la resposta d'aquesta sol·licitud; l'elecció continua visible al resultat de dalt.",
   "UserInputHintSubmit": "envia",
   "UserInputHintBack": "tornar",
   "UserInputHintMove": "mou",

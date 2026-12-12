@@ -4423,9 +4423,14 @@ fn a_resumed_answer_that_no_longer_parses_leaves_only_the_call() {
     let [HistoryCell::Tool(_), HistoryCell::System { content }] = cells.as_slice() else {
         panic!("an unreadable result must not invent a message, got {cells:?}");
     };
-    assert!(
-        content.contains("could not be rebuilt"),
-        "the missing message is named rather than skipped silently: {content}"
+    assert_eq!(
+        content.as_str(),
+        codewhale_localization::tr(
+            codewhale_localization::Locale::En,
+            codewhale_localization::MessageId::UserInputAnswerUnrebuildable,
+        )
+        .as_ref(),
+        "the missing message is named rather than skipped silently"
     );
 }
 
@@ -4565,9 +4570,14 @@ fn a_resumed_answer_without_a_readable_request_is_not_replayed() {
     let [HistoryCell::Tool(_), HistoryCell::System { content }] = cells.as_slice() else {
         panic!("an undecodable request must not invent a headerless answer, got {cells:?}");
     };
-    assert!(
-        content.contains("could not be rebuilt"),
-        "the missing message is named rather than skipped silently: {content}"
+    assert_eq!(
+        content.as_str(),
+        codewhale_localization::tr(
+            codewhale_localization::Locale::En,
+            codewhale_localization::MessageId::UserInputAnswerUnrebuildable,
+        )
+        .as_ref(),
+        "the missing message is named rather than skipped silently"
     );
 }
 

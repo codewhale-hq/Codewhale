@@ -1193,6 +1193,8 @@
   "UserInputConfirmDescription": "चयन जमा करें ({count})",
   "UserInputCustomPrompt": "अपना उत्तर:",
   "UserInputCustomPlaceholder": "(अपना उत्तर लिखें)",
+
+  "UserInputAnswerUnrebuildable": "इस अनुरोध का उत्तर पुनर्निर्मित नहीं हो सका; चयन ऊपर के परिणाम में पढ़ा जा सकता है।",
   "UserInputHintSubmit": "जमा करें",
   "UserInputHintBack": "वापस",
   "UserInputHintMove": "घुमाएँ",

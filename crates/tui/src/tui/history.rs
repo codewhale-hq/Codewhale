@@ -1113,10 +1113,7 @@ pub fn history_cells_from_message_in_workspace(
     );
     if unrebuildable_answers > 0 {
         cells.push(HistoryCell::System {
-            content: format!(
-                "{unrebuildable_answers} answer(s) could not be rebuilt; the choice remains \
-                 readable in the result above."
-            ),
+            content: tr(locale, MessageId::UserInputAnswerUnrebuildable).to_string(),
         });
     }
 
