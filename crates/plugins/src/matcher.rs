@@ -2,7 +2,7 @@
 //!
 //! Matches live as data: explicit `keywords`, `domains` (scheme / `www.` /
 //! path stripped), and the plugin `name`. There is no `regex` dependency —
-//! matching is substring search guarded by ASCII word boundaries.
+//! matching rejects substrings that split ASCII words.
 
 use std::cmp::Reverse;
 
@@ -16,8 +16,8 @@ pub struct KeywordCandidate<'a> {
 /// Return the candidate index and exact term that matched `draft`.
 ///
 /// Returns `None` when `draft` has fewer than 3 characters or nothing matches.
-/// Longer keywords take precedence; a keyword matches only when the occurrence
-/// is flanked by ASCII word boundaries.
+/// Longer keywords take precedence. Punctuation and non-ASCII text can match
+/// inside a sentence without surrounding spaces.
 pub fn match_plugin_keyword(
     draft: &str,
     candidates: &[KeywordCandidate<'_>],

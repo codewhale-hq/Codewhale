@@ -2685,15 +2685,24 @@ Skills are optional instruction packs. This index exposes routing metadata; bodi
         let desc_full: usize = full_lines.iter().map(|(_, len)| len).sum();
         let scaffold = full_total - desc_full;
         let desc_avail = shortened_budget.saturating_sub(scaffold);
+        let reserved: usize = full_lines
+            .iter()
+            .map(|(_, len)| (*len).min(MIN_SHORTENED_DESCRIPTION_CHARS))
+            .sum();
         let shortened_lines: Option<Vec<(String, bool)>> = (desc_full > 0
-            && desc_avail >= rows.len() * MIN_SHORTENED_DESCRIPTION_CHARS)
+            && desc_avail >= reserved)
             .then(|| {
+                let mut remaining = desc_avail - reserved;
+                let mut demand = desc_full - reserved;
                 rows.iter()
                     .zip(&full_lines)
                     .map(|(row, &(_, natural))| {
-                        let cap = (natural * desc_avail / desc_full)
-                            .max(MIN_SHORTENED_DESCRIPTION_CHARS)
-                            .min(natural);
+                        let minimum = natural.min(MIN_SHORTENED_DESCRIPTION_CHARS);
+                        let extra = natural - minimum;
+                        let share = (remaining * extra).checked_div(demand).unwrap_or(0);
+                        remaining -= share;
+                        demand -= extra;
+                        let cap = minimum + share;
                         (
                             row.render(&row.description(cap)),
                             row.exceeds_index_cap(cap),

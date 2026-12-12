@@ -787,6 +787,34 @@ fn render_available_skills_context_keeps_every_name_when_descriptions_overflow()
 }
 
 #[test]
+fn mixed_description_lengths_share_the_shortened_budget_without_losing_rows() {
+    let tmpdir = TempDir::new().unwrap();
+    let root = tmpdir.path().join("skills");
+    for i in 0..20 {
+        let description = "a".repeat(if i == 19 { 20 } else { 120 });
+        write_skill(&root, &format!("skill-{i:03}"), &description, "body");
+    }
+    let registry = super::SkillRegistry::discover(&root);
+    let rendered = super::render_skills_block_with_configured_root(
+        &registry,
+        "en",
+        tmpdir.path(),
+        Some(&root),
+        super::SkillListingConfig::default(),
+        2400,
+    )
+    .unwrap();
+    assert!(rendered.chars().count() <= 2400);
+    assert!(rendered.contains(&format!("- skill-019: {}", "a".repeat(20))));
+    for i in 0..19 {
+        assert!(
+            rendered.contains(&format!("- skill-{i:03}: {}", "a".repeat(39))),
+            "{rendered}"
+        );
+    }
+}
+
+#[test]
 fn names_only_index_omits_skills_only_when_bare_names_overflow() {
     let tmpdir = TempDir::new().unwrap();
     let root = tmpdir.path().join("skills");
