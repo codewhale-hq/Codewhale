@@ -346,17 +346,11 @@ pub fn output_ceiling_source(provider: ProviderKind, model: &str) -> OutputCeili
     )
 }
 
-/// Effective request output cap for a `(provider, base_url, requested model)`
-/// route: normalize the requested id exactly as a dispatched request resolves
-/// it (`codewhale_config::route::resolve_model` on the dispatched `base_url` —
-/// official endpoints canonicalize known aliases to their wire ids, custom
-/// endpoints own their model-id namespace and keep the raw id), then apply
-/// [`effective_max_output_tokens_for_route`]. The host-facing
-/// `core::engine::route_effective_max_output_tokens` wrapper delegates here so
-/// the normalize-then-intersect composition has a single shared copy and hosts
-/// cannot silently drift from the engine. This is the route ceiling before
-/// input accounting: a dispatched turn additionally sizes the wire cap from
-/// the measured input with `request_output_cap_for_input_with_window`.
+/// Default route ceiling for a selected model before input accounting.
+/// Resolve aliases at the dispatch endpoint, preserving custom wire IDs.
+/// For `auto` or failed resolution this returns an estimate using the
+/// sentinel or trimmed identifier. Apply [`request_output_cap_for_input_with_window`]
+/// before dispatching a request on a shared window.
 #[must_use]
 pub fn route_effective_max_output_tokens(
     provider: ProviderKind,
@@ -1283,6 +1277,16 @@ mod tests {
         assert_eq!(
             route_effective_max_output_tokens(provider, base_url, "deepseek-v4flash", None),
             route_effective_max_output_tokens(provider, base_url, "deepseek-v4-flash", None),
+        );
+        let relay = "https://relay.example/v1";
+        let alias = "deepseek-v4flash";
+        let custom_wire = codewhale_config::route::resolve_model(provider, alias, Some(relay))
+            .unwrap()
+            .wire_id;
+        assert_eq!(custom_wire, alias);
+        assert_eq!(
+            route_effective_max_output_tokens(provider, relay, alias, None),
+            effective_max_output_tokens_for_route(provider, &custom_wire, None)
         );
         let limits = RouteLimits {
             output_tokens: Some(1_000),

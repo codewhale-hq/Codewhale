@@ -175,19 +175,19 @@ impl TurnControls {
 /// cancel cannot match a finished turn or fire the token a later idle
 /// handoff reuses.
 #[derive(Clone, Debug)]
-pub struct TurnCancelSlot {
+pub(super) struct TurnCancelSlot {
     /// Id of the installed turn (the same string as
     /// `Event::TurnStarted.turn_id`), or `None` while the slot names no
     /// turn — `cancel_turn` treats `None` as an unconditional skip.
-    pub turn_id: Option<String>,
+    pub(super) turn_id: Option<String>,
     /// The live cancel token of the installed turn. The fire-current
     /// entries (`cancel`, `cancel_with_reason`) cancel this token
     /// regardless of `turn_id`.
-    pub token: CancellationToken,
+    pub(super) token: CancellationToken,
 }
 
 /// The shared cancel slot behind `EngineHandle::cancel_token`.
-pub type SharedTurnCancelSlot = Arc<StdMutex<TurnCancelSlot>>;
+pub(super) type SharedTurnCancelSlot = Arc<StdMutex<TurnCancelSlot>>;
 
 pub(super) struct TurnControlGuard {
     pub controls: Arc<StdMutex<TurnControls>>,
@@ -848,65 +848,44 @@ impl EngineHandle {
         self.cancel_tail();
     }
 
-    /// Cancel exactly the turn named by `turn_id` — the same string as
-    /// `Event::TurnStarted.turn_id` — and latch `reason` so downstream
-    /// "request cancelled" error messages can name a cause. The identity
-    /// check, the token fire, and the reason latches are resolved under
-    /// the controls + slot locks (the same critical section
-    /// `cancel_with_reason` uses); a match therefore linearizes before any
-    /// later identity install. `true` is returned iff the slot still
-    /// named `turn_id` at that moment — settlement retires the identity
-    /// before `TurnComplete` publishes the terminal, so a match means the
-    /// turn was still inside its settlement window, never a finished turn
-    /// whose install survived publication. A `false` return is a total
-    /// no-op: no token fire, no reason latch.
-    #[must_use = "the bool reports a slot-name match, not turn liveness; a false return means nothing was cancelled"]
+    /// Cancel the turn whose ID was observed in `Event::TurnStarted`.
+    /// An accepted stop records its reason and fires the token before
+    /// settlement retires the ID. Once `TurnComplete` is published, the
+    /// ID can no longer match a later turn that reuses the same token.
+    /// A stale or unknown ID returns false without changing any turn.
+    #[must_use = "a false return means the observed turn was not cancelled"]
     pub fn cancel_turn(&self, turn_id: &str, reason: CancelReason) -> bool {
-        {
-            let controls = self
-                .turn_controls
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let slot = self
-                .cancel_token
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if slot.turn_id.as_deref() != Some(turn_id) {
-                return false;
-            }
-            if let Some(control) = controls.active.as_ref() {
-                *control
-                    .reason
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(reason);
-            }
-            match self.cancel_reason.lock() {
-                Ok(mut latch) => *latch = Some(reason),
-                Err(poisoned) => *poisoned.into_inner() = Some(reason),
-            }
-            // Fire while the controls + slot locks are held so the match,
-            // the fire, and the next identity install cannot interleave;
-            // cloning the token out and firing after the unlock left a
-            // window where the fired token belonged to an already-reused
-            // slot. `CancellationToken::cancel` is sync and takes no other
-            // project lock here.
-            slot.token.cancel();
+        let controls = self
+            .turn_controls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let slot = self
+            .cancel_token
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.turn_id.as_deref() != Some(turn_id) {
+            return false;
         }
-        self.cancel_tail();
-        true
-    }
-
-    /// Publish a terminal stop disposition: latch `reason` and clear the
-    /// retry status only. It never fires a token and never touches the
-    /// cancel slot or the active control, so a runtime self-started
-    /// follow-up turn is never cancelled by a host stop that only meant
-    /// to record the disposition.
-    pub fn publish_stop_disposition(&self, reason: CancelReason) {
+        if let Some(control) = controls.active.as_ref() {
+            *control
+                .reason
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(reason);
+        }
         match self.cancel_reason.lock() {
             Ok(mut latch) => *latch = Some(reason),
             Err(poisoned) => *poisoned.into_inner() = Some(reason),
         }
-        codewhale_runtime::retry_status::clear();
+        // Fire while the controls + slot locks are held so the match,
+        // the fire, and the next identity install cannot interleave;
+        // cloning the token out and firing after the unlock left a
+        // window where the fired token belonged to an already-reused
+        // slot. `CancellationToken::cancel` is sync and takes no other
+        // project lock here.
+        slot.token.cancel();
+        drop(slot);
+        self.cancel_tail();
+        true
     }
 
     /// Snapshot the exact existing target control for one captured transport

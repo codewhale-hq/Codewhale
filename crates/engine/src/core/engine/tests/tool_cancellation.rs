@@ -700,9 +700,10 @@ fn engine_handle_cancel_turn_ignores_a_retired_turn_identity() {
         &engine.cancel_token,
     );
 
-    // Settlement retires the identity the same way the begin path installs
-    // it: turn id back to `None`, token kept.
-    install_turn_cancel_slot_in(&engine.shared_cancel_token, None, &engine.cancel_token);
+    assert_eq!(
+        engine.settle_turn_cancel_slot(TurnOutcomeStatus::Completed),
+        TurnOutcomeStatus::Completed
+    );
 
     assert!(
         !handle.cancel_turn("turn-1", CancelReason::User),
@@ -732,7 +733,7 @@ fn engine_handle_cancel_turn_ignores_a_retired_turn_identity() {
 }
 
 #[test]
-fn engine_handle_stop_disposition_publishes_without_firing_any_token() {
+fn engine_handle_cancel_turn_wins_before_settlement_and_retires_the_id() {
     let _env = lock_test_env();
     let (mut engine, handle) = Engine::new(
         deterministic_engine_config(tempdir().expect("tempdir").path()),
@@ -744,18 +745,15 @@ fn engine_handle_stop_disposition_publishes_without_firing_any_token() {
         Some("turn-1".to_string()),
         &engine.cancel_token,
     );
-    let token = engine.cancel_token.clone();
-
-    handle.publish_stop_disposition(CancelReason::User);
-    assert!(
-        !token.is_cancelled(),
-        "disposition-only stop fired the installed turn's token"
-    );
-    assert!(!handle.is_cancelled());
+    assert!(handle.cancel_turn("turn-1", CancelReason::User));
     assert_eq!(
-        *handle.cancel_reason.lock().expect("cancel reason latch"),
-        Some(CancelReason::User),
-        "disposition-only stop must latch the cancel reason"
+        engine.settle_turn_cancel_slot(TurnOutcomeStatus::Completed),
+        TurnOutcomeStatus::Interrupted
+    );
+    assert!(!handle.cancel_turn("turn-1", CancelReason::User));
+    assert_eq!(
+        *engine.cancel_reason.lock().expect("cancel reason latch"),
+        Some(CancelReason::User)
     );
 }
 

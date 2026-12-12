@@ -1845,6 +1845,15 @@ impl Engine {
         self.begin_turn_control_for_provenance(UserInputProvenance::ExternalUser)
     }
 
+    fn settle_turn_cancel_slot(&self, status: TurnOutcomeStatus) -> TurnOutcomeStatus {
+        let mut slot = self
+            .shared_cancel_token
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        slot.turn_id = None;
+        terminal_turn_status_at_settlement(status, slot.token.is_cancelled())
+    }
+
     fn begin_turn_control_for_provenance(
         &mut self,
         provenance: UserInputProvenance,
@@ -3277,12 +3286,7 @@ impl Engine {
         self.post_turn_snapshot_before_complete(&snapshot_prompt)
             .await;
         let pending_post_turn = self.reserve_post_turn_snapshot();
-        let status = terminal_turn_status_at_settlement(status, self.cancel_token.is_cancelled());
-        // The identity is settled: retire it from the cancel slot before
-        // TurnComplete publishes the terminal. A turn-bound cancel arriving
-        // after this no longer matches the finished turn, so it can never
-        // fire the token a later idle handoff is about to reuse.
-        install_turn_cancel_slot_in(&self.shared_cancel_token, None, &self.cancel_token);
+        let status = self.settle_turn_cancel_slot(status);
         terminal_permit.send(Event::TurnComplete {
             source_accounting: true,
 
@@ -8133,15 +8137,7 @@ impl Engine {
             let _ = self
                 .send_event(Event::error(ErrorEnvelope::fatal_auth(message.clone())))
                 .await;
-            let status = terminal_turn_status_at_settlement(
-                TurnOutcomeStatus::Failed,
-                self.cancel_token.is_cancelled(),
-            );
-            // The identity is settled: retire it from the cancel slot before
-            // TurnComplete publishes the terminal. A turn-bound cancel arriving
-            // after this no longer matches the finished turn, so it can never
-            // fire the token a later idle handoff is about to reuse.
-            install_turn_cancel_slot_in(&self.shared_cancel_token, None, &self.cancel_token);
+            let status = self.settle_turn_cancel_slot(TurnOutcomeStatus::Failed);
             let error = (status == TurnOutcomeStatus::Failed).then_some(message.clone());
             terminal_permit.send(Event::TurnComplete {
                 source_accounting: true,
@@ -8611,12 +8607,7 @@ impl Engine {
             .flatten();
         // Cancellation still owns the decision while mailbox/snapshot
         // bookkeeping runs. The reserved completion itself never waits.
-        status = terminal_turn_status_at_settlement(status, self.cancel_token.is_cancelled());
-        // The identity is settled: retire it from the cancel slot before
-        // TurnComplete publishes the terminal. A turn-bound cancel arriving
-        // after this no longer matches the finished turn, so it can never
-        // fire the token a later idle handoff is about to reuse.
-        install_turn_cancel_slot_in(&self.shared_cancel_token, None, &self.cancel_token);
+        status = self.settle_turn_cancel_slot(status);
         // `event_sent` means the TurnComplete event reached the UI channel —
         // never that the user saw model output. (#6184: the old `delivered`
         // name was read as user-visible delivery on Interrupted turns that

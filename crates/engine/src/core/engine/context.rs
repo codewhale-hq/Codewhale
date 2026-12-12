@@ -1099,52 +1099,16 @@ pub fn context_input_budget_for_route(
         .and_then(|budget| usize::try_from(budget.available_input_tokens).ok())
 }
 
-/// Public for the same reason as [`context_input_budget_for_route`]: hosts
-/// issuing their own one-shot requests on the engine's route need the route
-/// ceiling the main turn starts from — the route-effective request cap after
-/// explicit overrides, the documented ceiling intersected with the automatic
-/// per-request output cap, compatibility/route ceilings, and the route window
-/// are intersected (a concrete route cap replaces only the generic
-/// uncatalogued guess), the result clamping to the route window minus the
-/// input floor and headroom reserve, floored at 1 — instead of hard-coding a
-/// constant and silently drifting from the engine. The wire model is
-/// normalized exactly as a dispatched request resolves it
-/// (`codewhale_config::route::resolve_model` on the dispatched `base_url`);
-/// the composition is the shared copy in `route_budget`, and
-/// `route_budget::output_ceiling_source` names where each ceiling came from.
+/// Default route output ceiling before accounting for the request input.
+/// Supply the selected model, dispatch endpoint and effective [`RouteLimits`].
+/// For `auto` or an unresolved selector the result is only an estimate.
+/// Omitted limits use catalogue defaults. An unknown context override can
+/// cause the turn loop to use a different window. Per-turn allowances and
+/// DeepSeek max or ultra reasoning can also change the actual output limit.
 ///
-/// This is the route ceiling before input accounting. After building its
-/// request at this ceiling, the turn loop measures the prepared input
-/// (`compaction::estimate_request_input_tokens`, turn-calibrated, floored at
-/// the live preflight estimate) and lowers the wire cap with
-/// `route_budget::request_output_cap_for_input_with_window`: on a route whose
-/// output limit shares the context window the dispatched `max_tokens` is
-/// `min(ceiling, window - measured_input - CONTEXT_HEADROOM_TOKENS)` and can
-/// sit far below this answer. When the measured input leaves no room (or lands
-/// under the 128-token minimum) the turn declines to dispatch and enters
-/// context-overflow recovery instead, failing the turn with a context-overflow
-/// error if the input cannot be shrunk. A host reusing this number for its own
-/// request on such a shared window must apply the same input accounting to its
-/// own measured input — this accessor alone can overshoot the window exactly
-/// there.
-///
-/// Pass the same effective [`RouteLimits`] the engine session resolved for the
-/// route (host-declared facts included); `None` falls back to catalogue
-/// defaults and diverges wherever the route carries declared facts. One
-/// residual: route metadata declaring the context field with an unknown value
-/// pushes no override, so the turn loop answers a 128,000 fallback window
-/// where this accessor still follows the capability matrix. Pass the
-/// same `base_url` the request will actually dispatch on. Ambient
-/// `CODEWHALE_MAX_OUTPUT_TOKENS` / `DEEPSEEK_MAX_OUTPUT_TOKENS` overrides move
-/// this value exactly as they move the main turn's. One divergence: at
-/// DeepSeek max/ultra reasoning effort the turn loop's automatic cap rises to
-/// 131,072 while this accessor answers the route-level 65,536 automatic cap.
-/// The input-accounting step is deliberately absent here — it needs the
-/// measured request input, which only the sender knows. Per-dialect field
-/// shape (the Codex Responses route omits the field;
-/// Xiaomi MiMo, the OpenAI reasoning families, the MiniMax M3 route, and the
-/// exact direct Moonshot K3 route rename it `max_completion_tokens`) remains
-/// transport knowledge.
+/// On shared windows use [`crate::route_budget::request_output_cap_for_input_with_window`]
+/// with the measured input to lower this ceiling. A result of `None` means
+/// the input must shrink before dispatch.
 #[must_use]
 pub fn route_effective_max_output_tokens(
     provider: ProviderKind,
