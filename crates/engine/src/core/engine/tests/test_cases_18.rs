@@ -991,7 +991,10 @@ fn engine_handle_try_send_does_not_block_when_op_channel_is_full() {
         sandbox_enforcement: codewhale_sandbox::policy::SandboxEnforcement::Unavailable,
         tx_op,
         rx_event: Arc::new(RwLock::new(mpsc::channel::<Event>(1).1)),
-        cancel_token: Arc::new(StdMutex::new(cancel_token)),
+        cancel_token: Arc::new(StdMutex::new(handle::TurnCancelSlot {
+            turn_id: None,
+            token: cancel_token,
+        })),
         cancel_reason: Arc::new(StdMutex::new(None)),
         tx_approval: mpsc::channel(1).0,
         current_approval: Arc::new(parking_lot::Mutex::new(None)),

@@ -397,6 +397,12 @@ return {
 
 #[tokio::test]
 async fn event_capacity_admitted_user_shell_cancels_before_side_effect_and_settles_without_drain() {
+    for scoped in [false, true] {
+        check_admitted_shell_cancellation(scoped).await;
+    }
+}
+
+async fn check_admitted_shell_cancellation(scoped: bool) {
     let workspace = tempdir().unwrap();
     let marker = workspace.path().join("shell-must-not-start.txt");
     let mut engine_config = deterministic_engine_config(workspace.path());
@@ -424,17 +430,21 @@ async fn event_capacity_admitted_user_shell_cancels_before_side_effect_and_settl
         .await
         .unwrap();
     let task = tokio::spawn(engine.run());
-    tokio::time::timeout(Duration::from_secs(2), async {
+    let turn_id = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            if controls.lock().unwrap().active.is_some() {
-                break;
+            if let Some(id) = handle.cancel_token.lock().unwrap().turn_id.clone() {
+                break id;
             }
             tokio::task::yield_now().await;
         }
     })
     .await
     .unwrap();
-    handle.cancel();
+    if scoped {
+        assert!(handle.cancel_turn(&turn_id, CancelReason::User));
+    } else {
+        handle.cancel();
+    }
     tokio::time::timeout(Duration::from_secs(2), handle.get_session_snapshot())
         .await
         .expect("shell cancellation settles before any event drain")
@@ -444,6 +454,7 @@ async fn event_capacity_admitted_user_shell_cancels_before_side_effect_and_settl
         "cancellation preserves the execution gate"
     );
     assert!(controls.lock().unwrap().active.is_none());
+    assert!(!handle.cancel_turn(&turn_id, CancelReason::User));
     let mut events = handle.rx_event.write().await;
     let mut started = 0;
     let mut completed = 0;
@@ -451,7 +462,12 @@ async fn event_capacity_admitted_user_shell_cancels_before_side_effect_and_settl
     while let Ok(event) = events.try_recv() {
         assert!(!terminal_was_last);
         match event {
-            Event::TurnStarted { .. } => started += 1,
+            Event::TurnStarted {
+                turn_id: observed, ..
+            } => {
+                assert_eq!(observed, turn_id);
+                started += 1;
+            }
             Event::TurnComplete { status, usage, .. } => {
                 completed += 1;
                 terminal_was_last = true;
