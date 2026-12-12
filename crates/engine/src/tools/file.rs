@@ -3884,11 +3884,11 @@ fn contract_edit_not_found(
 ) -> ToolError {
     let header = if total == 1 {
         format!(
-            "Could not find the exact text in {path}. The old text must match exactly including all whitespace and newlines."
+            "Could not find the text in {path}. The old text must match the file exactly; only NFKC Unicode folding, punctuation and Unicode-space mapping, line endings, and per-line trailing whitespace are normalized automatically."
         )
     } else {
         format!(
-            "Could not find edits[{index}] in {path}. The oldText must match exactly including all whitespace and newlines."
+            "Could not find edits[{index}] in {path}. The oldText must match the file exactly; only NFKC Unicode folding, punctuation and Unicode-space mapping, line endings, and per-line trailing whitespace are normalized automatically."
         )
     };
     let display_base: Cow<'_, str> = if has_raw_bytes {
@@ -4535,7 +4535,7 @@ impl ToolSpec for EditFileTool {
     }
 
     fn description(&self) -> &'static str {
-        "Replace text in a single file via exact search/replace after the file has been read with `read` in this session. It makes one unambiguous in-place edit, the counterpart of `sed -i` in `bash`. `search` must match exactly one location by default; when no exact match is found the tool retries with leading-whitespace-tolerant fuzzy matching automatically. Returns a compact unified diff, not the full file. Pass `expected_hash` (the `content_hash` from that `read`) to have the edit refused, with the file untouched, if it changed in between. `apply_patch` handles structural, multi-block, or cross-file changes, and `write` replaces a whole file."
+        "Replace text in a single file via exact search/replace after the file has been read with `read` in this session. It makes one unambiguous in-place edit, the counterpart of `sed -i` in `bash`. `search` must match exactly one location by default; when no exact match is found the tool retries with leading-whitespace-tolerant fuzzy matching plus punctuation/line-ending normalization fallbacks automatically. Returns a compact unified diff, not the full file. Pass `expected_hash` (the `content_hash` from that `read`) to have the edit refused, with the file untouched, if it changed in between. `apply_patch` handles structural, multi-block, or cross-file changes, and `write` replaces a whole file."
     }
 
     fn input_schema(&self) -> Value {
