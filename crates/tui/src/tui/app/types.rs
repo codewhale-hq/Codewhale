@@ -487,6 +487,7 @@ pub enum AppAction {
         sync: codewhale_command_contract::facets::SessionSyncPayload,
         force: bool,
         draft: Option<String>,
+        role_id: Option<String>,
     },
     SyncSession {
         session_id: Option<String>,
@@ -499,6 +500,12 @@ pub enum AppAction {
     },
     SetConversationMode {
         id: String,
+    },
+    /// Install or report the conversation-scoped role. `None` asks the host to
+    /// report the current role; `Some(id)` installs a role resolved from this
+    /// workspace (refused once the conversation has its first turn).
+    SetSessionRole {
+        role_id: Option<String>,
     },
     OpenConfigView,
     /// Open this workspace's `.codewhale/hooks.toml` in `$EDITOR`, creating

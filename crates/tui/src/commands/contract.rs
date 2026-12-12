@@ -255,6 +255,7 @@ pub(crate) fn key_to_message_id(key: &'static str) -> Option<MessageId> {
         "cmd_rename_description" => MessageId::CmdRenameDescription,
         "cmd_restore_description" => MessageId::CmdRestoreDescription,
         "cmd_resume_description" => MessageId::CmdResumeDescription,
+        "cmd_role_description" => MessageId::CmdRoleDescription,
         "cmd_receipts_description" => MessageId::CmdReceiptsDescription,
         "cmd_retry_description" => MessageId::CmdRetryDescription,
         "cmd_review_description" => MessageId::CmdReviewDescription,
@@ -893,8 +894,14 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
         &mut self,
         force: bool,
         conversation_mode: Option<&str>,
+        role: Option<&str>,
     ) -> Result<SessionNewReceipt, String> {
         let app = self.host.app.borrow();
+        if let Some(role_id) = role.map(str::trim).filter(|id| !id.is_empty())
+            && let Err(refusal) = codewhale_engine::session_roles::resolve(role_id, &app.workspace)
+        {
+            return Err(refusal.to_string());
+        }
         let agent_preset = match conversation_mode {
             None => None,
             Some(id) => {
@@ -8095,7 +8102,7 @@ mod tests {
             let mut parts = bundle.parts();
             let facet = parts.lifecycle.as_deref_mut().expect("lifecycle slot");
             let err = facet
-                .fresh_session(true, None)
+                .fresh_session(true, None, None)
                 .expect_err("busy work state");
             assert!(err.contains("Work state is busy"), "{err}");
         }
@@ -8115,7 +8122,7 @@ mod tests {
             let mut bundle = app.command_contexts();
             let mut parts = bundle.parts();
             let facet = parts.lifecycle.as_deref_mut().expect("lifecycle slot");
-            let err = facet.fresh_session(false, None).expect_err("blocker text");
+            let err = facet.fresh_session(false, None, None).expect_err("blocker text");
             assert!(err.contains("/new --force"), "{err}");
         }
         assert_eq!(app.input, "draft text");
@@ -8126,7 +8133,7 @@ mod tests {
             let mut parts = bundle.parts();
             let facet = parts.lifecycle.as_deref_mut().expect("lifecycle slot");
             let ok = facet
-                .fresh_session(true, None)
+                .fresh_session(true, None, None)
                 .expect("force prepares a new session");
             assert_eq!(app.current_session_id.as_deref(), Some("old-session"));
             assert_eq!(app.input, "draft text");

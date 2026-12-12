@@ -325,6 +325,10 @@ pub struct EngineConfig {
     /// Session-pinned skill discovery, bundle policy and ambient index limits.
     pub skills_config: std::sync::Arc<codewhale_runtime::config::SkillsConfig>,
     pub agent_preset: Option<String>,
+    /// Conversation-scoped identity chosen when the session is created (TUI
+    /// `--role`, Runtime API `thread/create` role). Frozen for the session so
+    /// the cache-stable constitution prefix does not move mid-conversation.
+    pub session_role: Option<crate::session_roles::SessionRole>,
     /// Immutable plugin authority snapshot scoped to `workspace`. Normal App
     /// hosts provide this explicitly; headless/embed callers that leave it
     /// unset receive a fresh workspace-specific snapshot in [`Engine::new`].
@@ -615,6 +619,7 @@ impl Default for EngineConfig {
             skills_dir: codewhale_skills::default_skills_dir(),
             skills_config: Default::default(),
             agent_preset: None,
+            session_role: None,
             plugin_registry: None,
             instructions: Vec::new(),
             project_context_pack_enabled: false,
@@ -2565,6 +2570,7 @@ impl Engine {
             session.id = session_id.to_string();
         }
         session.agent_preset = config.agent_preset.clone();
+        session.session_role = config.session_role.clone();
         if let Some(attachment) = extension_host.as_ref() {
             attachment.set_identity(
                 Some(session.id.clone()),
@@ -2676,6 +2682,7 @@ impl Engine {
                 Some(&config.skills_dir),
                 Some(&config.instructions),
                 prompts::PromptSessionContext {
+                    session_role: config.session_role.as_ref(),
                     user_memory_block: user_memory_block.as_deref(),
                     goal_objective: prompt_goal_objective.as_deref(),
                     project_context_pack_enabled: config.project_context_pack_enabled,
@@ -4994,6 +5001,26 @@ impl Engine {
                         }
                         Op::SetFleetRoster { roster } => {
                             self.config.fleet_roster = roster;
+                        }
+                        Op::SetSessionRole { role } => {
+                            if !self.session.messages.is_empty() {
+                                let _ = self
+                                    .send_event(Event::error(ErrorEnvelope::transient(
+                                        "The session role is fixed once the conversation has its first turn; start a new conversation to choose a different role.".to_string(),
+                                    )))
+                                    .await;
+                                continue;
+                            }
+                            if self.session.session_role != role {
+                                self.session.session_role = role;
+                                // The role belongs to the cache-stable
+                                // constitution prefix: drop the pin so the next
+                                // turn recomposes it under a declared reason.
+                                self.session.pinned_prompt_context = None;
+                                self.session.last_system_prompt_hash = None;
+                                self.session.pending_prefix_change_reason =
+                                    Some("session-role".to_string());
+                            }
                         }
                         Op::SyncSession {
                             expected,
@@ -11478,6 +11505,7 @@ impl Engine {
             Some(&self.config.skills_dir),
             Some(&self.config.instructions),
             prompts::PromptSessionContext {
+                session_role: self.session.session_role.as_ref(),
                 user_memory_block,
                 goal_objective: context.goal_objective.as_deref(),
                 project_context_pack_enabled: self.config.project_context_pack_enabled,

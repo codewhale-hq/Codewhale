@@ -483,6 +483,11 @@ pub struct Session {
     pub last_request_tools: Option<Vec<codewhale_models::Tool>>,
 
     pub agent_preset: Option<String>,
+
+    /// Conversation-scoped identity ("who am I in this session"). Chosen when
+    /// the session is created and frozen for its life: the role block belongs
+    /// to the cache-stable constitution prefix. `None` renders nothing.
+    pub session_role: Option<crate::session_roles::SessionRole>,
 }
 
 /// Cumulative usage statistics for a session.
@@ -558,6 +563,7 @@ impl Session {
             latest_parent_input_tokens: None,
             last_request_tools: None,
             agent_preset: None,
+            session_role: None,
         }
     }
 

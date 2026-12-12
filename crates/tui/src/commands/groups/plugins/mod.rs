@@ -265,11 +265,12 @@ fn create_plugin(
             &lifecycle.transition_blockers(),
         ));
     }
-    match lifecycle.fresh_session(false, Some("creator")) {
+    match lifecycle.fresh_session(false, Some("creator"), None) {
         Ok(receipt) => CommandResult::action(AppAction::NewSession {
             sync: receipt.sync,
             force: false,
             draft,
+            role_id: None,
         }),
         Err(error) => CommandResult::error(error),
     }

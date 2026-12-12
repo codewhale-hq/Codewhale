@@ -17,7 +17,7 @@ pub(in crate::commands) struct NewCmd;
 pub(in crate::commands) const CONTRACT_INFO: ContractInfo = ContractInfo {
     name: "new",
     aliases: &[],
-    usage: "/new [<mode>] [--force]",
+    usage: "/new [<mode>] [--force] [--role <id>]",
     description_key: "cmd_new_description",
 };
 
@@ -53,15 +53,26 @@ pub(in crate::commands) fn new_portable(
 ) -> CommandResult {
     let mut force = false;
     let mut conversation_mode: Option<&str> = None;
-    for token in arg.unwrap_or_default().split_whitespace() {
+    let mut role: Option<&str> = None;
+    let mut tokens = arg.unwrap_or_default().split_whitespace();
+    while let Some(token) = tokens.next() {
         match token {
             "--force" | "force" => force = true,
+            "--role" => {
+                let Some(id) = tokens.next() else {
+                    return CommandResult::error(
+                        "Usage: /new [<mode>] [--force] [--role <id>]\n\n`--role` needs a role id"
+                            .to_string(),
+                    );
+                };
+                role = Some(id);
+            }
             other if !other.starts_with('-') && conversation_mode.is_none() => {
                 conversation_mode = Some(other);
             }
             other => {
                 return CommandResult::error(format!(
-                    "Usage: /new [<mode>] [--force]\n\nUnknown argument: {other}"
+                    "Usage: /new [<mode>] [--force] [--role <id>]\n\nUnknown argument: {other}"
                 ));
             }
         }
@@ -75,12 +86,13 @@ pub(in crate::commands) fn new_portable(
         message.push_str("\n\n`/new --force` only discards draft or queued input.");
         return CommandResult::error(message);
     }
-    match lifecycle.fresh_session(force, conversation_mode) {
+    match lifecycle.fresh_session(force, conversation_mode, role) {
         Ok(receipt) => CommandResult::action(
             codewhale_command_contract::outcome::SessionAction::NewSession {
                 sync: receipt.sync,
                 force,
                 draft: None,
+                role_id: role.map(str::to_string),
             },
         ),
         Err(error) => CommandResult::error(error),

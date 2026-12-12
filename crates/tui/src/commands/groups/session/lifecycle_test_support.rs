@@ -114,6 +114,7 @@ impl CommandSessionLifecycleContext for CannedLifecycle {
         &mut self,
         force: bool,
         conversation_mode: Option<&str>,
+        _role: Option<&str>,
     ) -> Result<SessionNewReceipt, String> {
         self.fresh_forces.push(force);
         self.fresh_modes.push(conversation_mode.map(str::to_string));

@@ -660,6 +660,7 @@
   "CmdTreeDescription": "Показать историю сессии в виде дерева (лист — активная ветвь)",
   "CmdBranchDescription": "Перевести ветвь на запись, не переписывая историю",
   "CmdResumeDescription": "Возобновить сессию с возможностью импортировать экспортированный JSON-файл сессии",
+  "CmdRoleDescription": "Задать или показать роль сессии",
   "CmdNewDescription": "Начать новую сохранённую сессию",
   "CmdSessionsDescription": "Открыть историю сессий; archive и prune управляют старыми",
   "CmdSettingsDescription": "Открыть типизированный редактор настроек",

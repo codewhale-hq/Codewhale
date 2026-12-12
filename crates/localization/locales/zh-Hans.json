@@ -661,6 +661,7 @@
   "CmdTreeDescription": "以树形结构显示会话历史（叶节点为当前分支）",
   "CmdBranchDescription": "将分支指向某个条目，不重写历史记录",
   "CmdResumeDescription": "恢复会话，也可导入已导出的会话 JSON 文件",
+  "CmdRoleDescription": "设置或查看会话角色",
   "CmdNewDescription": "开始一个新的已保存会话",
   "CmdSessionsDescription": "打开会话历史；archive 和 prune 用于管理旧会话",
   "CmdSettingsDescription": "打开类型化设置编辑器",

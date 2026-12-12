@@ -58,6 +58,7 @@
 20. [OTHER_AGENTS.md](./OTHER_AGENTS.md) —— 在 Codewhale 中安装、登录并运行外部智能体
 21. [ACP.md](./ACP.md) —— 在编辑器中使用 Codewhale：通过 ACP（`codewhale serve --acp`）接入 Zed 等编辑器、权限与限制说明
 22. [ACCOUNT.md](./ACCOUNT.md) —— 登录 Codewhale 账号：本地与云端边界、账号内保存提供商密钥与 CI 机器令牌
+23. [SESSION_ROLES.md](./SESSION_ROLES.md) —— 会话角色：会话级“自我意识”，TUI 与 Runtime API 都可以在建会话时指定身份
 
 ## 四、开发者（阅读源码或为 Codewhale 贡献）
 

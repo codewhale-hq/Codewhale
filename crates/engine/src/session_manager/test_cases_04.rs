@@ -648,6 +648,7 @@
             executor: None,
             environment: None,
             agent_preset: None,
+            session_role: None,
         }
     }
 
