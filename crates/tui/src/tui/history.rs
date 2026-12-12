@@ -1033,35 +1033,59 @@ pub fn history_cells_from_message_in_workspace(
                 )));
             }
             ContentBlock::ToolUse { name, input, .. } => {
-                let restored = block
+                let key = block
                     .tool_call_key()
-                    .filter(|key| !key.as_str().trim().is_empty())
-                    .and_then(|key| {
-                        messages
-                            .iter()
-                            .flat_map(|message| &message.content)
-                            .find_map(|candidate| match candidate {
-                                ContentBlock::ToolResult {
-                                    content, is_error, ..
-                                } if candidate.tool_call_key() == Some(key) => {
-                                    Some(crate::tui::tool_routing::RestoredToolResult {
-                                        content: content.as_str(),
-                                        is_error: *is_error,
-                                    })
-                                }
-                                _ => None,
-                            })
-                    });
+                    .filter(|key| !key.as_str().trim().is_empty());
+                let restored = key.and_then(|key| {
+                    messages
+                        .iter()
+                        .flat_map(|message| &message.content)
+                        .find_map(|candidate| match candidate {
+                            ContentBlock::ToolResult {
+                                content, is_error, ..
+                            } if candidate.tool_call_key() == Some(key) => {
+                                Some(crate::tui::tool_routing::RestoredToolResult {
+                                    content: content.as_str(),
+                                    is_error: *is_error,
+                                })
+                            }
+                            _ => None,
+                        })
+                });
                 cells.push(crate::tui::tool_routing::restored_tool_cell(
                     name, input, restored, workspace, locale,
                 ));
-                if name == codewhale_tools::names::REQUEST_USER_INPUT_NAME
-                    && restored.is_none_or(|restored| restored.is_error != Some(true))
-                    && let Some(content) = restored.and_then(|restored| {
-                        crate::tui::user_input::restored_answer_text(input, restored.content)
-                    })
+                // A provider id is only unique within one request. Legacy
+                // history falls back to it, so two turns can carry the same
+                // one and a plain first-match would replay the other turn's
+                // choice as this person's words. Rebuild only when the saved
+                // history holds exactly one result for this call.
+                let unique_reply = key.and_then(|key| {
+                    let mut matches =
+                        messages
+                            .iter()
+                            .flat_map(|message| &message.content)
+                            .filter(|candidate| {
+                                matches!(candidate, ContentBlock::ToolResult { .. })
+                                    && candidate.tool_call_key() == Some(key)
+                            });
+                    match (matches.next(), matches.next()) {
+                        (Some(result), None) => match result {
+                            ContentBlock::ToolResult {
+                                content, is_error, ..
+                            } => Some((content.as_str(), *is_error)),
+                            _ => None,
+                        },
+                        _ => None,
+                    }
+                });
+                if is_request_user_input(name)
+                    && let Some((content, is_error)) = unique_reply
+                    && is_error != Some(true)
+                    && let Some(answer) =
+                        crate::tui::user_input::restored_answer_text(input, content)
                 {
-                    deferred_answers.push(content);
+                    deferred_answers.push(answer);
                 }
             }
             _ => {}
@@ -1075,6 +1099,44 @@ pub fn history_cells_from_message_in_workspace(
     );
 
     cells
+}
+
+/// Whether a saved call asked `request_user_input`.
+///
+/// The engine resolves a tool name case-insensitively and accepts the snake,
+/// hyphen, CamelCase and `_tool`-suffixed spellings, so a call the model wrote
+/// as `RequestUserInput` still ran and still showed its answer live. Persisted
+/// history keeps that spelling, so the replay has to recognise it too. This
+/// mirrors `ToolRegistry::resolve`'s normalisation rather than the registry
+/// itself, which the replay does not hold.
+fn is_request_user_input(name: &str) -> bool {
+    let wanted = codewhale_tools::names::REQUEST_USER_INPUT_NAME;
+    if name.eq_ignore_ascii_case(wanted) {
+        return true;
+    }
+    // CamelCase and hyphen/space spellings collapse to the snake name.
+    let mut snake = String::with_capacity(name.len() + 4);
+    for ch in name.chars() {
+        if ch.is_uppercase() {
+            if !snake.is_empty() && !snake.ends_with('_') {
+                snake.push('_');
+            }
+            snake.extend(ch.to_lowercase());
+        } else if matches!(ch, '-' | ' ') {
+            snake.push('_');
+        } else {
+            snake.push(ch);
+        }
+    }
+    // The registry strips `_tool` up to twice before matching.
+    let mut base = snake.as_str();
+    for _ in 0..2 {
+        match base.strip_suffix("_tool") {
+            Some(stripped) => base = stripped,
+            None => break,
+        }
+    }
+    base == wanted
 }
 
 // === Tool Cells ===
