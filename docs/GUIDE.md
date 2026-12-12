@@ -259,6 +259,26 @@ to go back to a previous question, and `Esc` to cancel the whole request.
 Every question offers an "Other" row for a custom response; that text stays on
 screen while you type. Keys for the sheet are in [KEYBINDINGS.md](KEYBINDINGS.md).
 
+If the question sheet is gone from the screen while the request is still
+unanswered (a surface opened over it, or a failed submit), Home is the way
+back. While the request is pending, the card shows an **Action required** row
+above every other row; clicking it, or arrowing onto it and pressing `Enter`,
+brings the sheet back to the front. When the sheet was only buried under
+another surface it returns with the questions you already answered intact;
+when it had been dropped entirely, it is rebuilt from the request and starts
+at the first question again.
+
+Your answer is recorded in the transcript as your own message, directly under
+the call that asked, so a choice stays readable after the sheet closes. In the
+live conversation it behaves like any prompt: the pinned header carries it once
+it scrolls above the viewport, and clicking that header returns to it. When the
+request asked more than one question, each answer is prefixed with the header
+that asked it; skipped questions are left out.
+
+The message itself is not part of the saved record. After `/resume` or a branch
+switch the choice is still visible as the result of the `request_user_input`
+call, but the separate message and its pinned jump target are gone.
+
 The bottom chrome is configurable. Run `/statusline` to choose what is
 visible, or set `[tui].status_items` in `config.toml`. Each key owns exactly
 one thing on screen: `mode` is the posture bar's plan/work chip, and

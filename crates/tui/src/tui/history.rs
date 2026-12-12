@@ -161,6 +161,19 @@ pub enum HistoryCell {
     User {
         content: String,
     },
+    /// The choice a person made in a `request_user_input` sheet, rejoined to
+    /// the transcript under the call that asked.
+    ///
+    /// A distinct variant rather than `User` because several surfaces treat
+    /// every `User` cell as a real prompt that has a matching entry in
+    /// `api_messages`: `/undo` truncates at one, `Esc Esc` backtrack counts
+    /// them to find its cut index, and turn ranges start at one. An answer has
+    /// no such record — the engine holds it as a tool result — so counting it
+    /// as a prompt desyncs all three. It still renders and copies as a
+    /// message, and it is still a pinned-header jump target.
+    Answer {
+        content: String,
+    },
     Assistant {
         content: String,
         streaming: bool,
@@ -331,6 +344,7 @@ impl HistoryCell {
             HistoryCell::Tool(ToolCell::Exec(exec)) if exec.waiting.is_some() => false,
             HistoryCell::Tool(tool) => tool.status() == Some(ToolStatus::Running),
             HistoryCell::User { .. }
+            | HistoryCell::Answer { .. }
             | HistoryCell::System { .. }
             | HistoryCell::Error { .. }
             | HistoryCell::Thinking { .. }
@@ -426,6 +440,7 @@ impl HistoryCell {
     pub fn lines(&self, width: u16) -> Vec<Line<'static>> {
         match self {
             HistoryCell::User { content } => render_user_message(content, width, false),
+            HistoryCell::Answer { content } => render_user_message(content, width, false),
             HistoryCell::Assistant { content, streaming } => render_message(
                 ASSISTANT_GLYPH,
                 assistant_label_style_for(*streaming, /*low_motion*/ false),
@@ -590,6 +605,9 @@ impl HistoryCell {
             HistoryCell::User { content } => {
                 render_user_message(content, width, options.newest_user_turn)
             }
+            HistoryCell::Answer { content } => {
+                render_user_message(content, width, options.newest_user_turn)
+            }
             HistoryCell::Assistant { content, streaming } => {
                 let mut lines: Vec<Line<'static>> = render_message_with_copy_metadata_for_palette(
                     ASSISTANT_GLYPH,
@@ -667,6 +685,11 @@ impl HistoryCell {
         }
         let mut lines = match self {
             HistoryCell::User { content } => hard_break_copy_lines(render_user_message(
+                content,
+                options.prose_width(width),
+                options.newest_user_turn,
+            )),
+            HistoryCell::Answer { content } => hard_break_copy_lines(render_user_message(
                 content,
                 options.prose_width(width),
                 options.newest_user_turn,
@@ -752,6 +775,13 @@ impl HistoryCell {
     pub fn transcript_lines(&self, width: u16) -> Vec<Line<'static>> {
         match self {
             HistoryCell::User { content } => render_plain_message(
+                USER_GLYPH,
+                user_label_style(),
+                user_body_style(),
+                content,
+                width,
+            ),
+            HistoryCell::Answer { content } => render_plain_message(
                 USER_GLYPH,
                 user_label_style(),
                 user_body_style(),

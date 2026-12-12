@@ -5008,6 +5008,33 @@ fn expanded_tool_scenario() {
 }
 
 #[test]
+fn a_pinned_prompt_follows_the_cells_folding_removes() {
+    let mut app = App::new(test_options(false), &Config::default());
+    app.viewport.pinned_prompt_message = Some(6);
+
+    app.shift_history_maps_down(3);
+
+    assert_eq!(
+        app.viewport.pinned_prompt_message,
+        Some(4),
+        "the pin must still name the same cell after the prefix folds"
+    );
+}
+
+#[test]
+fn a_pinned_prompt_inside_the_folded_range_is_dropped() {
+    let mut app = App::new(test_options(false), &Config::default());
+    app.viewport.pinned_prompt_message = Some(2);
+
+    app.shift_history_maps_down(3);
+
+    assert_eq!(
+        app.viewport.pinned_prompt_message, None,
+        "a prompt with no line left must not point at the folded placeholder"
+    );
+}
+
+#[test]
 fn tool_run_expansion_toggle_opens_and_closes_run() {
     let mut app = App::new(test_options(false), &Config::default());
     app.tool_collapse_mode = ToolCollapseMode::Compact;
