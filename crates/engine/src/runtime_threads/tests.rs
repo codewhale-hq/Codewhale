@@ -3158,6 +3158,49 @@ fn agent_mail_request(
 }
 
 #[tokio::test]
+async fn agent_mail_interrupted_claim_is_eligible_for_wake_after_restart() -> Result<()> {
+    let root = test_runtime_dir();
+    let manager = test_manager(root.clone())?;
+    let request = |name: &str| CreateThreadRequest {
+        workspace: Some(root.clone()),
+        task_id: Some(name.to_string()),
+        ..CreateThreadRequest::default()
+    };
+    let source = manager.create_thread(request("task_a")).await?;
+    let target = manager.create_thread(request("task_b")).await?;
+    let mut claim = manager
+        .queue_agent_mail(agent_mail_request(
+            "mail_interrupted_claim",
+            &source.id,
+            &target.id,
+            "task_a",
+            "Review the progress report",
+            AgentMailDeliveryMode::QueueOnly,
+        ))
+        .await?
+        .envelope;
+    claim.delivery_mode = AgentMailDeliveryMode::WakeAtSafeBoundary;
+    claim.trigger_turn = true;
+    claim.status = AgentMailStatus::Delivering;
+    claim.attempt_count = 1;
+    manager.store.save_agent_mail(&claim)?;
+    drop(manager);
+
+    let store = RuntimeThreadStore::open(root)?;
+    let recovered = store.load_agent_mail(&claim.message_id)?;
+    assert_eq!(recovered.status, AgentMailStatus::Failed);
+    assert_eq!(recovered.attempt_count, 1);
+    assert!(recovered.failure.is_some_and(|receipt| receipt.retryable));
+    assert_eq!(
+        store
+            .mail_store
+            .list_pending_wake_thread_ids(&store.owner_id)?,
+        vec![target.id]
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn agent_mail_queue_is_durable_idempotent_redacted_and_workspace_scoped() -> Result<()> {
     let runtime_dir = test_runtime_dir();
     let workspace = runtime_dir.join("workspace-a");

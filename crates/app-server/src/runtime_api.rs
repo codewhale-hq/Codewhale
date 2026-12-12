@@ -1726,19 +1726,25 @@ struct RuntimeSandboxInfo {
 }
 
 async fn runtime_sandbox_info(state: &RuntimeApiState) -> RuntimeSandboxInfo {
-    let (prefer_bwrap, tool_launcher, denied_read_paths) = {
+    let (prefer_bwrap, tool_launcher, probe_config) = {
         let cfg = state.config.read();
         (
             cfg.prefers_bwrap(),
             cfg.tool_launcher.clone(),
-            codewhale_sandbox::read_guard::ReadDenylist::from_config(&cfg).subtree_paths(),
+            (cfg!(all(target_os = "linux", not(target_env = "ohos")))
+                && cfg.tool_launcher.is_some())
+            .then(|| cfg.clone()),
         )
     };
     let launcher_configured = tool_launcher.is_some();
     let kind = tokio::task::spawn_blocking(move || {
         let mut manager = codewhale_sandbox::SandboxManager::with_bwrap_preference(prefer_bwrap);
         manager.set_tool_launcher(tool_launcher);
-        manager.set_denied_read_subpaths(denied_read_paths);
+        if let Some(cfg) = probe_config {
+            manager.set_denied_read_subpaths(
+                codewhale_sandbox::read_guard::ReadDenylist::from_config(&cfg).subtree_paths(),
+            );
+        }
         manager.configured_sandbox().unwrap_or_default().to_string()
     })
     .await

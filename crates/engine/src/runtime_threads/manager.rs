@@ -10765,8 +10765,14 @@ impl RuntimeThreadManager {
             root_id,
             &threads,
             |thread| {
-                if let Some(state) = active.engines.get(&thread.id)
-                    && state.active_turn.is_some()
+                if active
+                    .engines
+                    .get(&thread.id)
+                    .is_some_and(|state| state.active_turn.is_some())
+                    || active
+                        .external
+                        .get(&thread.id)
+                        .is_some_and(|state| state.active_turn.is_some())
                 {
                     "running".to_string()
                 } else if thread.archived {

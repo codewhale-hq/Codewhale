@@ -260,10 +260,22 @@ async fn a_fixture_agent_turn_runs_end_to_end_and_never_auto_approves() -> Resul
         Some(FIXTURE_AGENT_ID)
     );
 
+    let graph = manager
+        .thread_graph(&thread.id, 64)
+        .await?
+        .expect("external thread");
+    assert_eq!(graph.nodes[0].thread_id, thread.id);
+    assert_eq!(graph.nodes[0].status, "idle");
     let turn = manager
         .start_turn(&thread.id, prompt("hello agent"))
         .await?;
     let approval = wait_for_approval(&manager, &thread.id).await?;
+    let graph = manager
+        .thread_graph(&thread.id, 64)
+        .await?
+        .expect("external thread");
+    assert_eq!(graph.nodes[0].thread_id, thread.id);
+    assert_eq!(graph.nodes[0].status, "running");
     sleep(Duration::from_millis(300)).await;
     assert!(
         !workspace.join("fixture.txt").exists(),

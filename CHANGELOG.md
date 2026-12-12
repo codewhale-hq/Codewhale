@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Thread graphs now show running external agents, including those waiting on approval. Desktop runtime checks skip unnecessary file lookups when reporting sandbox availability.
 - Tool descriptions explain how edit matching retries work, when images or directory listings are reduced, and which terminal output can be lost. Thanks [@asto18089](https://github.com/asto18089) ([#7777](https://github.com/codewhale-hq/Codewhale/pull/7777), [#7779](https://github.com/codewhale-hq/Codewhale/pull/7779), [#7781](https://github.com/codewhale-hq/Codewhale/pull/7781)).
 - Headless startup now refreshes provider-owned model lists in the background, including on a cold start. Thanks [@gaord](https://github.com/gaord) ([#7766](https://github.com/codewhale-hq/Codewhale/pull/7766)).
 - A provider that uses `Auto` as a literal model name can now opt in with `literal_auto`, including in the picker. Thanks [@gaord](https://github.com/gaord) ([#7767](https://github.com/codewhale-hq/Codewhale/pull/7767)).
