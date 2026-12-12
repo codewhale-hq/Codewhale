@@ -810,7 +810,7 @@ owner = "crates/tui/src/tui/underwater.rs"
 [[feature]]
 id = "answer-message"
 name = "Answer as a transcript message"
-summary = "A chosen request_user_input answer joins the transcript as the person's own message and becomes a pinned jump target."
+summary = "Live conversation only: the answer joins the transcript as the person's own message and a pinned jump target."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "unreleased"
