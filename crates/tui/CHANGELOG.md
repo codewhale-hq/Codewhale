@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Unfinished To-do lists now survive conversation summaries. Long tool runs get one reminder to check progress against an unchanged list. Thanks [@wjq2026](https://github.com/wjq2026) ([#7788](https://github.com/codewhale-hq/Codewhale/issues/7788)).
 - Child agents can use MCP tools that omit their input schema without sending a null schema to the model.
 - The feature catalog now summarizes context pruning and shell and patch recovery within the display limit.
+- On `/fleet board`, pressing `c` now asks before stopping the selected worker. Press `c` again or Enter to confirm, or Esc to keep the worker running.
 - Codewhale no longer treats the misspelled `api.deepseeki.com` as a DeepSeek endpoint or infers `deepseek-cn` from it. Replace the typo in existing configurations and select the intended provider explicitly. Thanks [@asto18089](https://github.com/asto18089) ([#7776](https://github.com/codewhale-hq/Codewhale/pull/7776)).
 - Terminal saves can catch up when the Engine records additional messages before the turn ends. A conflicting session, workspace, turn or transcript still keeps its recovery checkpoint ([#7769](https://github.com/codewhale-hq/Codewhale/issues/7769)). Thanks [@thejayjetson](https://github.com/thejayjetson).
 - Restored `prune_context` for direct calls and Python tool programs, including when the tool is already active. Thanks [@thejayjetson](https://github.com/thejayjetson) ([#7770](https://github.com/codewhale-hq/Codewhale/issues/7770)).

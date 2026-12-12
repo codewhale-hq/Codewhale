@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -173,6 +173,7 @@ pub(crate) struct FleetMissionsView {
     fleet_mode_active: bool,
     tab: FleetBoardTab,
     overview_selected: usize,
+    armed_stop: Option<String>,
     board_scroll: usize,
     board_filter: Option<String>,
     missions: Vec<Mission>,
@@ -201,6 +202,7 @@ impl FleetMissionsView {
             fleet_mode_active,
             tab,
             overview_selected: 0,
+            armed_stop: None,
             board_scroll: 0,
             board_filter: None,
             missions: Vec::new(),
@@ -224,6 +226,26 @@ impl FleetMissionsView {
         if self.overview_selected > max_idx {
             self.overview_selected = max_idx;
         }
+        if self.armed_stop.is_some() && self.armed_stop.as_deref() != self.stop_target() {
+            self.armed_stop = None;
+        }
+    }
+
+    fn stop_target(&self) -> Option<&str> {
+        let member = self
+            .overview_members()
+            .get(self.overview_selected)
+            .copied()?;
+        if !matches!(
+            member.state,
+            FleetBoardMemberState::Working | FleetBoardMemberState::Waiting
+        ) {
+            return None;
+        }
+        member
+            .agent_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
     }
 
     fn overview_members(&self) -> Vec<&FleetBoardMemberCursor> {
@@ -622,6 +644,23 @@ impl ModalView for FleetMissionsView {
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> ViewAction {
+        if key.kind == KeyEventKind::Release
+            || (key.kind == KeyEventKind::Repeat
+                && matches!(key.code, KeyCode::Char('c') | KeyCode::Enter))
+        {
+            return ViewAction::None;
+        }
+        if let Some(agent_id) = self.armed_stop.take() {
+            if key.code == KeyCode::Esc {
+                return ViewAction::Redraw;
+            }
+            if key.modifiers.is_empty()
+                && matches!(key.code, KeyCode::Char('c') | KeyCode::Enter)
+                && self.stop_target() == Some(agent_id.as_str())
+            {
+                return ViewAction::Emit(ViewEvent::SidebarAgentCancel { agent_id });
+            }
+        }
         match key.code {
             KeyCode::Esc => return ViewAction::Close,
             KeyCode::Tab | KeyCode::Right => {
@@ -667,14 +706,9 @@ impl ModalView for FleetMissionsView {
                             ViewAction::Emit(ViewEvent::OpenAgentTranscript { agent_id })
                         })
                     }
-                    KeyCode::Char('c') => {
-                        let agent_id = self
-                            .overview_members()
-                            .get(self.overview_selected)
-                            .and_then(|m| m.agent_id.clone());
-                        agent_id.map_or(ViewAction::None, |agent_id| {
-                            ViewAction::Emit(ViewEvent::SidebarAgentCancel { agent_id })
-                        })
+                    KeyCode::Char('c') if key.modifiers.is_empty() => {
+                        self.armed_stop = self.stop_target().map(str::to_owned);
+                        ViewAction::Redraw
                     }
                     _ => ViewAction::None,
                 }
@@ -792,11 +826,15 @@ impl ModalView for FleetMissionsView {
     fn render(&self, area: Rect, buf: &mut Buffer) {
         let popup = centered_modal_area(area, 98, 26, 44, 11);
         let (inner, _) = render_rounded_modal(area, popup, buf, SurfaceFrame::new("Fleet Board"));
+        let confirm_stop = [ActionHint::new(
+            "c/Enter",
+            tr(self.locale, MessageId::WorkSurfaceStopConfirmHint),
+        )];
         let hints_overview = [
             ActionHint::new("Tab/1-3", "Switch tab"),
             ActionHint::new("↑/↓", tr(self.locale, MessageId::PickerActionMove)),
             ActionHint::new("Enter", "Peek"),
-            ActionHint::new("c", "Cancel"),
+            ActionHint::new("c", tr(self.locale, MessageId::SidebarStopControl)),
             ActionHint::new("Esc", tr(self.locale, MessageId::SessionsActionClose)),
         ];
         let hints_board = [
@@ -814,6 +852,7 @@ impl ModalView for FleetMissionsView {
             ActionHint::new("Esc", tr(self.locale, MessageId::SessionsActionClose)),
         ];
         let hints: &[ActionHint] = match self.tab {
+            FleetBoardTab::Overview if self.armed_stop.is_some() => &confirm_stop,
             FleetBoardTab::Overview => &hints_overview,
             FleetBoardTab::Board => &hints_board,
             FleetBoardTab::Missions => &hints_missions,
@@ -929,6 +968,73 @@ mod tests {
         let workspace = tempfile::tempdir().unwrap();
         assert!(missions(workspace.path()).unwrap().is_empty());
         assert!(!workspace.path().join(".codewhale").exists());
+    }
+
+    #[tokio::test]
+    async fn fleet_stop_requires_fresh_confirmation_for_the_same_live_agent() {
+        let workspace = tempfile::tempdir().unwrap();
+        let mut board = LiveFleetBoardState::default();
+        for name in ["a", "b"] {
+            board.apply_member(FleetBoardMemberCursor {
+                name: name.to_string(),
+                agent_id: Some(name.to_string()),
+                role: "explore".to_string(),
+                model: "step-5".to_string(),
+                workspace: "shared".to_string(),
+                state: FleetBoardMemberState::Working,
+                parked_on: None,
+                last_read_seq: 0,
+                last_post_seq: 0,
+                updated_at_ms: 1,
+            });
+        }
+        let mut view = FleetMissionsView::new(
+            workspace.path().to_path_buf(),
+            Locale::En,
+            board.clone(),
+            true,
+        );
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let stop = key(KeyCode::Char('c'));
+        assert!(matches!(view.handle_key(stop), ViewAction::Redraw));
+        let area = Rect::new(0, 0, 100, 28);
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+        let rendered: String = buf.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(rendered.contains("confirm stop"), "{rendered}");
+        let repeat = KeyEvent::new_with_kind(stop.code, KeyModifiers::NONE, KeyEventKind::Repeat);
+        assert!(matches!(view.handle_key(repeat), ViewAction::None));
+        assert!(matches!(
+            view.handle_key(key(KeyCode::Esc)),
+            ViewAction::Redraw
+        ));
+        assert!(matches!(
+            view.handle_key(key(KeyCode::Enter)),
+            ViewAction::Emit(ViewEvent::OpenAgentTranscript { agent_id }) if agent_id == "a"
+        ));
+
+        view.handle_key(stop);
+        view.handle_key(key(KeyCode::Down));
+        assert!(matches!(view.handle_key(stop), ViewAction::Redraw));
+        assert!(matches!(
+            view.handle_key(stop),
+            ViewAction::Emit(ViewEvent::SidebarAgentCancel { agent_id }) if agent_id == "b"
+        ));
+
+        view.handle_key(stop);
+        board.members.get_mut("b").unwrap().agent_id = Some("new".to_string());
+        view.sync_live_board(board.clone(), true);
+        assert!(matches!(view.handle_key(stop), ViewAction::Redraw));
+        assert!(matches!(
+            view.handle_key(key(KeyCode::Enter)),
+            ViewAction::Emit(ViewEvent::SidebarAgentCancel { agent_id }) if agent_id == "new"
+        ));
+
+        view.handle_key(stop);
+        board.members.get_mut("b").unwrap().state = FleetBoardMemberState::Done;
+        view.sync_live_board(board, true);
+        view.handle_key(stop);
+        assert!(view.armed_stop.is_none());
     }
 
     #[tokio::test]
