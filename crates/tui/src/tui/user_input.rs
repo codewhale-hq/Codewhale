@@ -116,6 +116,10 @@ pub(crate) fn answer_transcript_text(
 /// A `tool_call_before` hook that returned `additionalContext` had it appended
 /// to the stored result as `[hook context]` text, so the answer JSON is read
 /// from what precedes that marker.
+///
+/// `input` is the request the model wrote, which is what the saved call holds.
+/// A hook that rewrote it through `updatedInput` executed a different request
+/// than the one recovered here; the engine does not persist the executed one.
 pub(crate) fn restored_answer_text(input: &serde_json::Value, result: &str) -> Option<String> {
     let answer = result
         .split_once("\n\n[hook context] ")
