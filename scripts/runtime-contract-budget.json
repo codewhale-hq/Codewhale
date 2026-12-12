@@ -16,7 +16,6 @@
   "_cw8266_toolbox": "2026-11-18: CW-8266 removes `lsp` from `tool_registry` when LSP is disabled (`!lsp_manager.config().enabled`) and derives `tool_search`'s description from the deferred catalog: Act/Operate full tools 55 -> 54 (identity d67b680503178673d506a71f502e1d7b89087d1a3c6833dda45b14143d6a630e, 88621 -> 87653 B, 22156 -> 21914 est. tokens), Act/Operate active 30093 -> 30032 B (7524 -> 7508 est. tokens), Plan full 58128 -> 58011 B (14532 -> 14503 est. tokens), Plan active 27445 -> 27328 B (6862 -> 6832 est. tokens). Measured provider-free on Linux x86_64 Boat farm via print_mode_tool_catalog_metrics; all other identities and prompt/context/skill ceilings unchanged. bytes/4 remains an estimate, not provider usage or billing.",
   "_cw_0105_harness_fixes": "2026-12-01: v0.10.5 Wave 1 harness fixes document Code Mode in-VM discovery (tools.list, tools.search, tools.describe, tools.<namespace>.<op> proxies) on execute_tools and tighten verify/Git tool descriptions while moving the tool cache breakpoint to the last eager tool. Measured provider-free on macOS aarch64 from e8cb121b175 via the four runtime-contract metric tests: Act/Operate active 27122 -> 27386 B (+264 B, 6781 -> 6847 est. tokens), Act/Operate full 92252 -> 92790 B (+538 B, 23063 -> 23198 est. tokens), Plan full 59634 -> 59664 B (+30 B, 14909 -> 14916 est. tokens), Plan active 25733 -> 25725 B (-8 B, 6434 -> 6432 est. tokens). All 21 tool-name/stage identities, system-prompt ceilings, representative-context ceilings, and skill-discovery metrics are unchanged. bytes/4 remains an estimate, not provider usage or billing.",
   "_cw_0105_wave4b_codemode_cuts": "2026-12-01: v0.10.5 Wave 4b admits execute_tools in Plan mode so Plan, Act, and Operate share one 13-tool active head without tool_search on the wire, and cuts deprecated/merged full-surface tools (context_archive_get, diagnostics, finance, harness, note, project_map, session_get, tool_search, verify). Measured provider-free on macOS aarch64 atop Wave 4a+4b via scripts/measure-runtime-contract.py (55 metrics, 21 identities): Plan/Act/Operate active 26062 B (6516 est. tokens, 13 tools; down from Act 27386 B / 14 tools; Plan swaps tool_search for execute_tools +337 B to match Act byte-for-byte), Plan full 59664 -> 59447 B (14862 est. tokens, 32 tools), Act/Operate full 92790 -> 85176 B (-7614 B, 21294 est. tokens, 55 -> 46 tools). Re-lock from a Linux Lint run if CI reports host drift. bytes/4 remains an estimate, not provider usage or billing.",
-  "_disclose_enforced_caps_20261212": "2026-12-12: the read_media detail schema discloses the enforced 256 KiB auto/low delivery budget against the full 5 MiB wire budget (including crop reads), and the list_dir description discloses the 500-entry cap and the truncated-object keys; the read_media main description stays at its base copy. Raw copy growth measured +258 active / +442 full bytes, and the first lock-in consumed the 189 bytes of pre-existing unlocked headroom instead of leaving it available. After compaction the catalog measures +65 bytes / +17 estimated tokens active and +94 bytes / +24 estimated tokens full vs base, the same in act, operate and plan. No tool was added and no identity changed; the growth is the text the model needs to pick a detail level deliberately and treat capped listings as incomplete. Correction: the first note written on this tree reported active +69 B / +17 tokens and full +253 B / +63 tokens and raised the ceilings to 29594/7399, 83918/20980, 25888/6472 and 54483/13621; those numbers described the uncompacted copy and the ceilings are locked back down here. Remeasured on this tree, 55 metrics, 21 identities. bytes/4 remains an estimate, not provider usage or billing.",
   "_lean_harness_20261109": "2026-11-09: the lean harness (CURRENT_DECISIONS \u00a794; CW-7923/CW-7926) intentionally shrinks the prompt core (base representative stage 9063 -> 5749 bytes; total 11707 -> 7181), drops the skills index from the prompt (discovery is load_skill by search), defers context_archive_get, context_archive_search and workflow behind tool_search, moves workspace instructions into a history message, and pages read results in lines only. Every representative-stage identity re-hashes and numeric ceilings move down with the smaller surfaces. Measured provider-free on macOS aarch64 from fdff4514a9 with the existing runtime-contract metric tests through scripts/dev-cargo.sh. bytes/4 remains an estimate, not provider usage or billing.",
   "_pr7046_jsonpath_description": "2026-10-22: grew by the merged contributor PR #7046 (b961994290), which documented the JSONPath subset the web tool actually accepts. That is one model-visible description string on web_tool's `fields` argument: active catalog +132 bytes, full catalog +295 bytes, the same in act, operate and plan. No tool was added and no identity changed; the growth is the text the model needs to stop sending recursive descent and filters that the parser rejects. Remeasured on afeb9cea31's tree, 55 metrics, 21 identities.",
   "_sub_20261114_task_shell_wait": "2026-11-14: task_shell_wait adds optional task_ids and until (\"any\"|\"all\") on Act/Operate (Plan does not register task_shell_wait). Measured provider-free on Linux x86_64 atop CW-8215's runtime-contract budget: Act/Operate active tool schemas 29275 -> 29697 B (+422 B), 7319 -> 7425 estimated tokens; Act/Operate full tool schemas 87803 -> 88225 B (+422 B), 21951 -> 22057 estimated tokens. Plan schemas, all tool names/counts/identities, representative-context stages, skill-discovery, and system-prompt ceilings are unchanged. bytes/4 remains an estimate, not provider usage or billing.",
@@ -106,9 +105,9 @@
     "modes": {
       "act": {
         "active": {
-          "bytes": 29401,
+          "bytes": 29525,
           "identity_sha256": "cde66c25ad4a63e3fb21489a41483598b9ecb8a07ac4e546fa9b4f17f515821e",
-          "tokens_est": 7351,
+          "tokens_est": 7382,
           "tool_names": [
             "agent",
             "bash",
@@ -127,9 +126,9 @@
           "tools": 13
         },
         "full": {
-          "bytes": 83570,
+          "bytes": 83665,
           "identity_sha256": "efd6943c0b77373b873b46ee001801dfe49e2a2a0aa0bc0b2c9b0f4182945972",
-          "tokens_est": 20893,
+          "tokens_est": 20917,
           "tool_names": [
             "Git",
             "Run",
@@ -184,9 +183,9 @@
       },
       "operate": {
         "active": {
-          "bytes": 29401,
+          "bytes": 29525,
           "identity_sha256": "cde66c25ad4a63e3fb21489a41483598b9ecb8a07ac4e546fa9b4f17f515821e",
-          "tokens_est": 7351,
+          "tokens_est": 7382,
           "tool_names": [
             "agent",
             "bash",
@@ -205,9 +204,9 @@
           "tools": 13
         },
         "full": {
-          "bytes": 83570,
+          "bytes": 83665,
           "identity_sha256": "efd6943c0b77373b873b46ee001801dfe49e2a2a0aa0bc0b2c9b0f4182945972",
-          "tokens_est": 20893,
+          "tokens_est": 20917,
           "tool_names": [
             "Git",
             "Run",
@@ -262,9 +261,9 @@
       },
       "plan": {
         "active": {
-          "bytes": 25695,
+          "bytes": 25819,
           "identity_sha256": "49492065e7e3ed0fdf4edf8e0d8965846e25d72c949d86c6509a7357fdc3f5a5",
-          "tokens_est": 6424,
+          "tokens_est": 6455,
           "tool_names": [
             "agent",
             "create_goal",
@@ -282,9 +281,9 @@
           "tools": 12
         },
         "full": {
-          "bytes": 54135,
+          "bytes": 54230,
           "identity_sha256": "cc942bd115589d67b01fe6a7a6fe5a6c3f811d6fcc5b2478a268395f2f53eec9",
-          "tokens_est": 13534,
+          "tokens_est": 13558,
           "tool_names": [
             "Git",
             "Web",

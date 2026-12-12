@@ -1587,7 +1587,7 @@ pub struct TerminalSendTool;
 impl ToolSpec for TerminalSendTool {
     terminal_tool_common!(
         TERMINAL_SEND_NAME,
-        "Send raw input to a live persistent terminal session. Interrupt with terminal_cancel: raw ETX can flush the queued completion sentinel, so no wait ever sees completion. A prior-process shell is reported stale/lost, not reattached. (Unix only)"
+        "Send raw session input. Interrupt with terminal_cancel. Raw ETX can flush the queued completion sentinel and strand waits. Prior shells report stale/lost. (Unix only)"
     );
     fn input_schema(&self) -> serde_json::Value {
         json!({"type":"object","properties":{"session":{"type":"string"},"text":{"type":"string"},"wait_ms":{"type":"integer","default":250}},"required":["session","text"]})
@@ -1636,7 +1636,7 @@ pub struct TerminalWaitTool;
 impl ToolSpec for TerminalWaitTool {
     terminal_tool_common!(
         TERMINAL_WAIT_NAME,
-        "Wait for the current foreground command in a live persistent terminal session and return output since the previous call: about 12KiB plus a truncation marker; the omitted middle is lost to later terminal_wait calls. A prior-process shell is reported stale/lost, not reattached. The session buffer holds at most 512KiB, dropping older bytes. (Unix only)"
+        "Wait for the foreground command. New output since last call is about 12KiB plus a truncation marker. Omitted text is lost to later terminal_wait calls. Only the latest 512KiB are retained. Prior shells report stale/lost. (Unix only)"
     );
     fn input_schema(&self) -> serde_json::Value {
         json!({"type":"object","properties":{"session":{"type":"string"},"timeout_secs":{"type":"integer","default":120}},"required":["session"]})
@@ -1676,7 +1676,7 @@ pub struct TerminalCancelTool;
 impl ToolSpec for TerminalCancelTool {
     terminal_tool_common!(
         TERMINAL_CANCEL_NAME,
-        "Interrupt the foreground command with ETX, resubmitting the completion sentinel until the shell acknowledges (up to two seconds). The session survives; its non-secret summary persists. (Unix only)"
+        "Interrupt with ETX, resubmitting the completion sentinel until acknowledged (up to two seconds). The session survives and its non-secret summary persists. (Unix only)"
     );
     fn input_schema(&self) -> serde_json::Value {
         json!({"type":"object","properties":{"session":{"type":"string"}},"required":["session"]})

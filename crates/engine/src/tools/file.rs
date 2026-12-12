@@ -4535,7 +4535,7 @@ impl ToolSpec for EditFileTool {
     }
 
     fn description(&self) -> &'static str {
-        "Replace text in a single file via exact search/replace after the file has been read with `read` in this session. It makes one unambiguous in-place edit, the counterpart of `sed -i` in `bash`. `search` must match exactly one location by default; when no exact match is found the tool retries with leading-whitespace-tolerant fuzzy matching plus punctuation/line-ending normalization fallbacks automatically. Returns a compact unified diff, not the full file. Pass `expected_hash` (the `content_hash` from that `read`) to have the edit refused, with the file untouched, if it changed in between. `apply_patch` handles structural, multi-block, or cross-file changes, and `write` replaces a whole file."
+        "Edit one file after `read` in this session. By default `search` must match once. An exact miss triggers leading-whitespace-tolerant fuzzy matching and punctuation/line-ending normalization fallbacks. Set `expected_hash` to the read’s `content_hash` to refuse changes if the file moved on. Returns a compact unified diff. Use `apply_patch` for structural or multi-file edits and `write` for a whole file."
     }
 
     fn input_schema(&self) -> Value {
