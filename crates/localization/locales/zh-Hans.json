@@ -1212,6 +1212,8 @@
   "UserInputConfirmDescription": "提交已选 {count} 项",
   "UserInputCustomPrompt": "自定义回复：",
   "UserInputCustomPlaceholder": "（输入你的回复）",
+
+  "UserInputAnswerUnrebuildable": "无法重建该请求的回答；你的选择仍可在上方结果中查看。",
   "UserInputHintSubmit": "提交",
   "UserInputHintBack": "返回",
   "UserInputHintMove": "移动",

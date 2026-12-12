@@ -896,6 +896,12 @@ pub fn history_cells_from_message_in_workspace(
     }
 
     let mut cells = Vec::new();
+    // Answers trail every card the message drew, where the live path leaves
+    // them: it appends to an active cell that already holds the whole message.
+    let mut deferred_answers: Vec<String> = Vec::new();
+    // A request whose choice could not be rebuilt: its card is already drawn,
+    // and saying so beats leaving a gap where a jump target used to be.
+    let mut unrebuildable_answers = 0usize;
     let runtime_owned = codewhale_models::turn_classify::is_runtime_owned_user_message(msg);
 
     for (block_index, block) in msg.content.iter().enumerate() {
@@ -1030,34 +1036,109 @@ pub fn history_cells_from_message_in_workspace(
                 )));
             }
             ContentBlock::ToolUse { name, input, .. } => {
-                let restored = block
+                let key = block
                     .tool_call_key()
-                    .filter(|key| !key.as_str().trim().is_empty())
-                    .and_then(|key| {
-                        messages
-                            .iter()
-                            .flat_map(|message| &message.content)
-                            .find_map(|candidate| match candidate {
-                                ContentBlock::ToolResult {
-                                    content, is_error, ..
-                                } if candidate.tool_call_key() == Some(key) => {
-                                    Some(crate::tui::tool_routing::RestoredToolResult {
-                                        content: content.as_str(),
-                                        is_error: *is_error,
-                                    })
-                                }
-                                _ => None,
-                            })
-                    });
+                    .filter(|key| !key.as_str().trim().is_empty());
+                let restored = key.and_then(|key| {
+                    messages
+                        .iter()
+                        .flat_map(|message| &message.content)
+                        .find_map(|candidate| match candidate {
+                            ContentBlock::ToolResult {
+                                content, is_error, ..
+                            } if candidate.tool_call_key() == Some(key) => {
+                                Some(crate::tui::tool_routing::RestoredToolResult {
+                                    content: content.as_str(),
+                                    is_error: *is_error,
+                                })
+                            }
+                            _ => None,
+                        })
+                });
                 cells.push(crate::tui::tool_routing::restored_tool_cell(
                     name, input, restored, workspace, locale,
                 ));
+                // A provider id is only unique within one request. Legacy
+                // history falls back to it, so two turns can carry the same
+                // one and a plain first-match would replay the other turn's
+                // choice as this person's words. Both halves have to be unique
+                // for this key: one call and one result. Counting only results
+                // still pairs a reused id when the later call has no result yet.
+                let unique_reply = key.and_then(|key| {
+                    let all: Vec<&ContentBlock> = messages
+                        .iter()
+                        .flat_map(|message| &message.content)
+                        .filter(|candidate| candidate.tool_call_key() == Some(key))
+                        .collect();
+                    let calls = all
+                        .iter()
+                        .filter(|candidate| matches!(candidate, ContentBlock::ToolUse { .. }))
+                        .count();
+                    let replies = all
+                        .iter()
+                        .filter(|candidate| matches!(candidate, ContentBlock::ToolResult { .. }))
+                        .count();
+                    if calls != 1 || replies != 1 {
+                        return None;
+                    }
+                    all.iter().find_map(|candidate| match candidate {
+                        ContentBlock::ToolResult {
+                            content, is_error, ..
+                        } => Some((content.as_str(), *is_error)),
+                        _ => None,
+                    })
+                });
+                if is_request_user_input(name)
+                    && let Some((content, is_error)) = unique_reply
+                    && is_error != Some(true)
+                {
+                    match crate::tui::user_input::restored_answer_text(input, content) {
+                        Some(answer) => deferred_answers.push(answer),
+                        // Nothing was said (every question skipped) is not a
+                        // record that rotted; only the latter is worth naming.
+                        None if crate::tui::user_input::restored_answer_decodes(input, content) => {
+                        }
+                        None => unrebuildable_answers += 1,
+                    }
+                }
             }
             _ => {}
         }
     }
 
+    cells.extend(
+        deferred_answers
+            .into_iter()
+            .map(|content| HistoryCell::Answer { content }),
+    );
+    if unrebuildable_answers > 0 {
+        cells.push(HistoryCell::System {
+            content: tr(locale, MessageId::UserInputAnswerUnrebuildable).to_string(),
+        });
+    }
+
     cells
+}
+
+/// Whether a saved call asked the built-in `request_user_input`.
+///
+/// A case-insensitive match, and nothing looser.
+///
+/// `is_reserved_tool_name` compares with `eq_ignore_ascii_case`, which ignores
+/// case but not separators. So `request_user_input` and `REQUEST_USER_INPUT`
+/// both name the built-in — the engine resolves either, and no plugin can
+/// register it — while `RequestUserInput` (same letters, no underscore) and
+/// `request-user-input` are not reserved and can be owned by a plugin or
+/// dynamic tool that returns its own `{"answers": …}` shape. Normalising past
+/// that boundary would write a third party's text into the verbatim record as
+/// words the person said.
+///
+/// The cost is real and accepted: a model that writes `RequestUserInput` gets
+/// its call resolved by the engine, but the answer is not rebuilt on resume. The
+/// card and its result stay readable, which is a smaller loss than a message the
+/// person never wrote.
+fn is_request_user_input(name: &str) -> bool {
+    name.eq_ignore_ascii_case(codewhale_tools::names::REQUEST_USER_INPUT_NAME)
 }
 
 // === Tool Cells ===

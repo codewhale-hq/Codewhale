@@ -1193,6 +1193,8 @@
   "UserInputConfirmDescription": "Kirim pilihan ({count})",
   "UserInputCustomPrompt": "Jawaban kustom:",
   "UserInputCustomPlaceholder": "(ketik jawaban Anda)",
+
+  "UserInputAnswerUnrebuildable": "Jawaban untuk permintaan ini tidak dapat dibangun ulang; pilihan tetap terbaca di hasil di atas.",
   "UserInputHintSubmit": "kirim",
   "UserInputHintBack": "kembali",
   "UserInputHintMove": "pindah",

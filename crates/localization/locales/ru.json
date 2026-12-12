@@ -1193,6 +1193,8 @@
   "UserInputConfirmDescription": "Отправить выбранное ({count})",
   "UserInputCustomPrompt": "Свой ответ:",
   "UserInputCustomPlaceholder": "(введите ответ)",
+
+  "UserInputAnswerUnrebuildable": "Ответ на этот запрос не удалось восстановить; выбор по-прежнему виден в результате выше.",
   "UserInputHintSubmit": "отправить",
   "UserInputHintBack": "назад",
   "UserInputHintMove": "перейти",

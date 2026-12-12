@@ -1212,6 +1212,8 @@
   "UserInputConfirmDescription": "Enviar selección ({count})",
   "UserInputCustomPrompt": "Respuesta personalizada:",
   "UserInputCustomPlaceholder": "(escribe tu respuesta)",
+
+  "UserInputAnswerUnrebuildable": "No se pudo reconstruir la respuesta a esta solicitud; la elección sigue visible en el resultado de arriba.",
   "UserInputHintSubmit": "enviar",
   "UserInputHintBack": "volver",
   "UserInputHintMove": "mover",

@@ -1212,6 +1212,8 @@
   "UserInputConfirmDescription": "選択した {count} 件を送信",
   "UserInputCustomPrompt": "自由入力:",
   "UserInputCustomPlaceholder": "（回答を入力）",
+
+  "UserInputAnswerUnrebuildable": "このリクエストへの回答を再構築できませんでした。選択内容は上の結果から確認できます。",
   "UserInputHintSubmit": "送信",
   "UserInputHintBack": "戻る",
   "UserInputHintMove": "移動",

@@ -1572,6 +1572,7 @@ pub enum MessageId {
     UserInputHintQuickPick,
     UserInputHintConfirm,
     UserInputHintDigit,
+    UserInputAnswerUnrebuildable,
     PendingApprovalInAgent,
     ApprovalTruncationHint,
     ApprovalAsksWithoutGit,
@@ -3230,6 +3231,7 @@ pub enum MessageId {
 
 pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::AccountModelsLoadFailed,
+    MessageId::UserInputAnswerUnrebuildable,
     MessageId::ConnectionSetupTitle,
     MessageId::ConnectionSetupAccount,
     MessageId::ConnectionSetupAccountDetail,

@@ -104,6 +104,48 @@ pub(crate) fn answer_transcript_text(
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
+/// Rebuild the message a saved `request_user_input` call recorded.
+///
+/// `/resume` replays the conversation from API messages, where the choice
+/// exists only as the call's tool result. Both halves must still decode: a
+/// result or a request that no longer parses yields no message rather than a
+/// guessed one, because a response without its request would lose the headers
+/// that say which question each answer belongs to. The card still shows the
+/// call.
+///
+/// A `tool_call_before` hook that returned `additionalContext` had it appended
+/// to the stored result as `[hook context]` text, so the answer JSON is read
+/// from what precedes that marker.
+///
+/// `input` is the request the model wrote, which is what the saved call holds.
+/// A hook that rewrote it through `updatedInput` executed a different request
+/// than the one recovered here; the engine does not persist the executed one.
+pub(crate) fn restored_answer_text(input: &serde_json::Value, result: &str) -> Option<String> {
+    let (request, response) = restored_answer(input, result)?;
+    answer_transcript_text(Some(&request), &response)
+}
+
+/// Whether a saved `request_user_input` result still decodes.
+///
+/// Every question skipped is a decodable answer with no text, so this answers
+/// only whether the bytes survived storage; the caller needs the difference to
+/// tell "nothing was said" from "the record can no longer be read".
+pub(crate) fn restored_answer_decodes(input: &serde_json::Value, result: &str) -> bool {
+    restored_answer(input, result).is_some()
+}
+
+fn restored_answer(
+    input: &serde_json::Value,
+    result: &str,
+) -> Option<(UserInputRequest, UserInputResponse)> {
+    let answer = result
+        .split_once("\n\n[hook context] ")
+        .map_or(result, |(answer, _)| answer);
+    let response: UserInputResponse = serde_json::from_str(answer).ok()?;
+    let request: UserInputRequest = serde_json::from_value(input.clone()).ok()?;
+    Some((request, response))
+}
+
 fn push_option_lines(
     lines: &mut Vec<Line<'static>>,
     selected: bool,

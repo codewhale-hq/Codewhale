@@ -1212,6 +1212,8 @@
   "UserInputConfirmDescription": "Gửi lựa chọn ({count})",
   "UserInputCustomPrompt": "Câu trả lời tùy chỉnh:",
   "UserInputCustomPlaceholder": "(nhập câu trả lời của bạn)",
+
+  "UserInputAnswerUnrebuildable": "Không thể dựng lại câu trả lời cho yêu cầu này; lựa chọn vẫn đọc được trong kết quả ở trên.",
   "UserInputHintSubmit": "gửi",
   "UserInputHintBack": "quay lại",
   "UserInputHintMove": "di chuyển",

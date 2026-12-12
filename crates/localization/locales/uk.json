@@ -1193,6 +1193,8 @@
   "UserInputConfirmDescription": "Надіслати вибране ({count})",
   "UserInputCustomPrompt": "Власна відповідь:",
   "UserInputCustomPlaceholder": "(введіть відповідь)",
+
+  "UserInputAnswerUnrebuildable": "Відповідь на цей запит не вдалося відтворити; вибір залишається видимим у результаті вище.",
   "UserInputHintSubmit": "надіслати",
   "UserInputHintBack": "назад",
   "UserInputHintMove": "рухатися",
