@@ -5423,13 +5423,13 @@ impl Config {
             .as_deref()
             .or(self.legacy_model.as_deref())?
             .trim();
+        let outgoing = self.active_provider_identity().ok()?;
         if value.is_empty()
-            || value.eq_ignore_ascii_case("auto")
+            || (value.eq_ignore_ascii_case("auto") && !self.literal_auto_for(&outgoing))
             || value.chars().any(char::is_control)
         {
             return None;
         }
-        let outgoing = self.active_provider_identity().ok()?;
         // An unnamed custom route stores its model in the alias itself.
         if outgoing == *incoming
             || (outgoing.provider == ProviderKind::Custom && outgoing.persisted_id().is_none())

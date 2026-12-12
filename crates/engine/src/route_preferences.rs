@@ -861,6 +861,34 @@ model = "Other-X"
         .collect();
         let path = home.path().join("config.toml");
 
+        std::fs::write(
+            &path,
+            r#"route_preferences_version = 1
+provider = "first-relay"
+default_text_model = "Auto"
+[providers.first-relay]
+kind = "openai-compatible"
+base_url = "https://first.example.test/v1"
+literal_auto = true
+[providers.second-relay]
+kind = "openai-compatible"
+base_url = "https://second.example.test/v1"
+"#,
+        )?;
+        set(&path, "provider", "second-relay")?;
+        let doc = document(&path);
+        assert!(doc.get("default_text_model").is_none());
+        assert_eq!(
+            doc["providers"]["first-relay"]["model"].as_str(),
+            Some("Auto")
+        );
+        assert!(doc["providers"]["second-relay"].get("model").is_none());
+        set(&path, "provider", "first-relay")?;
+        assert_eq!(
+            codewhale_plugins::providers::load_config(Some(path.clone()), None)?.default_model(),
+            "Auto"
+        );
+
         // The outgoing route was resolving the root fallback as its own
         // model, so a CLI switch moves it onto that route's leaf (never
         // deletes it), and switching back must still find it.
