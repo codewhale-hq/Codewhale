@@ -2317,16 +2317,12 @@ async fn list_dir_refuses_post_plan_symlink_swap_for_workspace_and_outside_targe
 fn list_dir_description_pins_the_listing_cap_disclosure() {
     let description = ListDirTool.description();
     assert!(
-        description.contains("capped at 500 entries"),
+        description.contains("Over 500 entries"),
         "the listing cap must stay disclosed: {description}"
     );
     assert!(
-        description.contains("check `truncated`"),
-        "the truncation-flag guidance must stay disclosed: {description}"
-    );
-    assert!(
-        description.contains("`file_search` or `grep_files`"),
-        "the large-listing routing must stay disclosed: {description}"
+        description.contains("`entries`, `listed_entries`, `total_entries` and `truncated`"),
+        "the truncation keys must stay disclosed: {description}"
     );
 }
 

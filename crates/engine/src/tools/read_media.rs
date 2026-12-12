@@ -210,7 +210,7 @@ impl ToolSpec for ReadMediaTool {
     }
 
     fn description(&self) -> &'static str {
-        "Read an image file (PNG, JPEG, GIF, WebP) into context for multimodal/vision inspection, with optional crop region and detail level. Default reads (detail 'auto' or 'low') fit a ~256KB delivery budget; 'high'/'original' and crop reads keep the full 5 MiB payload limit. Safe, bounded decode with pixel and byte guards."
+        "Read an image file (PNG, JPEG, GIF, WebP) into context for multimodal/vision inspection, with optional crop region and detail level. Safe, bounded decode with pixel and byte guards."
     }
 
     fn input_schema(&self) -> Value {
@@ -247,7 +247,7 @@ impl ToolSpec for ReadMediaTool {
                 "detail": {
                     "type": "string",
                     "enum": ["auto", "low", "high", "original"],
-                    "description": "Resolution/detail preference. 'auto' (default) downscales large images to max 2048px and fits the same ~256KB delivery budget as 'low' (max 1024px); 'high' / 'original' preserves resolution up to max 4096px within the full 5 MiB payload limit."
+                    "description": "Resolution/detail preference. 'auto' (default) downscales large images to max 2048px; 'low' to max 1024px. Both fit a 256 KiB delivery budget; 'high' / 'original' (max 4096px) and crop reads keep the full 5 MiB payload limit."
                 }
             },
             "required": ["path"]
@@ -1030,28 +1030,24 @@ mod tests {
     }
 
     #[test]
-    fn read_media_copy_pins_the_delivery_budget_sentences() {
+    fn read_media_detail_pins_the_delivery_budget() {
         let tool = ReadMediaTool;
         let description = tool.description();
         assert!(
-            description.contains("fit a ~256KB delivery budget"),
-            "the auto/low delivery budget must stay disclosed: {description}"
-        );
-        assert!(
-            description.contains("keep the full 5 MiB payload limit"),
-            "the high/original/crop wire budget must stay disclosed: {description}"
+            !description.contains("delivery budget"),
+            "the main copy must stay compact; the budget lives in the detail schema: {description}"
         );
         let schema = tool.input_schema();
         let detail = schema["properties"]["detail"]["description"]
             .as_str()
             .expect("detail description");
         assert!(
-            detail.contains("same ~256KB delivery budget as 'low'"),
-            "detail must tie auto to low's budget: {detail}"
+            detail.contains("256 KiB delivery budget"),
+            "detail must keep the auto/low delivery budget: {detail}"
         );
         assert!(
-            detail.contains("full 5 MiB payload limit"),
-            "detail must keep the high/original wire budget: {detail}"
+            detail.contains("crop reads keep the full 5 MiB payload limit"),
+            "detail must keep the high/original/crop wire budget: {detail}"
         );
     }
 
