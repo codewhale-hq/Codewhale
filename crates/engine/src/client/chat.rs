@@ -3830,7 +3830,7 @@ fn should_send_tool_choice_for_chat(
             .as_str()
             .or_else(|| choice.get("type").and_then(Value::as_str));
         if choice_type == Some("required")
-            && moonshot_route_refuses_forced_tool_choice(provider, base_url, model, effort)
+            && moonshot_route_refuses_forced_tool_choice(provider, base_url, model)
         {
             return false;
         }
@@ -3889,17 +3889,9 @@ fn moonshot_route_refuses_forced_tool_choice(
     provider: ProviderKind,
     base_url: &str,
     model: &str,
-    effort: Option<&str>,
 ) -> bool {
-    if !moonshot_route_on_supported_vendor_route(provider, base_url, model) {
-        return false;
-    }
-    if is_exact_kimi_code_k3_route(provider, base_url, model)
-        && effort_explicitly_disables_thinking(effort)
-    {
-        return true;
-    }
-    !moonshot_route_supports_required_tool_choice(provider, base_url, model)
+    moonshot_route_on_supported_vendor_route(provider, base_url, model)
+        && !moonshot_route_supports_required_tool_choice(provider, base_url, model)
 }
 
 fn moonshot_route_effective_thinking(
@@ -3908,11 +3900,6 @@ fn moonshot_route_effective_thinking(
     model: &str,
     effort: Option<&str>,
 ) -> bool {
-    if is_exact_kimi_code_k3_route(provider, base_url, model)
-        && effort_explicitly_disables_thinking(effort)
-    {
-        return false;
-    }
     let direct_k2_7 = provider == ProviderKind::Moonshot
         && moonshot_base_url_is_exact_direct_platform(base_url)
         && {
@@ -8754,42 +8741,66 @@ mod image_block_wire_tests {
     }
 
     #[test]
-    fn membership_k3_thinking_off_stops_the_forced_choice() {
+    fn moonshot_membership_k3_wire_carries_thinking_and_tool_choice_together() {
         for model in [
             codewhale_config::catalog::reviewed::constants::KIMI_CODE_K3_MODEL,
             codewhale_config::catalog::reviewed::constants::KIMI_CODE_K3_256K_MODEL,
         ] {
-            let mut request = moonshot_choice_request(model);
-            request.reasoning_effort = Some("off".to_string());
-            request.tool_choice = Some(json!("required"));
-            let body = build_chat_wire_body(
-                &request,
-                ProviderKind::Moonshot,
-                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
-                false,
-                None,
-            )
-            .unwrap_or_else(|error| panic!("{model} wire body: {error}"));
-            assert!(
-                body.body.get("tool_choice").is_none(),
-                "{model} with thinking off is served by K2.8 Preview, which rejects required"
-            );
-
-            let mut request = moonshot_choice_request(model);
-            request.tool_choice = Some(json!("required"));
-            let body = build_chat_wire_body(
-                &request,
-                ProviderKind::Moonshot,
-                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
-                false,
-                None,
-            )
-            .unwrap_or_else(|error| panic!("{model} wire body: {error}"));
-            assert_eq!(
-                body.body["tool_choice"],
-                json!("required"),
-                "{model} keeps the K3 forced-choice contract while thinking stays on"
-            );
+            for (choice, wire_choice) in [
+                (json!("required"), Some(json!("required"))),
+                (json!({"type": "any"}), Some(json!("required"))),
+                (json!({"type": "tool", "name": "probe"}), None),
+                (json!({"type": "auto"}), Some(json!("auto"))),
+                (json!("none"), Some(json!("none"))),
+            ] {
+                let mut request = moonshot_choice_request(model);
+                request.reasoning_effort = Some("off".to_string());
+                request.tool_choice = Some(choice);
+                let body = build_chat_wire_body(
+                    &request,
+                    ProviderKind::Moonshot,
+                    codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                    false,
+                    None,
+                )
+                .unwrap_or_else(|error| panic!("{model} off wire body: {error}"));
+                assert_eq!(
+                    body.body["thinking"],
+                    json!({"type": "enabled", "effort": "low"}),
+                    "{model} remaps a raw off onto the lowest enabled tier on the wire"
+                );
+                assert_eq!(
+                    body.body.get("tool_choice"),
+                    wire_choice.as_ref(),
+                    "{model} with enabled wire thinking keeps required/auto/none and drops named"
+                );
+            }
+            for (choice, wire_choice) in [
+                (json!("required"), Some(json!("required"))),
+                (json!({"type": "tool", "name": "probe"}), None),
+                (json!({"type": "auto"}), Some(json!("auto"))),
+                (json!("none"), Some(json!("none"))),
+            ] {
+                let mut request = moonshot_choice_request(model);
+                request.tool_choice = Some(choice);
+                let body = build_chat_wire_body(
+                    &request,
+                    ProviderKind::Moonshot,
+                    codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                    false,
+                    None,
+                )
+                .unwrap_or_else(|error| panic!("{model} default wire body: {error}"));
+                assert!(
+                    body.body.get("thinking").is_none(),
+                    "{model} leaves the vendor default thinking in control without an effort"
+                );
+                assert_eq!(
+                    body.body.get("tool_choice"),
+                    wire_choice.as_ref(),
+                    "{model} under the always-reasoning vendor default keeps required/auto/none and drops named"
+                );
+            }
         }
     }
 
@@ -8809,6 +8820,11 @@ mod image_block_wire_tests {
             (
                 codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
                 codewhale_config::catalog::reviewed::constants::KIMI_CODE_K31_PRO_MODEL,
+                Some("off"),
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::KIMI_CODE_K3_MODEL,
                 Some("off"),
             ),
             (
@@ -8843,10 +8859,6 @@ mod image_block_wire_tests {
             (
                 codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
                 codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_MODEL,
-            ),
-            (
-                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
-                codewhale_config::catalog::reviewed::constants::KIMI_CODE_K3_MODEL,
             ),
         ] {
             let mut request = moonshot_choice_request(model);
