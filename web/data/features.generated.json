@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "3171ea29694825fbfe70e47c21bb4a430df27aad2130be8ba8fec076b3bab865"
+    "sha256": "09d890fad18a30da9875180678da427e23a4009fdb8fab47ef8f485d90581819"
   },
   "features": [
     {
@@ -73,7 +73,7 @@
     {
       "id": "shell-tool",
       "name": "Shell tool",
-      "summary": "Runs shell commands through approval and sandbox controls and records explicitly launched skill companions.",
+      "summary": "Runs shell commands with approval and sandbox controls, records explicitly launched skill companions, and distinguishes a missing workspace from an invalid working directory.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -99,7 +99,7 @@
     {
       "id": "subagents",
       "name": "Sub-agents",
-      "summary": "Delegates bounded work to background child agents with their own budgets.",
+      "summary": "Delegates bounded work to child agents with their own budgets and suggests file tools when a read-only shell refuses a command.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -140,7 +140,7 @@
     {
       "id": "apply-patch",
       "name": "apply_patch",
-      "summary": "Edits files with structured patches the user can review and undo.",
+      "summary": "Edits files with reviewable, reversible patches and suggests reading the file again when patch context is missing or ambiguous.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"

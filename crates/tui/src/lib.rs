@@ -3138,9 +3138,11 @@ async fn run_async_main_dispatch(
                     skip_artifacts,
                     compression,
                     force,
-                }) => {
+                }) => tokio::task::spawn_blocking(move || {
                     run_sessions_export(&id, output.as_deref(), skip_artifacts, compression, force)
-                }
+                })
+                .await
+                .context("Session export failed to finish")?,
                 Some(SessionsCommand::Migrate {
                     old_path,
                     new_path,

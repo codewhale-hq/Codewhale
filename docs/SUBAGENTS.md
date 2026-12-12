@@ -335,6 +335,10 @@ shell grant all judge `bash` calls by the same read-only grammar:
 - with a network grant, `gh` issue/pr/release/repo/run/workflow view or list
   reads.
 
+When the shell refuses a probe, use `read` or `grep_files` if the agent
+has access to them. If the probe is essential, report the blocked command
+and the findings so far to the parent.
+
 `npm view` is refused even with a network grant: npm configuration can select
 executable helpers, so package metadata reads are outside this bounded grammar.
 

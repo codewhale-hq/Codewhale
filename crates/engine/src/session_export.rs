@@ -165,22 +165,12 @@ pub fn write_session_archive(
         .filter(|parent| !parent.as_os_str().is_empty())
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
     let sessions_dir = sessions_dir.map(Path::canonicalize).transpose()?;
-    if let Some(root) = &sessions_dir
-        && existing_ancestor_of(&parent)?.starts_with(root)
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "export output must be outside the session store",
-        ));
+    if let Some(root) = &sessions_dir {
+        check_archive_parent(&parent, root, true)?;
     }
     fs::create_dir_all(&parent)?;
-    if let Some(root) = &sessions_dir
-        && parent.canonicalize()?.starts_with(root)
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "export output must be outside the session store",
-        ));
+    if let Some(root) = &sessions_dir {
+        check_archive_parent(&parent, root, false)?;
     }
     let artifact_files = match (options.include_artifacts, sessions_dir.as_deref()) {
         (true, Some(root)) => match session_artifacts_dir(root, &session.metadata.id)? {
@@ -273,19 +263,28 @@ pub fn write_session_archive(
     Ok(summary)
 }
 
-fn existing_ancestor_of(path: &Path) -> io::Result<PathBuf> {
-    let mut candidate = path.to_path_buf();
-    loop {
+fn check_archive_parent(parent: &Path, root: &Path, allow_missing: bool) -> io::Result<()> {
+    let mut ancestors = parent.ancestors();
+    let resolved = loop {
+        let candidate = ancestors.next().ok_or(io::ErrorKind::NotFound)?;
+        let candidate = if candidate.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            candidate
+        };
         match candidate.canonicalize() {
-            Ok(resolved) => return Ok(resolved),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                if !candidate.pop() {
-                    return Path::new(".").canonicalize().map_err(|_| error);
-                }
-            }
+            Ok(path) => break path,
+            Err(error) if allow_missing && error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
         }
+    };
+    if resolved.starts_with(root) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "export output must be outside the session store",
+        ));
     }
+    Ok(())
 }
 
 /// Directory holding this session's artifacts, when it exists. `session_id`

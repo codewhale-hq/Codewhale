@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Provider URL checks now distinguish the host from query and fragment text and handle ambiguous host separators conservatively. Thanks [@asto18089](https://github.com/asto18089) ([#7775](https://github.com/codewhale-hq/Codewhale/pull/7775)).
+- Session exports reject nested destinations inside the session store before creating folders there. Thanks [@asto18089](https://github.com/asto18089) ([#7785](https://github.com/codewhale-hq/Codewhale/pull/7785)).
+- Patch and read-only shell errors now point to the current file tools. Thanks [@asto18089](https://github.com/asto18089) ([#7778](https://github.com/codewhale-hq/Codewhale/pull/7778)).
+- Shell errors now give separate recovery steps for a missing session workspace and an invalid working directory. Thanks [@asto18089](https://github.com/asto18089) ([#7780](https://github.com/codewhale-hq/Codewhale/pull/7780)).
+- The npm release check now rejects launchers reporting a different patch, prerelease or build version. Thanks [@laozidabo](https://github.com/laozidabo) ([#7763](https://github.com/codewhale-hq/Codewhale/pull/7763)).
 - Stop skips local Whale voice loading after cancellation and preserves accepted inputs for hosted turns.
 - Regex tool search skips serializing schemas for name matches and avoids tokenizing the catalog.
 - Instruction-loss notices identify project files by their path relative to the checkout, so files with the same name can be distinguished.

@@ -90,6 +90,12 @@ of that line and continues at the following line. Increase `max_bytes`
 within the operator's cap to see more of the same line. The existing
 2,000-character limit still applies to each line.
 
+If `apply_patch` cannot locate a hunk or finds several matches, use `read`
+to inspect the reported lines and regenerate the patch with unique context.
+For a shell working directory error, check the path in the message. Correct
+an explicitly requested directory directly. If the saved session workspace
+is gone, restore it or switch with `/workspace <path>`.
+
 Tools keep their names across modes. Plan omits shell tools such as `bash` from
 model requests, tool search and `execute_tools` discovery, and refuses shell calls and file mutations.
 Work routes those calls through approval, sandbox, trusted-path,
