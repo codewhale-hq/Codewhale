@@ -525,6 +525,33 @@ mod tests {
     }
 
     #[test]
+    fn nodecode_is_a_descriptor_row() {
+        let row = provider_descriptor("nodecode").expect("nodecode");
+        assert_eq!(row.id, "nodecode");
+        assert_eq!(row.label, "Nodecode");
+        assert_eq!(row.wire, DescriptorWire::OpenaiCompatible);
+        assert_eq!(row.base_url, "https://api.nodecode.ai/v1");
+        assert_eq!(row.api_key_env, "NODECODE_API_KEY");
+        assert_eq!(row.default_model, "nodecode-cyber-v1");
+        assert_eq!(row.discovery, DescriptorDiscovery::PublicModelsEndpoint);
+        assert_eq!(
+            row.docs_url.as_deref(),
+            Some("https://nodecode.ai/docs/cyber")
+        );
+        assert_eq!(
+            row.credential_url.as_deref(),
+            Some("https://nodecode.ai/account/keys")
+        );
+        for alias in ["nodecode-ai", "nodecode_ai", "nodecode-cyber"] {
+            assert_eq!(
+                provider_descriptor(alias).map(|item| item.id).as_deref(),
+                Some("nodecode"),
+                "alias {alias} should resolve to nodecode"
+            );
+        }
+    }
+
+    #[test]
     fn descriptors_do_not_embed_model_rosters() {
         let raw = DESCRIPTORS_JSON;
         assert!(
@@ -616,7 +643,7 @@ mod tests {
         // reusing its name; compatible-host lookup remains separately scoped.
         assert!(provider_descriptor("openai").is_none());
         assert!(provider_descriptor("deepseek").is_none());
-        assert_eq!(bundled_provider_descriptors().len(), 20);
+        assert_eq!(bundled_provider_descriptors().len(), 21);
         let wafer = provider_descriptor("wafer").expect("wafer");
         assert_eq!(wafer.base_url, "https://pass.wafer.ai/v1");
         assert_eq!(wafer.default_model, "GLM-5.3");
