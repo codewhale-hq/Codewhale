@@ -844,6 +844,67 @@ pub fn effective_authority_recap() -> &'static str {
     effective_prompt_override(&AUTHORITY_RECAP_OVERRIDE, AUTHORITY_RECAP)
 }
 
+fn has_whose_word_wins_heading(prompt: &str) -> bool {
+    let prompt = prompt.strip_prefix('\u{feff}').unwrap_or(prompt);
+    let mut active_fence: Option<(char, usize)> = None;
+    for line in prompt.lines() {
+        let trimmed_end = line.trim_end();
+        let leading_spaces = trimmed_end.bytes().take_while(|&b| b == b' ').count();
+        if leading_spaces <= 3 {
+            let rest = &trimmed_end[leading_spaces..];
+            if let Some((fence_char, fence_len)) = active_fence {
+                let run = rest.chars().take_while(|&c| c == fence_char).count();
+                if run >= fence_len && rest[run..].trim().is_empty() {
+                    active_fence = None;
+                }
+                continue;
+            }
+            if let Some(first) = rest.chars().next()
+                && (first == '`' || first == '~')
+            {
+                let run = rest.chars().take_while(|&c| c == first).count();
+                if run >= 3 && (first == '~' || !rest[run..].contains('`')) {
+                    active_fence = Some((first, run));
+                    continue;
+                }
+            }
+            if let Some(after) = rest.strip_prefix("###")
+                && after.starts_with([' ', '\t'])
+            {
+                let mut heading = after.trim();
+                let stripped_hashes = heading.trim_end_matches('#');
+                if stripped_hashes.len() < heading.len() && stripped_hashes.ends_with([' ', '\t']) {
+                    heading = stripped_hashes.trim_end();
+                }
+                if heading == "Whose word wins" {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn authority_recap_for_override<'a>(
+    base_override: Option<&str>,
+    recap_override: Option<&'a str>,
+) -> Option<&'a str> {
+    if let Some(recap) = recap_override {
+        return Some(recap);
+    }
+    match base_override {
+        Some(custom_base) if !has_whose_word_wins_heading(custom_base) => None,
+        _ => Some(AUTHORITY_RECAP),
+    }
+}
+
+pub fn authority_recap_trailer() -> Option<&'static str> {
+    authority_recap_for_override(
+        BASE_PROMPT_OVERRIDE.get().map(String::as_str),
+        AUTHORITY_RECAP_OVERRIDE.get().map(String::as_str),
+    )
+}
+
 /// Optional locale-native reinforcement preamble prepended to the system
 /// prompt when the user's UI locale is non-English.
 ///
@@ -1426,10 +1487,10 @@ pub fn system_prompt_with_instruction_assembly_for_host(
     .to_system_blocks();
 
     // Trailers keep recency bias after WorldState: authority, then locale.
-    if !headless {
+    if !headless && let Some(recap) = authority_recap_trailer() {
         blocks.push(SystemBlock {
             block_type: "text".to_string(),
-            text: effective_authority_recap().trim().to_string(),
+            text: recap.trim().to_string(),
             cache_control: None,
         });
     }
@@ -2282,6 +2343,111 @@ mod tests {
             text.contains("consult ### Whose word wins"),
             "authority recap must point at 0.9.0's precedence section"
         );
+    }
+
+    #[test]
+    fn authority_recap_for_override_requires_whose_word_wins_heading() {
+        assert!(has_whose_word_wins_heading(BASE_PROMPT));
+        assert_eq!(
+            authority_recap_for_override(None, None),
+            Some(AUTHORITY_RECAP)
+        );
+        assert_eq!(
+            authority_recap_for_override(Some("# Custom\n\nNo precedence section.\n"), None),
+            None
+        );
+        assert_eq!(
+            authority_recap_for_override(
+                Some("# Custom\n\n```markdown\n### Whose word wins\n```\n"),
+                None
+            ),
+            None
+        );
+        assert_eq!(
+            authority_recap_for_override(Some("# Custom\n\n~~~\n### Whose word wins\n~~~\n"), None),
+            None
+        );
+        assert_eq!(
+            authority_recap_for_override(Some("# Custom\n\n    ### Whose word wins\n"), None),
+            None
+        );
+        assert_eq!(
+            authority_recap_for_override(Some("# Custom\n\n#### Whose word wins\n"), None),
+            None
+        );
+        assert_eq!(
+            authority_recap_for_override(Some("# Custom\n\n### Whose word wins\n1. User\n"), None),
+            Some(AUTHORITY_RECAP)
+        );
+        assert_eq!(
+            authority_recap_for_override(
+                Some("# Custom\n\nNo precedence section.\n"),
+                Some("## Custom Recap")
+            ),
+            Some("## Custom Recap")
+        );
+    }
+
+    #[test]
+    fn authority_recap_omitted_when_constitution_override_lacks_heading() {
+        const PROBE_ENV: &str = "CODEWHALE_TEST_AUTHORITY_RECAP_OVERRIDE_PROBE";
+        if let Ok(mode) = std::env::var(PROBE_ENV) {
+            let tmp = tempdir().expect("tempdir");
+            let config_dir = tmp.path().join("config");
+            let prompts_dir = config_dir.join("prompts");
+            std::fs::create_dir_all(&prompts_dir).expect("mkdir prompts");
+            let body = match mode.as_str() {
+                "without_heading" => "# Custom Companion\n\nFollow the user carefully.\n",
+                "with_heading" => "# Custom Companion\n\n### Whose word wins\n1. User.\n",
+                other => panic!("unexpected probe mode: {other}"),
+            };
+            std::fs::write(prompts_dir.join("constitution.md"), body)
+                .expect("write constitution override");
+            let applied = load_config_dir_prompt_overrides(&config_dir);
+            assert_eq!(applied, vec!["constitution"]);
+
+            let text = system_prompt_flat_text(
+                &system_prompt_for_mode_with_context_skills_session_and_approval(
+                    tmp.path(),
+                    None,
+                    None,
+                    None,
+                    PromptSessionContext::default(),
+                ),
+            );
+            assert!(text.contains("# Custom Companion"));
+            if mode == "without_heading" {
+                assert!(
+                    !text.contains("## Authority Recap"),
+                    "recap must be omitted when override lacks ### Whose word wins"
+                );
+                assert!(authority_recap_trailer().is_none());
+            } else {
+                assert!(
+                    text.contains("## Authority Recap"),
+                    "recap must remain when override declares ### Whose word wins"
+                );
+                assert_eq!(authority_recap_trailer(), Some(AUTHORITY_RECAP));
+            }
+            return;
+        }
+
+        for mode in ["without_heading", "with_heading"] {
+            let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .arg("--exact")
+                .arg("prompts::tests::authority_recap_omitted_when_constitution_override_lacks_heading")
+                .arg("--test-threads=1")
+                .env(PROBE_ENV, mode)
+                .env(BASE_PROMPT_OVERRIDE_OPT_IN_ENV, "1")
+                .output()
+                .expect("run authority recap override probe");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success() && stdout.contains("running 1 test"),
+                "probe ({mode}) failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            );
+        }
     }
 
     #[test]

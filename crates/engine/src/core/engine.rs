@@ -7065,19 +7065,18 @@ impl Engine {
             attachment
                 .manager()
                 .note_native_names(tool_registry.names());
+            let first_sync_wait = attachment.first_sync_wait(EXTENSION_FIRST_SYNC_WAIT);
             if ext_enabled {
                 if attachment.selection_settled()
                     && (!creator_eligible || !is_creator || attachment.creator_ready())
                 {
                     attachment.sync_in_background();
                 } else {
-                    attachment.sync_within(EXTENSION_FIRST_SYNC_WAIT).await;
+                    attachment.sync_within(first_sync_wait).await;
                 }
             } else if creator_eligible {
                 if is_creator && !attachment.creator_ready() {
-                    attachment
-                        .sync_creator_within(EXTENSION_FIRST_SYNC_WAIT)
-                        .await;
+                    attachment.sync_creator_within(first_sync_wait).await;
                 } else {
                     attachment.sync_creator_in_background();
                 }
@@ -7628,9 +7627,9 @@ impl Engine {
                 .await,
             ));
         }
-        let whale_soul = if local_whale_turn {
+        let whale_soul = if local_whale_turn && !self.cancel_token.is_cancelled() {
             self.capture_local_whale_voice().await
-        } else if is_review || !provenance.can_authorize_work() {
+        } else if local_whale_turn || is_review || !provenance.can_authorize_work() {
             Ok(self
                 .session
                 .pinned_prompt_context
@@ -11334,7 +11333,9 @@ impl Engine {
             budgets,
             &[],
         )
-        .map_err(|refusal| refusal.render(&self.config.locale_tag))?;
+        .map_err(|refusal| {
+            refusal.render_for_workspace(&self.config.locale_tag, &self.config.workspace)
+        })?;
         let pinned_text =
             codewhale_core::prefix_cache::system_prompt_text(self.session.system_prompt.as_ref());
         let known_text = self
@@ -11364,9 +11365,10 @@ impl Engine {
                     })
             })
             .and_then(|assembly| {
-                crate::project_context::render_notice_body(
+                crate::project_context::render_notice_body_for_workspace(
                     &assembly.notices,
                     &self.config.locale_tag,
+                    &self.config.workspace,
                 )
             });
         Ok(context::ObservedContextUpdate {
@@ -11531,9 +11533,10 @@ impl Engine {
             .instruction_assembly
             .as_deref()
             .and_then(|assembly| {
-                crate::project_context::render_notice_body(
+                crate::project_context::render_notice_body_for_workspace(
                     &assembly.notices,
                     &self.config.locale_tag,
+                    &self.config.workspace,
                 )
             });
         if let Some(body) = body {
@@ -11596,7 +11599,9 @@ impl Engine {
                 budgets,
                 tools,
             )
-            .map_err(|refusal| refusal.render(&self.config.locale_tag))?;
+            .map_err(|refusal| {
+                refusal.render_for_workspace(&self.config.locale_tag, &self.config.workspace)
+            })?;
             let changed = self.session.system_prompt != prompt;
             receipt_changed =
                 changed || self.session.instruction_assembly.as_deref() != assembly.as_ref();

@@ -345,6 +345,7 @@ pub struct SupervisionOptions {
     /// cancels it (`command::COMMAND_RUN_DEADLINE`); sent to the host as
     /// `deadline_ms`.
     pub command_run_deadline: Duration,
+    pub activate_deadline: Duration,
 }
 
 impl ExtensionHostOptions {
@@ -380,6 +381,7 @@ impl Default for SupervisionOptions {
             memory_cap: supervisor::HOST_MEMORY_CAP,
             tool_call_deadline: tool::TOOL_CALL_DEADLINE,
             command_run_deadline: command::COMMAND_RUN_DEADLINE,
+            activate_deadline: supervisor::ACTIVATE_DEADLINE,
         }
     }
 }
@@ -711,7 +713,7 @@ fn prepare_launch(
     };
     let root = host_root(options)?;
     let bundle = materialize_bundle(&root)?;
-    let launch = supervisor::plan_launch(
+    let mut launch = supervisor::plan_launch(
         cohort,
         &runtime,
         &bundle,
@@ -719,6 +721,7 @@ fn prepare_launch(
         options.supervision.memory_cap,
         snapshot_state_paths,
     )?;
+    launch.activate_deadline = options.supervision.activate_deadline;
     Ok((launch, summary))
 }
 
@@ -5050,6 +5053,18 @@ impl HostAttachment {
     pub async fn sync_within(&self, limit: Duration) -> bool {
         self.sync_policy_within(activation::extension_host_policy_enabled(), limit)
             .await
+    }
+
+    #[must_use]
+    pub fn first_sync_wait(&self, base_wait: Duration) -> Duration {
+        base_wait.max(
+            self.manager
+                .shared
+                .options
+                .supervision
+                .activate_deadline
+                .saturating_add(Duration::from_secs(5)),
+        )
     }
 
     /// Add this engine's live extension tools to `tool_registry`.

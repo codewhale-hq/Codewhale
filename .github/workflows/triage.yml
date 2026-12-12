@@ -16,10 +16,22 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
       - name: Auto-label by title, body and changed paths
         uses: actions/github-script@v9
         with:
           script: |
+            const {
+              REVIEWER,
+              ISSUE_COMMENT_MARKER,
+              isZhHansPath,
+              isZhHansTranslationIssue,
+              ensureMarkerComment,
+              buildIssuePingComment,
+            } = require('./.github/scripts/zh-hans-review.js');
             const pr = context.payload.pull_request;
             const issue = context.payload.issue || pr;
             const title = (issue.title || '').toLowerCase();
@@ -45,6 +57,7 @@ jobs:
                 [/^(crates\/(app-server|app-server-protocol)|npm\/runtime-sdk)\//, 'area:runtime-api'],
                 [/^crates\/models\//, 'area:providers'],
                 [/^(crates\/localization|docs\/zh_hans)\//, 'area:localization'],
+                [/^docs\/i18n\/README\.zh-CN\.md$/, 'area:localization'],
                 [/^(npm\/codewhale|scripts\/release)\//, 'area:install'],
                 [/^(\.github|scripts\/ci)\//, 'area:ci'],
                 [/^apps\/desktop\//, 'area:desktop'],
@@ -53,11 +66,17 @@ jobs:
               ];
               const areas = new Set();
               let docsOnly = files.length > 0;
+              let touchesZhHans = false;
               for (const f of files) {
                 if (!/^(docs\/|[^/]+\.md$)/.test(f.filename)) docsOnly = false;
+                if (isZhHansPath(f.filename) || isZhHansPath(f.previous_filename)) touchesZhHans = true;
                 for (const [re, name] of pathRules) if (re.test(f.filename)) areas.add(name);
               }
               if (areas.size <= 4) areas.forEach(name => labels.add(name));
+              if (touchesZhHans) {
+                labels.add('area:localization');
+                labels.add('lang:zh');
+              }
               if (docsOnly) labels.add('documentation');
               if (/^feat(\(|!|:)/.test(title)) labels.add('enhancement');
               if (/^fix(\(|!|:)/.test(title)) labels.add('bug');
@@ -83,8 +102,11 @@ jobs:
                 if (/\b(docs?|readme|documentation|typo|grammar|wording|spelling)\b/.test(title)) labels.add('documentation');
                 if (/\b(question|how (?:do|to)|why does|what does|is it possible)\b/.test(title)) labels.add('question');
 
-                // Locale — title contains CJK (Chinese, Japanese, Korean) characters
                 if (/[぀-ヿ㐀-鿿가-힯]/.test(issue.title || '')) labels.add('lang:zh');
+                if (isZhHansTranslationIssue(issue.title, issue.body)) {
+                  labels.add('lang:zh');
+                  labels.add('area:localization');
+                }
 
                 // Areas (path-driven hints)
                 if (/crates\/tui|\btui\b|ratatui|composer|sidebar/.test(text)) labels.add('area:tui');
@@ -106,21 +128,37 @@ jobs:
 
             }
 
-            if (labels.size === 0) return;
+            if (labels.size > 0) {
+              const existing = await github.paginate(github.rest.issues.listLabelsForRepo, {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                per_page: 100,
+              });
+              const existingNames = new Set(existing.map(l => l.name));
+              const toAdd = [...labels].filter(name => existingNames.has(name));
+              if (toAdd.length > 0) {
+                await github.rest.issues.addLabels({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: issue.number,
+                  labels: toAdd,
+                });
+              }
+            }
 
-            // Only add labels that already exist on the repo to avoid creating noise.
-            const existing = await github.paginate(github.rest.issues.listLabelsForRepo, {
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              per_page: 100,
-            });
-            const existingNames = new Set(existing.map(l => l.name));
-            const toAdd = [...labels].filter(name => existingNames.has(name));
-            if (toAdd.length === 0) return;
-
-            await github.rest.issues.addLabels({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: issue.number,
-              labels: toAdd,
-            });
+            if (!pr && isZhHansTranslationIssue(issue.title, issue.body)) {
+              const authorLogin = (issue.user && issue.user.login) || '';
+              if (authorLogin.toLowerCase() !== REVIEWER.toLowerCase()) {
+                await ensureMarkerComment({
+                  github,
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issueNumber: issue.number,
+                  marker: ISSUE_COMMENT_MARKER,
+                  body: buildIssuePingComment({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                  }),
+                });
+              }
+            }

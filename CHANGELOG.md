@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `prune_context inspect` suggests up to four older tool-result groups to offload durably and estimates the context space each could free.
+- Lowercase `read` accepts `max_bytes` for a smaller numbered text window and provides the next line offset when more lines remain.
+- Added automated Simplified Chinese documentation and locale review routing (`zh-hans-review` check, PR/issue auto-labeling with `lang:zh` and `area:localization`, automatic `@SparkofSpike` review requests, and `zh-review:bypass` maintainer escape hatch).
+
+### Fixed
+
+- Stop skips local Whale voice loading after cancellation and preserves accepted inputs for hosted turns.
+- Regex tool search skips serializing schemas for name matches and avoids tokenizing the catalog.
+- Instruction-loss notices identify project files by their path relative to the checkout, so files with the same name can be distinguished.
+- Corrected the Simplified Chinese tool guide to describe Python code mode, discovery arguments, and search signatures.
+- Restore lint coverage for the TUI's resumed tool-card regression tests.
+- Clearing an App Server setting such as verbosity preserves unrelated saved settings and leaves inherited defaults implicit.
+- Restore CI coverage for authority recap omissions in /context and session checkpoints during pending Work updates.
+- Workers that reach a budget limit keep a brief handback with their last visible report and recent tool records, with missing results identified.
+- Direct tool errors report terminal status and recorded shell exit codes, with distinct guidance for user-input and command timeouts.
+- Correct the code mode docs to describe Python and its tool discovery arguments.
+- Settings clients can reset the saved Default mode for new sessions without changing existing sessions or unrelated preferences.
+- Saving unrelated preferences keeps the Default mode inherited when there is no saved override.
+- Restore every persisted tool card (including `read_file`, `grep_files`, `exec_shell`, `write_file`, `review`, MCP, `view_image`, `web_search`, and `update_plan`) when resuming a session, using the resumed session's workspace and honest failed/stopped `view_image` status. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7745](https://github.com/codewhale-hq/Codewhale/pull/7745), [#7755](https://github.com/codewhale-hq/Codewhale/issues/7755)).
+- Distinguish pending Work projection updates from true session save failures in the TUI warning and toast surface while preserving fail-closed `/fork` semantics ([#7752](https://github.com/codewhale-hq/Codewhale/issues/7752)).
+- Skip the dangling `## Authority Recap` trailer (and report it as omitted in `/context`) when an opted-in `prompts/constitution.md` base-prompt override does not declare `### Whose word wins`. Thanks [@asto18089](https://github.com/asto18089) ([#7720](https://github.com/codewhale-hq/Codewhale/issues/7720)).
+- Harden npm and GitHub release gates: pack once and install/execute every declared bin of the exact packed tarball before `npm publish` (supporting npm 12 named-object `pack --json` output), require complete exact-SHA RC and latest full-CI receipts without substituting an earlier green run for a later red one, verify manifest signatures with the release binary's compiled trusted key before draft publication, and propagate scaled `activate_deadline` through Rust and the TypeScript extension host to eliminate Windows remote-pairing cold-start flakes ([#7753](https://github.com/codewhale-hq/Codewhale/issues/7753), [#7757](https://github.com/codewhale-hq/Codewhale/issues/7757)).
+- Clarified repository contribution boundaries and access requirements for Desktop (`codewhale-app`) and the hosted platform (`codewhale-platform`) in `CONTRIBUTING.md` and `docs/WEB.md`. Thanks [@NginxL](https://github.com/NginxL) and [@luochen211](https://github.com/luochen211) ([#7732](https://github.com/codewhale-hq/Codewhale/pull/7732), [#7724](https://github.com/codewhale-hq/Codewhale/issues/7724)).
+- Reconciled curated Models.dev catalog selections and corrections with upstream rows (adding canonical rows for StepFun `step-5`, Z.ai `GLM-5.4`, OrcaRouter `deepseek/deepseek-v4.1-flash-1017`, and Moonshot highspeed variants; updating Z.ai `GLM-5-Turbo` and `GLM-5.1` context windows to 202,752 tokens; and retiring `dots-studio/dots-3-note-preview:free`). Thanks [@laozidabo](https://github.com/laozidabo) ([#7744](https://github.com/codewhale-hq/Codewhale/issues/7744)).
+- Unified Simplified Chinese documentation, website catalog, and TUI `zh-Hans` locale terminology against the expanded glossary (`docs/zh_hans/GLOSSARY.md`). Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7740](https://github.com/codewhale-hq/Codewhale/pull/7740), [#7741](https://github.com/codewhale-hq/Codewhale/pull/7741)).
+- Updated `pet/tui/Cargo.lock` (`serde_json` 1.0.157, `rustix` 1.1.6, `codewhale-app-server-protocol` 0.10.5) and bumped `protobufjs` to 7.6.6 in `integrations/feishu-bridge` to clear dependency advisories. Thanks [@laozidabo](https://github.com/laozidabo) ([#7742](https://github.com/codewhale-hq/Codewhale/pull/7742), [#7758](https://github.com/codewhale-hq/Codewhale/pull/7758)).
+- Refreshed release documentation and package metadata for 0.10.5: canonical GHCR image names, published-release facts, current SDK and WinGet versions, and timeless install examples.
+- Fixed Windows npm release smoke checks that could lose track of the npm and npx shims when packing or installing from a different directory.
+
 ## [0.10.5] - 2026-12-05
 
 Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan Mode artifacts (`/view-plan`), `.codewhale/worktrees.toml` and `/worktree` lifecycle management, Fleet project context and task boards, named OS sandbox profiles with `.codewhale/sandbox.toml`, the `PreCompact` hook, and `codewhale review init`. It also upgrades the TUI with `codewhale-ratatui` 0.2.2 and `codewhale-design` 5.5.0 Obsidian/Porcelain Whale Dark/Light palettes, ships `StepFun step-5` as StepFun's default alongside live `models.dev` catalog updates and `/model` context overrides, expands DeepSeek Harness `0.2.2-rc.5` compatibility, adds external ACP multi-agent selection in `/model`, introduces `codewhale docs-manifest`, streamlines first-run onboarding and `/config` search parity across all 15 TUI locales, serves the shared `codewhale-app` build from `codewhale web`, aligns telemetry disclosures to first-party-only collection, and lands community security and reliability hardening PRs.

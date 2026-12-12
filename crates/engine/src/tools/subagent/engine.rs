@@ -1597,6 +1597,15 @@ impl ChildJob {
             )
             .await);
         }
+        let partial = (status == SubAgentStatus::BudgetExhausted).then(|| {
+            budget_handback::partial_text(
+                messages,
+                &self.authority.owner_agent_id,
+                self.fork_context,
+                text.as_deref(),
+                |text| self.authority.runtime.client.redact_model_bound_text(text),
+            )
+        });
         let repaired_messages;
         let messages = if status == SubAgentStatus::BudgetExhausted {
             let mut cloned = messages.to_vec();
@@ -1626,7 +1635,7 @@ impl ChildJob {
             &self.authority.agent_type,
             &self.assignment,
             &status,
-            text.as_ref(),
+            partial.as_ref().or(text.as_ref()),
             Some(&checkpoint),
             artifact_metadata,
             messages,
@@ -1668,12 +1677,8 @@ impl ChildJob {
             .worker_records
             .get(&self.authority.owner_agent_id)
             .map(|record| record.usage.clone());
-        if result.status == SubAgentStatus::BudgetExhausted {
+        if let Some(partial) = partial {
             let cause = reason.unwrap_or("child work budget exhausted");
-            let partial = result
-                .result
-                .take()
-                .unwrap_or_else(|| budget_handback::fallback_partial_text(messages));
             let preservation_note = budget_work_preservation_note(
                 &self.authority.runtime.manager,
                 &self.authority.owner_agent_id,

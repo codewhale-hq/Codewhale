@@ -13,7 +13,7 @@ Codewhale 不会收集对话、代码、提示词、文件、文件/仓库/分�
 
 **现在有了一个真实的端点。** 已启用的会话会将其批次发送到第一方采集服务 `https://telemetry.codewhale.net/v1/telemetry`，这也是 `telemetry_endpoint` 的出厂默认值。该服务是什么、存储什么、结构上不可能存储什么，都在下面的"端点做什么"一节中说明。
 
-**要想不向任何地方发送任何内容，请关闭遥测**（见"关闭遥测"）。想保持启用但不联系任何人，请设置 `telemetry_endpoint = ""`：此时批次会被追加到你本机的 `$CODEWHALE_HOME/telemetry/dryrun.jsonl`，与服务端本会收到的内容逐字节一致，而且永远不会构造任何 HTTP 客户端。这个文件就是你对照现实审计本文档的方式。
+**要想不向任何地方发送任何内容，请关闭遥测**（见"关闭遥测"）。想保持启用但不联系任何人，请设置 `telemetry_endpoint = ""`：此时批次会被追加到你本机的 `$CODEWHALE_HOME/telemetry/dryrun.jsonl`，与服务器本会收到的内容逐字节一致，而且永远不会构造任何 HTTP 客户端。这个文件就是你对照现实审计本文档的方式。
 
 本文档就是 schema。它不是 schema 的摘要：`crates/telemetry` 中的一个测试会解析本文件的字段名，并断言与序列化器实际使用的结构体集合相等，因此文档里有而代码里没有——或代码里有而文档里没有——都会导致构建失败。
 
@@ -277,7 +277,7 @@ Codewhale 没有恢复出厂设置命令，因此本文档也不会声称有。
 
 本节曾是配置任何非回环端点的门槛。端点现在默认已配置，因此这是对已存在服务的描述，而不是对可能存在的服务的承诺。
 
-**它是什么。** `https://telemetry.codewhale.net/v1/telemetry` ——一个名为 `codewhale-telemetry-ingest` 的 Cloudflare Worker，其完整源码就在本仓库的 [`telemetry-ingest/`](../../telemetry-ingest/) 中。它是唯一的 schema 与存储权威；浏览器应用可使用只转发主体的同源代理。没有遥测队列或第二套运行时采集器。它只写：Worker 中没有任何东西能回读已存储的内容，查询带外进行：所有者用令牌访问 Cloudflare 的 SQL API，或通过独立的私有 [`telemetry-stats/`](../../telemetry-stats/) Worker，它经账户绑定就地读取数据集，不使用令牌。主机名刻意自描述，因此任何检查自己网络流量的人光看名字就能知道它是什么。
+**它是什么。** `https://telemetry.codewhale.net/v1/telemetry` ——一个名为 `codewhale-telemetry-ingest` 的 Cloudflare Worker，其完整源码就在本仓库的 [`telemetry-ingest/`](../../telemetry-ingest/) 中。它是唯一的 schema 与存储权威；浏览器应用可使用只转发主体的同源代理。没有遥测队列或第二套运行时采集器。它只写：Worker 中没有任何东西能回读已存储的内容，查询带外进行：所有者用令牌访问 Cloudflare 的 SQL API，或通过独立的私有 [`telemetry-stats/`](../../telemetry-stats/) Worker，它经账号绑定就地读取数据集，不使用令牌。主机名刻意自描述，因此任何检查自己网络流量的人光看名字就能知道它是什么。
 
 **它存储什么。** 本文档中的一切，仅此而已，存放在 Workers Analytics Engine——每个事件一行。`telemetry-ingest/src/schema.ts` 中的校验器是一个**封闭**字段集：批次任意位置的未知键都会以 `400` 拒绝整个批次。未来某个客户端 bug 开始附带路径、提示词或提供商表名时，会被服务器拒绝，而不是被悄悄存储。`telemetry-ingest/test/schema-doc.test.ts` 会从*本文件*中解析出字段名和枚举拼写，并断言与校验器的集合相等；`telemetry-ingest/test/ingest.test.ts` 会发布 Rust 客户端自己钉住的 golden 批次，并断言它被逐字节接受——因此本文档、客户端和端点不会在没有红色测试的情况下彼此漂移。
 
@@ -300,7 +300,7 @@ Codewhale 没有恢复出厂设置命令，因此本文档也不会声称有。
 
 ### 所有者回读的内容——观察到的活跃安装数
 
-从这些数据推导出的首要产品指标是**观察到的活跃安装数（observed active installs）**：在一个 UTC 日内产生 `session_start` 事件的不同轮换匿名安装 id 的数量。这就是该指标的全部定义。它不是人数、不是账户数、也不是安装总数——id 按安装存在，每 90 天轮换，选择退出时被删除，因此任何由它推导出的数字都不可能是这些。私有统计页还会绘制按版本、界面（surface）和操作系统（OS）划分的活跃安装数和会话数，聚合的回合数与工具调用数，按工具统计的工具调用数与错误数，按提供商和目录模型统计的模型回合与令牌，以及原生与网站漏斗；见 [`telemetry-stats/README.md`](../../telemetry-stats/README.md)。
+从这些数据推导出的首要产品指标是**观察到的活跃安装数（observed active installs）**：在一个 UTC 日内产生 `session_start` 事件的不同轮换匿名安装 id 的数量。这就是该指标的全部定义。它不是人数、不是账号数、也不是安装总数——id 按安装存在，每 90 天轮换，选择退出时被删除，因此任何由它推导出的数字都不可能是这些。私有统计页还会绘制按版本、界面（surface）和操作系统（OS）划分的活跃安装数和会话数，聚合的回合数与工具调用数，按工具统计的工具调用数与错误数，按提供商和目录模型统计的模型回合与令牌，以及原生与网站漏斗；见 [`telemetry-stats/README.md`](../../telemetry-stats/README.md)。
 
 所有者的确切命令已签入仓库，因此例行查询是可审阅的代码，而不是从聊天里粘贴的 SQL：
 

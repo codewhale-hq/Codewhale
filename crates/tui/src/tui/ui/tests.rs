@@ -9138,6 +9138,29 @@ fn setup_runtime_preset_apply_persists_settings_config_and_state() {
 }
 
 #[test]
+fn setup_runtime_preset_persists_explicit_work_from_default() {
+    let _home = SettingsHomeGuard::new();
+    let config_path =
+        codewhale_runtime::config_persistence::config_toml_path(None).expect("config path");
+    assert!(
+        !Settings::load_persisted_read_only()
+            .expect("load initial settings")
+            .is_set("default_mode")
+    );
+
+    super::apply::persist_setup_runtime_preset(
+        Some(config_path),
+        crate::tui::setup::SetupRuntimePreset::NormalAgent,
+        codewhale_config::SetupState::default(),
+    )
+    .expect("save Work preset");
+    let settings = Settings::load_persisted_read_only().expect("load saved settings");
+    assert_eq!(settings.default_mode, "agent");
+    assert_eq!(settings.permission_posture.as_deref(), Some("accept-edits"));
+    assert!(settings.is_set("default_mode"));
+}
+
+#[test]
 fn setup_runtime_presets_preserve_environment_authority_and_state() {
     use crate::test_support::EnvVarGuard;
 
@@ -22896,7 +22919,7 @@ async fn pending_work_checkpoint_waits_for_dispatch_admission_without_error() {
     let published = persist_pending_work_checkpoint(&mut app)
         .await
         .expect("deferring pending work checkpoint during dispatch admission must succeed");
-    assert!(!published);
+    assert_eq!(published, WorkProjectionPublish::Unchanged);
     assert!(
         app.runtime_services
             .work
@@ -25725,6 +25748,7 @@ fn session_snapshot_and_resume_round_trip_work_state() {
     assert!(
         app.publish_saved_work_state(projection.owner.as_deref(), projection.state.as_ref())
             .expect("publish the unsaved owner’s Work")
+            .is_published()
     );
 
     let loaded = manager
@@ -25803,11 +25827,11 @@ async fn session_snapshot_prefers_newer_memory_over_stale_disk_when_lock_is_busy
         )
         .await
         .expect("graph-backed memory update");
-    assert!(
+    assert_eq!(
         publish_saved_work_projection(&mut app, &stale_projection)
             .await
-            .expect_err("newer Work must stay pending")
-            .contains("newer Work update")
+            .expect("newer Work must stay pending"),
+        WorkProjectionPublish::PendingNewerUpdate
     );
     assert!(
         app.runtime_services
@@ -25824,6 +25848,262 @@ async fn session_snapshot_prefers_newer_memory_over_stale_disk_when_lock_is_busy
     let contended = build_session_snapshot(&mut app, &manager).expect("contended snapshot");
 
     assert_eq!(contended.work_state, memory_snapshot.work_state);
+}
+
+#[tokio::test]
+async fn stale_work_projection_race_surfaces_pending_warning_not_session_save_failure() {
+    const PROBE: &str = "CODEWHALE_TEST_WORK_PROJECTION_RACE_CHILD";
+    if std::env::var_os(PROBE).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args([
+                "--exact",
+                "tui::ui::tests::stale_work_projection_race_surfaces_pending_warning_not_session_save_failure",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(PROBE, "1")
+            .output()
+            .expect("work projection race subprocess");
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+
+    let _environment = crate::test_support::lock_test_env();
+    let directory = tempfile::tempdir().expect("work race fixture");
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", directory.path());
+    let manager = SessionManager::default_location().expect("session store");
+    let (handle, task) = persistence_actor::spawn_persistence_actor(
+        SessionManager::default_location().expect("actor store"),
+    );
+    persistence_actor::init_actor(handle.clone());
+
+    let mut app = create_test_app();
+    let session_id = "work-projection-race-session".to_string();
+    app.set_current_session_id(Some(session_id.clone()));
+    expect_fresh_session(&mut app, &session_id).expect("fresh session receipt");
+    app.api_messages_mut()
+        .push(text_message("user", "initial message"));
+    app.todos.try_lock().expect("todos lock").add(
+        "first step".to_string(),
+        codewhale_engine::tools::todo::TodoStatus::Completed,
+    );
+
+    let stale_snapshot = build_session_snapshot(&mut app, &manager).expect("stale snapshot");
+    let stale_projection = saved_work_projection(&app, &stale_snapshot);
+
+    let mut newer_todos = codewhale_engine::tools::todo::TodoList::from_snapshot(
+        &app.todos.try_lock().expect("todos lock").snapshot(),
+    )
+    .expect("todo snapshot");
+    newer_todos.add(
+        "newer pending work item".to_string(),
+        codewhale_engine::tools::todo::TodoStatus::InProgress,
+    );
+    app.runtime_services
+        .work
+        .as_ref()
+        .expect("Work Graph runtime")
+        .apply_todo_update(&session_id, "work_update", &newer_todos.snapshot())
+        .await
+        .expect("apply newer Work update");
+    assert!(
+        app.runtime_services
+            .work
+            .as_ref()
+            .expect("Work Graph runtime")
+            .has_pending_publish()
+    );
+
+    let race_outcome = persist_with_pending_work_boundary(
+        &mut app,
+        PersistRequest::SaveCheckpoint {
+            session: stale_snapshot,
+        },
+        &stale_projection,
+    )
+    .expect("stale Work projection must not fail session save");
+    assert_eq!(race_outcome, WorkProjectionPublish::PendingNewerUpdate);
+    app.surface_work_projection_pending();
+
+    assert!(
+        !app.history
+            .iter()
+            .any(|cell| matches!(cell, HistoryCell::Error { .. })),
+        "stale Work projection must never emit a transcript error"
+    );
+    assert!(
+        app.sticky_status.is_none(),
+        "stale Work projection must never set sticky error status"
+    );
+    assert!(
+        !app.status_toasts
+            .iter()
+            .any(|toast| toast.level == StatusToastLevel::Error
+                || toast.kind == StatusToastKind::Standing),
+        "stale Work projection must never emit a standing save failure alarm: {:?}",
+        app.status_toasts
+    );
+    assert!(
+        app.status_toasts.iter().any(|toast| {
+            toast.level == StatusToastLevel::Warning
+                && toast.kind == StatusToastKind::Ordinary
+                && toast.text == "Session saved; Work views pending"
+        }),
+        "expected pending Work warning toast, got {:?}",
+        app.status_toasts
+    );
+    assert!(
+        app.runtime_services
+            .work
+            .as_ref()
+            .expect("Work Graph runtime")
+            .has_pending_publish(),
+        "newer Work update must survive and remain pending"
+    );
+
+    flush_offline_queue_test_actor(&handle).await;
+    assert!(
+        manager
+            .load_session_checkpoint(&session_id)
+            .expect("load checkpoint")
+            .is_some(),
+        "first checkpoint write must succeed on disk"
+    );
+
+    app.api_messages_mut()
+        .push(text_message("assistant", "subsequent message"));
+    let publish_outcome = persist_pending_work_checkpoint(&mut app)
+        .await
+        .expect("matching Work checkpoint must publish cleanly");
+    assert_eq!(publish_outcome, WorkProjectionPublish::Published);
+    assert!(
+        !app.runtime_services
+            .work
+            .as_ref()
+            .expect("Work Graph runtime")
+            .has_pending_publish()
+    );
+    assert!(
+        !app.status_toasts
+            .iter()
+            .any(|toast| toast.text == "Session saved; Work views pending"),
+        "matching Work publication must retire the pending warning: {:?}",
+        app.status_toasts
+    );
+
+    persist_recovery_snapshot(&mut app);
+    flush_offline_queue_test_actor(&handle).await;
+    let checkpoint = manager
+        .load_session_checkpoint(&session_id)
+        .expect("reload checkpoint")
+        .expect("checkpoint persists after recovery snapshot");
+    let messages = checkpoint
+        .journal
+        .as_ref()
+        .expect("checkpoint journal")
+        .to_messages();
+    assert_eq!(messages.len(), 2);
+    assert!(
+        checkpoint
+            .work_state
+            .as_ref()
+            .and_then(|state| state.graph.as_ref())
+            .is_some(),
+        "latest Work graph must be persisted on subsequent checkpoint writes"
+    );
+
+    assert!(handle.try_send(PersistRequest::Shutdown));
+    task.await.expect("persistence actor shutdown");
+}
+
+#[test]
+fn real_persistence_actor_failure_still_emits_session_save_failed_and_heals_with_pending_work() {
+    use crate::tui::persistence_actor::{SaveHealthFailure, SaveHealthReading};
+
+    const PROBE: &str = "CODEWHALE_TEST_REAL_SAVE_FAILURE_CHILD";
+    if std::env::var_os(PROBE).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args([
+                "--exact",
+                "tui::ui::tests::real_persistence_actor_failure_still_emits_session_save_failed_and_heals_with_pending_work",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(PROBE, "1")
+            .output()
+            .expect("real save failure subprocess");
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+
+    let _home = SettingsHomeGuard::new();
+    let mut app = create_test_app();
+    let session_id = "real-save-failure-session".to_string();
+    app.set_current_session_id(Some(session_id.clone()));
+    expect_fresh_session(&mut app, &session_id).expect("fresh session receipt");
+    app.api_messages_mut()
+        .push(text_message("user", "unsaved turn"));
+    app.is_loading = true;
+
+    persist_recovery_snapshot(&mut app);
+
+    assert!(
+        app.history
+            .iter()
+            .any(|cell| matches!(cell, HistoryCell::Error { message, .. } if message.contains("could not be saved"))),
+        "real actor unavailability must record a transcript error"
+    );
+    assert!(
+        app.status_toasts
+            .iter()
+            .any(|toast| toast.level == StatusToastLevel::Error
+                && toast.kind == StatusToastKind::Standing),
+        "real actor failure must emit a standing save failure toast"
+    );
+    assert!(app.sticky_status.is_some());
+
+    app.surface_work_projection_pending();
+    let mut seen = 0;
+    let failing = SaveHealthReading {
+        generation: 1,
+        failing: Some((
+            session_id,
+            SaveHealthFailure::Io(std::io::ErrorKind::StorageFull),
+        )),
+    };
+    super::event_loop::surface_session_save_health(&mut app, Some(failing), &mut seen);
+    assert!(
+        app.status_toasts
+            .iter()
+            .any(|toast| toast.level == StatusToastLevel::Error
+                && toast.kind == StatusToastKind::Standing)
+    );
+
+    let healed = SaveHealthReading {
+        generation: 2,
+        failing: None,
+    };
+    super::event_loop::surface_session_save_health(&mut app, Some(healed), &mut seen);
+    assert!(
+        !app.status_toasts
+            .iter()
+            .any(|toast| toast.level == StatusToastLevel::Error
+                || toast.text == "Session saved; Work views pending"),
+        "a later successful save must withdraw both the standing failure and pending Work notice: {:?}",
+        app.status_toasts
+    );
 }
 
 #[test]

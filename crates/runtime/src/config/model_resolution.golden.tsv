@@ -625,10 +625,10 @@ moonshot	kimi-k2-7-code	alias-key	kimi-k2.7-code	kimi-k2.7-code	kimi-k2.7-code	k
 moonshot	kimi-k2.6	alias-key+alias-target+offering	kimi-k2.6	kimi-k2.6	kimi-k2.6	kimi-k2.6	kimi-k2.6	kimi-k2.6	moonshotai/kimi-k2.6	kimi-k2.6	chat	262144	route_canonical
 moonshot	kimi-k2.7	alias-key	kimi-k2.7-code	kimi-k2.7-code	kimi-k2.7-code	kimi-k2.7-code	kimi-k2.7-code	kimi-k2.7-code	moonshotai/kimi-k2.7-code	kimi-k2.7-code	chat	262144	route_canonical
 moonshot	kimi-k2.7-code	alias-key+alias-target+default+offering	kimi-k2.7-code	kimi-k2.7-code	kimi-k2.7-code	kimi-k2.7-code	kimi-k2.7-code	kimi-k2.7-code	moonshotai/kimi-k2.7-code	kimi-k2.7-code	chat	262144	route_canonical
-moonshot	kimi-k2.7-code-highspeed	offering	kimi-k2.7-code-highspeed	kimi-k2.7-code-highspeed	kimi-k2.7-code-highspeed	kimi-k2.7-code-highspeed	kimi-k2.7-code-highspeed	kimi-k2.7-code-highspeed	moonshotai/kimi-k2.7-code	kimi-k2.7-code-highspeed	chat	262144	route_canonical
+moonshot	kimi-k2.7-code-highspeed	offering	kimi-k2.7-code-highspeed	kimi-k2.7-code-highspeed	kimi-k2.7-code-highspeed	kimi-k2.7-code-highspeed	kimi-k2.7-code-highspeed	kimi-k2.7-code-highspeed	moonshotai/kimi-k2.7-code-highspeed	kimi-k2.7-code-highspeed	chat	262144	route_canonical
 moonshot	kimi-k3	alias-target+offering	kimi-k3	kimi-k3	kimi-k3	kimi-k3	kimi-k3	kimi-k3	moonshotai/kimi-k3	kimi-k3	chat	1048576	route_canonical
 moonshot	kimi-k3.1-pro	offering	kimi-k3.1-pro	kimi-k3.1-pro	kimi-k3.1-pro	kimi-k3.1-pro	kimi-k3.1-pro	kimi-k3.1-pro	moonshotai/kimi-k3.1-pro	kimi-k3.1-pro	chat	1048576	route_canonical
-moonshot	kimi-k3.1-pro-highspeed	offering	kimi-k3.1-pro-highspeed	kimi-k3.1-pro-highspeed	kimi-k3.1-pro-highspeed	kimi-k3.1-pro-highspeed	kimi-k3.1-pro-highspeed	kimi-k3.1-pro-highspeed	moonshotai/kimi-k3.1-pro	kimi-k3.1-pro-highspeed	chat	1048576	route_canonical
+moonshot	kimi-k3.1-pro-highspeed	offering	kimi-k3.1-pro-highspeed	kimi-k3.1-pro-highspeed	kimi-k3.1-pro-highspeed	kimi-k3.1-pro-highspeed	kimi-k3.1-pro-highspeed	kimi-k3.1-pro-highspeed	moonshotai/kimi-k3.1-pro-highspeed	kimi-k3.1-pro-highspeed	chat	1048576	route_canonical
 moonshot	models/kimi-k2.6	variant-models-prefix	models/kimi-k2.6	models/kimi-k2.6	models/kimi-k2.6	models/kimi-k2.6	models/kimi-k2.6	models/kimi-k2.6	-	models/kimi-k2.6	chat	-	route_canonical
 moonshot	models/kimi-k2.7-code	variant-models-prefix	models/kimi-k2.7-code	models/kimi-k2.7-code	models/kimi-k2.7-code	models/kimi-k2.7-code	models/kimi-k2.7-code	models/kimi-k2.7-code	-	models/kimi-k2.7-code	chat	-	route_canonical
 moonshot	moonshot-kimi-k2.6	alias-key	kimi-k2.6	kimi-k2.6	kimi-k2.6	kimi-k2.6	kimi-k2.6	kimi-k2.6	moonshotai/kimi-k2.6	kimi-k2.6	chat	262144	route_canonical
@@ -958,7 +958,7 @@ openrouter	deepseek-v4flash	alias-key	deepseek-flash	deepseek/deepseek-v4-flash	
 openrouter	deepseek-v4pro	alias-key	deepseek-v4-pro	deepseek/deepseek-v4-pro	deepseek/deepseek-v4-pro	deepseek-v4-pro	deepseek/deepseek-v4-pro	deepseek/deepseek-v4-pro	deepseek/deepseek-v4-pro	deepseek/deepseek-v4-pro	chat	1048576	runtime_normalized,runtime_wire,tui_default_model,cli_model,route_canonical,route_wire
 openrouter	deepseek/deepseek-v4-flash	alias-target+offering	deepseek/deepseek-v4-flash	deepseek/deepseek-v4-flash	deepseek/deepseek-v4-flash	deepseek/deepseek-v4-flash	deepseek/deepseek-v4-flash	deepseek/deepseek-v4-flash	deepseek/deepseek-v4-flash	deepseek/deepseek-v4-flash	chat	1048576	-
 openrouter	deepseek/deepseek-v4-pro	alias-target+default+offering	deepseek/deepseek-v4-pro	deepseek/deepseek-v4-pro	deepseek/deepseek-v4-pro	deepseek/deepseek-v4-pro	deepseek/deepseek-v4-pro	deepseek/deepseek-v4-pro	deepseek/deepseek-v4-pro	deepseek/deepseek-v4-pro	chat	1048576	-
-openrouter	dots-studio/dots-3-note-preview:free	offering	dots-studio/dots-3-note-preview:free	dots-studio/dots-3-note-preview:free	dots-studio/dots-3-note-preview:free	dots-studio/dots-3-note-preview:free	dots-studio/dots-3-note-preview:free	dots-studio/dots-3-note-preview:free	-	dots-studio/dots-3-note-preview:free	chat	512000	route_canonical
+openrouter	dots-studio/dots-3-note-preview:free	carried	dots-studio/dots-3-note-preview:free	dots-studio/dots-3-note-preview:free	dots-studio/dots-3-note-preview:free	dots-studio/dots-3-note-preview:free	dots-studio/dots-3-note-preview:free	dots-studio/dots-3-note-preview:free	-	dots-studio/dots-3-note-preview:free	chat	-	route_canonical
 openrouter	flash	alias-key	deepseek-flash	deepseek/deepseek-v4-flash	deepseek/deepseek-v4-flash	deepseek-flash	deepseek/deepseek-v4-flash	deepseek/deepseek-v4-flash	deepseek/deepseek-v4-flash	deepseek/deepseek-v4-flash	chat	1048576	runtime_normalized,runtime_wire,tui_default_model,cli_model,route_canonical,route_wire
 openrouter	gemma-4-26b-a4b	alias-key	google/gemma-4-26b-a4b-it	google/gemma-4-26b-a4b-it	google/gemma-4-26b-a4b-it	google/gemma-4-26b-a4b-it	google/gemma-4-26b-a4b-it	google/gemma-4-26b-a4b-it	-	google/gemma-4-26b-a4b-it	chat	-	route_canonical
 openrouter	gemma-4-26b-a4b-it	alias-key	google/gemma-4-26b-a4b-it	google/gemma-4-26b-a4b-it	google/gemma-4-26b-a4b-it	google/gemma-4-26b-a4b-it	google/gemma-4-26b-a4b-it	google/gemma-4-26b-a4b-it	-	google/gemma-4-26b-a4b-it	chat	-	route_canonical
@@ -1091,12 +1091,12 @@ openrouter	zai-glm-5.2	alias-key	z-ai/glm-5.2	z-ai/glm-5.2	z-ai/glm-5.2	z-ai/glm
 openrouter	zai-glm-5.3	alias-key	z-ai/glm-5.3	z-ai/glm-5.3	z-ai/glm-5.3	z-ai/glm-5.3	z-ai/glm-5.3	z-ai/glm-5.3	zhipuai/glm-5.3	z-ai/glm-5.3	chat	1048576	route_canonical
 openrouter	zai-glm-5.3-flash	alias-key	z-ai/glm-5.3-flash	z-ai/glm-5.3-flash	z-ai/glm-5.3-flash	z-ai/glm-5.3-flash	z-ai/glm-5.3-flash	z-ai/glm-5.3-flash	zhipuai/glm-5.3-flash	z-ai/glm-5.3-flash	chat	1048576	route_canonical
 orcarouter	"  anthropic/claude-opus-5  "	variant-whitespace	anthropic/claude-opus-5	anthropic/claude-opus-5	anthropic/claude-opus-5	anthropic/claude-opus-5	anthropic/claude-opus-5	anthropic/claude-opus-5	anthropic/claude-opus-5	anthropic/claude-opus-5	chat	1000000	-
-orcarouter	"  deepseek/deepseek-v4.1-flash-1017  "	variant-whitespace	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	-	deepseek/deepseek-v4.1-flash-1017	chat	1000000	route_canonical
+orcarouter	"  deepseek/deepseek-v4.1-flash-1017  "	variant-whitespace	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	chat	1000000	-
 orcarouter	ANTHROPIC/CLAUDE-OPUS-5	variant-uppercase	anthropic/claude-opus-5	anthropic/claude-opus-5	anthropic/claude-opus-5	anthropic/claude-opus-5	anthropic/claude-opus-5	anthropic/claude-opus-5	anthropic/claude-opus-5	anthropic/claude-opus-5	chat	1000000	-
-orcarouter	DEEPSEEK/DEEPSEEK-V4.1-FLASH-1017	variant-uppercase	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	-	deepseek/deepseek-v4.1-flash-1017	chat	1000000	route_canonical
+orcarouter	DEEPSEEK/DEEPSEEK-V4.1-FLASH-1017	variant-uppercase	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	chat	1000000	-
 orcarouter	anthropic/claude-opus-5	offering	anthropic/claude-opus-5	anthropic/claude-opus-5	anthropic/claude-opus-5	anthropic/claude-opus-5	anthropic/claude-opus-5	anthropic/claude-opus-5	anthropic/claude-opus-5	anthropic/claude-opus-5	chat	1000000	-
 orcarouter	anthropic/claude-sonnet-5	offering	anthropic/claude-sonnet-5	anthropic/claude-sonnet-5	anthropic/claude-sonnet-5	anthropic/claude-sonnet-5	anthropic/claude-sonnet-5	anthropic/claude-sonnet-5	anthropic/claude-sonnet-5	anthropic/claude-sonnet-5	chat	1000000	-
-orcarouter	auto	sentinel-auto	auto	auto	auto	auto	auto	auto	-	deepseek/deepseek-v4.1-flash-1017	chat	1000000	route_canonical,route_wire
+orcarouter	auto	sentinel-auto	auto	auto	auto	auto	auto	auto	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	chat	1000000	route_canonical,route_wire
 orcarouter	deepseek-flash	alias-key+alias-target	deepseek-flash	deepseek/deepseek-v4-flash	deepseek/deepseek-v4-flash	deepseek-flash	deepseek/deepseek-v4-flash	deepseek/deepseek-v4-flash	-	deepseek/deepseek-v4-flash	chat	-	runtime_normalized,runtime_wire,tui_default_model,cli_model,route_canonical,route_wire
 orcarouter	deepseek-v4-flash	alias-key+alias-target	deepseek-v4-flash	deepseek/deepseek-v4-flash	deepseek/deepseek-v4-flash	deepseek-v4-flash	deepseek/deepseek-v4-flash	deepseek/deepseek-v4-flash	-	deepseek/deepseek-v4-flash	chat	-	runtime_normalized,runtime_wire,tui_default_model,cli_model,route_canonical,route_wire
 orcarouter	deepseek-v4-pro	alias-key+alias-target+foreign-deepseek	deepseek-v4-pro	deepseek/deepseek-v4-pro	deepseek/deepseek-v4-pro	deepseek-v4-pro	deepseek/deepseek-v4-pro	deepseek/deepseek-v4-pro	-	deepseek/deepseek-v4-pro	chat	-	runtime_normalized,runtime_wire,tui_default_model,cli_model,route_canonical,route_wire
@@ -1106,7 +1106,7 @@ orcarouter	deepseek/deepseek-v4-flash	alias-target	deepseek/deepseek-v4-flash	de
 orcarouter	deepseek/deepseek-v4-flash-0731	offering	deepseek/deepseek-v4-flash-0731	deepseek/deepseek-v4-flash-0731	deepseek/deepseek-v4-flash-0731	deepseek/deepseek-v4-flash-0731	deepseek/deepseek-v4-flash-0731	deepseek/deepseek-v4-flash-0731	deepseek/deepseek-v4-flash-0731	deepseek/deepseek-v4-flash-0731	chat	1000000	-
 orcarouter	deepseek/deepseek-v4-pro	alias-target	deepseek/deepseek-v4-pro	deepseek/deepseek-v4-pro	deepseek/deepseek-v4-pro	deepseek/deepseek-v4-pro	deepseek/deepseek-v4-pro	deepseek/deepseek-v4-pro	-	deepseek/deepseek-v4-pro	chat	-	route_canonical
 orcarouter	deepseek/deepseek-v4-pro-0813	offering	deepseek/deepseek-v4-pro-0813	deepseek/deepseek-v4-pro-0813	deepseek/deepseek-v4-pro-0813	deepseek/deepseek-v4-pro-0813	deepseek/deepseek-v4-pro-0813	deepseek/deepseek-v4-pro-0813	deepseek/deepseek-v4-pro-0813	deepseek/deepseek-v4-pro-0813	chat	1000000	-
-orcarouter	deepseek/deepseek-v4.1-flash-1017	default+offering	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	-	deepseek/deepseek-v4.1-flash-1017	chat	1000000	route_canonical
+orcarouter	deepseek/deepseek-v4.1-flash-1017	default+offering	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	deepseek/deepseek-v4.1-flash-1017	chat	1000000	-
 orcarouter	flash	alias-key	deepseek-flash	deepseek/deepseek-v4-flash	deepseek/deepseek-v4-flash	deepseek-flash	deepseek/deepseek-v4-flash	deepseek/deepseek-v4-flash	-	deepseek/deepseek-v4-flash	chat	-	runtime_normalized,runtime_wire,tui_default_model,cli_model,route_canonical,route_wire
 orcarouter	google/gemini-flash-latest	offering	google/gemini-flash-latest	google/gemini-flash-latest	google/gemini-flash-latest	google/gemini-flash-latest	google/gemini-flash-latest	google/gemini-flash-latest	google/gemini-flash-latest	google/gemini-flash-latest	chat	1048576	-
 orcarouter	grok/grok-4.6	offering	grok/grok-4.6	grok/grok-4.6	grok/grok-4.6	grok/grok-4.6	grok/grok-4.6	grok/grok-4.6	xai/grok-4.6	grok/grok-4.6	chat	500000	route_canonical
@@ -1254,12 +1254,12 @@ siliconflow-CN	totally-unknown-model-x	unknown	totally-unknown-model-x	totally-u
 siliconflow-CN	v4-flash	alias-key	deepseek-flash	deepseek-ai/DeepSeek-V4-Flash	deepseek-ai/DeepSeek-V4-Flash	deepseek-flash	deepseek-ai/DeepSeek-V4-Flash	deepseek-ai/DeepSeek-V4-Flash	-	deepseek-ai/DeepSeek-V4-Flash	chat	-	runtime_normalized,runtime_wire,tui_default_model,cli_model,route_canonical,route_wire
 siliconflow-CN	v4-pro	alias-key	deepseek-v4-pro	deepseek-ai/DeepSeek-V4-Pro	deepseek-ai/DeepSeek-V4-Pro	deepseek-v4-pro	deepseek-ai/DeepSeek-V4-Pro	deepseek-ai/DeepSeek-V4-Pro	-	deepseek-ai/DeepSeek-V4-Pro	chat	-	runtime_normalized,runtime_wire,tui_default_model,cli_model,route_canonical,route_wire
 stepfun	"  step-3.5-flash  "	variant-whitespace	step-3.5-flash	step-3.5-flash	step-3.5-flash	step-3.5-flash	step-3.5-flash	step-3.5-flash	stepfun/step-3.5-flash	step-3.5-flash	chat	256000	route_canonical
-stepfun	"  step-5  "	variant-whitespace	step-5	step-5	step-5	step-5	step-5	step-5	-	step-5	chat	1000000	route_canonical
+stepfun	"  step-5  "	variant-whitespace	step-5	step-5	step-5	step-5	step-5	step-5	stepfun/step-5	step-5	chat	1000000	route_canonical
 stepfun	"  step-5-preview  "	carried	step-5-preview	step-5-preview	step-5-preview	step-5-preview	step-5-preview	step-5-preview	stepfun/step-5-preview	step-5-preview	chat	1000000	route_canonical
 stepfun	STEP-3.5-FLASH	variant-uppercase	step-3.5-flash	step-3.5-flash	step-3.5-flash	step-3.5-flash	step-3.5-flash	step-3.5-flash	stepfun/step-3.5-flash	step-3.5-flash	chat	256000	route_canonical
-stepfun	STEP-5	variant-uppercase	step-5	step-5	step-5	step-5	step-5	step-5	-	step-5	chat	1000000	route_canonical
+stepfun	STEP-5	variant-uppercase	step-5	step-5	step-5	step-5	step-5	step-5	stepfun/step-5	step-5	chat	1000000	route_canonical
 stepfun	STEP-5-PREVIEW	carried	step-5-preview	step-5-preview	step-5-preview	step-5-preview	step-5-preview	step-5-preview	stepfun/step-5-preview	step-5-preview	chat	1000000	route_canonical
-stepfun	auto	sentinel-auto	auto	auto	auto	auto	auto	auto	-	step-5	chat	1000000	route_canonical,route_wire
+stepfun	auto	sentinel-auto	auto	auto	auto	auto	auto	auto	stepfun/step-5	step-5	chat	1000000	route_canonical,route_wire
 stepfun	deepseek-v4-pro	foreign-deepseek	deepseek-v4-pro	deepseek-v4-pro	deepseek-v4-pro	deepseek-v4-pro	deepseek-v4-pro	deepseek-v4-pro	-	deepseek-v4-pro	chat	-	route_canonical
 stepfun	models/step-3.5-flash	variant-models-prefix	models/step-3.5-flash	models/step-3.5-flash	models/step-3.5-flash	models/step-3.5-flash	models/step-3.5-flash	models/step-3.5-flash	-	models/step-3.5-flash	chat	-	route_canonical
 stepfun	models/step-5	variant-models-prefix	models/step-5	models/step-5	models/step-5	models/step-5	models/step-5	models/step-5	-	models/step-5	chat	-	route_canonical
@@ -1267,12 +1267,12 @@ stepfun	models/step-5-preview	carried	models/step-5-preview	models/step-5-previe
 stepfun	step-3.5-flash	alias-target+offering	step-3.5-flash	step-3.5-flash	step-3.5-flash	step-3.5-flash	step-3.5-flash	step-3.5-flash	stepfun/step-3.5-flash	step-3.5-flash	chat	256000	route_canonical
 stepfun	step-3.5-flash-2603	alias-target+offering	step-3.5-flash-2603	step-3.5-flash-2603	step-3.5-flash-2603	step-3.5-flash-2603	step-3.5-flash-2603	step-3.5-flash-2603	stepfun/step-3.5-flash-2603	step-3.5-flash-2603	chat	256000	route_canonical
 stepfun	step-3.7-flash	alias-target+offering	step-3.7-flash	step-3.7-flash	step-3.7-flash	step-3.7-flash	step-3.7-flash	step-3.7-flash	stepfun/step-3.7-flash	step-3.7-flash	chat	256000	route_canonical
-stepfun	step-5	alias-target+default+offering	step-5	step-5	step-5	step-5	step-5	step-5	-	step-5	chat	1000000	route_canonical
+stepfun	step-5	alias-target+default+offering	step-5	step-5	step-5	step-5	step-5	step-5	stepfun/step-5	step-5	chat	1000000	route_canonical
 stepfun	step-5-preview	alias-target+offering	step-5-preview	step-5-preview	step-5-preview	step-5-preview	step-5-preview	step-5-preview	stepfun/step-5-preview	step-5-preview	chat	1000000	route_canonical
 stepfun	stepflash	alias-key	step-3.7-flash	step-3.7-flash	step-3.7-flash	step-3.7-flash	step-3.7-flash	step-3.7-flash	stepfun/step-3.7-flash	step-3.7-flash	chat	256000	route_canonical
 stepfun	stepfun	alias-key	step-3.7-flash	step-3.7-flash	step-3.7-flash	step-3.7-flash	step-3.7-flash	step-3.7-flash	stepfun/step-3.7-flash	step-3.7-flash	chat	256000	route_canonical
 stepfun	stepfun/step-3.5-flash	variant-provider-prefix	stepfun/step-3.5-flash	step-3.5-flash	step-3.5-flash	stepfun/step-3.5-flash	step-3.5-flash	step-3.5-flash	stepfun/step-3.5-flash	step-3.5-flash	chat	256000	runtime_normalized,runtime_wire,tui_default_model,cli_model,route_wire
-stepfun	stepfun/step-5	variant-provider-prefix	stepfun/step-5	stepfun/step-5	stepfun/step-5	stepfun/step-5	stepfun/step-5	stepfun/step-5	-	stepfun/step-5	chat	-	route_canonical
+stepfun	stepfun/step-5	variant-provider-prefix	stepfun/step-5	step-5	step-5	stepfun/step-5	step-5	step-5	stepfun/step-5	step-5	chat	1000000	runtime_normalized,runtime_wire,tui_default_model,cli_model,route_wire
 stepfun	stepfun/step-5-preview	carried	stepfun/step-5-preview	step-5-preview	step-5-preview	stepfun/step-5-preview	step-5-preview	step-5-preview	stepfun/step-5-preview	step-5-preview	chat	1000000	runtime_normalized,runtime_wire,tui_default_model,cli_model,route_wire
 stepfun	totally-unknown-model-x	unknown	totally-unknown-model-x	totally-unknown-model-x	totally-unknown-model-x	totally-unknown-model-x	totally-unknown-model-x	totally-unknown-model-x	-	totally-unknown-model-x	chat	-	route_canonical
 telecomjs	"  deepseek-v4-pro  "	variant-whitespace	deepseek-v4-pro	deepseek-v4-pro	deepseek-v4-pro	deepseek-v4-pro	deepseek-v4-pro	deepseek-v4-pro	-	deepseek-v4-pro	chat	-	route_canonical
@@ -1507,45 +1507,45 @@ xiaomi-mimo	xiaomi-mimo-v2.6-flash	alias-key	mimo-v2.6-flash	mimo-v2.6-flash	mim
 xiaomi-mimo	xiaomi-mimo-v2.6-pro	alias-key	mimo-v2.6-pro	mimo-v2.6-pro	mimo-v2.6-pro	mimo-v2.6-pro	mimo-v2.6-pro	mimo-v2.6-pro	xiaomi/mimo-v2.6-pro	mimo-v2.6-pro	chat	1048576	route_canonical
 xiaomi-mimo	xiaomi-mimo/mimo-v2.6-flash	variant-provider-prefix	xiaomi-mimo/mimo-v2.6-flash	xiaomi-mimo/mimo-v2.6-flash	xiaomi-mimo/mimo-v2.6-flash	xiaomi-mimo/mimo-v2.6-flash	xiaomi-mimo/mimo-v2.6-flash	xiaomi-mimo/mimo-v2.6-flash	-	xiaomi-mimo/mimo-v2.6-flash	chat	-	route_canonical
 xiaomi-mimo	xiaomi-mimo/mimo-v2.6-pro	variant-provider-prefix	xiaomi-mimo/mimo-v2.6-pro	xiaomi-mimo/mimo-v2.6-pro	xiaomi-mimo/mimo-v2.6-pro	xiaomi-mimo/mimo-v2.6-pro	xiaomi-mimo/mimo-v2.6-pro	xiaomi-mimo/mimo-v2.6-pro	-	xiaomi-mimo/mimo-v2.6-pro	chat	-	route_canonical
-zai	"  GLM-5-Turbo  "	variant-whitespace	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	zhipuai/glm-5-turbo	GLM-5-Turbo	chat	200000	route_canonical
+zai	"  GLM-5-Turbo  "	variant-whitespace	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	zhipuai/glm-5-turbo	GLM-5-Turbo	chat	202752	route_canonical
 zai	"  GLM-5.3  "	variant-whitespace	GLM-5.3	GLM-5.3	GLM-5.3	GLM-5.3	GLM-5.3	GLM-5.3	zhipuai/glm-5.3	GLM-5.3	chat	1000000	route_canonical
-zai	"  GLM-5.4  "	carried	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	-	GLM-5.4	chat	1000000	route_canonical
-zai	GLM-5-TURBO	variant-uppercase	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	zhipuai/glm-5-turbo	GLM-5-Turbo	chat	200000	route_canonical
-zai	GLM-5-Turbo	alias-target+offering	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	zhipuai/glm-5-turbo	GLM-5-Turbo	chat	200000	route_canonical
-zai	GLM-5.1	alias-target	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	zhipuai/glm-5.1	glm-5.1	chat	200000	route_canonical,route_wire
+zai	"  GLM-5.4  "	carried	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	zhipuai/glm-5.4	GLM-5.4	chat	1000000	route_canonical
+zai	GLM-5-TURBO	variant-uppercase	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	zhipuai/glm-5-turbo	GLM-5-Turbo	chat	202752	route_canonical
+zai	GLM-5-Turbo	alias-target+offering	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	zhipuai/glm-5-turbo	GLM-5-Turbo	chat	202752	route_canonical
+zai	GLM-5.1	alias-target	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	zhipuai/glm-5.1	glm-5.1	chat	202752	route_canonical,route_wire
 zai	GLM-5.2	alias-target+offering	GLM-5.2	GLM-5.2	GLM-5.2	GLM-5.2	GLM-5.2	GLM-5.2	zhipuai/glm-5.2	GLM-5.2	chat	1000000	route_canonical
 zai	GLM-5.3	alias-target+default+offering+variant-uppercase	GLM-5.3	GLM-5.3	GLM-5.3	GLM-5.3	GLM-5.3	GLM-5.3	zhipuai/glm-5.3	GLM-5.3	chat	1000000	route_canonical
 zai	GLM-5.3-Flash	alias-target+offering	GLM-5.3-Flash	GLM-5.3-Flash	GLM-5.3-Flash	GLM-5.3-Flash	GLM-5.3-Flash	GLM-5.3-Flash	zhipuai/glm-5.3-flash	GLM-5.3-Flash	chat	1000000	route_canonical
-zai	GLM-5.4	alias-target+offering	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	-	GLM-5.4	chat	1000000	route_canonical
+zai	GLM-5.4	alias-target+offering	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	zhipuai/glm-5.4	GLM-5.4	chat	1000000	route_canonical
 zai	auto	sentinel-auto	auto	auto	auto	auto	auto	auto	zhipuai/glm-5.3	GLM-5.3	chat	1000000	route_canonical,route_wire
 zai	deepseek-v4-pro	foreign-deepseek	deepseek-v4-pro	deepseek-v4-pro	deepseek-v4-pro	deepseek-v4-pro	deepseek-v4-pro	deepseek-v4-pro	-!foreign-model	-!foreign-model	-!foreign-model	-!foreign-model	route_canonical,route_wire
-zai	glm-5-1	alias-key	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	zhipuai/glm-5.1	glm-5.1	chat	200000	route_canonical,route_wire
+zai	glm-5-1	alias-key	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	zhipuai/glm-5.1	glm-5.1	chat	202752	route_canonical,route_wire
 zai	glm-5-2	alias-key	GLM-5.2	GLM-5.2	GLM-5.2	GLM-5.2	GLM-5.2	GLM-5.2	zhipuai/glm-5.2	GLM-5.2	chat	1000000	route_canonical
 zai	glm-5-3	alias-key	GLM-5.3	GLM-5.3	GLM-5.3	GLM-5.3	GLM-5.3	GLM-5.3	zhipuai/glm-5.3	GLM-5.3	chat	1000000	route_canonical
 zai	glm-5-3-flash	alias-key	GLM-5.3-Flash	GLM-5.3-Flash	GLM-5.3-Flash	GLM-5.3-Flash	GLM-5.3-Flash	GLM-5.3-Flash	zhipuai/glm-5.3-flash	GLM-5.3-Flash	chat	1000000	route_canonical
-zai	glm-5-4	alias-key	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	-	GLM-5.4	chat	1000000	route_canonical
-zai	glm-5-turbo	alias-key	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	zhipuai/glm-5-turbo	GLM-5-Turbo	chat	200000	route_canonical
-zai	glm-5.1	alias-key+offering	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	zhipuai/glm-5.1	glm-5.1	chat	200000	route_canonical,route_wire
+zai	glm-5-4	alias-key	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	zhipuai/glm-5.4	GLM-5.4	chat	1000000	route_canonical
+zai	glm-5-turbo	alias-key	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	zhipuai/glm-5-turbo	GLM-5-Turbo	chat	202752	route_canonical
+zai	glm-5.1	alias-key+offering	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	zhipuai/glm-5.1	glm-5.1	chat	202752	route_canonical,route_wire
 zai	glm-5.2	alias-key	GLM-5.2	GLM-5.2	GLM-5.2	GLM-5.2	GLM-5.2	GLM-5.2	zhipuai/glm-5.2	GLM-5.2	chat	1000000	route_canonical
 zai	glm-5.3	alias-key	GLM-5.3	GLM-5.3	GLM-5.3	GLM-5.3	GLM-5.3	GLM-5.3	zhipuai/glm-5.3	GLM-5.3	chat	1000000	route_canonical
 zai	glm-5.3-flash	alias-key	GLM-5.3-Flash	GLM-5.3-Flash	GLM-5.3-Flash	GLM-5.3-Flash	GLM-5.3-Flash	GLM-5.3-Flash	zhipuai/glm-5.3-flash	GLM-5.3-Flash	chat	1000000	route_canonical
-zai	glm-5.4	alias-key	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	-	GLM-5.4	chat	1000000	route_canonical
-zai	glm-5turbo	alias-key	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	zhipuai/glm-5-turbo	GLM-5-Turbo	chat	200000	route_canonical
+zai	glm-5.4	alias-key	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	zhipuai/glm-5.4	GLM-5.4	chat	1000000	route_canonical
+zai	glm-5turbo	alias-key	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	zhipuai/glm-5-turbo	GLM-5-Turbo	chat	202752	route_canonical
 zai	models/GLM-5-Turbo	variant-models-prefix	models/GLM-5-Turbo	models/GLM-5-Turbo	models/GLM-5-Turbo	models/GLM-5-Turbo	models/GLM-5-Turbo	models/GLM-5-Turbo	-	models/GLM-5-Turbo	chat	-	route_canonical
 zai	models/GLM-5.3	variant-models-prefix	models/GLM-5.3	models/GLM-5.3	models/GLM-5.3	models/GLM-5.3	models/GLM-5.3	models/GLM-5.3	-	models/GLM-5.3	chat	-	route_canonical
 zai	models/GLM-5.4	carried	models/GLM-5.4	models/GLM-5.4	models/GLM-5.4	models/GLM-5.4	models/GLM-5.4	models/GLM-5.4	-	models/GLM-5.4	chat	-	route_canonical
 zai	totally-unknown-model-x	unknown	totally-unknown-model-x	totally-unknown-model-x	totally-unknown-model-x	totally-unknown-model-x	totally-unknown-model-x	totally-unknown-model-x	-	totally-unknown-model-x	chat	-	route_canonical
-zai	zai-glm-5-1	alias-key	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	zhipuai/glm-5.1	glm-5.1	chat	200000	route_canonical,route_wire
+zai	zai-glm-5-1	alias-key	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	zhipuai/glm-5.1	glm-5.1	chat	202752	route_canonical,route_wire
 zai	zai-glm-5-2	alias-key	GLM-5.2	GLM-5.2	GLM-5.2	GLM-5.2	GLM-5.2	GLM-5.2	zhipuai/glm-5.2	GLM-5.2	chat	1000000	route_canonical
 zai	zai-glm-5-3	alias-key	GLM-5.3	GLM-5.3	GLM-5.3	GLM-5.3	GLM-5.3	GLM-5.3	zhipuai/glm-5.3	GLM-5.3	chat	1000000	route_canonical
 zai	zai-glm-5-3-flash	alias-key	GLM-5.3-Flash	GLM-5.3-Flash	GLM-5.3-Flash	GLM-5.3-Flash	GLM-5.3-Flash	GLM-5.3-Flash	zhipuai/glm-5.3-flash	GLM-5.3-Flash	chat	1000000	route_canonical
-zai	zai-glm-5-4	alias-key	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	-	GLM-5.4	chat	1000000	route_canonical
-zai	zai-glm-5-turbo	alias-key	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	zhipuai/glm-5-turbo	GLM-5-Turbo	chat	200000	route_canonical
-zai	zai-glm-5.1	alias-key	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	zhipuai/glm-5.1	glm-5.1	chat	200000	route_canonical,route_wire
+zai	zai-glm-5-4	alias-key	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	zhipuai/glm-5.4	GLM-5.4	chat	1000000	route_canonical
+zai	zai-glm-5-turbo	alias-key	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	GLM-5-Turbo	zhipuai/glm-5-turbo	GLM-5-Turbo	chat	202752	route_canonical
+zai	zai-glm-5.1	alias-key	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	GLM-5.1	zhipuai/glm-5.1	glm-5.1	chat	202752	route_canonical,route_wire
 zai	zai-glm-5.2	alias-key	GLM-5.2	GLM-5.2	GLM-5.2	GLM-5.2	GLM-5.2	GLM-5.2	zhipuai/glm-5.2	GLM-5.2	chat	1000000	route_canonical
 zai	zai-glm-5.3	alias-key	GLM-5.3	GLM-5.3	GLM-5.3	GLM-5.3	GLM-5.3	GLM-5.3	zhipuai/glm-5.3	GLM-5.3	chat	1000000	route_canonical
 zai	zai-glm-5.3-flash	alias-key	GLM-5.3-Flash	GLM-5.3-Flash	GLM-5.3-Flash	GLM-5.3-Flash	GLM-5.3-Flash	GLM-5.3-Flash	zhipuai/glm-5.3-flash	GLM-5.3-Flash	chat	1000000	route_canonical
-zai	zai-glm-5.4	alias-key	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	-	GLM-5.4	chat	1000000	route_canonical
+zai	zai-glm-5.4	alias-key	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	GLM-5.4	zhipuai/glm-5.4	GLM-5.4	chat	1000000	route_canonical
 zai	zai/GLM-5-Turbo	variant-provider-prefix	zai/GLM-5-Turbo	zai/GLM-5-Turbo	zai/GLM-5-Turbo	zai/GLM-5-Turbo	zai/GLM-5-Turbo	zai/GLM-5-Turbo	-	zai/GLM-5-Turbo	chat	-	route_canonical
 zai	zai/GLM-5.3	variant-provider-prefix	zai/GLM-5.3	zai/GLM-5.3	zai/GLM-5.3	zai/GLM-5.3	zai/GLM-5.3	zai/GLM-5.3	-	zai/GLM-5.3	chat	-	route_canonical
 zai	zai/GLM-5.4	carried	zai/GLM-5.4	zai/GLM-5.4	zai/GLM-5.4	zai/GLM-5.4	zai/GLM-5.4	zai/GLM-5.4	-	zai/GLM-5.4	chat	-	route_canonical

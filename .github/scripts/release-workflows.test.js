@@ -624,6 +624,10 @@ assert.match(
   namedStep(release, "Require a green release-candidate receipt for this exact SHA"),
   /require-rc-receipt\.sh "\$\{GITHUB_REPOSITORY\}" "\$\{SHA\}"/,
 );
+assert.match(
+  namedStep(release, "Require a green full CI receipt for this exact SHA"),
+  /require-full-ci-receipt\.sh "\$\{GITHUB_REPOSITORY\}" "\$\{SHA\}"/,
+);
 assert.match(release, /^  resolve:\n(?:.*\n)*?      actions: read\n/m, "resolve needs actions: read for the RC receipt");
 assert.doesNotMatch(
   parity[1],
@@ -653,9 +657,18 @@ assert.match(release, /fail_on_unmatched_files:\s*true/);
 // Assets land in a draft; the whole verified set becomes public at once, and
 // derived channels (the tagged container manifest) follow the canonical release.
 assert.match(release, /files: artifacts\/\*\n\s+draft: true\n/);
+const draftVerifyStep = namedStep(release, "Verify the draft's exact asset set, then publish it at once");
 assert.match(
-  namedStep(release, "Verify the draft's exact asset set, then publish it at once"),
+  draftVerifyStep,
   /verify-release-inventory\.js \\\n\s+--draft --asset-dir artifacts --publish/,
+);
+assert.match(
+  draftVerifyStep,
+  /--verify-signature-bin artifacts\/codewhale-linux-x64/,
+);
+assert.match(
+  namedStep(artifacts, "Sign the checksum manifest when the release key is configured"),
+  /release-assets\/codewhale-linux-x64 update \\\n\s+--verify-manifest release-assets\/codewhale-artifacts-sha256\.txt \\\n\s+--signature release-assets\/codewhale-artifacts-sha256\.txt\.sig \\\n\s+--release-version "\$\{VERSION\}"/,
 );
 const releaseJob = release.match(/\n  release:\n([\s\S]*?)\n  npm:\n/);
 assert.ok(releaseJob, "public release must retain its release job");
@@ -738,18 +751,27 @@ assert.match(npmJob[1], /package-manager-cache: false/);
 assert.match(npmJob[1], /npm install --global npm@12\.0\.2/);
 const npmTagGate = namedStep(release, "Revalidate release tag before npm publish");
 const npmAssetGate = namedStep(release, "Revalidate public release assets");
+const npmCheckoutGate = namedStep(release, "Require clean release tag checkout before packing npm payload");
+const npmPackVerify = namedStep(release, "Pack and verify exact npm release payload");
 const npmPublish = namedStep(release, "Publish npm wrapper with trusted publishing");
 assert.match(npmTagGate, /verify-remote-tag\.sh/);
 assert.match(npmAssetGate, /verify-release-assets\.sh/);
 assert.match(npmAssetGate, /GH_TOKEN: \$\{\{ github\.token \}\}/);
+assert.match(npmCheckoutGate, /require-release-tag-checkout\.sh/);
+assert.match(npmPackVerify, /npm-wrapper-smoke\.js \\\n\s+--pack-and-verify/);
+assert.match(npmPackVerify, /--write-tarball-path "\$\{RUNNER_TEMP\}\/npm-tarball\.txt"/);
 assert.match(npmPublish, /working-directory: npm\/codewhale/);
 assert.match(npmPublish, /GH_TOKEN: \$\{\{ github\.token \}\}/);
-assert.match(npmPublish, /npm publish --access public/);
+assert.match(npmPublish, /npm publish "\$\{tarball\}" --access public/);
 assert.doesNotMatch(npmJob[1], /NPM_TOKEN|NODE_AUTH_TOKEN|secrets\./);
 assert.ok(
   release.indexOf("Revalidate public release assets") <
-    release.indexOf("Publish npm wrapper with trusted publishing"),
-  "npm publication must follow the public exact-asset gate",
+    release.indexOf("Require clean release tag checkout before packing npm payload") &&
+    release.indexOf("Require clean release tag checkout before packing npm payload") <
+      release.indexOf("Pack and verify exact npm release payload") &&
+    release.indexOf("Pack and verify exact npm release payload") <
+      release.indexOf("Publish npm wrapper with trusted publishing"),
+  "npm publication must follow the public exact-asset gate, clean tag checkout, and exact packed-tarball verification",
 );
 
 const cratesJob = jobBlock(release, "crates");

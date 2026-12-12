@@ -23,7 +23,7 @@
 
 ## 默认激活契约
 
-新回合开始时带有十二个预加载（eager）的原生名称，外加一个发现工具：代码模式（默认，包括 Plan 模式，其中每次嵌套调用仍受 Plan 只读闸门约束）下是
+新回合开始时带有十二个预加载（eager）的原生名称，外加一个发现工具：代码模式（默认，包括 Plan 模式，其中每次嵌套调用仍受 Plan 只读门禁约束）下是
 `execute_tools`；在没有预加载 `execute_tools` 的表面上（`code_mode = false`、
 只读证据子智能体、未包含 `execute_tools` 的子智能体工具范围，以及处于权限范围内的
 worker）则是合成的 `tool_search`。引擎在每个回合依据最终收窄后的目录决定一次。
@@ -67,16 +67,16 @@ Plan 不向模型提供 shell 工具。`get_goal`、`update_goal` 和 `task_shel
 | `create_goal` | 目标文本以及可选预算 | 启动本回合所追求的会话目标（goal）。 |
 | `get_goal` | 无 | 读取当前生效的目标及其进度。 |
 | `update_goal` | 终态状态 | 把目标标记为完成或受阻。 |
-| `task_shell_wait` | `task_id`，以及可选的 `wait`、`timeout_ms`、`cancel`、`gate` | 轮询或停止一个后台 shell 任务。完成结果仍会作为运行时事件到达，因此只在需要提前输出、真正的依赖屏障或闸门证据时使用。 |
+| `task_shell_wait` | `task_id`，以及可选的 `wait`、`timeout_ms`、`cancel`、`gate` | 轮询或停止一个后台 shell 任务。完成结果仍会作为运行时事件到达，因此只在需要提前输出、真正的依赖屏障或门禁证据时使用。 |
 | `present` | `files`、可选的 `note` | 把 1–32 个已有的工作区文件声明为最终交付物，并附只读的 SHA-256 交接回执；不复制也不移动任何内容。 |
 | `load_skill` | 可选的 `name`、`query` | 加载命名技能的 `SKILL.md` 正文及配套文件列表；省略 `name` 或使用 `name="list"` 列出可调用技能，也可用 `query` 搜索名称与描述。 |
-| `execute_tools` | `code` | 运行一个通过同一道闸门发现、加载并调用工具的 JavaScript 程序（代码模式）。 |
+| `execute_tools` | `code` | 运行一个通过同一道门禁发现、加载并调用工具的 Python 程序（代码模式）。 |
 | `tool_search` | `query`、可选的匹配控制项 | 发现策略允许的延迟工具，并把选中的 schema 加入本次对话的工具箱。仅在 `execute_tools` 未预加载时提供。 |
 
 工具名称在各模式中保持一致。Plan 的模型请求、工具搜索和 `execute_tools` 的发现接口隐藏 `bash` 等 shell
 工具，执行时拒绝 shell 调用和文件修改。Work 仍会让这些调用通过审批（approval）、
-沙箱（sandbox）、受信任路径、仓库规则（repository law）和托管策略等闸门。
-Full Access（完全访问）会改变常规审批行为，但不会绕过硬性安全限制或仓库规则。
+沙箱（sandbox）、受信任路径、仓库保护规则（repository law）和托管策略等门禁。
+Full Access（完全访问）会改变常规审批行为，但不会绕过硬性安全限制或仓库保护规则。
 
 `tasks`、`Git`、`Run`、`Web`、`remember` 以及其他专门能力都是可搜索的，
 而不是首回合的必备仪式。
@@ -115,7 +115,7 @@ Full Access（完全访问）会改变常规审批行为，但不会绕过硬性
 `open`、`eval`、`configure` 和 `close` 动作。普通回复中的 ```` ```repl ```` 围栏只是文本，永远不会执行；
 只有递归 `rlm` 回合才会执行其围栏代码，且仅当 `code_execution` 出现在该回合的工具表面上（Plan 模式下永远不会），
 并且在会话审批姿态下通过了 `code_execution` 的审批之后。
-受特性开关控制的原生工具，只有在实现与宿主依赖都可用时，
+受功能开关控制的原生工具，只有在实现与宿主依赖都可用时，
 才可以加入激活或延迟目录。
 
 MCP 工具是动态的。连接成功的服务器会从 `~/.codewhale/mcp.json` 注册
@@ -131,17 +131,17 @@ MCP 工具是动态的。连接成功的服务器会从 `~/.codewhale/mcp.json` 
 
 ### 代码模式（`execute_tools`）
 
-`execute_tools` 与合成的解释器工具一样由引擎注入。它运行一个 JavaScript 程序，
-该程序唯一的宿主表面是 `tools` 对象：`await tools.call(name, args)`、
+`execute_tools` 与合成的解释器工具一样由引擎注入。它运行一个 Python 程序，
+程序通过 `tools` 对象访问工具：`await tools.call(name, args)`、
 `await tools.<namespace>.<op>(args)`、发现调用 `tools.list`、`tools.search` 和
 `tools.describe`，以及 `tools.load`。它也是组合多次工具调用——包括 MCP 与插件工具——的默认方式，
 无需让每个中间结果都在对话里往返一遍。
-它在 Plan 模式下同样可用（每次嵌套调用仍经过 Plan 的只读闸门），但在 worker 的权限范围（authority envelope）内被隐藏；没有预加载 `execute_tools` 的表面改为提供 `tool_search`。
+它在 Plan 模式下同样可用（每次嵌套调用仍经过 Plan 的只读门禁），但在 worker 的权限范围（authority envelope）内被隐藏；没有预加载 `execute_tools` 的表面改为提供 `tool_search`。
 
-- **一道闸门。** 在会话（session）回合中，每个嵌套调用都会被送回回合循环，
+- **一道门禁。** 在会话（session）回合中，每个嵌套调用都会被送回回合循环，
   并像直接调用一样被规划：拒绝/允许清单、准备工作
   （MCP 的 `readOnlyHint`/`destructiveHint`）、`tool_call_before` 钩子（hook）、
-  ask 规则、Auto-Review、仓库规则，以及 Computer Use 的同意拒绝。
+  ask 规则、Auto-Review、仓库保护规则，以及 Computer Use 的同意拒绝。
   MCP 调用走会话 MCP 池。批准程序本身不会授予任何权限，所以
   `execute_tools` 自身是自动批准的。如果程序运行期间权限姿态（posture）发生变化，
   它余下的嵌套调用会被拒绝（已批准的调用只有在姿态相同或更宽时才能存活，
@@ -156,9 +156,9 @@ MCP 工具是动态的。连接成功的服务器会从 `~/.codewhale/mcp.json` 
   每个嵌套结果是 `{content, metadata, truncated}`；过大的结果保持这一形状，
   `truncated` 会标出原始大小以及存放完整输出的溢写文件。
 - **发现而不重新固定。** 程序内的发现从不激活工具，因此请求的工具数组和会话固定的
-  前缀都不会改变。`tools.list(namespace?, {limit})` 返回由名称、签名和摘要组成的数组，
-  默认 200 条，最多 500 条；被截断的列表还带有 `total` 和 `truncated: true`。
-  `tools.search(query, {namespace, limit})` 返回排序后的匹配。
+  前缀都不会改变。`await tools.list()` 接受可选的关键字参数 `namespace` 和 `limit`，
+  返回工具名称、命名空间和摘要。默认 200 条，最多 500 条。被截断的列表还带有 `total` 和 `truncated: true`。
+  `await tools.search(query)` 返回带签名的排序匹配，也接受这两个可选的关键字参数。
   `tools.describe(names)` 为每个名称补上完整描述；不存在的名称会作为 `missing` 条目返回，
   并附带 `suggestions`。标有 `direct_only` 的条目存在，但不能在程序内调用。
 - **显式加载。** `tools.load(names)`（1 到 8 个名称）是唯一会改变请求的嵌套调用：
@@ -166,7 +166,7 @@ MCP 工具是动态的。连接成功的服务器会从 `~/.codewhale/mcp.json` 
   并声明一次 `tool_surface` 变更。它会说明哪些名称已加载、哪些本已可用、哪些不可用
   （未知、被拒绝或不在允许清单中）以及原因。发现调用和被拒绝的调用从不加载任何东西。
 - **命名空间调用。** `tools.<namespace>.<op>(args)` 由宿主一次性解析为当前目录中的
-  唯一一个工具，随后经过与 `tools.call` 相同的闸门。没有对应工具或对应多个工具的写法
+  唯一一个工具，随后经过与 `tools.call` 相同的门禁。没有对应工具或对应多个工具的写法
   会报错，且不会运行任何调用。
 - **保持直接：** `agent`、`workflow`、`rlm`、`request_user_input`、`show_data`、
   `present`、`request_plugin_install`、解释器、嵌套的
@@ -251,7 +251,7 @@ SHA-256 摘要；更大的载荷保持不可用。提供商（provider）适配�
 调用 `File` 会作为未知工具失败，实时调用 `Bash` 会按大小写不敏感解析为 `bash`
 （并拒绝旧版 `action`、`persist`、`tty` 或 `interact` 参数）。
 
-协议客户端（MCP 服务器、插件工作区代理和扩展 `core/call`）仍可直接调用隐藏的
+协议客户端（MCP 服务器、插件工作区代理和插件 `core/call`）仍可直接调用隐藏的
 单操作文件名称 `read_file`、`write_file` 和 `edit_file`。这些名称绝不会进入新的
 模型目录或发现结果。未知或已退役的名称仍会失败关闭（fail closed），
 而不是去猜一个目的地。
@@ -273,8 +273,8 @@ SHA-256 摘要；更大的载荷保持不可用。提供商（provider）适配�
 `task_shell_wait` 对 `bash` 启动的后台任务预加载，交互式终端控制在需要之前保持延迟；
 这些控制不会扩大首回合的 shell schema。
 
-当工作本身需要可持久化的生命周期、结构化闸门、工件、可重放时间线或稳定的
-任务 id 时，请使用 `tasks`。大型工具结果应当留在有界的句柄或工件之后，
+当工作本身需要可持久化的生命周期、结构化门禁、产物、可重放时间线或稳定的
+任务 id 时，请使用 `tasks`。大型工具结果应当留在有界的句柄或产物之后，
 而不是整份复制进父级转录。
 
 ## 并行扇出
@@ -367,5 +367,5 @@ cargo test --locked -p codewhale-tui --lib core::engine::tests::print_mode_tool_
 `0 passed` 意味着过滤器没匹配到任何东西，检查根本没跑。
 
 不依赖提供商的回执必须报告上面列出的十三个默认激活名称。另一份仓库范围的
-工具计数可能包含延迟、动态、受特性开关控制以及仅为兼容而存在的注册；
+工具计数可能包含延迟、动态、受功能开关控制以及仅为兼容而存在的注册；
 它不是放进首回合模型目录的工具数量。

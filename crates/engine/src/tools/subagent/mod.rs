@@ -20033,10 +20033,11 @@ async fn supervise_subagent_task_body_with_runtime(
 /// The deterministic fallback makes no additional request. An earlier
 /// reporting attempt may have timed out, so do not claim it never happened.
 fn budget_partial_result(
-    mut result: SubAgentResult,
+    result: SubAgentResult,
     limit_kind: Option<AgentLimitKind>,
     cause: &str,
     preservation_note: Option<&str>,
+    redact: impl Fn(&str) -> String,
 ) -> SubAgentResult {
     let note = match preservation_note {
         Some(note) => format!(
@@ -20044,17 +20045,23 @@ fn budget_partial_result(
         ),
         None => "Reporting allowance was unavailable or expired. This deterministic fallback makes no further model request.".to_string(),
     };
-    let partial = result.result.take().filter(|text| !text.trim().is_empty());
-    let partial = match partial {
-        Some(text) => budget_handback::preview_partial_text(&text),
-        None => budget_handback::fallback_partial_text(
-            result
-                .checkpoint
-                .as_ref()
-                .map(|checkpoint| checkpoint.messages.as_slice())
-                .unwrap_or_default(),
-        ),
+    let messages = result
+        .checkpoint
+        .as_ref()
+        .map(|checkpoint| checkpoint.messages.as_slice())
+        .unwrap_or_default();
+    let report = if result.fork_context {
+        None
+    } else {
+        result.result.as_deref()
     };
+    let partial = budget_handback::partial_text(
+        messages,
+        &result.agent_id,
+        result.fork_context,
+        report,
+        redact,
+    );
     budget_partial_result_with_note(result, limit_kind, cause, &note, &partial)
 }
 
@@ -20622,6 +20629,7 @@ async fn run_subagent_task_inner(mut task: SubAgentTask) {
                     effective_limit.expect("budget backstop has a deadline"),
                 ),
                 preservation_note.as_deref(),
+                |text| task.runtime.client.redact_model_bound_text(text),
             )
         }
         Ok(mut result) => {
@@ -20657,6 +20665,7 @@ async fn run_subagent_task_inner(mut task: SubAgentTask) {
                     backstop_budget.then_some(AgentLimitKind::WallTime),
                     &error,
                     preservation_note.as_deref(),
+                    |text| task.runtime.client.redact_model_bound_text(text),
                 )
             } else {
                 result.status = SubAgentStatus::Failed(error);

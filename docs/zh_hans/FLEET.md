@@ -125,7 +125,7 @@ operator 模型在分配子智能体时读取这份列表（设计文档 `MODEL-
 
 对于高亮选项，该步骤会显示确切文件、保存将新建文件还是**替换现有文件**，以及对名册的优先级影响。review 步骤会在“Saves to”下重复这些事实，并按效果命名最终动作——**Save to this project**、**Save as Personal profile** 或 **Replace …**。替换现有文件需要在保存控件上再确认一次。从 `/fleet` 重新打开已保存的成员时，会从磁盘上的内容开始：它的成员身份、route 和保存范围。Thinking（`inherit`、`off`、`low`、`medium`、`high`、`max` 或 `auto`）在 review 步骤调整，但它仍是 route 的执行设置，而不是成员 fleet 身份的一部分。
 
-配置范围（profile scope）控制角色定义在何处可复用；它不会扩大正在运行的操作的权限，也不是项目信任设置。要协调几个相邻的仓库，请从它们的共享父目录启动 Codewhale，使该父目录成为工作区。项目/工作区信任、外部路径、文件系统与网络可达范围、机密、approval、沙箱和工具授权，都来自委派协调与 Runtime 策略。对于嵌套委派，Runtime 会把请求的子级权限档位（posture）与实时的父级取交集。对于独立的 `codewhale fleet` 执行，Runtime 则使用由任务显式写入范围生成的有界工具权限范围，并结合实时配置、沙箱和平台强制措施。两条路径都不会从配置的存储范围或身份选择器读取权限。范围授予只读 shell 访问的 worker，运行的是与会话内只读智能体相同的只读命令语法，包括管道、链式命令和开头的 `cd`（见 `docs/SUBAGENTS.md` 中的“Read-only shell commands”）；被准入的 `gh` 读取还需要范围的网络授权。`npm view` 仍在只读语法之外，因为 npm 配置可以选择可执行的辅助程序；网络授权并不授权这些辅助程序。
+配置范围（profile scope）控制角色定义在何处可复用；它不会扩大正在运行的操作的权限，也不是项目信任设置。要协调几个相邻的仓库，请从它们的共享父目录启动 Codewhale，使该父目录成为工作区。项目/工作区信任、外部路径、文件系统与网络可达范围、机密、approval、沙箱和工具授权，都来自委派协调与 Runtime 策略。对于嵌套委派，Runtime 会把请求的子级权限姿态（posture）与实时的父级取交集。对于独立的 `codewhale fleet` 执行，Runtime 则使用由任务显式写入范围生成的有界工具权限范围，并结合实时配置、沙箱和平台强制措施。两条路径都不会从配置的存储范围或身份选择器读取权限。范围授予只读 shell 访问的 worker，运行的是与会话内只读智能体相同的只读命令语法，包括管道、链式命令和开头的 `cd`（见 `docs/SUBAGENTS.md` 中的“Read-only shell commands”）；被准入的 `gh` 读取还需要范围的网络授权。`npm view` 仍在只读语法之外，因为 npm 配置可以选择可执行的辅助程序；网络授权并不授权这些辅助程序。
 
 选择具体模型会显式固定其 provider：保存的配置同时记录 `model` 与 `provider` 字段，因此它命名的 route 不依赖于配置稍后加载时碰巧处于活动状态的 provider。在 review 步骤按 **Enter**（“start”）会在同一屏内联预览确切的首个配置 TOML；在你保存之前什么都不会写入。`provider` 字段可以是内置 provider id（如 `openrouter`），也可以是配置在 `[providers.<name>]` 下的用户命名 OpenAI 兼容 provider（如 `lm-studio`）；启动路径保留该 id，并在 provider 未配置时 fail closed。
 
@@ -146,7 +146,7 @@ operator 模型在分配子智能体时读取这份列表（设计文档 `MODEL-
 
 ## 命名：Modes、Workflow 与 Fleet
 
-这些名字描述的是不同的层次，而非互相竞争的系统。Plan 与 Work 是两种模式；Operate 已退役，它的编排指引存在于每个对话中。后台 Fleet 智能体在任何模式下承担独立、并行、隔离或长时间运行的工作，遵循与父级相同的 approval、沙箱、shell、ask 规则与仓库保护，但并不要求每个可执行步骤都配一个 worker。Workflow 是一个可选的编排叠加层，用于需要排序、门控、共享预算、回放或确定性汇入（fan-in）的工作。
+这些名字描述的是不同的层次，而非互相竞争的系统。Plan 与 Work 是两种模式；Operate 已退役，它的编排指引存在于每个对话中。后台 Fleet 智能体在任何模式下承担独立、并行、隔离或长时间运行的工作，遵循与父级相同的 approval、沙箱、shell、ask 规则与仓库保护，但并不要求每个可执行步骤都配一个 worker。Workflow 是一个可选的编排覆盖层，用于需要排序、门控、共享预算、回放或确定性汇入（fan-in）的工作。
 
 简短的公开口径如下：
 
@@ -155,12 +155,12 @@ operator 模型在分配子智能体时读取这份列表（设计文档 `MODEL-
 - **Lane** = 一个正在运行的 Workflow 实例及其实时进度。
 - **Runtime** = 被选中的工作在何处、如何、以何种权限执行。Runtime 负责本地或远程进程、provider route、项目/工作区信任、文件系统、网络、机密、approval、沙箱、工具和 API 边界。
 
-- **Workflow** 是可重复的计划与面向用户的编排叠加层：一个决定接下来运行哪些 phase 和智能体的脚本/IR，把中间结果挡在主对话之外，并且可以检查或重跑。一次 Workflow 运行应该有可见的进度视图和清晰的活动头部状态，而不是像一个隐藏的后台任务。
+- **Workflow** 是可重复的计划与面向用户的编排覆盖层：一个决定接下来运行哪些 phase 和智能体的脚本/IR，把中间结果挡在主对话之外，并且可以检查或重跑。一次 Workflow 运行应该有可见的进度视图和清晰的活动头部状态，而不是像一个隐藏的后台任务。
 - **Fleet** 是持久的名册与确定性的成员选择表面：成员 id 与名称、语义角色、固定或继承的 provider/model 身份，以及名册状态。受委派的协调者与 Runtime 负责启动并发、租约、心跳、日志、回执、工具、沙箱、approval 与权限。
 - **High fan-out** 是 Workflow 运行的一种行为，而不是独立系统：当一个 phase 需要同时很多 worker 时，Workflow 会把它们作为 fleet 支撑的运行（持久 worker、回执、目标再派发）派发，而不是复活仅靠提示词的子智能体扇出。
 - **Fan-in 是显式的：** 当用户需要一个合并结果时，由 owner 聚合、验证并综合各 worker 回执。独立任务可以各自完成；派发绝不等于完成。
 
-UI 指引：保持主 transcript 平静。一次 Workflow 运行应显示为紧凑的进度卡片加上任务面板行（输入区下方的条带，或侧边的任务面板），包含 phase 名、worker 数、回执，以及为子 worker 准备的嵌套缩进。鲸鱼标记（whale mark）应克制地用作活动头部/状态信号；避免为每个 worker 重复堆砌 emoji 行。
+UI 指引：保持主 transcript 平静。一次 Workflow 运行应显示为紧凑的进度卡片加上任务面板行（输入框下方的条带，或侧边的任务面板），包含 phase 名、worker 数、回执，以及为子 worker 准备的嵌套缩进。鲸鱼标记（whale mark）应克制地用作活动头部/状态信号；避免为每个 worker 重复堆砌 emoji 行。
 
 ## 已保存的 fleet 与 Reasoning Router
 
@@ -210,7 +210,7 @@ call_reasoning = "low"
 
 思考回执记录被请求的档位*以及*实际向 provider 请求的档位。只要 route 无法表达被请求的档位，这两者就会不同——Codewhale 的 route 归一化器在大多数 route 上会把请求的 `low` 发送为 `high`，而 Z.AI 的 GLM route 只能表达 thinking 开/关——因此回执报告真实请求，而不是被选中的标签。调用实际携带的值由该 route 自己的归一化器拼写，而不是由档位标签决定：OpenAI Codex route 被请求 `xhigh` 而不是 `max`，并且根本无法被请求 `off`。
 
-持久的 fleet CLI 回执把选中的配置 id 保存在 `effective_permissions.profile_id`，把解析出的语义角色保存在 `resolved_route.role`，并把生效的 Runtime 表面记录在 permission、shell 和 tool-scope 字段中。精确的 Workflow 启动回执把 `member_role` 与可选的 Runtime `posture_role` 分开记录，并附上在 spawn 边界检查的生效权限范围的指纹。因此，名为 `auditor` 的成员可以保留这个身份，而 Runtime 报告 `custom` 权限档位，并独立证明它所强制执行的更窄表面。
+持久的 fleet CLI 回执把选中的配置 id 保存在 `effective_permissions.profile_id`，把解析出的语义角色保存在 `resolved_route.role`，并把生效的 Runtime 表面记录在 permission、shell 和 tool-scope 字段中。精确的 Workflow 启动回执把 `member_role` 与可选的 Runtime `posture_role` 分开记录，并附上在 spawn 边界检查的生效权限范围的指纹。因此，名为 `auditor` 的成员可以保留这个身份，而 Runtime 报告 `custom` 权限姿态，并独立证明它所强制执行的更窄表面。
 
 Workflow 启动时对任何可以在本地判定的事情 fail closed：无法解析的 provider 或 model、缺失的凭据、无法为成员 route 构建的客户端，或没有可用 Reasoning Router 的 `auto` 成员。按任务的验证——那些 spawn 边界本来就会拒绝的东西，特别是没有声明 `write_roots`/`exact_files`/`coordination_contracts` 的可写成员——会在调用 Router 之前检查，因此无效任务永远不会消耗一次路由请求。如果 spawn 在 Router 决策*之后*失败，回执仍会被记录：token 已经花了，任何跨 provider 披露也已经发生。
 
@@ -526,7 +526,7 @@ fleet 不定义项目/工作区信任级别、文件系统或网络可达范围�
 - 选中的身份在评估任何权限策略之前就已冻结；
 - 存在实时父级时，Runtime 应用其上限；独立的 fleet CLI 启动则携带一个显式的、有界的权限范围，两条路径都仍受实时沙箱与平台强制措施约束；
 - 任何信任、权限、能力、机密、沙箱、approval 或工具策略的值，都不得选择另一个成员，也不得悄悄改变其 provider/model route；并且
-- 回执把请求的与生效的 Runtime 权限档位，同 fleet 成员身份分开报告。
+- 回执把请求的与生效的 Runtime 权限姿态，同 fleet 成员身份分开报告。
 
 较旧的持久化配置与协议形态里，可能仍含有 `security_policy`、`trust_level`、`permissions`、`capability_grants`、机密引用、宿主认证、环境 allowlist 或工具配置等字段。它们仍可反序列化，用于账本回放，但新的 fleet 运行创建会拒绝 `security_policy` 和 worker 的 `trust_level`，而不是假装它们授予了权限。它们出现在旧数据里，并不会让它们成为 fleet 变量或授权。生效的 Runtime 仍是最终权威，并在请求的操作无法被强制执行时 fail closed。
 

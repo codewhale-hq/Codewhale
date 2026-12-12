@@ -7,6 +7,7 @@
 //! and executes them.
 
 use regex::Regex;
+use std::cmp::Reverse;
 use std::fmt::Write;
 use tokio::sync::mpsc::Sender;
 
@@ -197,9 +198,14 @@ pub fn format_prune_context_index(messages: &[Message], protected_from: usize) -
         messages.len(),
         protected_from.saturating_add(1),
     );
+    let token_estimates: Vec<_> = messages
+        .iter()
+        .map(|msg| crate::compaction::estimate_tokens_for_message(msg, true))
+        .collect();
+    append_offload_advice(&mut buf, messages, &token_estimates, protected_from);
     for (idx, msg) in messages.iter().enumerate() {
         let msg_id = idx + 1;
-        let approx_tokens = crate::compaction::estimate_tokens(std::slice::from_ref(msg));
+        let approx_tokens = token_estimates[idx];
         let protected = if idx >= protected_from {
             " [protected: active turn]"
         } else {
@@ -240,6 +246,103 @@ pub fn format_prune_context_index(messages: &[Message], protected_from: usize) -
         }
     }
     buf
+}
+
+fn append_offload_advice(
+    buf: &mut String,
+    messages: &[Message],
+    token_estimates: &[usize],
+    protected_from: usize,
+) {
+    const MIN_RESULT_BYTES: usize = 4_096;
+    const MAX_SUGGESTIONS: usize = 4;
+
+    let pairs = ToolPairs::new(messages);
+    let mut visited = vec![false; messages.len()];
+    let mut pending = Vec::new();
+    let mut members = Vec::new();
+    let mut suggestions = Vec::new();
+    let example_handle = codewhale_runtime::artifacts::artifact_id_for_tool_call(
+        "purge_00000000-0000-0000-0000-000000000000",
+    );
+    for first in 0..protected_from.min(messages.len()) {
+        if visited[first] || pairs.neighbors[first].is_empty() {
+            continue;
+        }
+        visited[first] = true;
+        pending.push(first);
+        members.clear();
+        members.push(first);
+        pairs.walk(&mut pending, |idx| {
+            if std::mem::replace(&mut visited[idx], true) {
+                return false;
+            }
+            members.push(idx);
+            true
+        });
+
+        let result_bytes = members.iter().try_fold(0usize, |total, &idx| {
+            if idx >= protected_from {
+                return None;
+            }
+            offload_advice_result_bytes(&messages[idx], pairs.paired_blocks[idx])
+                .map(|bytes| total.saturating_add(bytes))
+        });
+        if result_bytes.is_none_or(|bytes| bytes < MIN_RESULT_BYTES) {
+            continue;
+        }
+
+        let archived_tokens = members
+            .iter()
+            .map(|&idx| token_estimates[idx])
+            .fold(0usize, usize::saturating_add);
+        let pointer_tokens = crate::compaction::estimate_message_text_tokens(
+            &offloaded_context_pointer(members.len(), &example_handle),
+        );
+        let savings = archived_tokens.saturating_sub(pointer_tokens);
+        if savings == 0 {
+            continue;
+        }
+        let last = members.iter().max().copied().unwrap_or(first);
+        suggestions.push((Reverse(savings), last, first, members.len()));
+        suggestions.sort_unstable();
+        suggestions.truncate(MAX_SUGGESTIONS);
+    }
+
+    if suggestions.is_empty() {
+        return;
+    }
+    buf.push_str("Suggested durable offloads for this snapshot:\n");
+    for (Reverse(savings), _, first, count) in suggestions {
+        let _ = writeln!(
+            buf,
+            r#"- {{"op":"offload","msg":{}}} — {count} paired messages, ~{savings} context tokens freed. Original messages remain retrievable."#,
+            first + 1,
+        );
+    }
+    buf.push('\n');
+}
+
+fn offload_advice_result_bytes(message: &Message, paired_blocks: usize) -> Option<usize> {
+    let mut bytes = 0usize;
+    let mut tool_blocks = 0usize;
+    for block in &message.content {
+        match (&message.role, block) {
+            (Role::Assistant, ContentBlock::Thinking { .. }) => {}
+            (Role::Assistant, ContentBlock::ToolUse { .. }) => tool_blocks += 1,
+            (
+                Role::User,
+                ContentBlock::ToolResult {
+                    content, is_error, ..
+                },
+            ) if *is_error != Some(true) => {
+                tool_blocks += 1;
+                bytes = bytes.saturating_add(content.len());
+            }
+            _ => return None,
+        }
+    }
+    (tool_blocks > 0 && tool_blocks == paired_blocks).then_some(bytes)
 }
 
 pub fn prune_ops_touch_protected_range(
@@ -516,7 +619,13 @@ pub fn execute_purge_operations(
             }
         })
         .collect();
-    cascade_tool_pair_removals(messages, &mut offloaded);
+    let pairs = ops
+        .iter()
+        .any(|op| matches!(op, PurgeOp::Offload { .. } | PurgeOp::Remove { .. }))
+        .then(|| ToolPairs::new(messages));
+    if let Some(pairs) = &pairs {
+        pairs.close(&mut offloaded);
+    }
     // Publish original, full-fidelity messages before any destructive operation.
     // Failure leaves the caller's conversation intact, including mixed operations.
     let mut pointer = if offloaded.is_empty() {
@@ -559,7 +668,9 @@ pub fn execute_purge_operations(
     }
 
     // Phase 2: cascade removal to tool-call/result counterparts.
-    cascade_tool_pair_removals(&msgs, &mut msg_indices_to_remove);
+    if let Some(pairs) = &pairs {
+        pairs.close(&mut msg_indices_to_remove);
+    }
 
     // Archival takes precedence over remove/replace when a paired group overlaps.
     let removed_count = msg_indices_to_remove.difference(&offloaded).count();
@@ -635,107 +746,92 @@ fn publish_offloaded_context(
             )
         })
         .map_err(|err| format!("Could not store offloaded context; history unchanged: {err}"))?;
-    Ok(format!(
-        "[Offloaded context: {} messages preserved exactly in session artifact {handle}, generation 1. \
-         Use retrieve_tool_result with ref={handle}, mode=query/lines to inspect, or mode=bytes for exact recovery. \
-         The archive includes original message IDs and complete content blocks. Retained until this session is deleted.]",
-        selected.len()
-    ))
+    Ok(offloaded_context_pointer(selected.len(), &handle))
 }
 
-/// When a message containing a ToolUse or ToolResult is marked for removal,
-/// cascade that removal to its unambiguous counterpart. Corrupt or ambiguous
-/// identities cannot select another exchange for deletion. Runs a fixpoint
-/// loop until the remove set is closed under proven pairing.
+fn offloaded_context_pointer(count: usize, handle: &str) -> String {
+    format!(
+        "[Offloaded context: {count} messages preserved exactly in session artifact {handle}, generation 1. \
+         Use retrieve_tool_result with ref={handle}, mode=query/lines to inspect, or mode=bytes for exact recovery. \
+         The archive includes original message IDs and complete content blocks. Retained until this session is deleted.]"
+    )
+}
+
+/// Close removal under unambiguous call/result pairing.
 fn cascade_tool_pair_removals(messages: &[Message], remove_set: &mut FastHashSet<usize>) {
-    if remove_set.is_empty() {
-        return;
+    if !remove_set.is_empty() {
+        ToolPairs::new(messages).close(remove_set);
     }
+}
 
-    // A reused provider ID is not a unique host identity. Ambiguous entries
-    // cannot select another exchange's counterpart for deletion.
-    let mut call_id_to_idx = FastHashMap::default();
-    let mut result_id_to_idx = FastHashMap::default();
-    for (idx, msg) in messages.iter().enumerate() {
-        for block in &msg.content {
-            let Some(key) = block
-                .tool_call_key()
-                .filter(|key| !key.as_str().trim().is_empty())
-            else {
-                continue;
-            };
-            let (map, provider_id) = match block {
-                ContentBlock::ToolUse { id, .. } | ContentBlock::ServerToolUse { id, .. } => {
-                    (&mut call_id_to_idx, id.as_str())
-                }
-                ContentBlock::ToolResult { tool_use_id, .. }
-                | ContentBlock::ToolSearchToolResult { tool_use_id, .. }
-                | ContentBlock::CodeExecutionToolResult { tool_use_id, .. }
-                | ContentBlock::WebSearchToolResult { tool_use_id, .. }
-                | ContentBlock::WebFetchToolResult { tool_use_id, .. } => {
-                    (&mut result_id_to_idx, tool_use_id.as_str())
-                }
-                _ => continue,
-            };
-            map.entry(key)
-                .and_modify(|entry| *entry = None)
-                .or_insert(Some((idx, provider_id)));
-        }
-    }
+struct ToolPairs {
+    neighbors: Vec<Vec<usize>>,
+    paired_blocks: Vec<usize>,
+}
 
-    // Fixpoint: when a tool-call is removed, also remove its result (and vice versa).
-    let max_iters = messages.len().max(10);
-    for _ in 0..max_iters {
-        let snapshot: Vec<usize> = remove_set.iter().copied().collect();
-        let mut changed = false;
-
-        for idx in snapshot {
-            let msg = &messages[idx];
+impl ToolPairs {
+    fn new(messages: &[Message]) -> Self {
+        let mut call_id_to_idx = FastHashMap::default();
+        let mut result_id_to_idx = FastHashMap::default();
+        for (idx, msg) in messages.iter().enumerate() {
             for block in &msg.content {
-                match block {
+                let Some(key) = block
+                    .tool_call_key()
+                    .filter(|key| !key.as_str().trim().is_empty())
+                else {
+                    continue;
+                };
+                let (map, provider_id) = match block {
                     ContentBlock::ToolUse { id, .. } | ContentBlock::ServerToolUse { id, .. } => {
-                        if let Some(&(result_idx, provider_id)) = block
-                            .tool_call_key()
-                            .and_then(|key| result_id_to_idx.get(&key))
-                            .and_then(Option::as_ref)
-                            && provider_id == id.as_str()
-                            && block
-                                .tool_call_key()
-                                .and_then(|key| call_id_to_idx.get(&key))
-                                .and_then(Option::as_ref)
-                                .is_some_and(|(call_idx, _)| *call_idx == idx)
-                            && remove_set.insert(result_idx)
-                        {
-                            changed = true;
-                        }
+                        (&mut call_id_to_idx, id.as_str())
                     }
                     ContentBlock::ToolResult { tool_use_id, .. }
                     | ContentBlock::ToolSearchToolResult { tool_use_id, .. }
                     | ContentBlock::CodeExecutionToolResult { tool_use_id, .. }
                     | ContentBlock::WebSearchToolResult { tool_use_id, .. }
                     | ContentBlock::WebFetchToolResult { tool_use_id, .. } => {
-                        if let Some(&(call_idx, provider_id)) = block
-                            .tool_call_key()
-                            .and_then(|key| call_id_to_idx.get(&key))
-                            .and_then(Option::as_ref)
-                            && provider_id == tool_use_id.as_str()
-                            && block
-                                .tool_call_key()
-                                .and_then(|key| result_id_to_idx.get(&key))
-                                .and_then(Option::as_ref)
-                                .is_some_and(|(result_idx, _)| *result_idx == idx)
-                            && remove_set.insert(call_idx)
-                        {
-                            changed = true;
-                        }
+                        (&mut result_id_to_idx, tool_use_id.as_str())
                     }
-                    _ => {}
-                }
+                    _ => continue,
+                };
+                map.entry(key)
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some((idx, provider_id)));
             }
         }
 
-        if !changed {
-            break;
+        let mut pairs = Self {
+            neighbors: vec![Vec::new(); messages.len()],
+            paired_blocks: vec![0; messages.len()],
+        };
+        for (key, call) in call_id_to_idx {
+            if let (Some((call_idx, call_id)), Some(Some((result_idx, result_id)))) =
+                (call, result_id_to_idx.get(&key).copied())
+                && call_id == result_id
+            {
+                pairs.neighbors[call_idx].push(result_idx);
+                pairs.neighbors[result_idx].push(call_idx);
+                if call_idx < result_idx && !call_id.trim().is_empty() {
+                    pairs.paired_blocks[call_idx] += 1;
+                    pairs.paired_blocks[result_idx] += 1;
+                }
+            }
+        }
+        pairs
+    }
+
+    fn close(&self, selected: &mut FastHashSet<usize>) {
+        let mut pending: Vec<_> = selected.iter().copied().collect();
+        self.walk(&mut pending, |idx| selected.insert(idx));
+    }
+
+    fn walk(&self, pending: &mut Vec<usize>, mut visit: impl FnMut(usize) -> bool) {
+        while let Some(idx) = pending.pop() {
+            for &paired in &self.neighbors[idx] {
+                if visit(paired) {
+                    pending.push(paired);
+                }
+            }
         }
     }
 }
@@ -1572,6 +1668,168 @@ mod tests {
             assert_eq!(result.removed_count, 1);
             assert_eq!(result.messages.len(), 2);
         }
+    }
+
+    #[test]
+    fn prune_context_advice_ranks_only_four_groups_with_original_ids() {
+        let mut messages = Vec::new();
+        for (group, size) in [5_000, 6_200, 7_200, 7_200, 6_200, 4_200, 3_000]
+            .into_iter()
+            .enumerate()
+        {
+            let id = format!("read-{group}");
+            messages.push(msg_tool_use(&id, "read", json!({"path":"src.rs"})));
+            messages.push(msg_tool_result(&id, &"x".repeat(size)));
+        }
+        let protected_from = messages.len();
+        messages.push(msg_text("user", "Keep the active turn"));
+        let index = format_prune_context_index(&messages, protected_from);
+        let suggestions = index
+            .lines()
+            .filter_map(|line| line.strip_prefix(r#"- {"op":"offload","msg":"#))
+            .map(|rest| rest.split_once('}').unwrap().0.parse::<usize>().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(suggestions, [5, 7, 3, 9], "{index}");
+        assert!(index.contains("[15] user"), "{index}");
+        assert!(index.contains("[protected: active turn]"), "{index}");
+
+        for msg_id in suggestions {
+            assert!(!prune_ops_touch_protected_range(
+                &messages,
+                &[PurgeOp::Offload { msg_id }],
+                protected_from,
+            ));
+        }
+    }
+
+    #[test]
+    fn prune_context_advice_excludes_incomplete_ambiguous_and_protected_groups() {
+        let output = "x".repeat(5_000);
+        let mut batched = msg_tool_use("old", "read", json!({"path":"old.rs"}));
+        batched
+            .content
+            .extend(msg_tool_use("active", "read", json!({"path":"active.rs"})).content);
+        let mut incomplete = msg_tool_use("known", "read", json!({"path":"known.rs"}));
+        incomplete
+            .content
+            .extend(msg_tool_use("missing", "read", json!({"path":"missing.rs"})).content);
+        let mut mixed = msg_tool_use("mixed", "read", json!({"path":"mixed.rs"}));
+        mixed
+            .content
+            .extend(msg_text("assistant", "Keep the local decision").content);
+        let mut messages = vec![
+            batched,
+            msg_tool_result("old", &output),
+            incomplete,
+            msg_tool_result("known", &output),
+            msg_tool_use("reused", "read", json!({"path":"a.rs"})),
+            msg_tool_result("reused", &output),
+            msg_tool_use("reused", "read", json!({"path":"b.rs"})),
+            msg_tool_result("reused", &output),
+            mixed,
+            msg_tool_result("mixed", &output),
+            msg_tool_result("backwards", &output),
+            msg_tool_use("backwards", "read", json!({"path":"backwards.rs"})),
+            msg_tool_use("safe", "read", json!({"path":"safe.rs"})),
+            msg_tool_result("safe", &output),
+        ];
+        messages.extend(serde_json::from_value::<Vec<Message>>(json!([
+            {"role":"assistant","content":[{"type":"server_tool_use","id":"server","name":"tool_search","input":{}}]},
+            {"role":"assistant","content":[{"type":"tool_search_tool_result","tool_use_id":"server","content":{"payload":output}}]},
+            {"role":"assistant","content":[{"type":"tool_use","id":"failed","name":"read","input":{"path":"failed.rs"}}]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"failed","is_error":true,"content":output}]}
+        ])).unwrap());
+        let protected_from = messages.len();
+        messages.push(msg_text("user", "Active user message"));
+        messages.push(msg_tool_result("active", &output));
+        let index = format_prune_context_index(&messages, protected_from);
+        let suggestions = index
+            .lines()
+            .filter(|line| line.starts_with(r#"- {"op":"offload","msg":"#))
+            .collect::<Vec<_>>();
+        assert_eq!(suggestions.len(), 1, "{index}");
+        assert!(suggestions[0].contains(r#""msg":13}"#), "{index}");
+        assert!(prune_ops_touch_protected_range(
+            &messages,
+            &[PurgeOp::Offload { msg_id: 1 }],
+            protected_from,
+        ));
+    }
+
+    #[test]
+    fn purge_pair_closure_indexes_a_long_chain_once() {
+        let mut messages = vec![msg_tool_use("0", "read", json!({}))];
+        for idx in 1..4_096 {
+            let mut message = msg_tool_result(&(idx - 1).to_string(), "data");
+            message
+                .content
+                .extend(msg_tool_use(&idx.to_string(), "read", json!({})).content);
+            messages.push(message);
+        }
+        messages.push(msg_tool_result("4095", "final data"));
+        let mut selected = FastHashSet::from_iter([0]);
+        cascade_tool_pair_removals(&messages, &mut selected);
+        assert_eq!(selected.len(), messages.len());
+        assert_eq!(
+            format_prune_context_index(&messages, messages.len())
+                .lines()
+                .filter(|line| line.starts_with("Suggested durable offloads"))
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn advised_offload_archives_both_members_without_mutating_inspection() {
+        use crate::test_support::{EnvVarGuard, lock_test_env};
+        let _env = lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _state = EnvVarGuard::set("CODEWHALE_HOME", home.path());
+        let session_id = "prune-advice-archive";
+        let messages = vec![
+            msg_tool_use("old", "read", json!({"path":"old.rs"})),
+            msg_tool_result("old", &"original exact content".repeat(256)),
+            msg_text("user", "Keep the active turn"),
+        ];
+        let index = format_prune_context_index(&messages, 2);
+        let proposed = index
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("- ")
+                    .map(|row| row.split_once(" — ").unwrap().0)
+            })
+            .unwrap();
+        assert!(!home.path().join("sessions").exists());
+        let ops = parse_purge_operations(
+            &json!({"operations":[serde_json::from_str::<serde_json::Value>(proposed).unwrap()]}),
+            messages.len(),
+        )
+        .unwrap();
+        let result = execute_purge_operations(&messages, &ops, session_id).unwrap();
+        assert_eq!(result.offloaded_count, 2);
+        assert_eq!(result.messages[1], messages[2]);
+        let pointer = block_content_text(&result.messages[0].content[0]);
+        let handle = pointer
+            .split_whitespace()
+            .find(|part| part.starts_with("art_purge_"))
+            .unwrap()
+            .trim_end_matches(',');
+        let metadata =
+            crate::tools::large_output_router::read_evidence_metadata(session_id, handle).unwrap();
+        let path = home
+            .path()
+            .join("sessions")
+            .join(session_id)
+            .join(&metadata.storage_path);
+        let archive: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            archive["messages"],
+            json!([
+                {"message_id": 1, "message": messages[0]},
+                {"message_id": 2, "message": messages[1]}
+            ]),
+        );
     }
 
     #[test]

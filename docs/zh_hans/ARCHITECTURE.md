@@ -5,19 +5,19 @@
 > 2026-10-06 补齐单一回合循环的私有阶段与 ACP 投影边界。
 
 Codewhale Engine 是现有 Rust 执行运行时。[Runtime API](RUNTIME_API.md) 是客户端
-接口，[TypeScript mods](EXTENSIONS.md) 提供经审查的扩展。
+接口，[TypeScript mods](EXTENSIONS.md) 提供经审查的插件。
 
 当前边界说明（工作区版本以 `Cargo.toml` 为准；该边界自 v0.9.1 起保持不变）：
 - `crates/tui` 仍是 TUI、运行时 API、任务管理器和工具执行循环的现行终端用户运行时。
 - 其他工作区 crate 正在逐步拆出，但它们还不是唯一的权威运行时。
-- `crates/net` 拥有网络策略与审计、目标地址和 DNS 检查、代理解析及 Claude 导入规划。工具上下文、传输授权、重定向和响应大小限制仍由调用方负责。纯扩展宿主设置归 `crates/config` 所有。
+- `crates/net` 拥有网络策略与审计、目标地址和 DNS 检查、代理解析及 Claude 导入规划。工具上下文、传输授权、重定向和响应大小限制仍由调用方负责。纯插件宿主设置归 `crates/config` 所有。
 - `crates/notify` 拥有共享通知内容脱敏、注意力和类别门控、声音策略及本地音频派发。TUI 保留终端输出端，原生宿主保留横幅提交通道。
 - `crates/util` 拥有共享字符串、路径与原子写入辅助函数、受限工作区文件访问、链接与文件身份检查、捆绑文件读取、`.git` 名称规则和独占文件锁。
 - `crates/dependencies` 负责外部工具解析与受限子进程探测；`crates/snapshot` 负责回合前后的侧仓库快照；`crates/lsp` 负责语言服务器客户端；`crates/repl` 负责 Python REPL 运行时及其 stdin 协议。
 - `crates/plugins` 拥有插件清单、发现、信任审查、安装与市场解析。其仅用于测试的构造函数与策略守卫位于仅限开发依赖的 `test-support` 特性之后；DSH 组合审查器由 TUI 在启动时注册。
 - `crates/skill-install` 拥有社区技能安装器（GitHub 与压缩包来源、精选注册表、受限解压、安装与信任标记）、包内容摘要以及共享的 `SKILL.md` 前置元数据读取器。其 SSRF DNS 固定与缩短的超时仅在仅限开发依赖的 `test-support` 特性下放宽。
 - `crates/tui` 正按照 `docs/design/TUI_DECONSTRUCTION.md` 记录的顺序拆分为以智能体
-  工作分区为单位的 crate：契约、工具库、服务、提供方、运行时、叶子功能 crate、TUI 视图
+  工作分区为单位的 crate：契约、工具库、服务、提供商、运行时、叶子功能 crate、TUI 视图
   与宿主。TUI 始终是唯一写终端的 crate。在某个模块迁走之前，
   它仍位于 `crates/tui/src` 下的原路径。
 - LSP 子系统（`crates/lsp/src/`）已完整接入引擎的工具执行后路径
@@ -172,7 +172,7 @@ Codewhale Engine 是现有 Rust 执行运行时。[Runtime API](RUNTIME_API.md) 
 ### LLM 集成
 
 - **`client.rs`** - 现行 HTTP 客户端层：OpenAI 兼容、Anthropic 和 Responses
-  线格式适配器、DeepSeek 请求边界处理、重试策略和流式传输。提供商路由经共享的
+  线格式适配器、DeepSeek 请求边界处理、重试策略和流式。提供商路由经共享的
   配置与目录层落到这里。
 - **`llm_client/`** - LLM 客户端 trait、重试逻辑和错误分类（`LlmClient`、
   `RetryConfig`、`with_retry`），由 `client.rs` 使用；`mock.rs` 仅用于测试
@@ -265,7 +265,7 @@ Chat Completions 驱动回合。
 - **`purge.rs`** - 智能体驱动的上下文清除（精确移除/改写个别消息）
 - **`pricing.rs`** - 成本估算
 - **`prompts.rs`** - 系统提示词模板
-- **`runtime_api.rs`** - HTTP/SSE 运行时 API（`codewhale serve --http`）
+- **`runtime_api.rs`** - HTTP/SSE 运行时 API（`codewhale app-server --http`）
 - **`runtime_threads.rs`** - 持久化线程/回合/条目存储 + 可回放的事件时间线
 - **`task_manager.rs`** - 持久化队列、worker 池、任务时间线和产物（artifact）
 

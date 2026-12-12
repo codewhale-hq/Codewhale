@@ -5,12 +5,12 @@
 Codewhale publishes a multi-arch Linux image to GitHub Container Registry
 for each release.
 
-Published multi-arch images live at `ghcr.io/hmbown/codewhale`.
+Published multi-arch images live at `ghcr.io/codewhale-hq/codewhale`.
 To test the current `main` source, use [Building locally](#building-locally)
 in a checkout of [`codewhale-hq/Codewhale`](https://github.com/codewhale-hq/Codewhale).
 
 ```bash
-docker pull ghcr.io/hmbown/codewhale:latest
+docker pull ghcr.io/codewhale-hq/codewhale:latest
 ```
 
 ## Quick start
@@ -25,7 +25,7 @@ docker run --rm -it \
   -v codewhale-home:/home/codewhale/.codewhale \
   -v "$PWD:/workspace" \
   -w /workspace \
-  ghcr.io/hmbown/codewhale:latest
+  ghcr.io/codewhale-hq/codewhale:latest
 ```
 
 Use a pinned release tag from [GitHub Releases](https://github.com/codewhale-hq/Codewhale/releases) for reproducible installs:
@@ -36,12 +36,12 @@ docker run --rm -it \
   -v codewhale-home:/home/codewhale/.codewhale \
   -v "$PWD:/workspace" \
   -w /workspace \
-  ghcr.io/hmbown/codewhale:<release-tag>
+  ghcr.io/codewhale-hq/codewhale:<release-tag>
 ```
 
 ## Default image contract
 
-`ghcr.io/hmbown/codewhale:latest` and the semver tags are conservative runtime
+`ghcr.io/codewhale-hq/codewhale:latest` and the semver tags are conservative runtime
 images:
 
 - the container runs as the non-root `codewhale` user with UID/GID `1000:1000`
@@ -65,7 +65,7 @@ environments:
 
 ```bash
 docker build -f docs/examples/Dockerfile.toolbox \
-  --build-arg CODEWHALE_IMAGE=ghcr.io/hmbown/codewhale:<release-tag> \
+  --build-arg CODEWHALE_IMAGE=ghcr.io/codewhale-hq/codewhale:<release-tag> \
   --build-arg TOOLBOX_PACKAGES="git openssh-client curl build-essential pkg-config python3 python3-pip nodejs npm" \
   -t codewhale-toolbox:my-project .
 ```
@@ -104,7 +104,7 @@ the toolbox image from [`docs/examples/Dockerfile.toolbox`](examples/Dockerfile.
 and keeps the project state volume explicit:
 
 ```bash
-CODEWHALE_IMAGE=ghcr.io/hmbown/codewhale:<release-tag> \
+CODEWHALE_IMAGE=ghcr.io/codewhale-hq/codewhale:<release-tag> \
 CODEWHALE_TOOLBOX_IMAGE=codewhale-toolbox:my-project \
 CODEWHALE_HOME_VOLUME=codewhale-my-project-home \
 CODEWHALE_WORKSPACE="$PWD" \
@@ -253,7 +253,7 @@ sudo chown -R 1000:1000 ~/.codewhale
 docker run --rm -it \
   -e DEEPSEEK_API_KEY="$DEEPSEEK_API_KEY" \
   -v ~/.codewhale:/home/codewhale/.codewhale \
-  ghcr.io/hmbown/codewhale:latest
+  ghcr.io/codewhale-hq/codewhale:latest
 ```
 
 That `chown` changes ownership of the host `~/.codewhale` directory. Skip it if
@@ -267,7 +267,7 @@ When stdin is not a TTY, `codewhale` drops to the dispatcher's one-shot mode
 
 ```bash
 echo "Explain the Cargo.toml in structured English." | \
-  docker run --rm -i -e DEEPSEEK_API_KEY ghcr.io/hmbown/codewhale:latest
+  docker run --rm -i -e DEEPSEEK_API_KEY ghcr.io/codewhale-hq/codewhale:latest
 ```
 
 ## Building locally

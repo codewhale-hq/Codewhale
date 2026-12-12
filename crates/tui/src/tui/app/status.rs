@@ -1,5 +1,25 @@
 use super::*;
 
+pub(crate) const WORK_PROJECTION_PENDING_TOAST: &str = "work-projection-pending";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkProjectionPublish {
+    Published,
+    Unchanged,
+    PendingNewerUpdate,
+}
+
+impl WorkProjectionPublish {
+    #[cfg(test)]
+    pub const fn is_published(self) -> bool {
+        matches!(self, Self::Published)
+    }
+
+    pub const fn is_pending(self) -> bool {
+        matches!(self, Self::PendingNewerUpdate)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusToastLevel {
     Info,
@@ -400,6 +420,21 @@ impl App {
         self.status_toasts
             .retain(|toast| toast.event_id.as_deref() != Some(event_id));
         self.needs_redraw |= self.status_toasts.len() != before;
+    }
+
+    pub(crate) fn surface_work_projection_pending(&mut self) {
+        self.push_status_toast_record(
+            StatusToast::new(
+                "Session saved; Work views pending",
+                StatusToastLevel::Warning,
+                Some(StatusToastLevel::Warning.feedback_ttl_ms()),
+            )
+            .for_event(WORK_PROJECTION_PENDING_TOAST),
+        );
+    }
+
+    pub(crate) fn retire_work_projection_pending(&mut self) {
+        self.retire_event_notices(WORK_PROJECTION_PENDING_TOAST);
     }
 
     /// Gate transitions retire their own guidance or failed-write receipt,

@@ -3372,7 +3372,7 @@ files itself.
   cloud computers belong to the Apps control plane (ASCII Box for Managed
   Computer), not to a second authority inside Core
 
-A remote Codewhale is a `serve --http` runtime with a token — that is the
+A remote Codewhale is an `app-server --http` runtime with a token — that is the
 whole attach model. These routes describe and probe it; they never execute
 a remote request on the local machine.
 
@@ -4298,7 +4298,7 @@ The runtime API ships with a built-in dev-origin allow-list:
 `http://127.0.0.1:1420`. To add additional origins (e.g.
 when developing a UI on Vite's default `:5173`), use any of:
 
-- CLI flag (repeatable): `codewhale serve --http --cors-origin http://localhost:5173`
+- CLI flag (repeatable): `codewhale app-server --http --cors-origin http://localhost:5173`
 - Env var (comma-separated): `DEEPSEEK_CORS_ORIGINS="http://localhost:5173,http://localhost:8080"`
 - Config (`~/.codewhale/config.toml`):
   ```toml

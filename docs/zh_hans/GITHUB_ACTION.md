@@ -55,7 +55,7 @@ codewhale review init --provider deepseek --model deepseek-chat --with-guideline
    输出额度。推理模型可能在写出发现项之前就耗尽较小的自动额度。生成的工作流使用
    `reasoning-effort: off`：已发布的 v0.10.2 二进制文件对小型审查有一个 4000 token
    的内部上限，这部分额度可能被隐藏的推理过程全部耗光。`--reasoning-effort auto`
-   恢复引擎默认值；也可以使用其他显式的推理强度。Action 只会把这一项非机密设置
+   恢复引擎默认值；也可以使用其他显式的思考强度。Action 只会把这一项非机密设置
    写入它隔离的运行配置。提高 Action 的额度并不能突破已发布 CLI 更小的内部上限。
    发布之前仍然需要一次已完成的审查。生成的工作流文件是
    `.github/workflows/codewhale-review.yml`。
@@ -102,14 +102,14 @@ Action 引用（ref）和精确的 CLI 发行版是两个相互独立的固定�
 包含的是最初版本的审查 action；提及支持和生成器需要一个包含这些功能的提交。
 这套设置不会发布浮动的主版本标签。从源码安装并不能证明实时的提供商审查可用。
 
-## 账户配置
+## 账号配置
 
-Codewhale 托管的 GitHub 审查使用 Codewhale 账户中配置的提供商和模型；如有显式
+Codewhale 托管的 GitHub 审查使用 Codewhale 账号中配置的提供商和模型；如有显式
 保存的仓库级覆盖，则以覆盖为准。OrcaRouter 是一个可选的提供商连接，不是审查的
-默认值。缺少可用的账户配置时需要先完成设置，系统不会改选其他提供商。
+默认值。缺少可用的账号配置时需要先完成设置，系统不会改选其他提供商。
 
 这个独立的 Action 有显式的提供商/模型输入，没有默认提供商。它不会自动获取托管
-GitHub App 的设置。请使用你自己的提供商密钥（见下一节）；账户机器密钥（machine
+GitHub App 的设置。请使用你自己的提供商密钥（见下一节）；账号机器密钥（machine
 key）路由在后文说明。
 
 ## 使用你自己的提供商密钥
@@ -124,7 +124,7 @@ key）路由在后文说明。
 | `orcarouter` | `ORCAROUTER_API_KEY` |
 | `zai` | `ZAI_API_KEY` |
 | `modelstudio-token-plan` | `MODELSTUDIO_API_KEY` |
-| `codewhale` | `CODEWHALE_API_KEY`，并需要一条另行验证过的账户机器密钥路由 |
+| `codewhale` | `CODEWHALE_API_KEY`，并需要一条另行验证过的账号机器密钥路由 |
 
 遇到认证、限流或付款失败后，Action 绝不切换凭据。OrcaRouter 是可选的；它宣传的
 免费路由仍然需要密钥，并受提供商限额约束。GitHub runner 的使用另有其费用和限额。
@@ -137,11 +137,11 @@ key）路由在后文说明。
 运行尝试；跨工作流的 `workflow_run` 发布未实现。切勿将 `pull_request_target` 与这些
 action 一起使用。
 
-### 账户机器密钥
+### 账号机器密钥
 
-`codewhale` 提供商使用 `CODEWHALE_API_KEY` 和一个精确的 `provider/model` 账户目录
-条目。能注册账户，并不说明机器密钥中继访问已具备在 Actions 中使用的资格。除非你
-账户的机器密钥路由已经单独验证过，否则请使用显式的 BYOK（自带密钥）。Action 在
+`codewhale` 提供商使用 `CODEWHALE_API_KEY` 和一个精确的 `provider/model` 账号目录
+条目。能注册账号，并不说明机器密钥中继访问已具备在 Actions 中使用的资格。除非你
+账号的机器密钥路由已经单独验证过，否则请使用显式的 BYOK（自带密钥）。Action 在
 使用该路由之前会运行 `codewhale account agent`。
 
 ## 上限与证据
@@ -149,9 +149,9 @@ action 一起使用。
 | 分析输入 | 默认值 | 含义 |
 | --- | --- | --- |
 | `version` | 必填 | 精确的已发布 CLI 标签，绝不能是 `latest` |
-| `provider` | 必填 | 显式的 BYOK 提供商；或 `codewhale`，用于已验证的账户机器密钥 |
-| `model` | 必填 | 精确的模型 ID；账户模式使用 `provider/model` |
-| `reasoning-effort` | 引擎自动 | 可选的显式推理强度；生成的 v0.10.2 工作流使用 `off` |
+| `provider` | 必填 | 显式的 BYOK 提供商；或 `codewhale`，用于已验证的账号机器密钥 |
+| `model` | 必填 | 精确的模型 ID；账号模式使用 `provider/model` |
+| `reasoning-effort` | 引擎自动 | 可选的显式思考强度；生成的 v0.10.2 工作流使用 `off` |
 | `max-chars` | 200000 | 每轮完整 diff 的字符数，最大 8388608 |
 | `max-passes` | 1 | 完整且按顺序执行的轮数，最大 64 |
 | `max-output-tokens` | CLI 自动 | 可选的每轮上限，8192–1000000 |

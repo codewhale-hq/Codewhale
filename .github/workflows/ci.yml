@@ -221,6 +221,7 @@ jobs:
           bash .github/scripts/update-homebrew-tap.test.sh
           node .github/scripts/release-workflows.test.js
           node --test .github/scripts/d8-executable.test.js
+          node --test .github/scripts/zh-hans-review.test.js
           node --test scripts/release/assemble-release-assets.test.js
           node --test scripts/release/ensure-release-assets-absent.test.js
           python3 -B scripts/test_ci_migration_wiring.py

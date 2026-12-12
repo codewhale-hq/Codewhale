@@ -53,7 +53,12 @@ export const RELEASE_CONTRIBUTORS: string[] = [
  * one. scripts/check-contributor-credit.py requires them here now; the release
  * cut moves them into RELEASE_CONTRIBUTORS with that release's changelog block.
  */
-export const UNRELEASED_CONTRIBUTORS: string[] = [];
+export const UNRELEASED_CONTRIBUTORS: string[] = [
+  "@NginxL",
+  "@SparkofSpike",
+  "@asto18089",
+  "@laozidabo",
+];
 
 /**
  * Contributors who helped with reports, reproductions, and verification.

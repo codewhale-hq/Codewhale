@@ -5836,3 +5836,26 @@ fn materialize_file_atomically_replaces_read_only_bundle_without_leaking_temp_fi
         .collect();
     assert_eq!(entries, vec!["asset.mjs".to_string()]);
 }
+
+#[test]
+fn first_sync_wait_expands_with_scaled_activate_deadline() {
+    let default_manager = Arc::new(ExtensionHostManager::new(ExtensionHostOptions::default()));
+    let default_attachment = default_manager.attach(Arc::new(PluginRegistry::default()));
+    assert_eq!(
+        default_attachment.first_sync_wait(Duration::from_secs(10)),
+        Duration::from_secs(10)
+    );
+
+    let scaled_manager = Arc::new(ExtensionHostManager::new(ExtensionHostOptions {
+        supervision: super::SupervisionOptions {
+            activate_deadline: Duration::from_secs(20),
+            ..Default::default()
+        },
+        ..Default::default()
+    }));
+    let scaled_attachment = scaled_manager.attach(Arc::new(PluginRegistry::default()));
+    assert_eq!(
+        scaled_attachment.first_sync_wait(Duration::from_secs(10)),
+        Duration::from_secs(25)
+    );
+}

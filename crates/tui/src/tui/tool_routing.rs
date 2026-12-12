@@ -2178,6 +2178,163 @@ fn exec_is_background(input: &serde_json::Value) -> bool {
         .unwrap_or(false)
 }
 
+/// The persisted result that pairs with a replayed tool call.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct RestoredToolResult<'a> {
+    pub content: &'a str,
+    pub is_error: Option<bool>,
+}
+
+/// Rebuild the tool card a saved transcript showed live.
+///
+/// `/resume` replays history from messages, so every card that had no
+/// message-shaped representation disappeared: only `update_plan` and
+/// `show_data` used to survive. A restored call reaches this function with
+/// whatever result was saved; a call whose result never made it to disk is
+/// drawn as stopped rather than invented as a success.
+pub(super) fn restored_tool_cell(
+    name: &str,
+    input: &serde_json::Value,
+    result: Option<RestoredToolResult<'_>>,
+    workspace: &std::path::Path,
+    locale: Locale,
+) -> HistoryCell {
+    let semantic_name = canonical_action_alias(name, input);
+    let status = match result {
+        Some(result) if result.is_error == Some(true) => ToolStatus::Failed,
+        Some(_) => ToolStatus::Success,
+        None => ToolStatus::Stopped,
+    };
+    let content = result.map(|result| result.content);
+    let output = content.and_then(visible_tool_output);
+
+    if is_exploring_tool(semantic_name) {
+        return HistoryCell::Tool(ToolCell::Exploring(ExploringCell {
+            entries: vec![ExploringEntry {
+                label: exploring_label(semantic_name, input, workspace, locale),
+                search: semantic_name == "grep_files",
+                status,
+                error: if status == ToolStatus::Failed {
+                    content.map(str::to_string)
+                } else {
+                    None
+                },
+            }],
+        }));
+    }
+
+    if is_exec_tool(semantic_name) {
+        return HistoryCell::Tool(ToolCell::Exec(ExecCell {
+            command: exec_target_from_input(input),
+            status,
+            output: output.clone(),
+            live_output: None,
+            shell_task_id: None,
+            owner_agent_id: None,
+            owner_agent_name: None,
+            started_at: None,
+            duration_ms: None,
+            stale_elapsed_since_output_ms: None,
+            waiting: None,
+            source: exec_source_from_input(input),
+            description: input
+                .get("description")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string),
+            interaction: exec_interaction_summary(semantic_name, input).map(|(summary, _)| summary),
+            output_summary: output.as_deref().map(summarize_tool_output),
+        }));
+    }
+
+    if matches!(semantic_name, "write_file" | "edit_file" | "apply_patch") {
+        let (path, mut summary) = parse_file_mutation_summary(semantic_name, input);
+        let mut error = None;
+        match content {
+            Some(content) if status == ToolStatus::Failed => error = Some(content.to_string()),
+            Some(content) => {
+                if let Ok(json) = serde_json::from_str::<serde_json::Value>(content)
+                    && let Some(message) = json.get("message").and_then(serde_json::Value::as_str)
+                {
+                    summary = message.to_string();
+                }
+            }
+            None => {}
+        }
+        return HistoryCell::Tool(ToolCell::PatchSummary(PatchSummaryCell {
+            path,
+            summary,
+            status,
+            error,
+            receipt: None,
+        }));
+    }
+
+    if semantic_name == "review" {
+        let (output, error) = match content {
+            Some(content) if status != ToolStatus::Failed => {
+                (Some(ReviewOutput::parse(content)), None)
+            }
+            Some(content) => (None, Some(content.to_string())),
+            None => (None, None),
+        };
+        return HistoryCell::Tool(ToolCell::Review(ReviewCell {
+            target: review_target_label(input),
+            status,
+            output,
+            error,
+        }));
+    }
+
+    if is_mcp_tool(semantic_name) {
+        let summary = content.map(summarize_mcp_output);
+        let mcp_status = match summary.as_ref().and_then(|summary| summary.is_error) {
+            Some(true) => ToolStatus::Failed,
+            _ => status,
+        };
+        return HistoryCell::Tool(ToolCell::Mcp(McpToolCell {
+            tool: name.to_string(),
+            status: mcp_status,
+            content: summary.as_ref().and_then(|summary| summary.content.clone()),
+            is_image: summary.is_some_and(|summary| summary.is_image),
+        }));
+    }
+
+    if is_view_image_tool(semantic_name)
+        && status == ToolStatus::Success
+        && let Some(path) = input.get("path").and_then(serde_json::Value::as_str)
+    {
+        let raw_path = PathBuf::from(path);
+        let display_path = raw_path
+            .strip_prefix(workspace)
+            .unwrap_or(&raw_path)
+            .to_path_buf();
+        return HistoryCell::Tool(ToolCell::ViewImage(ViewImageCell { path: display_path }));
+    }
+
+    if is_web_search_tool(semantic_name) {
+        let presentation = content.map(web_search_presentation).unwrap_or_default();
+        return HistoryCell::Tool(ToolCell::WebSearch(WebSearchCell {
+            query: web_search_query(input),
+            status,
+            summary: content.map(summarize_tool_output),
+            source: presentation.source,
+            degraded: presentation.degraded,
+            ref_count: presentation.ref_count,
+        }));
+    }
+
+    HistoryCell::Tool(ToolCell::Generic(GenericToolCell {
+        name: semantic_name.to_string(),
+        status,
+        input_summary: summarize_tool_args(input),
+        output,
+        prompts: None,
+        spillover_path: None,
+        output_summary: None,
+        is_diff: false,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

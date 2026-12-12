@@ -279,6 +279,23 @@ impl Engine {
             SendMessageOutcome::Finished { status, error } => (status, error),
             SendMessageOutcome::NotStarted { error } => (TurnOutcomeStatus::Failed, error),
         };
+        if let Some(cause) = job.budget_reason() {
+            let report = crate::tools::subagent::budget_handback::latest_worker_text(
+                &self.session.messages,
+                job.fork_context,
+            )
+            .map(|text| self.redact_tool_output_for_transcript(&text));
+            return job
+                .finish(
+                    &self.session.messages,
+                    job.steps(),
+                    SubAgentStatus::BudgetExhausted,
+                    report,
+                    Some(&cause),
+                )
+                .await
+                .map(Some);
+        }
         let own_start = self
             .session
             .messages
@@ -315,21 +332,6 @@ impl Engine {
                     .join("\n")
             })
             .filter(|text| !text.trim().is_empty());
-        if let Some(cause) = job.budget_reason() {
-            let partial = crate::tools::subagent::budget_handback::fallback_partial_text(
-                &self.session.messages,
-            );
-            return job
-                .finish(
-                    &self.session.messages,
-                    job.steps(),
-                    SubAgentStatus::BudgetExhausted,
-                    Some(partial),
-                    Some(&cause),
-                )
-                .await
-                .map(Some);
-        }
         let child_status = match (status, error.as_ref(), text.as_ref()) {
             (TurnOutcomeStatus::Completed, None, Some(_)) => SubAgentStatus::Completed,
             (TurnOutcomeStatus::Interrupted, _, _) => SubAgentStatus::Interrupted(

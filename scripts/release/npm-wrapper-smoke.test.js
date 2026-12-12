@@ -1,13 +1,34 @@
 #!/usr/bin/env node
 
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const fsp = require("node:fs/promises");
+const os = require("node:os");
+const path = require("node:path");
 const test = require("node:test");
 
 const {
   CLEANUP_MAX_RETRIES,
   CLEANUP_RETRY_DELAY_MS,
+  packPackage,
+  parsePackJson,
   removeSmokeWorkspace,
+  resolveWindowsNpmCommand,
+  verifyPackedTarball,
+  verifyTarballArchive,
 } = require("./npm-wrapper-smoke");
+
+test("Windows npm smoke prefers the shims installed beside Node", () => {
+  const nodePath = String.raw`C:\Program Files\nodejs\node.exe`;
+  for (const command of ["npm", "npx"]) {
+    const shim = path.win32.join(path.win32.dirname(nodePath), `${command}.cmd`);
+    assert.equal(resolveWindowsNpmCommand(command, nodePath, (file) => file === shim), shim);
+    assert.equal(resolveWindowsNpmCommand(command, nodePath, () => false), command);
+  }
+
+  const installedBin = String.raw`D:\fixture\node_modules\.bin\codewhale.cmd`;
+  assert.equal(resolveWindowsNpmCommand(installedBin, nodePath, () => true), installedBin);
+});
 
 test("npm wrapper cleanup bounds retries for transient Windows removal races", async () => {
   const calls = [];
@@ -43,4 +64,264 @@ test("npm wrapper cleanup surfaces persistent removal failures", async () => {
     }),
     (error) => error === failure,
   );
+});
+
+test("parsePackJson accepts array, flat-object, and npm 12 named-object output", () => {
+  assert.equal(
+    parsePackJson(JSON.stringify([{ filename: "codewhale-0.10.6.tgz" }])),
+    "codewhale-0.10.6.tgz",
+  );
+  assert.equal(
+    parsePackJson(JSON.stringify({ filename: "codewhale-0.10.6.tgz" })),
+    "codewhale-0.10.6.tgz",
+  );
+  assert.equal(
+    parsePackJson(
+      JSON.stringify({
+        codewhale: {
+          id: "codewhale@0.10.6",
+          filename: "codewhale-0.10.6.tgz",
+        },
+      }),
+    ),
+    "codewhale-0.10.6.tgz",
+  );
+});
+
+test("parsePackJson rejects unsafe filenames and ambiguous multi-package metadata", () => {
+  for (const payload of [
+    "",
+    "[]",
+    JSON.stringify([
+      { filename: "codewhale-0.10.6.tgz" },
+      { filename: "other-0.10.6.tgz" },
+    ]),
+    JSON.stringify({
+      codewhale: { filename: "codewhale-0.10.6.tgz" },
+      other: { filename: "other-0.10.6.tgz" },
+    }),
+    JSON.stringify({ codewhale: { filename: "../escape.tgz" } }),
+    JSON.stringify({ codewhale: { filename: "nested/codewhale-0.10.6.tgz" } }),
+    JSON.stringify({ codewhale: { filename: "nested\\codewhale-0.10.6.tgz" } }),
+    JSON.stringify({ codewhale: { filename: "codewhale-0.10.6.zip" } }),
+    JSON.stringify({ codewhale: { filename: " codewhale-0.10.6.tgz " } }),
+    JSON.stringify({ codewhale: { filename: "" } }),
+    JSON.stringify({ codewhale: {} }),
+  ]) {
+    assert.throws(() => parsePackJson(payload));
+  }
+});
+
+test("verifyPackedTarball installs the exact packed tarball and runs every declared bin", async () => {
+  const tempRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "codewhale-npm-valid-fixture-"));
+  try {
+    const pkgDir = path.join(tempRoot, "pkg");
+    const packDir = path.join(tempRoot, "pack");
+    const outPath = path.join(tempRoot, "tarball.txt");
+    await fsp.mkdir(path.join(pkgDir, "bin"), { recursive: true });
+    await fsp.writeFile(
+      path.join(pkgDir, "package.json"),
+      JSON.stringify(
+        {
+          name: "codewhale-pack-fixture",
+          version: "0.10.6",
+          bin: {
+            codewhale: "bin/codewhale.js",
+            codew: "./bin/codew.js",
+          },
+          files: ["bin/*.js", "package.json"],
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    await fsp.writeFile(
+      path.join(pkgDir, "bin", "codewhale.js"),
+      '#!/usr/bin/env node\nif (process.argv.includes("--version")) console.log("codewhale 0.10.6");\n',
+      { mode: 0o755 },
+    );
+    await fsp.writeFile(
+      path.join(pkgDir, "bin", "codew.js"),
+      '#!/usr/bin/env node\nif (process.argv.includes("--version")) console.log("codew 0.10.6");\n',
+      { mode: 0o755 },
+    );
+
+    const stdout = execFileSync(
+      process.execPath,
+      [
+        path.join(__dirname, "npm-wrapper-smoke.js"),
+        "--pack-and-verify",
+        "--package-dir",
+        pkgDir,
+        "--pack-dir",
+        packDir,
+        "--write-tarball-path",
+        outPath,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.match(stdout, /Verified exact npm tarball codewhale-pack-fixture-0\.10\.6\.tgz/);
+    assert.match(stdout, /codewhale --version => codewhale 0\.10\.6/);
+    assert.match(stdout, /codew --version => codew 0\.10\.6/);
+    const writtenTarball = (await fsp.readFile(outPath, "utf8")).trim();
+    assert.equal(writtenTarball, path.join(packDir, "codewhale-pack-fixture-0.10.6.tgz"));
+    const stat = await fsp.stat(writtenTarball);
+    assert.ok(stat.isFile());
+  } finally {
+    await removeSmokeWorkspace(tempRoot);
+  }
+});
+
+test("verifyPackedTarball rejects a packed tarball with a missing declared launcher", async () => {
+  const tempRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "codewhale-npm-missing-bin-"));
+  try {
+    const pkgDir = path.join(tempRoot, "pkg");
+    const packDir = path.join(tempRoot, "pack");
+    await fsp.mkdir(path.join(pkgDir, "bin"), { recursive: true });
+    await fsp.writeFile(
+      path.join(pkgDir, "package.json"),
+      JSON.stringify(
+        {
+          name: "codewhale-missing-bin-fixture",
+          version: "0.10.6",
+          bin: {
+            codewhale: "bin/codewhale.js",
+            codew: "bin/codew.js",
+          },
+          files: ["bin/codewhale.js", "package.json"],
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    await fsp.writeFile(
+      path.join(pkgDir, "bin", "codewhale.js"),
+      '#!/usr/bin/env node\nconsole.log("codewhale 0.10.6");\n',
+      { mode: 0o755 },
+    );
+
+    const tarball = await packPackage(pkgDir, packDir);
+    await assert.rejects(
+      verifyPackedTarball(tarball),
+      /Declared bin 'codew' target 'bin\/codew\.js' is missing from packed tarball/,
+    );
+  } finally {
+    await removeSmokeWorkspace(tempRoot);
+  }
+});
+
+test("verifyTarballArchive rejects a non-executable launcher on POSIX", { skip: process.platform === "win32" }, async () => {
+  const tempRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "codewhale-npm-nonexec-bin-"));
+  try {
+    const pkgDir = path.join(tempRoot, "pkg");
+    const packDir = path.join(tempRoot, "pack");
+    await fsp.mkdir(path.join(pkgDir, "bin"), { recursive: true });
+    await fsp.writeFile(
+      path.join(pkgDir, "package.json"),
+      JSON.stringify(
+        {
+          name: "codewhale-nonexec-bin-fixture",
+          version: "0.10.6",
+          bin: {
+            codewhale: "bin/codewhale.js",
+          },
+          files: ["bin/codewhale.js", "package.json"],
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    const binFile = path.join(pkgDir, "bin", "codewhale.js");
+    await fsp.writeFile(binFile, '#!/usr/bin/env node\nconsole.log("0.10.6");\n', "utf8");
+    await fsp.chmod(binFile, 0o644);
+
+    const tarball = await packPackage(pkgDir, packDir);
+    await assert.rejects(
+      verifyTarballArchive(tarball, { requirePosixExecutable: true }),
+      /Declared bin 'codewhale' target 'package\/bin\/codewhale\.js' is not executable in packed tarball/,
+    );
+  } finally {
+    await removeSmokeWorkspace(tempRoot);
+  }
+});
+
+test("verifyPackedTarball rejects wrapper version fallback when native binary is unavailable", async () => {
+  const tempRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "codewhale-npm-fallback-bin-"));
+  try {
+    const pkgDir = path.join(tempRoot, "pkg");
+    const packDir = path.join(tempRoot, "pack");
+    await fsp.mkdir(path.join(pkgDir, "bin"), { recursive: true });
+    await fsp.writeFile(
+      path.join(pkgDir, "package.json"),
+      JSON.stringify(
+        {
+          name: "codewhale-fallback-fixture",
+          version: "0.10.6",
+          bin: {
+            codewhale: "bin/codewhale.js",
+          },
+          files: ["bin/codewhale.js", "package.json"],
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    await fsp.writeFile(
+      path.join(pkgDir, "bin", "codewhale.js"),
+      '#!/usr/bin/env node\nconsole.log("codewhale (npm wrapper) v0.10.6\\nbinary: not installed (expected v0.10.6)");\n',
+      { mode: 0o755 },
+    );
+
+    const tarball = await packPackage(pkgDir, packDir);
+    await assert.rejects(
+      verifyPackedTarball(tarball),
+      /fell back to missing-binary wrapper output/,
+    );
+  } finally {
+    await removeSmokeWorkspace(tempRoot);
+  }
+});
+
+test("parsePaxPath measures PAX record lengths in UTF-8 bytes", () => {
+  const { parsePaxPath } = require("./npm-wrapper-smoke");
+  const makeRecord = (kv) => {
+    const body = Buffer.from(` ${kv}\n`, "utf8");
+    let total = body.length + 1;
+    while (String(total).length + body.length !== total) {
+      total = String(total).length + body.length;
+    }
+    return Buffer.concat([Buffer.from(String(total), "ascii"), body]);
+  };
+  const pax = Buffer.concat([
+    makeRecord("uname=鲸鱼开发者"),
+    makeRecord("path=package/bin/codewhale-鲸.js"),
+    makeRecord("mtime=1700000000"),
+  ]);
+  assert.equal(parsePaxPath(pax), "package/bin/codewhale-鲸.js");
+});
+
+test("parsePackJson and normalizeBinMap reject shell metacharacters and leading dashes", () => {
+  const { normalizeBinMap } = require("./npm-wrapper-smoke");
+  for (const filename of [
+    "-bad.tgz",
+    "pkg&calc.tgz",
+    "pkg|calc.tgz",
+    "pkg name.tgz",
+    "pkg%PATH%.tgz",
+  ]) {
+    assert.throws(() => parsePackJson(JSON.stringify({ codewhale: { filename } })));
+  }
+  for (const command of ["-bad", "cw&calc", "cw name", "cw|sh", "a..b"]) {
+    assert.throws(() =>
+      normalizeBinMap({
+        name: "codewhale",
+        version: "0.10.6",
+        bin: { [command]: "bin/codewhale.js" },
+      }),
+    );
+  }
 });

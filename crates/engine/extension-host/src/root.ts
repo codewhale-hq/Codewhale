@@ -163,6 +163,26 @@ export class HostRoot {
   private readonly avatarPacks: AvatarPacks<OwnerRecord>
   private readonly mcpDefinitions:McpDefinitions<OwnerRecord>
   private readonly adapterHost: AdapterHost
+  private activateDeadlineMs = ACTIVATE_DEADLINE_MS
+  private disposeDeadlineMs = DISPOSE_DEADLINE_MS
+
+  configureLimits(limits?: { activate_deadline_ms?: unknown; dispose_deadline_ms?: unknown }): void {
+    if (!limits || typeof limits !== 'object') return
+    if (
+      typeof limits.activate_deadline_ms === 'number' &&
+      Number.isFinite(limits.activate_deadline_ms) &&
+      limits.activate_deadline_ms > 0
+    ) {
+      this.activateDeadlineMs = Math.floor(limits.activate_deadline_ms)
+    }
+    if (
+      typeof limits.dispose_deadline_ms === 'number' &&
+      Number.isFinite(limits.dispose_deadline_ms) &&
+      limits.dispose_deadline_ms > 0
+    ) {
+      this.disposeDeadlineMs = Math.floor(limits.dispose_deadline_ms)
+    }
+  }
 
   constructor(
     private readonly rpc: RpcPeer,
@@ -659,7 +679,7 @@ export class HostRoot {
       }
       const fiber = ownerStorage.run(owner, () => ownerCtx.plugin(plugin, params.config ?? {}))
       owner.fibers.push(fiber)
-      await withDeadline(Promise.resolve(fiber.await()), ACTIVATE_DEADLINE_MS, 'activation')
+      await withDeadline(Promise.resolve(fiber.await()), this.activateDeadlineMs, 'activation')
       const pending = pendingFibers(fiber)
       if (pending.length > 0) {
         throw new Error(`plugin fibers are waiting on services the host does not provide: ${pending.join(', ')}`)
@@ -748,7 +768,7 @@ export class HostRoot {
     if (!owner) return { disposed: true, leaked: [] }
     let disposed = true
     try {
-      await withDeadline(this.disposeOwner(owner), DISPOSE_DEADLINE_MS, 'dispose')
+      await withDeadline(this.disposeOwner(owner), this.disposeDeadlineMs, 'dispose')
     } catch {
       disposed = false
     }

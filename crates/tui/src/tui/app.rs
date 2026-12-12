@@ -69,7 +69,7 @@ pub(crate) use composer::{
     MAX_SUBMITTED_INPUT_CHARS, next_grapheme_boundary, prev_grapheme_boundary,
 };
 pub(crate) use status::StatusToastKind;
-pub use status::{StatusToast, StatusToastLevel};
+pub use status::{StatusToast, StatusToastLevel, WorkProjectionPublish};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RedactionGateNotice {
@@ -7911,16 +7911,22 @@ impl App {
         &mut self,
         owner: Option<&str>,
         state: Option<&SessionWorkState>,
-    ) -> Result<bool, String> {
+    ) -> Result<WorkProjectionPublish, String> {
         let Some(work) = self.runtime_services.work.as_ref() else {
-            return Ok(false);
+            self.retire_work_projection_pending();
+            return Ok(WorkProjectionPublish::Unchanged);
         };
         let published = work
             .publish_pending_sync_matching(owner, state.and_then(|state| state.graph.as_ref()))?;
-        if !published && work.has_pending_publish() {
-            return Err("a newer Work update remains pending".to_string());
+        if published {
+            self.retire_work_projection_pending();
+            return Ok(WorkProjectionPublish::Published);
         }
-        Ok(published)
+        if work.has_pending_publish() {
+            return Ok(WorkProjectionPublish::PendingNewerUpdate);
+        }
+        self.retire_work_projection_pending();
+        Ok(WorkProjectionPublish::Unchanged)
     }
 
     pub fn update_model_compaction_budget(&mut self) {

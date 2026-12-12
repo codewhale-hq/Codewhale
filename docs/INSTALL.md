@@ -25,9 +25,9 @@ there.
 
 Install commands that use `latest` resolve to the latest **published** GitHub
 Release or package. Between releases, `main` may already describe the next
-version (for example a v0.10.5 source candidate before its tag). A
-prebuilt candidate is available through the official installer only after its
-tag, checksums and release assets exist. Contributors can build `main` now.
+version. A prebuilt candidate is available through the official installer only
+after its tag, checksums and release assets exist. Contributors can build `main`
+now.
 
 ## No account needed
 
@@ -40,7 +40,9 @@ are not open, so this guide does not cover account key storage.
 
 `latest` selects the latest published release. To test unreleased repairs,
 build canonical GitHub `main`, or CNB `main` after verifying its commit matches.
-The source version number alone does not establish a published package.
+The source version number alone does not establish a published package. An
+unpublished source candidate is not necessarily available from a registry or
+release page; check before distributing it.
 
 ```bash
 git clone --branch main https://github.com/codewhale-hq/CodeWhale.git
@@ -73,7 +75,7 @@ curl -fsSL https://codewhale.net/install.sh | sh
 #    how to undo it; --no-modify-path skips that). Shells that are already open do not
 #    reread the profile, so use it in this one now, then check it.
 export PATH="$HOME/.local/bin:$PATH"; hash -r
-codewhale --version          # -> codewhale 0.10.0 (1be1a703b975)
+codewhale --version          # -> codewhale <version> (<release-commit>)
 
 # 3. Give it a DeepSeek API key (from https://platform.deepseek.com/api_keys).
 codewhale auth set --provider deepseek    # prompts for the key; nothing is echoed
@@ -96,8 +98,8 @@ runs the command and reports the output. Press `Ctrl-D` (with an empty input
 box) to quit. It prints the command to resume the session later.
 
 > **If nothing happens after you send your first message,** you have not
-> connected a model. v0.10.2 shows `no model connected · run /provider` on its
-> first screen and returns your first message to the composer. Type `/provider`,
+> connected a model. Current releases show `no model connected · run /provider`
+> on the first screen and return your first message to the composer. Type `/provider`,
 > choose a provider or paste a Custom endpoint, then send it again. If messages say
 > they were saved for later after you connect, quit with Ctrl+D and run `codewhale` again.
 
@@ -312,7 +314,7 @@ curl -fsSL https://codewhale.net/install.sh | sh -s -- --help
 ### Verify
 
 ```bash
-codewhale --version     # codewhale 0.10.0 (1be1a703b975)
+codewhale --version     # codewhale <version> (<release-commit>)
 codew --version         # same
 codewhale doctor        # diagnostics; see the note in §8 about what it does NOT check
 ```
@@ -335,7 +337,7 @@ codewhale doctor        # diagnostics; see the note in §8 about what it does NO
   you own to the recovery folder and install anyway. A managed directory
   (npm, Cargo, Homebrew, system paths) is always refused.
 * Not a release build, at the same version (a local `cargo build` reports
-  `0.10.2 (dev)`): `codewhale update` still reinstalls the release artifact
+  `<version> (dev)`): `codewhale update` still reinstalls the release artifact
   over it, because that build has no release provenance to preserve.
 
 ### Upgrade / uninstall
@@ -733,7 +735,7 @@ remove it later. It took 10 s here. Run it again and you get
 `--proxy <URL>`.
 
 A build that is not a published release reports its provenance in
-`codewhale --version` (`0.10.2 (dev)` for a local build, a commit hash for a
+`codewhale --version` (`<version> (dev)` for a local build, a commit hash for a
 release). `codewhale update` compares the release, not just the version, so a
 same-version `(dev)` build is replaced by the release artifact instead of
 reporting "Already up to date" forever.

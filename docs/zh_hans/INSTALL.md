@@ -1,7 +1,7 @@
 # 安装 Codewhale
 
 > 英文原文：[INSTALL.md](../INSTALL.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-10-19。按当前英文源码复核；下文 v0.10.0 安装记录与附录的原始测试范围保留，不能当作 v0.10.1 发布安装回执。
+> 最后与英文同步日期（last synced with English revision）：2026-12-09。按当前英文源码复核；下文 v0.10.0 安装记录与附录的原始测试范围保留，不能当作后续发布安装回执。
 
 Codewhale 是一个在终端里运行的开源编码智能体（coding agent）。你交给它一个任务（"修复失败的测试"、"加一个 CLI 参数"），它会读取你的仓库、编辑文件并运行命令。在默认的 **Accept Edits**（接受编辑）权限级别下，它会立即应用仓库内的文件编辑（并给你看 diff），每条 shell 命令之前仍会询问，所以请先提交或暂存你在意的改动。**Ask**（询问；用 `Shift+Tab` 拨盘或 `/config` 选择）在每次编辑之前也会询问。它支持多家模型提供商，默认是 **DeepSeek**。
 
@@ -51,7 +51,7 @@ curl -fsSL https://codewhale.net/install.sh | sh
 #    how to undo it; --no-modify-path skips that). Shells that are already open do not
 #    reread the profile, so use it in this one now, then check it.
 export PATH="$HOME/.local/bin:$PATH"; hash -r
-codewhale --version          # -> codewhale 0.10.0 (1be1a703b975)
+codewhale --version          # -> codewhale <version> (<release-commit>)
 
 # 3. Give it a DeepSeek API key (from https://platform.deepseek.com/api_keys).
 codewhale auth set --provider deepseek    # prompts for the key; nothing is echoed
@@ -176,7 +176,7 @@ PATH 代码块始终是安装器打印的最后内容。如果你的 PATH 已经
 在 macOS 26.1、Apple silicon（`macos-arm64`）上，用全新的 `HOME` 重新检查过：
 
 * 安装器打印了 `Installing Codewhale for macos-arm64`，用系统自带工具校验了校验和，并在 4.3 秒内装好了 `codewhale` 和 `codew`（各 64 MiB，Mach-O arm64）。两者都报告 `codewhale 0.10.0 (1be1a703b975)`。运行时没有弹出 Gatekeeper 提示。
-* 核心 TUI 没有 Node 也能用；启用 TypeScript 扩展宿主时需要 Node（`>=22.19` 或 `>=24`）或 Bun。
+* 核心 TUI 没有 Node 也能用；启用 TypeScript 插件宿主时需要 Node（`>=22.19` 或 `>=24`）或 Bun。
 * `codewhale doctor` 的行为与 Linux 相同（退出码 0；没有密钥时输出 `All checks complete!`；文件型密钥存储位于 `~/.codewhale/secrets/`），只是它会报告 `✓ sandbox available: macos-seatbelt`。
 
 ### 把它加入 PATH
@@ -230,7 +230,7 @@ curl -fsSL https://codewhale.net/install.sh | sh -s -- --help
 ### 验证
 
 ```bash
-codewhale --version     # codewhale 0.10.0 (1be1a703b975)
+codewhale --version     # codewhale <version> (<release-commit>)
 codew --version         # same
 codewhale doctor        # diagnostics; see the note in §8 about what it does NOT check
 ```
@@ -239,13 +239,13 @@ codewhale doctor        # diagnostics; see the note in §8 about what it does NO
 
 * 已安装的就是同一版本：无害。它会打印 `Already installed: …` 并以 0 退出。
 * 已安装的是不同版本：它会**拒绝**（`codewhale install: refusing to replace existing …/codewhale`），以 1 退出，并且不改动任何东西。拒绝之前它已经下载了发布包。请改用 [`codewhale update`](#7-更新与回滚)。
-* 是同一版本但不是发布构建（本地 `cargo build` 会报告 `0.10.2 (dev)`）：`codewhale update` 仍会用发布产物覆盖它，因为这种构建没有需要保留的发布溯源信息。
+* 是同一版本但不是发布构建（本地 `cargo build` 会报告 `<version> (dev)`）：`codewhale update` 仍会用发布产物覆盖它，因为这种构建没有需要保留的发布溯源信息。
 * 主动替换：`CODEWHALE_FORCE_REINSTALL=1` 会替换安装目录中不同的 `codewhale`/`codew`，并把每个旧文件保留在同目录的 `<名称>.bak-<UTC 时间戳>`。它绝不替换符号链接或非普通文件，也绝不替换受管目录中的文件。
 
 ### 升级 / 卸载
 
 * 升级：此安装会自动更新（见 §7），也可以立即运行 `codewhale update`。
-* 卸载（0.10.3 及更高版本）：`~/.local/bin/codewhale uninstall` 预览该安装收据所拥有的文件；加上
+* 卸载（0.10.3 及更高版本）：`~/.local/bin/codewhale uninstall` 预览该安装回执所拥有的文件；加上
   `--yes` 才会删除。0.10.2 及更早版本没有这个命令（输入它会开启一次对话，并把这个词发给模型），请运行 `rm ~/.local/bin/codewhale ~/.local/bin/codew ~/.local/bin/.codewhale-install.sha256`。数据的清理见 §12。
 
 ---
@@ -490,7 +490,7 @@ codewhale update
 
 它会把 `codewhale` **和** `codew` 一起更新，在测试机上用了 10 秒。再运行一次会得到 `Already up to date; no download needed.`。其他选项：`--beta` 和 `--proxy <URL>`。
 
-不是发布构建的构建会在 `codewhale --version` 中显示自己的来源（本地构建是 `0.10.2 (dev)`，发布构建是提交哈希）。`codewhale update` 比较的是发布产物而不只是版本号，因此同版本的 `(dev)` 构建会被发布产物替换，而不是永远报告 "Already up to date"。
+不是发布构建的构建会在 `codewhale --version` 中显示自己的来源（本地构建是 `<version> (dev)`，发布构建是提交哈希）。`codewhale update` 比较的是发布产物而不只是版本号，因此同版本的 `(dev)` 构建会被发布产物替换，而不是永远报告 "Already up to date"。
 
 <a id="automatic-updates"></a>
 
@@ -740,15 +740,15 @@ codewhale auth clear --provider <id>
 | 安装方式 | 删除方法 |
 |---|---|
 | 当前 Unix 安装器 | 用完整路径运行 `codewhale uninstall`，确认计划后再运行 `uninstall --yes`。 |
-| Windows 发布归档（`install.ps1`） | 用完整路径运行 `codewhale.exe uninstall`，再加 `--yes`；已知旧安装可核对命令字节后建立收据，其他无收据副本会保留。 |
+| Windows 发布归档（`install.ps1`） | 用完整路径运行 `codewhale.exe uninstall`，再加 `--yes`；已知旧安装可核对命令字节后建立回执，其他无回执副本会保留。 |
 | Windows 安装程序（NSIS） | 在“设置 > 应用”中卸载，或运行该安装目录的 `Uninstall.exe`。 |
 | WinGet / Scoop | `winget uninstall --id HunterBown.CodeWhale` / `scoop uninstall codewhale`。 |
 | npm | `npm uninstall -g codewhale`；`codewhale uninstall` 会显示该副本所属的 `--prefix`。 |
 | Cargo | `cargo uninstall codewhale-cli`；`codewhale uninstall` 会显示所属的 `--root`。 |
 | Homebrew | `brew uninstall codewhale`；不再使用该 tap 时才执行 untap。 |
-| 旧 curl 安装或其他手动副本 | 已知旧安装目录内、与当前程序字节完全一致且确属当前用户的文件可建立收据后移除；其他来源不明的文件会保留，需先核实具体路径和来源。 |
+| 旧 curl 安装或其他手动副本 | 已知旧安装目录内、与当前程序字节完全一致且确属当前用户的文件可建立回执后移除；其他来源不明的文件会保留，需先核实具体路径和来源。 |
 
-卸载移除所选安装收据拥有的命令、宿主文件和收据；对带收据的发布版安装，还会移除
+卸载移除所选安装回执拥有的命令、宿主文件和回执；对带回执的发布版安装，还会移除
 该安装在 shell 配置文件中的精确三行 `# >>> codewhale PATH >>>` 块，以及文档中
 约定路径上由 Codewhale 生成的补全文件（`~/.local/share/bash-completion/completions/codewhale`、
 `~/.zfunc/_codewhale`、`~/.config/fish/completions/codewhale.fish`，并遵循
@@ -756,7 +756,7 @@ codewhale auth clear --provider <id>
 无法读取的配置文件留给你手动修改；只要 PATH 上还有其他 Codewhale 副本，补全文件
 就会保留。这部分清理若有失败，命令会如实报告并以非零状态退出，即使程序本身已经删除。
 Windows 正在运行的程序会先改名，退出后由辅助进程删除。Windows 分支已通过编译检查，仍需在真实 Windows 主机上验证。
-重复卸载不会取得其他副本的所有权；重新安装会创建新的收据。
+重复卸载不会取得其他副本的所有权；重新安装会创建新的回执。
 
 ### 第 3 步：可选的数据清理
 
@@ -765,7 +765,7 @@ Windows 正在运行的程序会先改名，退出后由辅助进程删除。Win
 `~/.deepseek/snapshots`；显式设置后只考虑该目录，保留旧快照。
 自定义目录必须名为 `.codewhale` 才可自动清理。
 
-数据清理必须与成功移除带收据安装的 `--yes` 操作在同一次运行中完成。
+数据清理必须与成功移除带回执安装的 `--yes` 操作在同一次运行中完成。
 包管理器安装、仅预览或移除失败时均保留数据。程序删除前会检查所有目标，拒绝
 符号链接、其他用户拥有的目录、主目录及其父目录，以及包含安装目录的目标。
 清理会删除这些目标内的会话、工作区快照和恢复副本；确认前应先核对预览并保留
@@ -773,7 +773,7 @@ Windows 正在运行的程序会先改名，退出后由辅助进程删除。Win
 
 每个工作区的 `.codewhale` 和系统钥匙串不在自动清理范围内；你自己加的裸 `export PATH=…`
 行，以及约定路径之外的补全文件，也由你自己检查。请逐项检查已知路径；卸载不会扫描整个主目录。远程服务和桌面应用也有
-各自的安装所有权，不由所选 CLI 安装的收据代管。
+各自的安装所有权，不由所选 CLI 安装的回执代管。
 
 ---
 
@@ -1045,7 +1045,7 @@ Scoop 清单维护在本仓库的发布工作流之外，可能落后于 GitHub/
 
 WinGet 将 **`HunterBown.CodeWhale`** 安装为便携式 x64 命令 `codewhale`。
 它下载 `codewhale-tui-windows-x64.exe`，并声明依赖 Microsoft Visual C++ 2015+ x64 运行库。
-[已发布的 0.10.2 清单](https://github.com/microsoft/winget-pkgs/tree/master/manifests/h/HunterBown/CodeWhale/0.10.2)
+[Published manifests](https://github.com/microsoft/winget-pkgs/tree/master/manifests/h/HunterBown/CodeWhale)
 
 ```powershell
 winget install HunterBown.CodeWhale

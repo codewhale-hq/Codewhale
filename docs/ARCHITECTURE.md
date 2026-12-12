@@ -334,7 +334,7 @@ drives turns through Chat Completions.
 - **`purge.rs`** - Agent-driven context purging (surgical message removal/rewriting)
 - **`pricing.rs`** - Cost estimation
 - **`prompts.rs`** - System prompt templates
-- **`runtime_api.rs`** - HTTP/SSE runtime API (`codewhale serve --http`)
+- **`runtime_api.rs`** - HTTP/SSE runtime API (`codewhale app-server --http`)
 - **`runtime_threads.rs`** - Durable thread/turn/item store + replayable event timeline
 - **`task_manager.rs`** - Durable queue, worker pool, task timelines and artifacts
 

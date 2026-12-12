@@ -42,6 +42,7 @@ fn fast_supervision() -> super::SupervisionOptions {
         memory_cap: super::supervisor::HOST_MEMORY_CAP,
         tool_call_deadline: Duration::from_secs(20),
         command_run_deadline: Duration::from_secs(3),
+        activate_deadline: super::supervisor::ACTIVATE_DEADLINE,
     }
 }
 

@@ -1586,6 +1586,8 @@ fn globally_exclusive_scenario() {
 
 #[test]
 fn tool_error_messages_include_actionable_hints() {
+    use crate::tools::spec::ToolTerminalStatus;
+
     let path_error = ToolError::path_escape(PathBuf::from("../escape.txt"));
     let formatted = format_tool_error(&path_error, "read_file");
     assert!(formatted.contains("escapes workspace"));
@@ -1595,6 +1597,7 @@ fn tool_error_messages_include_actionable_hints() {
     assert!(formatted.contains("missing required field"));
     assert!(formatted.contains("\"category\":\"missing_field\""));
     assert!(formatted.contains("\"bad_field\":\"path\""));
+    assert!(!formatted.contains("\"terminal_status\""));
     assert!(formatted.contains("\"retryable\":true"));
     assert!(formatted.contains("\"side_effect_status\":\"not_started\""));
 
@@ -1603,7 +1606,12 @@ fn tool_error_messages_include_actionable_hints() {
         "properties": {"path": {"type": "string"}},
         "required": ["path"]
     });
-    let formatted = format_tool_error_with_schema(&missing_field, "read_file", Some(&schema));
+    let formatted = format_tool_error_with_schema(
+        &missing_field,
+        "read_file",
+        ToolTerminalStatus::InvalidArguments,
+        Some(&schema),
+    );
     assert!(formatted.contains("\"required\":[\"path\"]"));
 
     let large_schema = json!({
@@ -1615,7 +1623,12 @@ fn tool_error_messages_include_actionable_hints() {
         "required": ["action"]
     });
     let invalid = ToolError::invalid_input("conflict");
-    let formatted = format_tool_error_with_schema(&invalid, "agent", Some(&large_schema));
+    let formatted = format_tool_error_with_schema(
+        &invalid,
+        "agent",
+        ToolTerminalStatus::InvalidArguments,
+        Some(&large_schema),
+    );
     assert!(formatted.len() < 1024, "{formatted}");
     assert!(formatted.contains("\"required\":[\"action\"]"));
     assert!(formatted.contains("\"properties\":[\"prompt\",\"action\"]"));
@@ -1623,6 +1636,12 @@ fn tool_error_messages_include_actionable_hints() {
     let timeout = ToolError::Timeout { seconds: 5 };
     let formatted = format_tool_error(&timeout, "exec_shell");
     assert!(formatted.contains("timed out"));
+
+    let user_denial = "Tool 'bash' denied by user — the call was not approved.";
+    assert_eq!(
+        format_tool_error(&ToolError::permission_denied(user_denial), "bash"),
+        user_denial
+    );
 
     // #3020: Plan-mode denials already explain the fix — no conflicting
     // "Adjust approval mode" suffix, but the denial lead stays so a receipt
@@ -1632,8 +1651,10 @@ fn tool_error_messages_include_actionable_hints() {
     );
     let formatted = format_tool_error(&plan_denied, "bash");
     assert_eq!(
-        formatted,
-        "Tool 'bash' was denied: 'bash' is not available in Plan mode: Plan has no shell or code-execution tools. The user can change modes with /mode."
+        formatted.lines().next(),
+        Some(
+            "Tool 'bash' was denied: 'bash' is not available in Plan mode: Plan has no shell or code-execution tools. The user can change modes with /mode."
+        )
     );
 
     // The same for an `allow_shell` denial, which names its own fix.
@@ -1641,15 +1662,17 @@ fn tool_error_messages_include_actionable_hints() {
         "Shell commands are off (allow_shell = false). Run `/config allow_shell true` to turn them on.",
     );
     assert_eq!(
-        format_tool_error(&shell_off, "exec_shell"),
-        "Tool 'exec_shell' was denied: Shell commands are off (allow_shell = false). Run `/config allow_shell true` to turn them on."
+        format_tool_error(&shell_off, "exec_shell").lines().next(),
+        Some(
+            "Tool 'exec_shell' was denied: Shell commands are off (allow_shell = false). Run `/config allow_shell true` to turn them on."
+        )
     );
 
     // Bare denials still get the actionable suffix.
     let bare_denied = ToolError::permission_denied("nope");
     let formatted = format_tool_error(&bare_denied, "exec_shell");
     assert!(
-        formatted.contains("Adjust approval mode or request permission"),
+        formatted.contains("Use another permitted approach or report the blocker"),
         "{formatted}"
     );
 
@@ -1657,7 +1680,7 @@ fn tool_error_messages_include_actionable_hints() {
     let model_denied = ToolError::permission_denied("requested model is not allowed");
     let formatted = format_tool_error(&model_denied, "agent");
     assert!(
-        formatted.contains("Adjust approval mode or request permission"),
+        formatted.contains("Use another permitted approach or report the blocker"),
         "{formatted}"
     );
 }
@@ -1667,8 +1690,81 @@ fn execution_failures_are_returned_without_strategy_coaching() {
     let search_error = ToolError::execution_failed("Web search request failed: timeout");
     let formatted = format_tool_error(&search_error, "web_search");
 
-    assert_eq!(formatted, "Web search request failed: timeout");
+    assert_eq!(
+        formatted.lines().next(),
+        Some("Web search request failed: timeout")
+    );
+    assert!(formatted.contains("\"terminal_status\":\"failed\""));
+    assert!(!formatted.contains("timeout_phase"), "{formatted}");
     assert!(!formatted.contains("Fallback:"), "{formatted}");
+}
+
+#[test]
+fn model_failure_feedback_preserves_only_known_shell_facts() {
+    let feedback = |formatted: &str| {
+        let (_, json) = formatted.rsplit_once("\nTool terminal feedback: ").unwrap();
+        serde_json::from_str::<Value>(json).unwrap()
+    };
+    let error = ToolError::execution_failed_with_metadata(
+        "Command exited",
+        json!({
+            "status": "Failed",
+            "exit_code": 3_221_225_477_i64,
+            "stdout": "fixture-output",
+            "command": "fixture-command",
+            "api_key": "fixture-key",
+            "sandbox_type": "fixture-host-policy",
+        }),
+    );
+    let bash = format_tool_error(&error, "bash");
+    assert_eq!(bash.lines().next(), Some("Command exited"));
+    assert_eq!(
+        feedback(&bash),
+        json!({"terminal_status": "failed", "process_status": "failed", "exit_code": 3_221_225_477_i64})
+    );
+    let terminal_failure = json!({"terminal_status": "failed"});
+    assert_eq!(
+        feedback(&format_tool_error(&error, "other_tool")),
+        terminal_failure
+    );
+    let unknown = ToolError::execution_failed_with_metadata(
+        "Shell state unavailable",
+        json!({"status": "unrecognized", "exit_code": 2}),
+    );
+    assert_eq!(
+        feedback(&format_tool_error(&unknown, "bash")),
+        terminal_failure
+    );
+}
+
+#[test]
+fn model_failure_feedback_distinguishes_user_input_and_process_timeouts() {
+    let timeout = ToolError::Timeout { seconds: 5 };
+    let waiting = format_tool_error(&timeout, "request_user_input");
+    assert!(waiting.contains("without an answer"));
+    assert!(waiting.contains("\"terminal_status\":\"timed_out\""));
+    assert!(waiting.contains("\"timeout_phase\":\"user_input\""));
+    assert!(waiting.contains("\"next_action\":\"report_or_wait_for_user\""));
+
+    let generic = format_tool_error(&timeout, "some_tool");
+    assert!(generic.contains("\"terminal_status\":\"timed_out\""));
+    assert!(generic.contains("\"next_action\":\"check_partial_effects\""));
+    assert!(!generic.contains("timeout_phase"));
+
+    let shell_timeout = ToolError::execution_failed_with_metadata(
+        "Command timed out",
+        json!({"status": "TimedOut", "exit_code": null}),
+    );
+    let running = format_tool_error(&shell_timeout, "bash");
+    assert!(running.contains("\"process_status\":\"timed_out\""));
+    assert!(running.contains("\"timeout_phase\":\"execution\""));
+    assert!(!running.contains("exit_code"));
+
+    let approval_timeout = super::turn_loop::approval_timed_out_error("bash");
+    let approval = format_tool_error(&approval_timeout, "bash");
+    assert!(approval.contains("approval request timed out with no answer"));
+    assert!(approval.contains("The user did not deny it."));
+    assert!(!approval.contains("check_partial_effects"));
 }
 
 #[test]

@@ -1489,9 +1489,13 @@ pub(super) async fn apply_conversation_undo(
             "the session save failed: {:?}",
             report.failures
         );
-        publish_saved_work_projection(app, &projection)
+        if publish_saved_work_projection(app, &projection)
             .await
-            .map_err(anyhow::Error::msg)?;
+            .map_err(anyhow::Error::msg)?
+            .is_pending()
+        {
+            app.surface_work_projection_pending();
+        }
         Ok::<(), anyhow::Error>(())
     }
     .await;
@@ -4259,7 +4263,7 @@ pub(crate) fn persist_setup_runtime_preset(
         let mut settings = settings_transaction
             .load()
             .context("failed to load settings")?;
-        settings.default_mode = preset.default_mode().to_string();
+        settings.set("default_mode", preset.default_mode())?;
         settings.permission_posture = Some(preset.permission_posture().to_string());
 
         // Persist into the same file Config::load actually selected. A missing
@@ -5476,9 +5480,18 @@ pub(crate) fn apply_loaded_session_with_goal(
         }
     };
     replay_outcomes_through(app, 0, messages.is_empty());
+    let replay_workspace = if session.metadata.workspace.as_os_str().is_empty() {
+        app.workspace.clone()
+    } else {
+        session.metadata.workspace.clone()
+    };
     for (message_index, msg) in messages.iter().enumerate() {
-        let mut cells =
-            crate::tui::history::history_cells_from_message_with_results(msg, &messages);
+        let mut cells = crate::tui::history::history_cells_from_message_in_workspace(
+            msg,
+            &messages,
+            &replay_workspace,
+            app.ui_locale,
+        );
         if msg.role == "user"
             && session
                 .context_references

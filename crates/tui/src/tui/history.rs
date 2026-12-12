@@ -838,6 +838,19 @@ pub fn history_cells_from_message_with_results(
     msg: &Message,
     messages: &[Message],
 ) -> Vec<HistoryCell> {
+    history_cells_from_message_in_workspace(msg, messages, Path::new(""), Locale::En)
+}
+
+/// Same projection as [`history_cells_from_message_with_results`], but the tool
+/// cards it rebuilds name paths the way the live transcript did. `/resume`
+/// replays the whole conversation through this function, so a saved session
+/// keeps the workspace-relative labels and locale its cards were shown with.
+pub fn history_cells_from_message_in_workspace(
+    msg: &Message,
+    messages: &[Message],
+    workspace: &Path,
+    locale: Locale,
+) -> Vec<HistoryCell> {
     // Model-facing Operate contract; the live receipt is the goal line.
     if codewhale_engine::runtime_handoff::is_operate_contract_message(msg) {
         return Vec::new();
@@ -1015,6 +1028,30 @@ pub fn history_cells_from_message_with_results(
                 cells.push(HistoryCell::Tool(ToolCell::DataDisplay(
                     DataDisplayCell::from_history(block, input, messages),
                 )));
+            }
+            ContentBlock::ToolUse { name, input, .. } => {
+                let restored = block
+                    .tool_call_key()
+                    .filter(|key| !key.as_str().trim().is_empty())
+                    .and_then(|key| {
+                        messages
+                            .iter()
+                            .flat_map(|message| &message.content)
+                            .find_map(|candidate| match candidate {
+                                ContentBlock::ToolResult {
+                                    content, is_error, ..
+                                } if candidate.tool_call_key() == Some(key) => {
+                                    Some(crate::tui::tool_routing::RestoredToolResult {
+                                        content: content.as_str(),
+                                        is_error: *is_error,
+                                    })
+                                }
+                                _ => None,
+                            })
+                    });
+                cells.push(crate::tui::tool_routing::restored_tool_cell(
+                    name, input, restored, workspace, locale,
+                ));
             }
             _ => {}
         }

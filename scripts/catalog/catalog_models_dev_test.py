@@ -307,6 +307,9 @@ class SeedGeneratorTests(unittest.TestCase):
         self.assertIn("seed render", proc.stderr)
 
     def test_lock_refuses_missing_rows_and_curated_rows_upstream_now_lists(self) -> None:
+        proc = self.lock_cmd()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        previous_lock = self.lock.read_bytes()
         upstream = json.loads(json.dumps(UPSTREAM_FIXTURE))
         del upstream["providers"]["moonshotai"]["models"]["glm-5.2"]
         upstream["providers"]["moonshotai"]["models"]["kimi-old"] = {"id": "kimi-old"}
@@ -315,6 +318,10 @@ class SeedGeneratorTests(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("does not list GLM-5.2", proc.stderr)
         self.assertIn("kimi-old: curated, but upstream", proc.stderr)
+        self.assertEqual(self.lock.read_bytes(), previous_lock)
+        self.lock.unlink()
+        proc = self.lock_cmd()
+        self.assertNotEqual(proc.returncode, 0)
         self.assertFalse(self.lock.exists())
 
     def test_render_refuses_a_curated_row_present_in_the_lock(self) -> None:
@@ -411,6 +418,78 @@ class SeedDiscoverTests(unittest.TestCase):
 
 
 class CommittedSeedTests(unittest.TestCase):
+    def test_committed_selection_accepts_upstream_curation_transitions(self) -> None:
+        sys.path.insert(0, str(ROOT / "scripts" / "catalog"))
+        import catalog_models_dev as mod
+
+        spec = mod.load_seed_spec(ROOT / "scripts/catalog/models_dev_seed.toml")
+        spec["providers"] = [
+            p for p in spec["providers"]
+            if p["id"] in {"openrouter", "stepfun", "orcarouter", "zai"}
+        ]
+        spec["canonical"] = []
+        retired = "dots-studio/dots-3-note-preview:free"
+        upstream = {"models": {}, "providers": {}}
+        for provider in spec["providers"]:
+            for model in provider["models"]:
+                if model.get("curated"):
+                    continue
+                if provider["id"] == "openrouter" and model["id"] == retired:
+                    continue
+                pid, mid = mod.upstream_ref(provider, model)
+                if (pid, mid) == ("zai", "GLM-5.4"):
+                    mid = "glm-5.4"
+                upstream["providers"].setdefault(pid, {"models": {}})["models"][mid] = {"id": mid}
+        promoted = {
+            ("stepfun", "step-5"): {
+                "id": "step-5",
+                "name": "Step 5",
+                "open_weights": False,
+                "reasoning_options": [{"type": "effort", "values": ["low", "medium", "high", "xhigh", "max"]}],
+                "limit": {"context": 1000000, "output": 65536},
+                "cost": {"input": 1.05, "output": 3.0},
+            },
+            ("orcarouter", "deepseek/deepseek-v4.1-flash-1017"): {
+                "id": "deepseek/deepseek-v4.1-flash-1017",
+                "attachment": True,
+                "modalities": {"input": ["text", "image"], "output": ["text"]},
+                "cost": {"input": 0.075, "output": 0.3},
+            },
+            ("zai", "GLM-5.4"): {
+                "id": "glm-5.4",
+                "limit": {"context": 1000000, "output": 131072},
+                "modalities": {"input": ["text", "image", "video", "pdf"], "output": ["text"]},
+            },
+        }
+        for (pid, _), row in promoted.items():
+            upstream["providers"].setdefault(pid, {"models": {}})["models"][row["id"]] = row
+        raw = json.dumps(upstream).encode()
+        lock, errors = mod.build_seed_lock(spec, upstream, raw, "2026-12-08T00:00:00Z")
+        self.assertEqual(errors, [])
+        self.assertEqual(lock["source"]["sha256"], hashlib.sha256(raw).hexdigest())
+        self.assertIn("glm-5.4", lock["providers"]["zai"])
+        self.assertNotIn("GLM-5.4", lock["providers"]["zai"])
+        rendered = mod.render_seed(spec, lock, {"revision": "fixture"})
+        self.assertEqual(rendered, mod.render_seed(spec, lock, {"revision": "fixture"}))
+        seed = json.loads(rendered)
+        defaults = {
+            "openrouter": "deepseek/deepseek-v4-pro",
+            "stepfun": "step-5",
+            "orcarouter": "deepseek/deepseek-v4.1-flash-1017",
+            "zai": "GLM-5.3",
+        }
+        self.assertEqual({p["id"]: p["default"] for p in spec["providers"]}, defaults)
+        for (pid, wire_id), row in promoted.items():
+            expected = {**row, "id": wire_id}
+            if defaults[pid] == wire_id:
+                expected["default"] = True
+            self.assertEqual(seed["providers"][pid]["models"][wire_id], expected)
+        self.assertNotIn("glm-5.4", seed["providers"]["zai"]["models"])
+        self.assertNotIn(retired, seed["providers"]["openrouter"]["models"])
+        for pid, default in defaults.items():
+            models = seed["providers"][pid]["models"]
+            self.assertEqual([mid for mid, row in models.items() if row.get("default")], [default])
+
     def test_committed_seed_is_the_rendered_seed(self) -> None:
         proc = run_script("seed", "render", "--check")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)

@@ -10,6 +10,7 @@
 - 面向用户使用“智能体”；只有说明父子关系、代码结构或协议时才使用“子智能体”。`worker`、`subagent`、`lane` 等标识符按源码保留。
 - 简体与繁体分别审校，不把字符转换当作完整翻译。繁体语言包仍待母语者审核；键和占位符检查通过不代表自然度或地区用语已经合格。
 - 同一概念在同一文档内使用同一译法。根据上下文区分模型 token 与认证令牌、会话与对话、凭据与回执、智能体与网络代理。
+- 本表与正文冲突时以本表为准；修译法时同一次改动内改完同义异形，并同步正文中指向被改标题的锚点链接。
 - 译文不能扩大权限、削弱拒绝条件、把未知说成成功，或把尚未实现、仅本地验证的行为说成已上线。
 - 英文源码与实现冲突时，应修正共同来源并同步译文，不以翻译悄悄消解冲突。
 
@@ -30,6 +31,7 @@
 | Tasks panel | 任务面板 | 任務面板 | 替代面向用户的 Workbar／工作栏名称；配置键不变。 |
 | Settings | 设置 | 設定 | 设置界面；简体中的配置文件内容称“配置”。 |
 | Thinking | 思考 | 思考 | 思考强度设置；模型类别中的 reasoning model 仍可译为推理模型。 |
+| Reasoning effort | 思考强度 | 思考強度 | 对应 `/effort`（别名 `/thinking`）与 wire 字段 `reasoning_effort`；不要译为“推理强度”。 |
 | Constitution | 宪章 | 憲章 | 不用“宪法”“教义”等法律或宗教类比；宪章不能授予运行时权限。 |
 | Repository law | 仓库保护规则 | 儲存庫保護規則 | 保留源码中的 `repo_law` 等标识符。 |
 | Allow once | 仅允许本次 | 僅允許一次 | 审批选项。 |
@@ -46,7 +48,8 @@
 | Runtime | 运行时 | 執行階段 |
 | Session | 会话 | 工作階段 |
 | Conversation | 对话 | 對話 |
-| Turn | 回合 | 回合 |
+| Turn | 回合 | 回合 | 一次请求—响应循环；不要译为“轮次”。 |
+| Pass | 轮次 | 輪次 | 同一任务的多遍评审或生成（如 `--max-passes`），与 Turn 分开计数。 |
 | Provider | 提供商 | 供應商 |
 | Model route | 模型路由 | 模型路由 |
 | Context window | 上下文窗口 | 上下文視窗 |
@@ -72,8 +75,44 @@
 | Worktree | 工作树 | 工作樹 |
 | Usage（token／费用） | 用量 | 用量 |
 | Diff | diff | diff |
+| Account | 账号 | 帳號 | 不用“账户”“帐号”。 |
+| Gate | 门禁 | 門禁 | 准入或验证的关卡，不用“关卡”“闸门”；通知的 attention gate 另作“门控”。 |
+| Posture（权限） | 姿态 | 姿態 | 与 permission 连用；不用“档位”（档位留给 Thinking tier 等分级）。 |
+| Artifact | 产物 | 產物 | 不用“工件”“制品”。 |
+| Transcript | 对话记录 | 對話記錄 | 语音转写仍是“转录”。 |
+| Composer | 输入框 | 輸入框 | 其他界面元素另行标注时保留其专名。 |
+| Modal | 弹窗 | 彈窗 | 与 dialog（对话框）区分。 |
+| Overlay | 覆盖层 | 覆蓋層 | 不用“叠加层”“浮层”。 |
+| Panel | 面板 | 面板 | pane 才是“窗格”，bar 才是“栏”。 |
+| Envelope（协议） | 信封 | 信封 | 不用“包络”（信号处理）。 |
+| Invariant | 不变量 | 不變量 | 不用“不变式”。 |
+| Checkpoint | 检查点 | 檢查點 | 断点（breakpoint）另计。 |
+| Quota | 配额 | 配額 | 额度（allowance、credit）另计。 |
+| Subscription | 订阅 | 訂閱 | 计费套餐（plan）另作“套餐”。 |
+| Billing | 计费 | 計費 | 不用“结算”“账单”。 |
+| Roster | 名册 | 名冊 | 名单（list、allowlist）另计。 |
+| Finding | 发现项 | 發現項 | 审查产出的问题条目。 |
+| Setup（首次配置） | 设置向导 | 設定精靈 | 初始化（initialize）另计。 |
+| Delegation | 委派 | 委派 | 动词 delegate 视语境可为“委托”。 |
+| Onboarding | 引导 | 引導 | 不用“入门”“上手”。 |
+| Streaming | 流式 | 串流 | 不用“流式传输”。 |
+| Rate limit | 限流 | 限流 | 不用“速率限制”。 |
+| Feature flag | 功能开关 | 功能開關 | 不用“特性开关”“功能标志”。 |
+| Verifier | 验证器 | 驗證器 | validator 才是“校验器”。 |
+| Wire protocol | 线协议 | 線協議 | 不用“传输协议”（transport protocol）。 |
+| Endpoint | 端点 | 端點 | 不用“接口地址”。 |
+| Registry | 注册表 | 註冊表 | 不用“登记表”。 |
+| Digest（哈希） | 摘要 | 摘要 | 文件哈希时才用“指纹”。 |
+| Slot | 槽位 | 槽位 | 并发位、Fleet 位置。 |
 
 “回执”指关于执行结果的记录，不是付款收据。“凭据”指认证材料，不是执行证据。
+
+容易撞车的几组：
+
+- “档位”留给 Thinking tier 等分级，权限 posture 一律作“姿态”。
+- “负载”指系统负载，协议 payload 作“载荷”。
+- “名单”涵盖 list 与 allowlist，Fleet roster 作“名册”。
+- “转录”指语音转写，会话 transcript 作“对话记录”。
 
 ## 地区用语
 

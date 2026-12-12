@@ -616,13 +616,20 @@ fn base_source_entries(
                 Some(5),
             ));
             let locale = codewhale_localization::resolve_locale(locale_tag);
+            let root = codewhale_engine::project_context::instruction_notice_root(
+                workspace,
+                &assembly.notices,
+            );
             for notice in assembly.notices.iter().filter(|notice| notice.is_loss()) {
                 builder.push(SourceEntry::diagnostic(
                     SourceKind::ProjectContextWarning,
-                    format!("Instruction source: {}", notice.label()),
+                    format!(
+                        "Instruction source: {}",
+                        notice.label_at_root(root.as_deref())
+                    ),
                     notice.path.as_ref().map(|path| path.display().to_string()),
                     ActivationReason::RuntimeState,
-                    notice.render(locale),
+                    notice.render_at_root(locale, root.as_deref()),
                     0,
                     Some(5),
                 ));
@@ -724,15 +731,25 @@ fn base_source_entries(
         CountingConfidence::High,
         Some(3),
     ));
-    builder.push(SourceEntry::text(
-        SourceKind::AuthorityRecap,
-        "Authority recap",
-        None,
-        ActivationReason::AlwaysOn,
-        codewhale_engine::prompts::effective_authority_recap(),
-        CountingConfidence::High,
-        Some(1),
-    ));
+    if let Some(recap) = codewhale_engine::prompts::authority_recap_trailer() {
+        builder.push(SourceEntry::text(
+            SourceKind::AuthorityRecap,
+            "Authority recap",
+            None,
+            ActivationReason::AlwaysOn,
+            recap,
+            CountingConfidence::High,
+            Some(1),
+        ));
+    } else {
+        builder.push(SourceEntry::omitted(
+            SourceKind::AuthorityRecap,
+            "Authority recap",
+            None,
+            Some(1),
+            "omitted because the active base-prompt constitution override does not declare ### Whose word wins",
+        ));
+    }
     builder.push(SourceEntry::text(
         SourceKind::EnvironmentBlock,
         "Runtime environment",
@@ -1581,5 +1598,57 @@ mod tests {
         let rendered = serde_json::to_string(&vec![tool]).expect("serialize tool");
 
         assert!(rendered.contains("read_file"));
+    }
+
+    #[test]
+    fn context_report_omits_authority_recap_for_override_without_whose_word_wins() {
+        const PROBE_ENV: &str = "CODEWHALE_TEST_CONTEXT_REPORT_OVERRIDE_PROBE";
+        if std::env::var_os(PROBE_ENV).is_some() {
+            let tmp = tempdir().expect("tempdir");
+            let config_dir = tmp.path().join("config");
+            let prompts_dir = config_dir.join("prompts");
+            fs::create_dir_all(&prompts_dir).expect("mkdir prompts");
+            fs::write(
+                prompts_dir.join("constitution.md"),
+                "# Custom Companion\n\nFollow the user carefully.\n",
+            )
+            .expect("write constitution override");
+            let applied = codewhale_engine::prompts::load_config_dir_prompt_overrides(&config_dir);
+            assert_eq!(applied, vec!["constitution"]);
+
+            let config = Config::default();
+            let report = build_headless_context_report(&config, tmp.path());
+            let entry = report
+                .entries
+                .iter()
+                .find(|entry| entry.source_kind == SourceKind::AuthorityRecap)
+                .expect("authority recap entry");
+            assert_eq!(entry.activation_reason, ActivationReason::Omitted);
+            assert_eq!(entry.estimated_tokens, 0);
+            assert!(
+                entry
+                    .truncation_reason
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("### Whose word wins")),
+                "unexpected omission reason: {:?}",
+                entry.truncation_reason
+            );
+            return;
+        }
+
+        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .arg("--exact")
+            .arg("context_report::tests::context_report_omits_authority_recap_for_override_without_whose_word_wins")
+            .arg("--test-threads=1")
+            .env(PROBE_ENV, "1")
+            .env(codewhale_engine::prompts::BASE_PROMPT_OVERRIDE_OPT_IN_ENV, "1")
+            .output()
+            .expect("run context_report override probe");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("running 1 test"),
+            "probe failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
     }
 }

@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      # Read release-candidate.yml runs for the RC receipt check below.
+      # Read release-candidate.yml and ci.yml runs for the RC and full CI receipt checks below.
       actions: read
     outputs:
       tag: ${{ steps.release.outputs.tag }}
@@ -128,6 +128,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ steps.release.outputs.sha }}
         run: ./scripts/release/require-rc-receipt.sh "${GITHUB_REPOSITORY}" "${SHA}"
+      - name: Require a green full CI receipt for this exact SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.release.outputs.sha }}
+        run: ./scripts/release/require-full-ci-receipt.sh "${GITHUB_REPOSITORY}" "${SHA}"
       - name: Refuse an existing public asset set
         env:
           GH_TOKEN: ${{ github.token }}
@@ -435,7 +440,7 @@ jobs:
         run: node repo/scripts/release/ensure-release-assets-absent.js "${GITHUB_REPOSITORY}" "${TAG}"
       # Upload into a DRAFT: 34 sequential uploads that die halfway must leave
       # nothing public (and nothing a rerun's immutability guard refuses).
-      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           tag_name: ${{ needs.resolve.outputs.tag }}
           name: Codewhale ${{ needs.resolve.outputs.tag }}
@@ -450,8 +455,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.resolve.outputs.tag }}
         run: |
+          chmod +x artifacts/codewhale-linux-x64
           node repo/scripts/release/verify-release-inventory.js \
             --draft --asset-dir artifacts --publish \
+            --verify-signature-bin artifacts/codewhale-linux-x64 \
             "${GITHUB_REPOSITORY}" "${TAG}"
 
   # CNB tag pushes start its public binary pipeline, so mirror only after
@@ -513,20 +520,34 @@ jobs:
       - name: Test npm wrapper
         working-directory: npm/codewhale
         run: npm test
+      - name: Require clean release tag checkout before packing npm payload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/release/require-release-tag-checkout.sh "${{ needs.resolve.outputs.version }}"
+      - name: Pack and verify exact npm release payload
+        env:
+          CODEWHALE_FORCE_DOWNLOAD: "1"
+          CODEWHALE_GITHUB_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/release/npm-wrapper-smoke.js \
+            --pack-and-verify \
+            --package-dir npm/codewhale \
+            --pack-dir "${RUNNER_TEMP}/npm-pack" \
+            --write-tarball-path "${RUNNER_TEMP}/npm-tarball.txt"
       - name: Publish npm wrapper with trusted publishing
         working-directory: npm/codewhale
         env:
-          # npm runs prepublishOnly in this step; that guard revalidates the
-          # public GitHub Release and therefore needs the same read token as
-          # the explicit asset gate above.
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ needs.resolve.outputs.prerelease }}
         run: |
           set -euo pipefail
+          tarball="$(cat "${RUNNER_TEMP}/npm-tarball.txt")"
+          test -f "${tarball}"
           if [[ "${PRERELEASE}" == "true" ]]; then
-            npm publish --access public --tag next
+            npm publish "${tarball}" --access public --tag next
           else
-            npm publish --access public
+            npm publish "${tarball}" --access public
           fi
 
   crates:

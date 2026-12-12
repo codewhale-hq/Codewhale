@@ -5,7 +5,7 @@ Runtime API. The package is intentionally transport-only: it never bypasses the
 Rust runtime, sandbox, approvals, provider configuration, or Runtime execution
 ledger.
 
-Version 0.10.3 wraps Fleet operations, read-only thread event streaming and
+Version 0.10.5 wraps Fleet operations, read-only thread event streaming and
 client-executed dynamic-tool result delivery.
 It does **not** provide thread creation/resume, turn start/steer/interrupt,
 approval, clarification or model discovery helpers. Those operations already

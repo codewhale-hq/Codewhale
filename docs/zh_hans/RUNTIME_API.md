@@ -115,7 +115,7 @@ Drive 保留现有 Runtime/控制权限，但不能铸造、列举或撤销设�
 - 匹配复用 TUI 模糊 `@file` 发现/排序：先按大小写不敏感的路径前缀匹配，再按子串匹配，
   每组内按字母顺序排列。这不是 glob、子序列、内容或语义搜索，也不应用 TUI 的
   个人 frecency 加权。
-- 发现过程共享输入区的忽略策略，包括 `.ignore` 与 `.deepseekignore`、始终可发现的
+- 发现过程共享输入框的忽略策略，包括 `.ignore` 与 `.deepseekignore`、始终可发现的
   AI 目录，以及有界的、被隐藏或被 gitignore 的本地引用兜底。与 TUI 中一样，
   对 `.agents`、`.claude`、`.cursor`、`.deepseek` 的特殊遍历会有意绕过忽略规则。
   忽略文件不是保密边界。
@@ -129,7 +129,7 @@ Drive 保留现有 Runtime/控制权限，但不能铸造、列举或撤销设�
 操作可能在该预算之后才完成。每次请求都会重新扫描；没有新的索引或缓存。
 这个只读端点不会改动会话，也不会改动被固定下来的模型提示词/工具前缀。
 
-### 工作区文件与会话工件
+### 工作区文件与会话产物
 
 原生客户端通过三条需认证的路由浏览并编辑
 服务器配置的工作区。它们直接读写工作区；没有第二套文件存储、缓存或索引，
@@ -150,7 +150,7 @@ Drive 保留现有 Runtime/控制权限，但不能铸造、列举或撤销设�
   `limit` 默认为 256 KiB。大于 16 MiB 的文件以 413 拒绝；目录是 400；
   链接是 403；文件缺失是 404。
 - `PUT /v1/workspace/files`，请求体为 `{"path", "content", "encoding"?,
-  "expected_revision"?}`，经由 Fleet 工件所使用的同一个受限打开器
+  "expected_revision"?}`，经由 Fleet 产物所使用的同一个受限打开器
   原子地写入一个文件。`encoding` 为 `utf-8`（默认）或 `base64`；
   超过 4 MiB 的请求体返回 413。新建文件**不需要**
   `expected_revision`（并会在工作区内创建缺失的父目录）；覆盖写入则要求
@@ -168,7 +168,7 @@ Drive 保留现有 Runtime/控制权限，但不能铸造、列举或撤销设�
 任何 `/v1/*` 路由一样使用运行时 bearer 令牌；它们不查询模型的工具权限姿态，
 因为调用方是已认证的操作者，而不是模型。
 
-会话工件是会话记录为 `ArtifactRecord` 的超大工具输出
+会话产物是会话记录为 `ArtifactRecord` 的超大工具输出
 （`crates/tui/src/artifacts.rs`），存储在
 `sessions/<id>/artifacts/` 下：
 
@@ -176,14 +176,14 @@ Drive 保留现有 Runtime/控制权限，但不能铸造、列举或撤销设�
   `id`、`kind`、`tool_call_id`、`tool_name`、`created_at`、`byte_size`、
   `preview` 以及相对于会话的 `path`。
 - `GET /v1/sessions/{id}/artifacts/{artifact_id}?offset=&limit=` 读取单个
-  工件，使用与工作区文件读取相同的窗口、`revision` 与 `encoding` 契约。
+  产物，使用与工作区文件读取相同的窗口、`revision` 与 `encoding` 契约。
   存储路径为绝对路径或逃出会话目录的记录返回 403；记录对应的文件已消失时返回 404。
 
 这些路由只提供 SavedSession 索引到的内容（外加不可变的图片证据）。运行时回合的
 溢出（spill）通过下文的回合路由读取。未绑定的运行时线程，其引擎根本没有
 SavedSession 索引，所以对它的溢出而言，回合记录是唯一入口。
 
-#### 回合工件
+#### 回合产物
 
 回合把它产出的东西，以类型化引用的形式记录在它的条目和回合自身上。构建这些引用
 不做任何扫描。每条事实都记录在写入字节的地方：
@@ -206,7 +206,7 @@ tree id 做 diff。不涉及第二个存储、快照或事件。
 | `size` | 字节大小。文件已删除时不存在。 |
 | `revision` | 整个内容的 SHA-256 十六进制值。它就是 `GET /v1/workspace/files/read` 报告为 `revision` 的值，而 file-revert 的 `expected_hash` 是 `sha256:` + `revision`。文件已删除时，或 delta blob 超过 16 MiB 时不存在。 |
 | `content_type` | 对 `media`：确切的媒体类型。 |
-| `session_id` | 对 `tool_output` 与 `media`：拥有这些字节的工件会话。 |
+| `session_id` | 对 `tool_output` 与 `media`：拥有这些字节的产物会话。 |
 | `item_id`、`tool_call_id`、`tool_name` | 写入它的那次工具调用。只在工作区 delta 中看到的改动没有这些字段。 |
 | `source` | `tool_mutation`、`tool_output_spill`、`tool_media` 或 `workspace_changed_during_turn`。 |
 | `restore_snapshot_id` | 一个 `POST /v1/threads/{id}/file-revert` 在此线程上对该路径接受的恢复点：记录在本回合 `workspace_snapshots` 上的某个回执的 `tree_id`，因此无论线程是否绑定到已保存会话，它都归该线程所有。对工具写入，它是该调用的 `tool` 回执；对 delta 改动，它是回合的 `pre_turn` 回执。回合没有记录此类回执时不存在。 |
@@ -274,18 +274,18 @@ delta 意味着什么，以及它看不到什么：
   - `revision` 选择回合的某个条目记录过的中间修订。默认是该引用自己的修订。
   - 当工作区仍持有记录的修订时，`file` 从工作区提供（`current: true`）。
     否则来自回合的 post-turn 快照（`current: false`）。
-  - `tool_output` 或 `media` 引用在写入方使用的会话工件根下读取。适用与会话
+  - `tool_output` 或 `media` 引用在写入方使用的会话产物根下读取。适用与会话
     路由相同的限制、图片清单与完整性检查。
 
 | 状态 | 何时 |
 | --- | --- |
-| 404 | 未知的线程、回合或工件 id，或本回合从未记录过的 `revision`。 |
-| 409 | 文件记录的修订既不在工作区也不在快照存储中（快照在每个工作区超过 50 个或 7 天后被修剪），或会话工件的字节不再哈希为记录的修订。消息会给出当前修订。 |
-| 410 | 回合删除了该文件（用 `file-revert` 和 `restore_snapshot_id` 恢复它），或会话工件的字节已被修剪。 |
+| 404 | 未知的线程、回合或产物 id，或本回合从未记录过的 `revision`。 |
+| 409 | 文件记录的修订既不在工作区也不在快照存储中（快照在每个工作区超过 50 个或 7 天后被修剪），或会话产物的字节不再哈希为记录的修订。消息会给出当前修订。 |
+| 410 | 回合删除了该文件（用 `file-revert` 和 `restore_snapshot_id` 恢复它），或会话产物的字节已被修剪。 |
 | 413 | 内容超过 16 MiB。 |
 | 403 | 符号链接，或逃出其根的引用。 |
 
-Fleet 回执工件保留自己的路由
+Fleet 回执产物保留自己的路由
 （`GET /v1/fleet/runs/{run_id}/receipts/{task_id}/evidence`）。
 
 ### 一个工具调用实际改了什么
@@ -349,7 +349,7 @@ Fleet 回执工件保留自己的路由
 才会包含 `account_id` 与 `session_id`；公开的 bootstrap 响应仍然可用，但会报告
 `signed_out`。未登录状态下的本地 Work 仍然受支持，并且绝不会隐式分配云端算力。
 
-`--stdio` 使用换行分隔的 RPC；请求 ID 为字符串或有符号 64 位整数，输出不含 `jsonrpc`。客户端接收 `initialize` 结果后发送不带 ID 的 `initialized` 通知，再提交业务请求。服务端在 initialize 成功时提交初始化，initialized 无授权效果；重复初始化和 initialize 之前的业务请求拒绝。无有效 envelope 的消息丢弃，不编造 null-ID 错误响应。可以在不消耗模型 token 的情况下探测它：
+`--stdio` 使用换行分隔的 RPC；请求 ID 为字符串或有符号 64 位整数，输出不含 `jsonrpc`。客户端接收 `initialize` 结果后发送不带 ID 的 `initialized` 通知，再提交业务请求。服务器在 initialize 成功时提交初始化，initialized 无授权效果；重复初始化和 initialize 之前的业务请求拒绝。无有效 envelope 的消息丢弃，不编造 null-ID 错误响应。可以在不消耗模型 token 的情况下探测它：
 
 ```bash
 printf '%s\n' \
@@ -448,8 +448,8 @@ owner 的 `shutdown` 会停止监听、关闭所有
 
 ### 中断一个回合
 
-`thread/message` 会持续流式传输，直到回合进入终态，这可能
-耗时数分钟。在回合流式传输期间，读取循环会继续轮询 stdin，因此
+`thread/message` 会持续流式，直到回合进入终态，这可能
+耗时数分钟。在回合流式期间，读取循环会继续轮询 stdin，因此
 客户端可以发送：
 
 ```json
@@ -457,7 +457,7 @@ owner 的 `shutdown` 会停止监听、关闭所有
 ```
 
 运行时会收到请求去中断该回合
-（`POST /v1/threads/{id}/turns/{turn_id}/interrupt`）。当该线程没有回合在流式传输时，
+（`POST /v1/threads/{id}/turns/{turn_id}/interrupt`）。当该线程没有回合在流式时，
 回复会带上 `interrupted: false`——这不是错误，只是没有可停止的东西。被中断的
 `thread/message` 随后会以 `turn interrupted` 错误失败，并且它的回复会写在
 中断自身回复之前，因为在该回合回退（unwind）之前，写入方由它独占。
@@ -637,7 +637,7 @@ stdio 探针针对一份一次性配置运行，因此它从不读取真实密�
 
 ACP 以换行分隔的 stdio JSON-RPC 投影现有 RuntimeThreadManager 与 Engine。
 它不再维护独立的提供商/工具回合循环、可执行注册表、提示词组合器或会话写入器。
-服务端加载实际选定的配置、profile 与插件发现结果；每个提示词复用规范线程、
+服务器加载实际选定的配置、profile 与插件发现结果；每个提示词复用规范线程、
 Core 回合、事件时间线、审批等待器和完整 Engine 会话快照。
 
 编辑器接口支持 `initialize`、`session/new`、`session/list`、`session/load`
@@ -669,8 +669,8 @@ terminal 支持、操作者允许 `allow_shell`；指定的外部沙箱不可用
 `serve --acp` 附着到正在运行的 Runtime owner 时（见下文），其回合使用该 owner 的 MCP 池，
 其中包含同一工作区其他会话在运行时启动的服务器。内置工具覆盖会移除整个兼容别名族。
 最终派发再次校验 profile；伪造别名、hook 改写或目录中缺失的工具不能绕过限制。
-Full Access 下 Plan 仍只读。Full Access 与普通审批姿态是服务端拥有的只读选项，
-编辑器不能放宽。`approval_policy = "never"` 不是 ACP 审批姿态，服务端会拒绝
+Full Access 下 Plan 仍只读。Full Access 与普通审批姿态是服务器拥有的只读选项，
+编辑器不能放宽。`approval_policy = "never"` 不是 ACP 审批姿态，服务器会拒绝
 以该配置启动，而不是把它当作 Ask 提供。Core 的类型化规则、严格 hooks、仓库约束、Headless Auto-Review
 与硬性下限仍生效；工作区写入不享受免审批例外，需要 guardian 的裁决会明确拒绝。
 
@@ -701,7 +701,7 @@ owner 关闭或无法产生终态的存储故障会明确报错，不会重新�
 `codewhale serve --http`），ACP 通过其本地控制套接字以经过身份校验的访客身份
 附着到该 owner，并用 owner 的存储服务编辑器。该 owner 退出时，ACP 进程以说明
 该退出的错误结束；待决操作的结果可能不确定，且不会重放。存储已由另一个 ACP
-服务端持有时，第二个 `codewhale serve --acp` 在启动时拒绝，第一个继续服务。
+服务器持有时，第二个 `codewhale serve --acp` 在启动时拒绝，第一个继续服务。
 会话绑定另一 Runtime 存储时也拒绝；ACP 不把活跃会话复制到随机存储。它也不向
 编辑器提供全部 `/v1/*` 引导、任务或控制方法；完整运行时 API 请使用
 `codewhale app-server --http`。
@@ -767,7 +767,7 @@ codewhale doctor --json
 | `sandbox.available` | bool | 该操作系统上是否支持沙箱 |
 | `sandbox.kind` | string or null | 沙箱种类（例如 `"macos_seatbelt"`） |
 | `storage.spillover.path` / `.present` / `.count` | — | 工具输出溢出目录 |
-| `storage.stash.path` / `.present` / `.count` | — | 输入区暂存区 |
+| `storage.stash.path` / `.present` / `.count` | — | 输入框暂存区 |
 
 ### 示例
 
@@ -875,7 +875,7 @@ bearer 与 Runtime 令牌 header 客户端保持其既有行为。暂时性的�
 有上限的退避重试；HTTP 401/403 会停止票据重试，直到打开新的会话。
 
 内嵌客户端提供一个响应式线程/搜索侧栏、Runtime 拥有的
-会话事实、转录与工具回执，以及底部输入区。它可以
+会话事实、转录与工具回执，以及底部输入框。它可以
 创建、选择、重命名与归档线程；为新线程选择提供商与模型
 而不改变 Runtime 默认值；启动或引导回合；中断
 工作；解决审批；并回答 Runtime 的用户输入请求。选择某个线程时
@@ -890,10 +890,10 @@ bearer 与 Runtime 令牌 header 客户端保持其既有行为。暂时性的�
 `tool_call.canceled` 或 `tool_call.timeout` 发布。
 
 既有线程的模型、模式、权限姿态、工作区与分支在该客户端中
-仅作展示。Files/Changes、PTY/终端、预览、工件、
+仅作展示。Files/Changes、PTY/终端、预览、产物、
 提供商登录或全局默认值切换、Fleet 创建，以及
 撤销/重试/恢复控件都没有内置在这个页面里。原生桌面
-客户端通过本文记录的工作区文件、回合工件、终端与工作区恢复路由提供它们。
+客户端通过本文记录的工作区文件、回合产物、终端与工作区恢复路由提供它们。
 
 ### 移动端控制页
 
@@ -952,7 +952,7 @@ Runtime 复用现有的 HTTP/SSE 表面提供宿主机管理与回环兑换（�
   新线程保存的工具结果与实时回执一样脱敏：`request_user_input` 的回答记为
   `User input submitted`，已配置的凭据被遮蔽。`GET /v1/sessions/{id}` 仍返回未脱敏的内容。
 - `GET /v1/sessions/{id}/artifacts` 与 `GET /v1/sessions/{id}/artifacts/{artifact_id}?offset=&limit=`
-  （参见上文的工作区文件与会话工件；运行时回合的溢出通过
+  （参见上文的工作区文件与会话产物；运行时回合的溢出通过
   `GET /v1/threads/{id}/turns/{turn_id}/artifacts/{artifact_id}` 读取）
 - `POST /v1/sessions`（`{ "thread_id": string, "title"?: string }`）把线程导出为
   已保存会话。它是幂等的：只写入 id 由该线程派生的那份文档，第一次创建它（`201`），
@@ -1016,7 +1016,7 @@ Runtime 前缀恢复验证与后续写入所需的完整文档条件保持独立
 会话存储会在每次启动和每次 `codewhale serve` 启动时在后台修复。修复会为 Runtime
 存储中每个没有绑定任何会话的线程分配一个“Recovered:”会话。它会解除那些会话文档
 已消失的线程的绑定；这些线程随后从它们自己的回合加载。它会把不可读的文档、空的
-未绑定存储，以及没有任何会话引用的旧工件目录移到 `sessions/.set-aside/<run>/`，
+未绑定存储，以及没有任何会话引用的旧产物目录移到 `sessions/.set-aside/<run>/`，
 并在那里写入一份 `MANIFEST.jsonl`。不会删除任何东西。`GET /v1/sessions/repair`
 与 `codewhale doctor` 报告最近一次运行；`codewhale doctor --repair-sessions [--dry-run]`
 按需运行一次。
@@ -1223,17 +1223,17 @@ fork 还可能包含 `backtrack_depth_from_tail` 与 `dropped_turn_id`，而
 有效权限发生变化时，会在线程最新回合追加一个已完成的 `status` 条目，并发布
 `thread.permissions_changed` 事件（`from`、`to`、`source`）。
 
-当运行中的回合安装、启用、停用或移除插件时，引擎会等待扩展宿主完成激活或停用（针对包含原生代码的插件），并在当前回合立即刷新插件工具目录以供下一次模型请求使用（无需重启线程），同时向该回合追加一个已完成的 `status` 条目并发布 `thread.plugin_changed` 事件（`plugin`、`action`、`content_hash`、`decided_by`、`services`、`tools_added`、`tools_removed`）。
+当运行中的回合安装、启用、停用或移除插件时，引擎会等待插件宿主完成激活或停用（针对包含原生代码的插件），并在当前回合立即刷新插件工具目录以供下一次模型请求使用（无需重启线程），同时向该回合追加一个已完成的 `status` 条目并发布 `thread.plugin_changed` 事件（`plugin`、`action`、`content_hash`、`decided_by`、`services`、`tools_added`、`tools_removed`）。
 
 **回合**（线程内的）
 - `POST /v1/threads/{id}/turns`
 - `POST /v1/threads/{id}/turns/{turn_id}/steer` - 向进行中的回合注入引导。响应是一份描述实际发生了什么的回执，而不是描述尝试过什么的回执；参见 [引导送达](#引导送达)。
 - `POST /v1/threads/{id}/turns/{turn_id}/interrupt`
-- `GET /v1/threads/{id}/turns/{turn_id}/artifacts` - 回合产出了什么：类型化引用加上工作区 delta 状态。参见 [回合工件](#回合工件)。
-- `GET /v1/threads/{id}/turns/{turn_id}/artifacts/{artifact_id}?offset=&limit=&revision=` - 从工作区、post-turn 快照或会话工件目录读取一个引用。
+- `GET /v1/threads/{id}/turns/{turn_id}/artifacts` - 回合产出了什么：类型化引用加上工作区 delta 状态。参见 [回合产物](#回合产物)。
+- `GET /v1/threads/{id}/turns/{turn_id}/artifacts/{artifact_id}?offset=&limit=&revision=` - 从工作区、post-turn 快照或会话产物目录读取一个引用。
 - `POST /v1/threads/{id}/compact`（手动压缩）
 - `POST /v1/threads/{id}/undo` - 以去掉最后 N 个回合的方式 fork 线程（`{"depth": N}`，默认 0 = 仅最后一个回合）；返回 fork 出的线程以及 `original_user_text`，以便 GUI 预填输入框。改用 `{"turn_id": "turn_…"}` 时，指明要去掉的用户回合及其之后的所有回合，并优先于 `depth`；Runtime 在线程的恢复保护下解析它，因此其他客户端同时追加的回合不会移动切点。该回合不是此线程的用户回合时返回 `400`
-- `POST /v1/threads/{id}/fork-at-turn` - 在一个具名用户回合处 fork（`{"turn_id": "turn_…"}`，即 `GET /v1/threads/{id}` 报告的那个）。该 fork *保留*那个回合及其之前的每个回合，丢弃其后的回合；因此指名最后一个回合会保留整个对话。回执与 `/undo` 相同（`thread`、`original_user_text`、`original_user_images`），携带*第一个被丢弃*的用户回合的提示词——即接下来被问的是什么，即使中间夹着一个无提示词回合（如一次手动 `/compact`）——这样客户端可以把它放回输入区供编辑。源线程、它的会话文档与工作区都不受影响，也没有文件回滚：fork 是一个兄弟对话，而回退工作区会把随之留下的分支一起回退。客户端应当指名回合，而不是计算 `depth`——它们渲染的转录与这里裁剪的回合列表不是同一个列表（引导、仅图片提示词与注入的交接各自只位于一侧），一个差一的客户端计数会在回答 `201` 的同时 fork 错前缀。当该回合不是该线程的用户回合时返回 `400`。
+- `POST /v1/threads/{id}/fork-at-turn` - 在一个具名用户回合处 fork（`{"turn_id": "turn_…"}`，即 `GET /v1/threads/{id}` 报告的那个）。该 fork *保留*那个回合及其之前的每个回合，丢弃其后的回合；因此指名最后一个回合会保留整个对话。回执与 `/undo` 相同（`thread`、`original_user_text`、`original_user_images`），携带*第一个被丢弃*的用户回合的提示词——即接下来被问的是什么，即使中间夹着一个无提示词回合（如一次手动 `/compact`）——这样客户端可以把它放回输入框供编辑。源线程、它的会话文档与工作区都不受影响，也没有文件回滚：fork 是一个兄弟对话，而回退工作区会把随之留下的分支一起回退。客户端应当指名回合，而不是计算 `depth`——它们渲染的转录与这里裁剪的回合列表不是同一个列表（引导、仅图片提示词与注入的交接各自只位于一侧），一个差一的客户端计数会在回答 `201` 的同时 fork 错前缀。当该回合不是该线程的用户回合时返回 `400`。
 - `POST /v1/threads/{id}/patch-undo` - 回滚被丢弃回合改动过的文件，随后做同样的 fork（`{"depth": N}`）；除 fork 出的线程外还返回 `patch_result`（`files_restored`、`summary`、`snapshot_label`）。所有权、准入与中止规则，以及拒绝时的 `error.code` 取值，参见 [工作区恢复端点](#工作区恢复端点)。
 - `POST /v1/threads/{id}/file-revert` - 从线程拥有的一个恢复点中恢复恰好一个文件（`{"path", "snapshot_id", "expected_hash"}`）；永不 fork 对话。参见 [工作区恢复端点](#工作区恢复端点)。
 - `POST /v1/threads/{id}/retry` - 以去掉最后 N 个回合的方式 fork，并立即启动一个新回合（`{"depth": N, "prompt": "..."}`；`prompt` 覆盖原始用户文本，省略时复用后者）
@@ -1420,9 +1420,9 @@ Runtime 重启后，线程的授权保持暂停，匹配的调用会再次提示
   （否则返回 `409 not_in_auto_review`）；找不到目标时返回 `404`，已批准或
   不可批准时返回 `409`；成功后铸造一条绑定到精确 `(tool_name, call_digest)` 的
   一次性重试授权并返回 `{ ok, thread_id, grant }`，同时发出
-  `auto_review.retry_approved`。重试用完即失效，并仍走全部非 Auto-Review 关卡
+  `auto_review.retry_approved`。重试用完即失效，并仍走全部非 Auto-Review 门禁
   （在守护者审查时附带 `person_approved_retry`，守护者明确拒绝或不可用时仍阻断）。
-  子智能体与扩展调用不可创建、读取或消费重试授权。若所有者在场的交互式运行时
+  子智能体与插件调用不可创建、读取或消费重试授权。若所有者在场的交互式运行时
   触发阈值（连续 3 次阻断、累计 20 次阻断或连续 3 次审查不可用），会自动将线程的
   `permission_posture` 切至 `ask` 并发出 `auto_review.paused` 与 `thread.updated`。
 
@@ -1740,7 +1740,7 @@ direction 为空、等待 lead 计划、缺少凭据或有
 - `GET /v1/workspace/status`
 - `GET /v1/workspace/files/search?query=<partial>&limit=<1-100>`（参见上文的工作区文件建议）
 - `GET /v1/workspace/files?path=<dir>&limit=<1-2000>`、`GET /v1/workspace/files/read?path=<file>&offset=&limit=`
-  与 `PUT /v1/workspace/files`（参见上文的工作区文件与会话工件）
+  与 `PUT /v1/workspace/files`（参见上文的工作区文件与会话产物）
 - `GET /v1/modes`（参见对话模式）
 - `GET /v1/skills`
 - `GET /v1/skills/{name}` — 返回路由元数据（`source`、`invocation`、`aliases`、
@@ -1994,8 +1994,8 @@ POST 前保留预期指纹，并在响应及按键 GET 恢复时核对，之后�
   `hidden` 用于产品不对外宣传的行，以及 `shadowed_by` /
   `shadowed_aliases`，用于某个用户命令占用了内置命令的拼写的情况。
 
-  每个条目还携带输入区参数形态，按
-  TUI 输入区的计算方式算出，这样客户端就不必从 `usage`
+  每个条目还携带输入框参数形态，按
+  TUI 输入框的计算方式算出，这样客户端就不必从 `usage`
   重新推导它（#6230）：
   - `requires_argument` — usage 行提到了任何参数，无论是必需还是
     可选。
@@ -2004,12 +2004,12 @@ POST 前保留预期指纹，并在响应及按键 GET 恢复时核对，之后�
   - `composer_wants_trailing_space` — 接受该命令后会在其参数前
     留一个尾随空格。
   - `palette_runs_directly` — 命令面板在选择时直接运行该命令，
-    而不是把它粘进输入区。
+    而不是把它粘进输入框。
   - `show_in_empty_discovery` — 当斜杠菜单在无筛选文本下打开时
     列出该命令。
 
   用户命令从 `takes_arguments` 推导这些：它们的参数
-  永不是必需的，接受参数的模板会在输入区等待，
+  永不是必需的，接受参数的模板会在输入框等待，
   而不接受参数的模板则直接运行，且 `hidden` 模板不会出现在空
   发现结果中。
 
@@ -2065,7 +2065,7 @@ POST 前保留预期指纹，并在响应及按键 GET 恢复时核对，之后�
   `labels`（它添加的内容：`skill`、`connector`、`hook`、`command`、`tool`、`profile`）。插件条目另有 `adds`（`skills`、`connectors`、`hooks`、`commands`、
   `profiles`：只含名称），插件所添加的内容不会再作为独立条目重复列出。内置开关是带 `tier`、无 `labels` 的
   `plugin` 条目。`/v1/commands` 的行对插件添加的命令带有 `plugin_id`（与 `/v1/apps/plugins` 的 id 相同，即 `plugin:<id>` 条目），对从项目读取的命令带有 `workspace_sourced`；命令条目的 `plugin` 即该 id。某个所属路由失败时记入 `unavailable`，其余种类照常列出；`problems`
-  汇总各所属路由的加载警告。`adds` 中的名称是文件名，因此档案文件内部的 `id` 可能不同；通过扩展宿主注册的命令是 `source` 为 `plugin` 的条目。对已启用的插件，`adds.commands` 取自 `/v1/commands` 的行；其他插件以及 `hooks`、`profiles` 取自包内的文件名，每类最多 512 个，含控制字符的名称被略去，列表被截断时在 `problems` 中说明。钩子的行不带插件名，因此 `adds.hooks` 仍是文件名。`tool` 表示插件声明了原生或语言服务器组件；插件绘制的界面暂无标签。
+  汇总各所属路由的加载警告。`adds` 中的名称是文件名，因此档案文件内部的 `id` 可能不同；通过插件宿主注册的命令是 `source` 为 `plugin` 的条目。对已启用的插件，`adds.commands` 取自 `/v1/commands` 的行；其他插件以及 `hooks`、`profiles` 取自包内的文件名，每类最多 512 个，含控制字符的名称被略去，列表被截断时在 `problems` 中说明。钩子的行不带插件名，因此 `adds.hooks` 仍是文件名。`tool` 表示插件声明了原生或语言服务器组件；插件绘制的界面暂无标签。
 
 **钩子**
 - `GET /v1/hooks[?thread_id=...]` — `{workspace, enabled, hooks: [...],
@@ -2157,7 +2157,7 @@ Engine 0.10.4 为其他读取操作声明了该能力，对线程内的文件搜
   推送一个分支上的一个 commit（见下文 *Push*）；`POST /v1/git/branch`
   `{ "name", "create"? }`
 
-`POST /v1/worktrees/remove?thread_id=` 还会在当前运行时跟踪到启动目录与工作树重叠的运行中 shell 作业时，返回 `409 worktree_busy`。工作树删除与 API 作业启动使用和新轮次相同的准入锁；即使 HTTP 连接断开，也会持有保护直到修改完成。此保护覆盖同一个运行时管理器跟踪的作业；持久化客户端作业操作还会在共享存储中拦住重叠的未确认派发，包括 Engine 重启之后。启动目录不能证明命令后来切换到了哪里；脱离跟踪的后代进程、稍后独立启动的子代理以及其他运行时管理器或进程仍不在此保护范围内。这不是操作系统级的进程占用保留。
+`POST /v1/worktrees/remove?thread_id=` 还会在当前运行时跟踪到启动目录与工作树重叠的运行中 shell 作业时，返回 `409 worktree_busy`。工作树删除与 API 作业启动使用和新回合相同的准入锁；即使 HTTP 连接断开，也会持有保护直到修改完成。此保护覆盖同一个运行时管理器跟踪的作业；持久化客户端作业操作还会在共享存储中拦住重叠的未确认派发，包括 Engine 重启之后。启动目录不能证明命令后来切换到了哪里；脱离跟踪的后代进程、稍后独立启动的子智能体以及其他运行时管理器或进程仍不在此保护范围内。这不是操作系统级的进程占用保留。
 
 diff 与前置条件令牌的读取通过加固过的审阅命令运行（过滤器、fsmonitor、钩子、
 惰性抓取与 replace-objects 均被中和）。porcelain 状态使用普通 Git，与工作区的计数和
@@ -2280,7 +2280,7 @@ basename 校验（无分隔符、无 `..`），列表有上限，读取是
   云电脑属于 Apps 控制面（Managed Computer 的 ASCII Box），
   而不是 Core 内的第二套权威
 
-远程 Codewhale 就是一个带令牌的 `serve --http` 运行时——这就是
+远程 Codewhale 就是一个带令牌的 `app-server --http` 运行时——这就是
 整个附着模型。这些路由描述并探测它；它们永不在本地机器上执行
 远程请求。
 
@@ -2309,15 +2309,15 @@ basename 校验（无分隔符、无 `..`），列表有上限，读取是
   后缀契约：`send: true` 告诉客户端提交（空的 `text`
   加 `send: true` 意味着提交客户端当前的草稿）
 - `POST /v1/voice/control` `{ "composer": "draft text" }` — 辅助
-  听写，把输入区文本展示给模型；响应中的 `assisted: false` 意味着一个
-  免费的 ASR 后端（本地 whisper/Groq）处理了音频，且输入区上下文从未被看到
+  听写，把输入框文本展示给模型；响应中的 `assisted: false` 意味着一个
+  免费的 ASR 后端（本地 whisper/Groq）处理了音频，且输入框上下文从未被看到
 
 运行时拥有宿主麦克风与 ASR 分发——与 TUI 的 `/voice` 命令所运行的是同一套实现，只是无头运行。
 录音是每台主机一次阻塞式采集（请求串行化；输家得到
 `ok:false`/`no_speech`，而不是一个被争抢的设备）。提供商 ASR 惰性解析其
 密钥，因此本地 whisper 与 Groq 路径无需提供商认证即可工作。
 中间和最终转写均使用已选择的 ASR 后端。本地 whisper 或 Groq 失败时，
-错误保留在该后端；运行时不会把录音或输入区文本改发给当前模型提供商重试。
+错误保留在该后端；运行时不会把录音或输入框文本改发给当前模型提供商重试。
 如需使用该提供商，必须显式选择提供商 ASR。
 失败也是数据：`no_recorder`、`no_speech`、`no_provider_auth`、
 `transcription_failed`。`CODEWHALE_DISABLE_VOICE=1` 是操作者
@@ -2378,7 +2378,7 @@ basename 校验（无分隔符、无 `..`），列表有上限，读取是
 一个选择目录；非空列表并不证明该路由当前能服务请求。
 
 `lastCheck` 是本进程在该提供商上最近一次真实调用的结果，在有回合使用它之前不出现：
-回合完成后为 `{ "ok": true }`；提供商侧失败（网络、认证、授权、速率限制或
+回合完成后为 `{ "ok": true }`；提供商侧失败（网络、认证、授权、限流或
 HTTP 402 之类的额度用尽、超时）后为
 `{ "ok": false, "category": "rate_limit", "message": "HTTP 402: …" }`。`message`
 是提供商的错误文本，截断到 120 个字符。该记录只在内存中，Engine 重启后为空。
@@ -2497,8 +2497,8 @@ Runtime 的提供商或模型默认值。
 { "provider": "openai", "valid": true, "checked": true }
 ```
 
-只向服务商自己的 `/models` 端点询问一次是否接受该 key，不保存 key，也不切换服务商。服务商没有
-`/models` 端点可询问时 `checked` 为 `false`，key 会在未经验证的情况下被接受。服务商拒绝的 key
+只向提供商自己的 `/models` 端点询问一次是否接受该 key，不保存 key，也不切换提供商。提供商没有
+`/models` 端点可询问时 `checked` 为 `false`，key 会在未经验证的情况下被接受。提供商拒绝的 key
 （HTTP 401 或 403）返回 `422`；其他无法询问的情况（网络错误、超时、其他状态码）返回 `502`，客户端
 可视为“无法验证”，仍可 `PUT` 该 key。该路由遵循与 `PUT` 相同的凭据可写规则和 key 形状限制，并拒绝
 OpenAI Codex。没有此路由的 Engine 返回 `404`。
@@ -2526,7 +2526,7 @@ OpenAI Codex。没有此路由的 Engine 返回 `404`。
 Client Protocol 时通过 stdin 发送一次 `initialize`。`acp` 为 `native` 表示握手
 成功，`adapter` 表示需要单独的适配器进程，`unreachable` 表示握手没有回应，或回应了其他协议版本、不是 JSON-RPC 2.0，或返回了错误；`reason` 会说明属于哪种情况。
 `auth_methods` 来自握手结果；`type: "terminal"` 表示只能在该 agent 自己的终端里
-登录。探测超时为 8 秒（`--version` 为 5 秒），不会收到任何 Codewhale 或服务商
+登录。探测超时为 8 秒（`--version` 为 5 秒），不会收到任何 Codewhale 或提供商
 凭据，也不会保存任何内容。`runnable` 为 `true` 表示版本符合要求，且原生握手成功或所需适配器已经安装；
 它不代表智能体已经登录。该路由只做报告，不创建会话。
 
@@ -2630,7 +2630,7 @@ URL；任何状态、错误或日志都不携带它、key、授权码或 verifie
 仅应用于活动会话。未知提供商 id 与 `deepseek-cn` 别名
 以 `400` 被拒绝。
 
-### `GET` 与 `POST /v1/config`——回复风格与子代理上限
+### `GET` 与 `POST /v1/config`——回复风格与子智能体上限
 
 ```json
 // request
@@ -2646,7 +2646,7 @@ URL；任何状态、错误或日志都不携带它、key、授权码或 verifie
 - `verbosity`，根级回复风格键：`normal` 或 `concise`，比较时不区分大小写。
   未设置时读作 `normal`。
 - `subagents_max_concurrent`，即 `[subagents] max_concurrent`，同时运行的
-  子代理上限：`0` 到 `128` 的整数。更大的值按 `128` 保存，`0` 关闭子代理，
+  子智能体上限：`0` 到 `128` 的整数。更大的值按 `128` 保存，`0` 关闭子智能体，
   与 config.toml 中的 `max_concurrent = 0` 一致。未设置时读作引擎实际使用的
   上限（顶层 `max_subagents`，否则 64）；引擎不会替你写入该默认值。
 
@@ -2697,7 +2697,7 @@ URL；任何状态、错误或日志都不携带它、key、授权码或 verifie
 - **TurnRecord** — `id`、`thread_id`、`status`（`queued|in_progress|completed|
   failed|interrupted|canceled`）、`effective_provider`、`effective_model`、
   `effective_billing_surface`、时间戳、时长、用量、错误摘要、
-  `artifacts` 与 `workspace`（参见 [回合工件](#回合工件)）
+  `artifacts` 与 `workspace`（参见 [回合产物](#回合产物)）
 - **TurnItemRecord** — `id`、`turn_id`、`kind`（`user_message|agent_message|
   tool_call|file_change|command_execution|context_compaction|status|error`）、
   生命周期 `status`、`metadata`、`artifacts` 以及旧版的 `artifact_refs` 投影
@@ -2738,7 +2738,7 @@ URL；任何状态、错误或日志都不携带它、key、授权码或 verifie
   以自动批准模式运行，且派生的子智能体继承该设置。
 - 省略时，`auto_approve` 默认为 `false`。
 - [授权顺序](AUTHORIZATION_ORDER.md)描述了带类型的规则、
-  已注册的工具要求、安全底线、仓库法律、审批
+  已注册的工具要求、安全底线、仓库保护规则、审批
   传输与沙箱执行之间的相对位置。
 
 ### SSE 事件流
@@ -2846,7 +2846,7 @@ Fleet 流（`/v1/fleet/runs/{run_id}/events`）保留自己的结束帧，
   变为 `canceled`，`steer_count` 不上升，并发出 `turn.steer_dropped`，
   携带 `input`、`reason` 与已结算的 `item`。`POST .../steer`
   返回 `409`，因此客户端可以保留用户文本并重发，而不是
-  因为一段从未被看到的引导而清空输入区。
+  因为一段从未被看到的引导而清空输入框。
 - **仍待决。** 当引擎正处于一次长时间工具调用中时发出的引导
   无法在那次调用返回前结算，而请求不会为此挂住。
   短暂等待之后 `POST .../steer` 返回 `200`，条目仍为 `queued`；
@@ -2881,7 +2881,7 @@ Fleet 流（`/v1/fleet/runs/{run_id}/events`）保留自己的结束帧，
 
 当该路由无法为这次调用用到的所有 token 类别定价时，`cost` 为 `null`；
 客户端不得把它读成“免费”。某币种的 `*_priced` 为 false 时，该币种未定价。
-这些回执覆盖父回合的模型调用；子代理和压缩用量通过其他路径到达。
+这些回执覆盖父回合的模型调用；子智能体和压缩用量通过其他路径到达。
 因此，逐调用价格之和只是部分估算，不是整个回合的完整账单。
 
 `turn.completed` 的 `payload.turn.usage` 携带回合的权威累计 token 用量，
@@ -2955,7 +2955,7 @@ Fleet 流（`/v1/fleet/runs/{run_id}/events`）保留自己的结束帧，
 `http://127.0.0.1:1420`。要添加更多源站（例如
 在 Vite 默认的 `:5173` 上开发 UI 时），可用以下任一方式：
 
-- CLI 标志（可重复）：`codewhale serve --http --cors-origin http://localhost:5173`
+- CLI 标志（可重复）：`codewhale app-server --http --cors-origin http://localhost:5173`
 - 环境变量（逗号分隔）：`DEEPSEEK_CORS_ORIGINS="http://localhost:5173,http://localhost:8080"`
 - 配置（`~/.codewhale/config.toml`）：
   ```toml
@@ -3062,7 +3062,7 @@ Fleet 助手覆盖这套 HTTP 表面：
 
 回放覆盖聚合的运行/任务转换与隐私有界的个别
 worker 转换。事件正文省略提示词、工具调用 ID、完成文本、
-工件路径/校验和以及取消身份；有界的失败理由
+产物路径/校验和以及取消身份；有界的失败理由
 会经过密钥脱敏。`cursor` 是不透明的，在普通追加与 Runtime 重启之间保持稳定。
 客户端用 `after=<cursor>` 重连。一次新请求会返回
 有界的最新尾部，并在存在更早历史时标记 `history_truncated`。
@@ -3203,7 +3203,7 @@ Engine 自行读取的资料不可用或无效时，本回合改用未登录的�
 
 仅在专用路由及 Runtime 令牌存在时，`watch_event_turns` 才为 true。`POST /v1/threads/{id}/watch-turns` 只接受 `operation_key`、`prompt`、`watch_event`，必须使用真正的主令牌 `Authorization: Bearer ...`。设备 Watch/Drive 令牌、Cookie、令牌别名请求头及无认证模式均不能调用此路由。权限、工具、工作区及提供商仍由目标线程的现有设置决定，请求不能扩大授权。
 
-版本 1 的封闭 receipt 规范化后不得超过 4 KiB，记录 Platform 账户、项目、watch、准确修订、定义/事件/发生标识哈希和目标绑定。ASCII 引用最多 200 字节；`repo` 则为两个各 1..100 字节的 `[A-Za-z0-9_.-]` 部分，含 `/` 最多 201 字节。schedule 的 source 仅含准确的 24 字节 UTC ISO `slot`（`YYYY-MM-DDTHH:mm:ss.sssZ`），日期和时间须有效，不接受日期简写、时区偏移或闰秒；github.pull_request 的 source 仅含 installationId、bindingId、repo、number、deliveryId、eventName。未知字段、类别不符或授权字段均拒绝。此证明来自 Runtime 所有者，并非 Runtime 独立验证 webhook 签名或 watch 当前策略。
+版本 1 的封闭 receipt 规范化后不得超过 4 KiB，记录 Platform 账号、项目、watch、准确修订、定义/事件/发生标识哈希和目标绑定。ASCII 引用最多 200 字节；`repo` 则为两个各 1..100 字节的 `[A-Za-z0-9_.-]` 部分，含 `/` 最多 201 字节。schedule 的 source 仅含准确的 24 字节 UTC ISO `slot`（`YYYY-MM-DDTHH:mm:ss.sssZ`），日期和时间须有效，不接受日期简写、时区偏移或闰秒；github.pull_request 的 source 仅含 installationId、bindingId、repo、number、deliveryId、eventName。未知字段、类别不符或授权字段均拒绝。此证明来自 Runtime 所有者，并非 Runtime 独立验证 webhook 签名或 watch 当前策略。
 
 输入通过原有 manager admission 使用 Runtime 来源，不能充当人的回答或恢复等待人的目标。相同操作的准确重放返回 200，新 admission 返回 201，意图冲突返回 409。UserMessage metadata 持久保存 `input_provenance: "watch_event"`、规范化 receipt、实际接收且不去除首尾空白的 UTF-8 prompt 的 `input_prompt_sha256`，以及由 Runtime 派生的 `runtime_binding`；任意 metadata 不会授予这一来源。普通 `/turns` 与本地 `/rc` 拒绝 watch 授权。
 
@@ -3212,7 +3212,7 @@ Engine 自行读取的资料不可用或无效时，本回合改用未登录的�
 
 ### App Server wire 迁移状态
 
-stdio JSONL 与私有 WebSocket 文本消息共用请求、通知、响应、错误四种 RPC envelope 和 initialize/initialized 生命周期。请求 ID 是字符串或有符号 64 位整数，输出不含 jsonrpc；未知输入字段的行为遵循固定版本的解码器。客户端须先接收 initialize 结果并发送 initialized 通知；与固定版本实现一致，服务端在 initialize 成功时提交初始化，initialized 无确认或授权效果；重复初始化和 initialize 之前的业务请求拒绝。无效消息丢弃，不生成 null-ID 错误。私有 attach 之后仍须初始化，ACP 的 JSON-RPC 2.0 envelope、权限响应 ID 与 EOF 取消策略保持不变。
+stdio JSONL 与私有 WebSocket 文本消息共用请求、通知、响应、错误四种 RPC envelope 和 initialize/initialized 生命周期。请求 ID 是字符串或有符号 64 位整数，输出不含 jsonrpc；未知输入字段的行为遵循固定版本的解码器。客户端须先接收 initialize 结果并发送 initialized 通知；与固定版本实现一致，服务器在 initialize 成功时提交初始化，initialized 无确认或授权效果；重复初始化和 initialize 之前的业务请求拒绝。无效消息丢弃，不生成 null-ID 错误。私有 attach 之后仍须初始化，ACP 的 JSON-RPC 2.0 envelope、权限响应 ID 与 EOF 取消策略保持不变。
 
 兼容执行、历史、提供商目录、输出上限预检和配置 reload 直接调用同一个已持有的 Native frontend，不经回环 HTTP。chat completions 只接收一个非空 user 文本，记录真实 manager 回合；不支持的历史、工具、图片、流及其他选项在 admission 前拒绝。usage 与 finish_reason 暂为 null，不能推测为零或已完成。
 

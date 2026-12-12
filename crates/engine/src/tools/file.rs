@@ -565,18 +565,16 @@ pub fn is_codewhale_credential_path(path: &Path) -> bool {
 
 // === small-contract-compatible primitive implementation helpers ===
 
-/// Byte cap on selected output for one `read` call. Bytes are an internal
-/// safety valve, not a model knob: the model's only paging vocabulary is
-/// lines (`offset`/`limit`).
 const READ_DEFAULT_MAX_BYTES: usize = 50 * 1024;
+pub(super) const READ_MIN_REQUEST_BYTES: usize = 64;
 /// Default and maximum number of lines returned by one `read` call.
 const READ_LIMIT_LINES: usize = 2_000;
 /// Maximum characters returned for a single line; overflow is truncated
 /// with a marker suffix.
 const READ_MAX_LINE_CHARS: usize = 2_000;
 /// Outer bound on the operator's process-wide `[workshop] read_result_max_bytes`
-/// override, and therefore on any read result.
-const READ_RESULT_ABSOLUTE_MAX_BYTES: usize = 2 * 1024 * 1024;
+/// override for text windows.
+pub(super) const READ_RESULT_ABSOLUTE_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 /// Whole-source processing bound, independent of the model-visible read budget.
 /// Verified file readers accept only regular, single-link files.
@@ -771,7 +769,7 @@ async fn load_contract_source(
 /// Resolve the byte cap for one `read` call: the operator's process-wide
 /// `[workshop] read_result_max_bytes` override, clamped into
 /// `[READ_DEFAULT_MAX_BYTES, READ_RESULT_ABSOLUTE_MAX_BYTES]` (2 MiB), or
-/// [`READ_DEFAULT_MAX_BYTES`] when unset. The model cannot move it.
+/// [`READ_DEFAULT_MAX_BYTES`] when unset.
 fn effective_read_max_bytes() -> usize {
     codewhale_runtime::active_workshop::active_read_result_max_bytes()
         .map_or(READ_DEFAULT_MAX_BYTES, |configured| {
@@ -1272,7 +1270,6 @@ fn contract_read_window(
     if selected_lines == 0 {
         return window;
     }
-    let mut output_bytes = 0usize;
     for (idx, raw_line) in content.split('\n').take(selected_lines).enumerate() {
         let has_lf = idx + 1 < selected_lines || last_line_has_lf;
         let line = if has_lf {
@@ -1280,39 +1277,45 @@ fn contract_read_window(
         } else {
             raw_line
         };
-        let (text, truncated) = truncate_read_line(line);
+        let mut text = truncate_read_line(line);
+        let mut suffix = if text.len() < line.len() {
+            Cow::Owned(format!(
+                "... [line truncated at {READ_MAX_LINE_CHARS} chars]"
+            ))
+        } else {
+            Cow::Borrowed("")
+        };
         let line_no = first_line + idx;
-        let rendered = format!("{line_no}: {text}");
-        let bytes = rendered.len() + usize::from(window.shown_lines > 0);
-        if window.shown_lines > 0 && output_bytes.saturating_add(bytes) > max_bytes {
-            window.truncated_by_bytes = true;
-            break;
+        let prefix = format!("{line_no}: ");
+        let separator_bytes = usize::from(window.shown_lines > 0);
+        let bytes = separator_bytes + prefix.len() + text.len() + suffix.len();
+        if window.content.len().saturating_add(bytes) > max_bytes {
+            if window.shown_lines > 0 {
+                window.truncated_by_bytes = true;
+                break;
+            }
+            suffix = Cow::Borrowed("... [line truncated by byte budget]");
+            text = truncate_utf8_prefix(text, max_bytes - prefix.len() - suffix.len());
         }
-        output_bytes += bytes;
         if window.shown_lines > 0 {
             window.content.push('\n');
         }
-        window.content.push_str(&rendered);
+        window.content.push_str(&prefix);
+        window.content.push_str(text);
+        window.content.push_str(&suffix);
         window.shown_lines += 1;
-        window.line_truncated |= truncated;
+        window.line_truncated |= !suffix.is_empty();
     }
     window
 }
 
-fn truncate_read_line(line: &str) -> (std::borrow::Cow<'_, str>, bool) {
+fn truncate_read_line(line: &str) -> &str {
     if line.len() <= READ_MAX_LINE_CHARS {
-        return (std::borrow::Cow::Borrowed(line), false);
+        return line;
     }
-    match line.char_indices().nth(READ_MAX_LINE_CHARS) {
-        Some((byte_index, _)) => (
-            std::borrow::Cow::Owned(format!(
-                "{}... [line truncated at {READ_MAX_LINE_CHARS} chars]",
-                &line[..byte_index]
-            )),
-            true,
-        ),
-        None => (std::borrow::Cow::Borrowed(line), false),
-    }
+    line.char_indices()
+        .nth(READ_MAX_LINE_CHARS)
+        .map_or(line, |(byte_index, _)| &line[..byte_index])
 }
 
 #[cfg(target_vendor = "apple")]
@@ -2327,7 +2330,11 @@ impl ReadFileTool {
         context: &ToolContext,
         pdf_command: super::pdf::PdfTextCommand<'_>,
     ) -> Result<RichToolResult, ToolError> {
-        reject_primitive_unknown(&input, "read", &["path", "offset", "limit", "pages"])?;
+        reject_primitive_unknown(
+            &input,
+            "read",
+            &["path", "offset", "limit", "pages", "max_bytes"],
+        )?;
         let path_str = required_str(&input, "path")?;
         let offset = contract_nonnegative_int(&input, "offset")?;
         let limit = contract_nonnegative_int(&input, "limit")?;
@@ -2337,7 +2344,16 @@ impl ReadFileTool {
                 "limit must be less than or equal to {READ_LIMIT_LINES}"
             )));
         }
-        let max_bytes = effective_read_max_bytes();
+        let operator_max_bytes = effective_read_max_bytes();
+        let requested_bytes = optional_u64(&input, "max_bytes", operator_max_bytes as u64)?;
+        if !(READ_MIN_REQUEST_BYTES as u64..=READ_RESULT_ABSOLUTE_MAX_BYTES as u64)
+            .contains(&requested_bytes)
+        {
+            return Err(ToolError::invalid_input(format!(
+                "max_bytes must be between {READ_MIN_REQUEST_BYTES} and {READ_RESULT_ABSOLUTE_MAX_BYTES}"
+            )));
+        }
+        let max_bytes = (requested_bytes as usize).min(operator_max_bytes);
         let plan = resolve_read_open_plan(context, path_str, "read", true, true).await?;
         let planned_path = plan.file_path.clone();
         check_file_operation_cancelled(context)?;

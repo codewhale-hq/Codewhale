@@ -14931,6 +14931,163 @@ async fn get_settings_schema(client: &reqwest::Client, addr: &SocketAddr) -> ser
 }
 
 #[tokio::test]
+async fn settings_default_mode_reset_removes_only_the_observed_override() -> Result<()> {
+    let _lock = lock_test_env();
+    let root = tempfile::tempdir()?;
+    let config = root.path().join("config.toml");
+    fs::write(
+        &config,
+        "provider = \"deepseek\"\napi_key = \"runtime-api-test-key\"\nbase_url = \"http://127.0.0.1:1/v1\"\n",
+    )?;
+    let config_before = fs::read(&config)?;
+    let settings = root.path().join("settings.toml");
+    let siblings = "calm_mode = false # retained\nfuture_preference = 'retained'\n";
+    fs::write(&settings, format!("default_mode = 'plan'\n{siblings}"))?;
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", root.path());
+    let _config = EnvVarGuard::set("CODEWHALE_CONFIG_PATH", &config);
+    let (addr, _runtime_threads, handle) = spawn_test_server_with_config_path(config.clone())
+        .await?
+        .context("could not start the Default mode loopback fixture")?;
+    let client = codewhale_release::tls::reqwest_client();
+    let config_url = format!("http://{addr}/v1/config");
+    let threads_url = format!("http://{addr}/v1/threads");
+    let reset = |value: &str| {
+        client.post(&config_url).json(&json!({
+            "key": "default_mode",
+            "reset_if_value": value,
+            "persist": true,
+        }))
+    };
+    let mode_row = |schema: Value| {
+        schema["settings"]
+            .as_array()
+            .expect("settings schema rows")
+            .iter()
+            .find(|row| row["key"] == "default_mode")
+            .expect("Default mode row")
+            .clone()
+    };
+
+    let existing: Value = client
+        .post(&threads_url)
+        .json(&json!({"model": "test-model", "mode": "plan"}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(existing["mode"], "plan");
+    let existing_id = existing["id"].as_str().context("missing thread id")?;
+
+    for value in ["plan", "agent"] {
+        fs::write(&settings, format!("default_mode = '{value}'\n{siblings}"))?;
+        let schema = get_settings_schema(&client, &addr).await;
+        assert!(
+            schema["settings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| { row["key"] == "default_mode" || row.get("can_reset").is_none() })
+        );
+        let row = mode_row(schema);
+        assert_eq!(row["value"], value);
+        assert_eq!(row["persisted"], true);
+        assert_eq!(row["can_reset"], true);
+        assert_eq!(row["scope"], "engine_settings");
+        assert_eq!(row["applies_to"], "new_sessions");
+
+        let receipt: Value = reset(value)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(receipt["key"], "default_mode");
+        assert_eq!(receipt["value"], "agent");
+        assert_eq!(receipt["persisted"], true);
+        assert_eq!(receipt["requires_reload"], false);
+        assert_eq!(fs::read_to_string(&settings)?, siblings);
+
+        let inherited = mode_row(get_settings_schema(&client, &addr).await);
+        assert_eq!(inherited["value"], "agent");
+        assert_eq!(inherited["persisted"], false);
+        assert_eq!(reset(value).send().await?.status(), StatusCode::CONFLICT);
+        assert_eq!(fs::read_to_string(&settings)?, siblings);
+    }
+
+    let existing: Value = client
+        .get(format!("{threads_url}/{existing_id}"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(existing["thread"]["mode"], "plan");
+    let mode = mode_row(get_settings_schema(&client, &addr).await);
+    let new_session: Value = client
+        .post(&threads_url)
+        .json(&json!({"model": "test-model", "mode": mode["value"]}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(new_session["mode"], "agent");
+
+    let legacy_write: Value = client
+        .post(&config_url)
+        .json(&json!({"key": "default_mode", "value": "plan", "persist": true}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(legacy_write["persisted"], true);
+    assert_eq!(legacy_write["requires_reload"], true);
+    assert_eq!(
+        mode_row(get_settings_schema(&client, &addr).await)["value"],
+        "plan"
+    );
+    let saved_plan = fs::read(&settings)?;
+    assert_eq!(reset("agent").send().await?.status(), StatusCode::CONFLICT);
+    assert_eq!(fs::read(&settings)?, saved_plan);
+
+    fs::write(&settings, format!("default_mode = 'agent'\n{siblings}"))?;
+    assert_eq!(
+        mode_row(get_settings_schema(&client, &addr).await)["can_reset"],
+        true
+    );
+    let legacy = format!("default_mode = 'yolo'\n{siblings}");
+    fs::write(&settings, &legacy)?;
+    assert_eq!(reset("agent").send().await?.status(), StatusCode::CONFLICT);
+    let legacy_mode = mode_row(get_settings_schema(&client, &addr).await);
+    assert_eq!(legacy_mode["value"], "agent");
+    assert_eq!(legacy_mode["persisted"], true);
+    assert!(legacy_mode.get("can_reset").is_none());
+    assert_eq!(fs::read_to_string(&settings)?, legacy);
+
+    let unsupported = client
+        .post(&config_url)
+        .json(&json!({"key": "permission_posture", "reset_if_value": "agent", "persist": true}))
+        .send()
+        .await?;
+    assert_eq!(unsupported.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(fs::read_to_string(&settings)?, legacy);
+
+    fs::write(&settings, "default_mode = [")?;
+    let unknown = mode_row(get_settings_schema(&client, &addr).await);
+    assert_eq!(unknown["editable"], false);
+    assert!(unknown.get("can_reset").is_none());
+    assert!(unknown.get("persisted").is_none());
+    assert_eq!(reset("agent").send().await?.status(), StatusCode::CONFLICT);
+    assert_eq!(fs::read_to_string(&settings)?, "default_mode = [");
+    assert_eq!(fs::read(&config)?, config_before);
+
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn settings_schema_allow_shell_reports_interactive_default_and_explicit_opt_out() -> Result<()>
 {
     let _lock = lock_test_env();

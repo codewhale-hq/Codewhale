@@ -16014,6 +16014,8 @@ struct SetConfigRequest {
     value: Option<String>,
     #[serde(default, deserialize_with = "present_config_value")]
     if_unset: Option<String>,
+    #[serde(default, deserialize_with = "present_config_value")]
+    reset_if_value: Option<String>,
     #[serde(default)]
     persist: bool,
 }
@@ -16287,6 +16289,38 @@ async fn set_config(
 
     let key = req.key.to_lowercase();
     let persist = req.persist;
+    if let Some(expected) = req.reset_if_value {
+        if key != "default_mode" || !persist || req.value.is_some() || req.if_unset.is_some() {
+            return Err(ApiError::bad_request(
+                "reset_if_value requires default_mode and persist: true without value or if_unset",
+            ));
+        }
+        if !matches!(expected.as_str(), "agent" | "plan") {
+            return Err(ApiError::bad_request("Invalid expected default mode"));
+        }
+        let _change = state.provider_switches.lock().await;
+        #[cfg(any(test, feature = "test-support"))]
+        let env_ticket = codewhale_engine::test_support::env_scope_ticket();
+        let value = tokio::task::spawn_blocking(move || {
+            #[cfg(any(test, feature = "test-support"))]
+            let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
+            use codewhale_runtime::settings::Settings;
+            Settings::remove_observed_default_mode(&expected)
+                .map(|_| Settings::default().default_mode)
+                .map_err(|_| {
+                    ApiError::conflict("Default mode reset could not be applied. Refresh Settings.")
+                })
+        })
+        .await
+        .map_err(|_| ApiError::internal("Default mode reset task failed"))??;
+        return Ok(Json(SetConfigResponse {
+            key,
+            value,
+            message: "Default mode override removed for new sessions.".to_string(),
+            persisted: true,
+            requires_reload: false,
+        }));
+    }
     let mut value = match (req.value, req.if_unset) {
         (Some(value), None) => value,
         (None, Some(candidate)) if persist => return adopt_whale_setting(key, candidate).await,
@@ -16731,6 +16765,12 @@ struct SettingsSchemaRow {
     /// inherited default. Absent where no store can prove either way.
     #[serde(skip_serializing_if = "Option::is_none")]
     persisted: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    can_reset: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    applies_to: Option<&'static str>,
     /// Whether a generic client may offer a write control. Action,
     /// diagnostic and session rows are never editable through this surface;
     /// conditional rows (managed policy wins) report false.
@@ -16850,7 +16890,11 @@ async fn get_settings_schema(
     use codewhale_localization::{MessageId, resolve_locale, tr, tr_key};
 
     let config = state.config.read().clone();
-    let settings = codewhale_runtime::settings::Settings::load_persisted().unwrap_or_default();
+    let settings = codewhale_runtime::settings::Settings::load_persisted();
+    let mode_store_available = settings
+        .as_ref()
+        .is_ok_and(|settings| settings.load_error.is_none());
+    let settings = settings.unwrap_or_default();
     let locale = resolve_locale(
         query
             .locale
@@ -17092,7 +17136,10 @@ async fn get_settings_schema(
                     permission_control,
                     codewhale_runtime::config::ApprovalPolicyControl::Unset
                 );
-            let editable = !endpoint_receipt
+            let default_mode = def.key == "default_mode";
+            let default_mode_owner = default_mode && mode_store_available;
+            let editable = (!default_mode || default_mode_owner)
+                && !endpoint_receipt
                 && !session_locked
                 && matches!(ui.row, SettingRowKind::Setting | SettingRowKind::Session)
                 && visible(def.key)
@@ -17123,7 +17170,15 @@ async fn get_settings_schema(
                 default: def.default,
                 row,
                 value,
-                persisted,
+                persisted: if default_mode && !default_mode_owner {
+                    None
+                } else {
+                    persisted
+                },
+                can_reset: (default_mode_owner && !settings.legacy_yolo_default_detected())
+                    .then_some(true),
+                scope: default_mode_owner.then_some("engine_settings"),
+                applies_to: default_mode_owner.then_some("new_sessions"),
                 editable,
                 visible: visible(def.key),
                 options,
