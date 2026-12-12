@@ -9833,7 +9833,9 @@ impl SubAgentManager {
             body,
             board::FleetBoardPostKind::Stall,
         );
-        let _ = self.fleet_board_route_mentions(session, &post);
+        if !post.is_coordinator_stall() {
+            let _ = self.fleet_board_route_mentions(session, &post);
+        }
         Some(post)
     }
 

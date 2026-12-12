@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The stream duration limit now ends a silent model response on time, even during a pending read. Idle timeout records include the turn and request IDs when available. Thanks [@bevis-wong](https://github.com/bevis-wong) ([#6184](https://github.com/codewhale-hq/Codewhale/issues/6184)).
 - Background Work saves now pause after repeated failures, show the cause once, and retry when the work or session changes. Thanks [@SergiuSSoluS](https://github.com/SergiuSSoluS) ([#7794](https://github.com/codewhale-hq/Codewhale/issues/7794)).
 - Unfinished To-do lists now survive conversation summaries. Long tool runs get one reminder to check progress against an unchanged list. Thanks [@wjq2026](https://github.com/wjq2026) ([#7788](https://github.com/codewhale-hq/Codewhale/issues/7788)).
+- Fleet now wakes an idle terminal coordinator when worker updates go unread. Cancelling the turn, leaving Fleet or queuing new work prevents an automatic restart.
 - Child agents can use MCP tools that omit their input schema without sending a null schema to the model.
 - The feature catalog now summarizes context pruning and shell and patch recovery within the display limit.
 - On `/fleet board`, pressing `c` now asks before stopping the selected worker. Press `c` again or Enter to confirm, or Esc to keep the worker running.

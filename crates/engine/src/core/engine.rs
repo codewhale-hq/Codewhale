@@ -1063,6 +1063,7 @@ pub struct Engine {
     child_host: Option<child_host::ChildHostState>,
     turn_narrowing: TurnNarrowing,
     turn_fleet_coordination: bool,
+    fleet_coordinator_session: Option<String>,
     turn_acp_shell_ceiling: Option<bool>,
     active_turn_accounting_origin: Option<crate::cost_status::NativeUsageOrigin>,
     config: EngineConfig,
@@ -1875,6 +1876,9 @@ impl Engine {
                 // stops siblings launched before the ordinary parent reply.
                 control.cancel = self.cancel_token.clone();
                 control.reason = Arc::clone(&self.cancel_reason);
+                if provenance == UserInputProvenance::SubAgentHandoff {
+                    control.fleet_coordination = self.fleet_coordinator_active();
+                }
             }
             control
         });
@@ -2950,6 +2954,7 @@ impl Engine {
             turn_owner_present: false,
             turn_narrowing: TurnNarrowing::Inherit,
             turn_fleet_coordination: false,
+            fleet_coordinator_session: None,
             turn_acp_shell_ceiling: None,
             active_turn_accounting_origin: None,
             codewhale_client,
@@ -3894,6 +3899,7 @@ impl Engine {
         system_prompt: Option<codewhale_models::SystemPrompt>,
         system_prompt_override: bool,
     ) {
+        self.fleet_coordinator_session = None;
         self.session.snapshot_source = None;
         self.session.tool_activation_cache.clear();
         self.session.last_request_tools = None;
@@ -4632,15 +4638,11 @@ impl Engine {
                                     crate::tools::subagent::SUBAGENT_LIST_CLEANUP_MIN_INTERVAL,
                                 )
                             };
+                            let mut stall = None;
                             let event = if due {
                                 let manager = self.subagent_manager.clone();
                                 let session_id = active_session_id.clone();
-                                let coordinator_busy = self
-                                    .turn_controls
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                    .active
-                                    .is_some();
+                                let coordinator_busy = self.coordinator_busy();
                                 match codewhale_runtime::runtime_control::owner_work(move || {
                                     let mut manager = manager.blocking_write();
                                     let degraded = match manager.cleanup_for_session(
@@ -4677,20 +4679,7 @@ impl Engine {
                                 .await
                                 {
                                     Ok((event, degraded, stall_post)) => {
-                                        if let Some(post) = stall_post {
-                                            let seq = post.seq;
-                                            let _ = self
-                                                .send_event(Event::SubAgentMailbox {
-                                                    owner_session_id: active_session_id.clone(),
-                                                    turn_id: "fleet_board".to_string(),
-                                                    seq,
-                                                    message: crate::tools::subagent::MailboxMessage::FleetBoardPost {
-                                                        agent_id: "monitor".to_string(),
-                                                        post,
-                                                    },
-                                                })
-                                                .await;
-                                        }
+                                        stall = stall_post;
                                         if let Some((reason, first, path)) = &degraded {
                                             let path =
                                                 path.as_deref().unwrap_or(".codewhale/state");
@@ -4731,6 +4720,9 @@ impl Engine {
                                 tracing::debug!(
                                     "Event channel full; dropping ListSubAgents refresh (will retry next drain)"
                                 );
+                            }
+                            if let Some(post) = stall {
+                                self.deliver_fleet_stall(post).await;
                             }
                         }
                         Op::GetSubAgentSettlement { tx } => {
@@ -6125,6 +6117,91 @@ impl Engine {
         )
     }
 
+    fn coordinator_busy(&self) -> bool {
+        let controls = self
+            .turn_controls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        controls.active.is_some()
+            || !controls.pending.is_empty()
+            || self.cancel_token.is_cancelled()
+            || self.has_scheduled_goal_continuation()
+    }
+
+    async fn deliver_fleet_stall(&mut self, post: crate::tools::subagent::FleetBoardPost) {
+        let seq = post.seq;
+        let for_coordinator = post.is_coordinator_stall();
+        let _ = self
+            .send_event(Event::SubAgentMailbox {
+                owner_session_id: self.session.id.clone(),
+                turn_id: "fleet_board".to_string(),
+                seq,
+                message: crate::tools::subagent::MailboxMessage::FleetBoardPost {
+                    agent_id: "monitor".to_string(),
+                    post,
+                },
+            })
+            .await;
+        if for_coordinator {
+            self.resume_idle_fleet_coordinator(seq).await;
+        }
+    }
+
+    async fn resume_idle_fleet_coordinator(&mut self, seq: u64) {
+        if self.host_managed_turns()
+            || self.rlm_host.is_some()
+            || !self.fleet_coordinator_active()
+            || self.coordinator_busy()
+        {
+            return;
+        }
+        let route = match self.current_runtime_route() {
+            Ok(route) => route,
+            Err(error) => {
+                let _ = self.send_event(Event::error(ErrorEnvelope::fatal_auth(format!(
+                    "Cannot resume Fleet coordination because the provider route is no longer valid: {error}"
+                )))).await;
+                return;
+            }
+        };
+        let content = format!(
+            "[runtime] Fleet monitor #{seq}: unread worker updates are waiting. Read the Fleet board and check worker status before deciding how to continue."
+        );
+        let spec = self.idle_subagent_turn(route, content);
+        let _ = self.handle_send_message(spec).await;
+    }
+
+    fn idle_subagent_turn(&self, route: ResolvedRuntimeRoute, content: String) -> TurnSpec {
+        TurnSpec {
+            profile_constitution: None,
+            content,
+            mode: self.current_mode,
+            route: Box::new(route),
+            compaction: Box::new(self.config.compaction.clone()),
+            initial_routed_usage: Box::new(crate::cost_status::RuntimeUsageBatch::default()),
+            goal_objective: self.config.goal_objective.clone(),
+            goal_token_budget: self.config.goal_token_budget,
+            goal_status: self.config.goal_status,
+            reasoning_effort: self.session.reasoning_effort.clone(),
+            reasoning_effort_auto: self.session.reasoning_effort_auto,
+            auto_model: self.session.auto_model,
+            allow_shell: self.session.allow_shell,
+            trust_mode: self.session.trust_mode,
+            auto_approve: self.session.auto_approve,
+            approval_mode: self.session.approval_mode,
+            translation_enabled: self.config.translation_enabled,
+            allowed_tools: self.config.allowed_tools.clone(),
+            dynamic_tools: Vec::new(),
+            hook_executor: self.config.hook_executor.clone(),
+            verbosity: self.config.verbosity.clone(),
+            provenance: UserInputProvenance::SubAgentHandoff,
+            input_authorship: TurnInputAuthorship::NotPerson,
+            images: Vec::new(),
+            max_output_tokens: None,
+            submission_id: None,
+        }
+    }
+
     async fn handle_idle_subagent_completion(&mut self, first: SubAgentCompletion) {
         // Cancellation can race the idle receive, just as it can race a
         // background-shell wake. Keep the receipt queued for the next explicit
@@ -6207,36 +6284,7 @@ impl Engine {
             .await;
 
         let outcome = self
-            .handle_send_message(TurnSpec {
-                profile_constitution: None,
-                content,
-                mode: self.current_mode,
-                route: Box::new(route),
-                compaction: Box::new(self.config.compaction.clone()),
-                initial_routed_usage: Box::new(crate::cost_status::RuntimeUsageBatch::default()),
-                goal_objective: self.config.goal_objective.clone(),
-                goal_token_budget: self.config.goal_token_budget,
-                goal_status: self.config.goal_status,
-                reasoning_effort: self.session.reasoning_effort.clone(),
-                reasoning_effort_auto: self.session.reasoning_effort_auto,
-                auto_model: self.session.auto_model,
-                allow_shell: self.session.allow_shell,
-                trust_mode: self.session.trust_mode,
-                auto_approve: self.session.auto_approve,
-                approval_mode: self.session.approval_mode,
-                translation_enabled: self.config.translation_enabled,
-                allowed_tools: self.config.allowed_tools.clone(),
-                dynamic_tools: Vec::new(),
-                hook_executor: self.config.hook_executor.clone(),
-                verbosity: self.config.verbosity.clone(),
-                provenance: UserInputProvenance::SubAgentHandoff,
-                input_authorship: TurnInputAuthorship::NotPerson,
-                images: Vec::new(),
-                max_output_tokens: None,
-                // Idle sub-agent completion resume: no host submission to
-                // correlate with.
-                submission_id: None,
-            })
+            .handle_send_message(self.idle_subagent_turn(route, content))
             .await;
         if !outcome.started() {
             for agent_id in claimed_ids {
@@ -10931,10 +10979,15 @@ impl Engine {
         }
     }
 
+    fn fleet_coordinator_active(&self) -> bool {
+        self.fleet_coordinator_session.as_deref() == Some(self.session.id.as_str())
+    }
+
     fn record_fleet_coordination_context(&mut self, enabled: bool) -> bool {
         if self.child_host.is_some() || self.rlm_host.is_some() {
             return false;
         }
+        self.fleet_coordinator_session = enabled.then(|| self.session.id.clone());
         let previous = self.session.messages.iter().rev().find(|message| {
             crate::runtime_handoff::fleet_coordination_notice_display(message).is_some()
         });
