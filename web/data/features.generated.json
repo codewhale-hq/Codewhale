@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "d127078aab9e0fe2e7b8170389d7493600ee6f1d1b2b3c3f892f808c71bff6ce"
+    "sha256": "23a13d9eb9b0da7ef5c7a19a65cc51641dd2399c99cb4e4708c93bf10a4d32d1"
   },
   "features": [
     {
@@ -73,7 +73,7 @@
     {
       "id": "shell-tool",
       "name": "Shell tool",
-      "summary": "Runs shell commands with approval and sandbox controls, records explicitly launched skill companions, and distinguishes a missing workspace from an invalid working directory.",
+      "summary": "Runs commands under approval and sandbox rules, tracks skill companions and explains working directory errors.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -99,7 +99,7 @@
     {
       "id": "subagents",
       "name": "Sub-agents",
-      "summary": "Delegates bounded work to child agents with their own budgets and suggests file tools when a read-only shell refuses a command.",
+      "summary": "Delegates work to child agents with separate budgets and suggests file tools after read-only shell refusals.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -140,7 +140,7 @@
     {
       "id": "apply-patch",
       "name": "apply_patch",
-      "summary": "Edits files with reviewable, reversible patches and suggests reading the file again when patch context is missing or ambiguous.",
+      "summary": "Applies reviewable, reversible edits and suggests rereading files when patch context is missing or ambiguous.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -223,7 +223,7 @@
     {
       "id": "code-mode",
       "name": "Code mode",
-      "summary": "execute_tools programs compose MCP, plugin and native tool calls under the normal gate and discover tools in-program. Root sessions can also inspect and prune older context.",
+      "summary": "Python programs discover and call tools under normal permissions. Root sessions can inspect and prune older context.",
       "status": "experimental",
       "surfaces": {
         "tui": "stable"
