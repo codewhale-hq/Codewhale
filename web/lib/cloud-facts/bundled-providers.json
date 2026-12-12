@@ -1090,6 +1090,22 @@
       },
       "wire_policy": "generate_content"
     },
+    "genmagic": {
+      "api_key_env": "GENMAGIC_API_KEY",
+      "auth": {
+        "env_vars": [
+          "GENMAGIC_API_KEY"
+        ],
+        "secret_slot": "genmagic"
+      },
+      "base_url": "https://genmagic.co/api/v1",
+      "credential_url": "https://genmagic.co/get-api-key",
+      "discovery": "models_endpoint",
+      "docs_url": "https://genmagic.co/developers",
+      "origin": "descriptor",
+      "wire": "openai-compatible",
+      "wire_policy": "openai-compatible"
+    },
     "groq": {
       "api_key_env": "GROQ_API_KEY",
       "auth": {

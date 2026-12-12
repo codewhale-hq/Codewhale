@@ -14,6 +14,19 @@
   },
   {
     "reason": "unknown_billing_basis",
+    "review": "GenMagic publishes per-token catalog rates at https://genmagic.co/api/v1/models?category=text. This offline route has no captured pay mode or GenMagic quote; live /api/v1/models and response metering headers establish per-call billing.",
+    "routes": [
+      [
+        "genmagic",
+        "deepseek/deepseek-v3.2",
+        "https://genmagic.co/api/v1",
+        "chat_completions",
+        "unknown"
+      ]
+    ]
+  },
+  {
+    "reason": "unknown_billing_basis",
     "review": "LLMTR publishes per-token catalog rates at https://llmtr.com/v1/models. This offline route has no captured pay mode or LLMTR quote. The matching MiniMax model ID does not establish this gateway's billing basis.",
     "routes": [
       [
