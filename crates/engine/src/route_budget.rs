@@ -354,7 +354,9 @@ pub fn output_ceiling_source(provider: ProviderKind, model: &str) -> OutputCeili
 /// [`effective_max_output_tokens_for_route`]. The host-facing
 /// `core::engine::route_effective_max_output_tokens` wrapper delegates here so
 /// the normalize-then-intersect composition has a single shared copy and hosts
-/// cannot silently drift from the engine.
+/// cannot silently drift from the engine. This is the route ceiling before
+/// input accounting: a dispatched turn additionally sizes the wire cap from
+/// the measured input with `request_output_cap_for_input_with_window`.
 #[must_use]
 pub fn route_effective_max_output_tokens(
     provider: ProviderKind,
@@ -1256,8 +1258,10 @@ mod tests {
     /// resolves it, then intersects the same override/document/compat/window
     /// layers. The 65,536 pin holds because a documented 384K DeepSeek
     /// capability maximum is only a ceiling — the automatic per-request cap is
-    /// what a one-shot host puts on the wire — and an unrecognized wire alias
-    /// keeps the conservative automatic allowance instead of disabling the cap.
+    /// the ceiling a one-shot host starts from (a dispatched turn still sizes
+    /// the wire cap from the measured input on shared-window routes) — and an
+    /// unrecognized wire alias keeps the conservative automatic allowance
+    /// instead of disabling the cap.
     #[test]
     fn route_effective_max_output_tokens_matches_the_dispatch_composition() {
         let _lock = crate::test_support::lock_test_env();

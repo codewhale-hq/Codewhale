@@ -1100,18 +1100,33 @@ pub fn context_input_budget_for_route(
 }
 
 /// Public for the same reason as [`context_input_budget_for_route`]: hosts
-/// issuing their own one-shot requests on the engine's route must put the
-/// *same* `max_tokens` on the wire as the main turn — the route-effective
-/// request cap after explicit overrides, the documented ceiling intersected
-/// with the automatic per-request output cap, compatibility/route ceilings,
-/// and the route window are intersected (a concrete route cap replaces only
-/// the generic uncatalogued guess), the result clamping to the route window
-/// minus the input floor and headroom reserve, floored at 1 — instead of
-/// hard-coding a constant and silently drifting from the engine. The wire
-/// model is normalized exactly as a dispatched request resolves it
+/// issuing their own one-shot requests on the engine's route need the route
+/// ceiling the main turn starts from — the route-effective request cap after
+/// explicit overrides, the documented ceiling intersected with the automatic
+/// per-request output cap, compatibility/route ceilings, and the route window
+/// are intersected (a concrete route cap replaces only the generic
+/// uncatalogued guess), the result clamping to the route window minus the
+/// input floor and headroom reserve, floored at 1 — instead of hard-coding a
+/// constant and silently drifting from the engine. The wire model is
+/// normalized exactly as a dispatched request resolves it
 /// (`codewhale_config::route::resolve_model` on the dispatched `base_url`);
 /// the composition is the shared copy in `route_budget`, and
 /// `route_budget::output_ceiling_source` names where each ceiling came from.
+///
+/// This is the route ceiling before input accounting. After building its
+/// request at this ceiling, the turn loop measures the prepared input
+/// (`compaction::estimate_request_input_tokens`, turn-calibrated, floored at
+/// the live preflight estimate) and lowers the wire cap with
+/// `route_budget::request_output_cap_for_input_with_window`: on a route whose
+/// output limit shares the context window the dispatched `max_tokens` is
+/// `min(ceiling, window - measured_input - CONTEXT_HEADROOM_TOKENS)` and can
+/// sit far below this answer. When the measured input leaves no room (or lands
+/// under the 128-token minimum) the turn declines to dispatch and enters
+/// context-overflow recovery instead, failing the turn with a context-overflow
+/// error if the input cannot be shrunk. A host reusing this number for its own
+/// request on such a shared window must apply the same input accounting to its
+/// own measured input — this accessor alone can overshoot the window exactly
+/// there.
 ///
 /// Pass the same effective [`RouteLimits`] the engine session resolved for the
 /// route (host-declared facts included); `None` falls back to catalogue
@@ -1124,7 +1139,9 @@ pub fn context_input_budget_for_route(
 /// this value exactly as they move the main turn's. One divergence: at
 /// DeepSeek max/ultra reasoning effort the turn loop's automatic cap rises to
 /// 131,072 while this accessor answers the route-level 65,536 automatic cap.
-/// Per-dialect field shape (the Codex Responses route omits the field;
+/// The input-accounting step is deliberately absent here — it needs the
+/// measured request input, which only the sender knows. Per-dialect field
+/// shape (the Codex Responses route omits the field;
 /// Xiaomi MiMo, the OpenAI reasoning families, the MiniMax M3 route, and the
 /// exact direct Moonshot K3 route rename it `max_completion_tokens`) remains
 /// transport knowledge.
@@ -1276,16 +1293,18 @@ mod tests {
     use serde_json::json;
     use std::collections::HashSet;
 
-    /// The host-facing wrapper must return the exact cap the turn loop
-    /// enforces for the same route: it normalizes the requested id as the
-    /// dispatch resolves it, then intersects the same layers, so a host
-    /// issuing a one-shot request puts the engine's `max_tokens` on the wire.
-    /// The turn-loop twin passes the dispatch-resolved wire model and the
-    /// route window to the same `route_budget` family — same inputs, same
-    /// number — and with no declared route facts the wrapper follows the
-    /// catalogue exactly like the internal math.
+    /// The host-facing wrapper must return the same route ceiling the turn
+    /// loop starts from: it normalizes the requested id as the dispatch
+    /// resolves it, then intersects the same layers. The turn-loop twin passes
+    /// the dispatch-resolved wire model and the route window to the same
+    /// `route_budget` family — same inputs, same number — and with no declared
+    /// route facts the wrapper follows the catalogue exactly like the internal
+    /// math. The shared-window legs pin the ceiling-before-input-accounting
+    /// contract: the turn loop sizes the wire cap from the measured input
+    /// (below the ceiling, or declining to dispatch when no room is left),
+    /// while a non-shared route dispatches the ceiling unchanged.
     #[test]
-    fn route_effective_max_output_tokens_matches_the_turn_loop_composition() {
+    fn route_effective_max_output_tokens_is_the_ceiling_before_input_accounting() {
         let _lock = crate::test_support::lock_test_env();
         let _codewhale = crate::test_support::EnvVarGuard::remove("CODEWHALE_MAX_OUTPUT_TOKENS");
         let _deepseek = crate::test_support::EnvVarGuard::remove("DEEPSEEK_MAX_OUTPUT_TOKENS");
@@ -1321,6 +1340,83 @@ mod tests {
         assert_eq!(
             super::route_effective_max_output_tokens(provider, base_url, "deepseek-v4-pro", None),
             crate::route_budget::effective_max_output_tokens_for_route(provider, &wire_model, None)
+        );
+        // Ceiling before input accounting: on a route whose output limit
+        // shares the context window (24,576 > 32,768/2), the accessor answers
+        // the untouched route ceiling and the turn loop sizes the wire cap
+        // from the measured input.
+        let shared = super::RouteLimits {
+            context_tokens: Some(32_768),
+            output_tokens: Some(24_576),
+            ..super::RouteLimits::default()
+        };
+        let shared_ceiling = super::route_effective_max_output_tokens(
+            provider,
+            base_url,
+            "deepseek-v4-pro",
+            Some(shared),
+        );
+        assert_eq!(shared_ceiling, 24_576);
+        assert_eq!(
+            shared_ceiling,
+            crate::route_budget::effective_max_output_tokens_for_turn_with_window(
+                provider,
+                &wire_model,
+                Some(shared),
+                Some(32_768),
+                None,
+                None,
+            )
+        );
+        assert_eq!(
+            crate::route_budget::request_output_cap_for_input_with_window(
+                provider,
+                &wire_model,
+                Some(shared),
+                Some(32_768),
+                24_576,
+                20_000,
+            ),
+            Some(11_744),
+            "32,768 window - 20,000 measured input - 1,024 headroom: strictly below the ceiling"
+        );
+        assert_eq!(
+            crate::route_budget::request_output_cap_for_input_with_window(
+                provider,
+                &wire_model,
+                Some(shared),
+                Some(32_768),
+                24_576,
+                32_768,
+            ),
+            None,
+            "no room left for output: the turn declines to dispatch"
+        );
+        // Contrast: an output limit at or under half the window (16,384 <=
+        // 32,768/2) is not a shared-window route, so the wire cap is the
+        // untouched ceiling regardless of the measured input.
+        let not_shared = super::RouteLimits {
+            context_tokens: Some(32_768),
+            output_tokens: Some(16_384),
+            ..super::RouteLimits::default()
+        };
+        let not_shared_ceiling = super::route_effective_max_output_tokens(
+            provider,
+            base_url,
+            "deepseek-v4-pro",
+            Some(not_shared),
+        );
+        assert_eq!(not_shared_ceiling, 16_384);
+        assert_eq!(
+            crate::route_budget::request_output_cap_for_input_with_window(
+                provider,
+                &wire_model,
+                Some(not_shared),
+                Some(32_768),
+                16_384,
+                20_000,
+            ),
+            Some(16_384)
         );
     }
 
