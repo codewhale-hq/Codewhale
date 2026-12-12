@@ -2255,6 +2255,8 @@ pub(crate) fn open_runtime_threads_for_host(
         });
     }
     codewhale_engine::models_dev_live::spawn_background_refresh();
+    codewhale_engine::client::CodewhaleClient::spawn_active_provider_catalog_refresh(config);
+    codewhale_engine::client::CodewhaleClient::spawn_configured_provider_catalog_refresh(config);
     Ok((manager, workshop_activation))
 }
 
