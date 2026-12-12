@@ -845,6 +845,17 @@ impl ProviderDashboardRow {
         // membership-plan baseline (or an explicit configured override), not
         // the generic catalog's unknown-model fallback.
         let route_base = config.base_url_for_route(&identity);
+        let configured_model = configured_model.or_else(|| {
+            config
+                .default_text_model
+                .as_deref()
+                .filter(|model| {
+                    is_active
+                        && config.literal_auto_for(&identity)
+                        && model.trim().eq_ignore_ascii_case("auto")
+                })
+                .map(|model| model.trim().to_string())
+        });
         let declared_default = configured_model
             .as_deref()
             .or_else(|| {
@@ -897,7 +908,7 @@ impl ProviderDashboardRow {
                 // Browsing a provider is a snapshot projection, not execution
                 // admission. Actual local requests still require an explicit tag
                 // or a fresh endpoint-owned roster in resolve_runtime_route.
-                codewhale_engine::route_runtime::resolve_route_candidate_with_context_metadata_and_wire_override(
+                codewhale_engine::route_runtime::resolve_provider_snapshot_candidate(
                     provider,
                     configured_model
                         .as_deref()
@@ -909,6 +920,7 @@ impl ProviderDashboardRow {
                     None,
                     wire_override,
                     responses_profile_override,
+                    config.literal_auto_for(&identity),
                 )
             }
         });
@@ -8414,6 +8426,34 @@ api_key = "fixture-moonshot-key"
         assert_eq!(row.credential_state, CredentialState::MissingKey);
         assert_eq!(row.readiness, ResolvedProviderReadiness::MissingKey);
         assert!(!row.detail_state_line().contains("oauth"));
+    }
+
+    #[test]
+    fn provider_snapshot_honors_literal_auto_without_a_declared_model() {
+        for saved in [None, Some("Auto".to_string())] {
+            let mut config = Config::default();
+            config.provider = Some("gateway".to_string());
+            config.default_text_model = Some("Auto".to_string());
+            let gateway = config
+                .providers
+                .get_or_insert_with(Default::default)
+                .custom
+                .entry("gateway".to_string())
+                .or_default();
+            gateway.kind = Some("openai-compatible".to_string());
+            gateway.base_url = Some("https://gateway.example.test/v1".to_string());
+            gateway.model = saved;
+            gateway.auth_mode = Some("no-auth".to_string());
+            gateway.literal_auto = Some(true);
+            let picker = ProviderPickerView::new(ProviderKind::Custom, &config);
+            let row = picker
+                .rows
+                .iter()
+                .find(|row| row.provider_id == "gateway")
+                .unwrap();
+            assert_eq!(row.default_route.logical_model, "Auto");
+            assert_eq!(row.default_route.wire_model, "Auto");
+        }
     }
 
     #[test]

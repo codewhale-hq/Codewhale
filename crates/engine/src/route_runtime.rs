@@ -758,6 +758,32 @@ pub fn resolve_route_candidate_with_context_metadata_and_wire_override(
     wire_override: Option<codewhale_config::provider::WireFormat>,
     responses_profile_override: Option<String>,
 ) -> Result<RouteCandidateResolution, String> {
+    resolve_provider_snapshot_candidate(
+        provider,
+        model_selector,
+        saved_provider_model,
+        base_url_override,
+        context_window_override,
+        model_context_windows,
+        provider_reported_context,
+        wire_override,
+        responses_profile_override,
+        false,
+    )
+}
+
+pub fn resolve_provider_snapshot_candidate(
+    provider: ProviderKind,
+    model_selector: Option<&str>,
+    saved_provider_model: Option<&str>,
+    base_url_override: Option<String>,
+    context_window_override: Option<u32>,
+    model_context_windows: Option<&BTreeMap<String, u32>>,
+    provider_reported_context: Option<ProviderReportedKimiCodeContext>,
+    wire_override: Option<codewhale_config::provider::WireFormat>,
+    responses_profile_override: Option<String>,
+    literal_auto: bool,
+) -> Result<RouteCandidateResolution, String> {
     let resolver_base_url = base_url_override
         .clone()
         .unwrap_or_else(|| provider.provider().default_base_url().to_string());
@@ -777,7 +803,7 @@ pub fn resolve_route_candidate_with_context_metadata_and_wire_override(
         resolver_reads_models_dev,
         wire_override,
         responses_profile_override,
-        false,
+        literal_auto,
     )
 }
 
@@ -1136,7 +1162,7 @@ pub fn resolve_runtime_route_for_identity(
     // The operator's effective default for the active provider is the
     // route's default too; mirror `provider_default_model` precedence so a
     // configured choice is not displaced by the provider catalog's default
-    // (deepseek-flash). `auto` stays the resolver's sentinel.
+    // (deepseek-flash).
     let configured_default = (config
         .active_provider_identity()
         .is_ok_and(|active| active == *original_identity)
@@ -1144,7 +1170,8 @@ pub fn resolve_runtime_route_for_identity(
     .then(|| config.default_model())
     .filter(|model| {
         let model = model.trim();
-        !model.is_empty() && !model.eq_ignore_ascii_case("auto")
+        !model.is_empty()
+            && (route_config.literal_auto_for(&identity) || !model.eq_ignore_ascii_case("auto"))
     });
     let saved_provider_model =
         configured_model_for_route(&route_config, &identity).or(configured_default.as_deref());
