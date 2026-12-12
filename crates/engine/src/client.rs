@@ -4832,39 +4832,47 @@ impl CodewhaleClient {
     /// The refresh is non-fatal: on failure, persisted prior rows and static
     /// seeds remain available with a typed failed receipt.
     pub fn spawn_active_provider_catalog_refresh(config: &Config) {
-        // Unit tests use explicit fixture refreshes; never probe a developer's provider.
+        // Unit tests probe a loopback fixture only under an explicit opt-in;
+        // never a developer's provider.
         #[cfg(any(
             test,
             feature = "test-support",
             all(feature = "test-thread-scoped-state", debug_assertions)
         ))]
-        let _ = config;
-        #[cfg(not(any(
+        if !Self::startup_probe_allowed_for_route(&config.active_route_base_url()) {
+            return;
+        }
+        let Ok(identity) = config.active_provider_identity() else {
+            return;
+        };
+        let provider = identity.provider;
+        // Custom hosts include Baseten (its `/models` dialect is detected
+        // at fetch time) and every other custom host. A private route is
+        // the only place its roster exists, and a failed probe stays
+        // non-fatal.
+        if !crate::provider_catalog_live::provider_owns_live_catalog(
+            provider,
+            &config.active_route_base_url(),
+        ) {
+            return;
+        }
+
+        #[cfg(any(
             test,
             feature = "test-support",
             all(feature = "test-thread-scoped-state", debug_assertions)
-        )))]
-        {
-            let Ok(identity) = config.active_provider_identity() else {
-                return;
-            };
-            let provider = identity.provider;
-            // Custom hosts include Baseten (its `/models` dialect is detected
-            // at fetch time) and every other custom host. A private route is
-            // the only place its roster exists, and a failed probe stays
-            // non-fatal.
-            if !crate::provider_catalog_live::provider_owns_live_catalog(
-                provider,
-                &config.active_route_base_url(),
-            ) {
-                return;
-            }
-
-            let config = config.clone();
-            tokio::spawn(async move {
-                let _ = crate::provider_lake::update_provider_catalog(&config, &identity).await;
-            });
-        }
+        ))]
+        let env_ticket = crate::test_support::env_scope_ticket();
+        let config = config.clone();
+        tokio::spawn(async move {
+            #[cfg(any(
+                test,
+                feature = "test-support",
+                all(feature = "test-thread-scoped-state", debug_assertions)
+            ))]
+            let _membership = crate::test_support::join_env_scope(env_ticket);
+            let _ = crate::provider_lake::update_provider_catalog(&config, &identity).await;
+        });
     }
 
     /// Best-effort refresh of every configured route that owns its own
@@ -4883,37 +4891,70 @@ impl CodewhaleClient {
     /// rather than reimplemented. Failures stay non-fatal: a route that cannot
     /// answer keeps its persisted and configured rows.
     pub fn spawn_configured_provider_catalog_refresh(config: &Config) {
-        #[cfg(any(
-            test,
-            feature = "test-support",
-            all(feature = "test-thread-scoped-state", debug_assertions)
-        ))]
-        let _ = config;
-        #[cfg(not(any(
-            test,
-            feature = "test-support",
-            all(feature = "test-thread-scoped-state", debug_assertions)
-        )))]
-        {
-            let active = config.active_provider_identity().ok();
-            for identity in crate::provider_lake::configured_providers(config) {
-                if active.as_ref() == Some(&identity) {
-                    continue;
-                }
-                let base_url = config.base_url_for_route(&identity);
-                if !crate::provider_catalog_live::provider_owns_live_catalog(
-                    identity.provider,
-                    &base_url,
-                ) {
-                    continue;
-                }
-                let route_config = config.clone();
-                tokio::spawn(async move {
-                    let _ = crate::provider_lake::update_provider_catalog(&route_config, &identity)
-                        .await;
-                });
+        let active = config.active_provider_identity().ok();
+        for identity in crate::provider_lake::configured_providers(config) {
+            if active.as_ref() == Some(&identity) {
+                continue;
             }
+            let base_url = config.base_url_for_route(&identity);
+            if !crate::provider_catalog_live::provider_owns_live_catalog(
+                identity.provider,
+                &base_url,
+            ) {
+                continue;
+            }
+            #[cfg(any(
+                test,
+                feature = "test-support",
+                all(feature = "test-thread-scoped-state", debug_assertions)
+            ))]
+            if !Self::startup_probe_allowed_for_route(&base_url) {
+                continue;
+            }
+            #[cfg(any(
+                test,
+                feature = "test-support",
+                all(feature = "test-thread-scoped-state", debug_assertions)
+            ))]
+            let env_ticket = crate::test_support::env_scope_ticket();
+            let route_config = config.clone();
+            tokio::spawn(async move {
+                #[cfg(any(
+                    test,
+                    feature = "test-support",
+                    all(feature = "test-thread-scoped-state", debug_assertions)
+                ))]
+                let _membership = crate::test_support::join_env_scope(env_ticket);
+                let _ =
+                    crate::provider_lake::update_provider_catalog(&route_config, &identity).await;
+            });
         }
+    }
+
+    #[cfg(any(
+        test,
+        feature = "test-support",
+        all(feature = "test-thread-scoped-state", debug_assertions)
+    ))]
+    fn startup_probe_allowed_for_route(base_url: &str) -> bool {
+        std::env::var_os("CODEWHALE_TEST_LOOPBACK_CATALOG_PROBE").is_some()
+            && Self::loopback_route_base_url(base_url)
+    }
+
+    #[cfg(any(
+        test,
+        feature = "test-support",
+        all(feature = "test-thread-scoped-state", debug_assertions)
+    ))]
+    fn loopback_route_base_url(base_url: &str) -> bool {
+        reqwest::Url::parse(base_url).ok().is_some_and(|url| {
+            url.host_str().is_some_and(|host| {
+                host.eq_ignore_ascii_case("localhost")
+                    || host
+                        .parse::<std::net::IpAddr>()
+                        .is_ok_and(|address| address.is_loopback())
+            })
+        })
     }
 
     pub async fn synthesize_speech(
