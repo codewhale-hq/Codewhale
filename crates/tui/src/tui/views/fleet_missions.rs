@@ -396,7 +396,7 @@ impl FleetMissionsView {
         Line::from(spans)
     }
 
-    fn render_overview_lines(&self) -> Vec<Line<'static>> {
+    fn render_overview_lines(&self, height: usize) -> Vec<Line<'static>> {
         let mut lines = Vec::new();
         if let Some(plan) = self.live_board.plan.as_ref() {
             if let Some(goal) = plan.goal.as_ref() {
@@ -443,11 +443,21 @@ impl FleetMissionsView {
                 "No live Fleet members yet.",
                 Style::default().fg(palette::TEXT_MUTED),
             ));
+            lines.truncate(height);
             return lines;
         }
 
         let mut shown = BTreeSet::new();
         let mut row_index = 0usize;
+        let mut selected_line = 0usize;
+        let mut push_member = |lines: &mut Vec<Line<'static>>, member| {
+            let selected = row_index == self.overview_selected;
+            if selected {
+                selected_line = lines.len();
+            }
+            lines.push(self.render_member_line(member, selected));
+            row_index += 1;
+        };
         if let Some(plan) = self.live_board.plan.as_ref() {
             for thread in &plan.threads {
                 let mut thread_members = Vec::new();
@@ -474,9 +484,7 @@ impl FleetMissionsView {
                         .add_modifier(Modifier::BOLD),
                 ));
                 for member in thread_members {
-                    lines
-                        .push(self.render_member_line(member, row_index == self.overview_selected));
-                    row_index += 1;
+                    push_member(&mut lines, member);
                 }
             }
         }
@@ -498,11 +506,11 @@ impl FleetMissionsView {
                 ));
             }
             for member in unassigned {
-                lines.push(self.render_member_line(member, row_index == self.overview_selected));
-                row_index += 1;
+                push_member(&mut lines, member);
             }
         }
-        lines
+        let offset = (selected_line + 1).saturating_sub(height);
+        lines.into_iter().skip(offset).take(height).collect()
     }
 
     fn render_member_line(&self, member: &FleetBoardMemberCursor, selected: bool) -> Line<'static> {
@@ -880,11 +888,7 @@ impl ModalView for FleetMissionsView {
         };
 
         let lines: Vec<Line<'_>> = match self.tab {
-            FleetBoardTab::Overview => self
-                .render_overview_lines()
-                .into_iter()
-                .take(body_area.height.into())
-                .collect(),
+            FleetBoardTab::Overview => self.render_overview_lines(body_area.height.into()),
             FleetBoardTab::Board => {
                 let all = self.render_board_lines();
                 let max_scroll = all.len().saturating_sub(usize::from(body_area.height));
@@ -951,9 +955,12 @@ impl ModalView for FleetMissionsView {
                 }
             }
         };
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .render(body_area, buf);
+        let paragraph = Paragraph::new(lines);
+        if self.tab == FleetBoardTab::Overview {
+            paragraph.render(body_area, buf);
+        } else {
+            paragraph.wrap(Wrap { trim: false }).render(body_area, buf);
+        }
     }
 }
 
@@ -1016,6 +1023,18 @@ mod tests {
         view.handle_key(stop);
         view.handle_key(key(KeyCode::Down));
         assert!(matches!(view.handle_key(stop), ViewAction::Redraw));
+        let visible = view.render_overview_lines(1);
+        assert_eq!(visible.len(), 1);
+        assert!(visible[0].to_string().contains("@b"));
+        let first = board.members.get_mut("a").unwrap();
+        first.model = "long ".repeat(32);
+        first.workspace = "work ".repeat(32);
+        view.sync_live_board(board.clone(), true);
+        let small = Rect::new(0, 0, 48, 13);
+        let mut buf = Buffer::empty(small);
+        view.render(small, &mut buf);
+        let screen: String = buf.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(screen.contains("@b"), "{screen}");
         assert!(matches!(
             view.handle_key(stop),
             ViewAction::Emit(ViewEvent::SidebarAgentCancel { agent_id }) if agent_id == "b"

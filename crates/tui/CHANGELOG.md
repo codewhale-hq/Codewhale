@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fleet Overview scrolls to the selected worker so you can see who you are about to stop on shorter screens.
 - After a restart, Agent Mail now recognizes a turn that already started on the last delivery attempt and avoids reporting a false failure.
 - Thread graphs now show running external agents, including those waiting on approval. Desktop runtime checks skip unnecessary file lookups when reporting sandbox availability.
 - Tool descriptions explain how edit matching retries work, when images or directory listings are reduced, and which terminal output can be lost. Thanks [@asto18089](https://github.com/asto18089) ([#7777](https://github.com/codewhale-hq/Codewhale/pull/7777), [#7779](https://github.com/codewhale-hq/Codewhale/pull/7779), [#7781](https://github.com/codewhale-hq/Codewhale/pull/7781)).
