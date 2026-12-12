@@ -5670,7 +5670,7 @@ pub fn readonly_refusal(rejection: &ReadonlyRejection, enforced_lane: bool) -> S
         ""
     };
     format!(
-        "{rejection}. Next: use admitted reads only (the shell tool description lists the grammar), read or search files with the File tool{lane}, or, if the probe is essential, return your findings and the blocked probe to the parent."
+        "{rejection}. Next: use admitted reads only (the shell tool description lists the grammar), read or search files with `read` or `grep_files`{lane}, or, if the probe is essential, return your findings and the blocked probe to the parent."
     )
 }
 
