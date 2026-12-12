@@ -54,11 +54,15 @@ export const RELEASE_CONTRIBUTORS: string[] = [
  * cut moves them into RELEASE_CONTRIBUTORS with that release's changelog block.
  */
 export const UNRELEASED_CONTRIBUTORS: string[] = [
+  "@7jrxt42BxFZo4iAnN4CX",
   "@NginxL",
+  "@SergiuSSoluS",
   "@SparkofSpike",
   "@asto18089",
   "@bevis-wong",
+  "@gaord",
   "@laozidabo",
+  "@nurlanmnn",
   "@thejayjetson",
   "@wjq2026",
 ];

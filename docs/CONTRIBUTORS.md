@@ -43,6 +43,10 @@ visible credit in commits, the changelog or release notes, and this contributor 
 
 **Contributions**
 
+- **[SergiuSSoluS](https://github.com/SergiuSSoluS)** — reported repeated background save failures during long sessions ([#7794](https://github.com/codewhale-hq/Codewhale/issues/7794)).
+- **[nurlanmnn](https://github.com/nurlanmnn)** — fixed plugin and skill matching for punctuation and Chinese keywords ([#7793](https://github.com/codewhale-hq/Codewhale/pull/7793)).
+- **[7jrxt42BxFZo4iAnN4CX](https://github.com/7jrxt42BxFZo4iAnN4CX)** — reported missing skill descriptions and traced the loss of skill context after compaction ([#7432](https://github.com/codewhale-hq/Codewhale/issues/7432)).
+- **[gaord](https://github.com/gaord)** — refreshed headless provider catalogs and added support for models named `Auto` ([#7766](https://github.com/codewhale-hq/Codewhale/pull/7766), [#7767](https://github.com/codewhale-hq/Codewhale/pull/7767)).
 - **[bevis-wong](https://github.com/bevis-wong)** — reported silent turns during long tool sessions and followed up with diagnostics that guided the stream timeout investigation ([#6184](https://github.com/codewhale-hq/Codewhale/issues/6184)).
 - **[laozidabo](https://github.com/laozidabo)** — updated `pet/tui/Cargo.lock` security dependencies ([#7742](https://github.com/codewhale-hq/Codewhale/pull/7742)) and reconciled bundled Models.dev curated selections and corrections ([#7744](https://github.com/codewhale-hq/Codewhale/issues/7744)).
 - **[SparkofSpike](https://github.com/SparkofSpike)** — unified Simplified Chinese documentation, glossary, website dictionary, and TUI `zh-Hans` locale terminology ([#7740](https://github.com/codewhale-hq/Codewhale/pull/7740), [#7741](https://github.com/codewhale-hq/Codewhale/pull/7741)) and restored every persisted tool card when a session resumes ([#7745](https://github.com/codewhale-hq/Codewhale/pull/7745)).
