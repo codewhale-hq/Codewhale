@@ -767,8 +767,11 @@ pub struct EngineHandle {
     pub tx_op: mpsc::Sender<Op>,
     /// Receive events from the engine
     pub rx_event: Arc<RwLock<mpsc::Receiver<Event>>>,
-    /// Shared pointer to the cancellation token for the current request.
-    cancel_token: Arc<StdMutex<CancellationToken>>,
+    /// Shared pointer to the cancellation slot for the current request. The
+    /// engine swaps the whole slot (identity + token) at every turn start;
+    /// `cancel` cancels whatever token currently occupies it, `cancel_turn`
+    /// cancels only the named turn's token.
+    cancel_token: handle::SharedTurnCancelSlot,
     /// Latched reason for the most recent cancellation. Read by the
     /// approval / user-input handlers to enrich their error strings.
     /// Cleared by the engine when a fresh turn starts.
@@ -1210,7 +1213,7 @@ pub struct Engine {
     /// delivery.
     delivered_subagent_completion_ids: HashSet<String>,
     cancel_token: CancellationToken,
-    shared_cancel_token: Arc<StdMutex<CancellationToken>>,
+    shared_cancel_token: handle::SharedTurnCancelSlot,
     /// Latched reason for the current cancellation, mirrored to
     /// `EngineHandle::cancel_reason`. Read by `approval.rs` when
     /// surfacing the "Request cancelled while awaiting …" error so the
@@ -1737,6 +1740,21 @@ fn enqueue_steer_in(
     queued_steers.push_back(steer);
 }
 
+fn install_turn_cancel_slot_in(
+    slot_cell: &StdMutex<handle::TurnCancelSlot>,
+    turn_id: Option<String>,
+    token: &CancellationToken,
+) {
+    let slot = handle::TurnCancelSlot {
+        turn_id,
+        token: token.clone(),
+    };
+    match slot_cell.lock() {
+        Ok(mut shared) => *shared = slot,
+        Err(poisoned) => *poisoned.into_inner() = slot,
+    }
+}
+
 async fn receive_steer_in(
     rx_steer: &mut mpsc::Receiver<handle::SteerInput>,
     queued_steers: &mut std::collections::VecDeque<handle::SteerInput>,
@@ -1851,10 +1869,7 @@ impl Engine {
         });
         self.cancel_token = control.cancel.clone();
         self.cancel_reason = Arc::clone(&control.reason);
-        *self
-            .shared_cancel_token
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = control.cancel.clone();
+        install_turn_cancel_slot_in(&self.shared_cancel_token, None, &self.cancel_token);
         *self
             .shared_paused
             .lock()
@@ -2468,7 +2483,10 @@ impl Engine {
         let cancel_token = host.as_ref().map_or_else(CancellationToken::new, |host| {
             host.cancel_token().child_token()
         });
-        let shared_cancel_token = Arc::new(StdMutex::new(cancel_token.clone()));
+        let shared_cancel_token = Arc::new(StdMutex::new(handle::TurnCancelSlot {
+            turn_id: None,
+            token: cancel_token.clone(),
+        }));
         let cancel_reason: Arc<StdMutex<Option<CancelReason>>> = Arc::new(StdMutex::new(None));
         let shared_paused = Arc::new(StdMutex::new(false));
         let initial_authority = host.as_ref().map_or_else(
@@ -3092,6 +3110,11 @@ impl Engine {
             "{}{seq}",
             USER_SHELL_TOOL_ID_PREFIX,
             seq = self.turn_counter
+        );
+        install_turn_cancel_slot_in(
+            &self.shared_cancel_token,
+            Some(turn_id.clone()),
+            &self.cancel_token,
         );
         let tool_id = turn_id.clone();
         let tool_name = "bash".to_string();
@@ -7897,6 +7920,11 @@ impl Engine {
         } else {
             TurnContext::new(self.config.max_steps)
         };
+        install_turn_cancel_slot_in(
+            &self.shared_cancel_token,
+            Some(turn.id.clone()),
+            &self.cancel_token,
+        );
         turn.max_output_tokens = max_output_tokens;
         self.turn_counter = self.turn_counter.saturating_add(1);
         let turn_started_at = chrono::Utc::now();
@@ -12640,7 +12668,10 @@ pub fn mock_engine_handle() -> MockEngineHandle {
     let (tx_user_input, rx_user_input) = mpsc::channel(32);
     let (tx_steer, rx_steer) = mpsc::channel(64);
     let cancel_token = CancellationToken::new();
-    let shared_cancel_token = Arc::new(StdMutex::new(cancel_token.clone()));
+    let shared_cancel_token = Arc::new(StdMutex::new(handle::TurnCancelSlot {
+        turn_id: None,
+        token: cancel_token.clone(),
+    }));
     let cancel_reason: Arc<StdMutex<Option<CancelReason>>> = Arc::new(StdMutex::new(None));
     let shared_paused = Arc::new(StdMutex::new(false));
     let live_runtime_authority = Arc::new(StdMutex::new(LiveRuntimeAuthorityState::new(

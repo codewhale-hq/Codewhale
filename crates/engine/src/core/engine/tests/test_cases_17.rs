@@ -1031,7 +1031,7 @@ struct CancelAfterTerminalUsageModelClient {
     calls: std::sync::atomic::AtomicUsize,
     // The engine mints a fresh token per turn; read the live one through the
     // engine's shared cell at stream time.
-    token: std::sync::Mutex<Option<Arc<StdMutex<tokio_util::sync::CancellationToken>>>>,
+    token: std::sync::Mutex<Option<Arc<StdMutex<handle::TurnCancelSlot>>>>,
 }
 
 #[async_trait::async_trait]
@@ -1067,6 +1067,7 @@ impl crate::core::model_client::ModelClient for CancelAfterTerminalUsageModelCli
         let token = shared
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .token
             .clone();
         let mut message_start = canned::message_start("cancel_after_usage");
         if let StreamEvent::MessageStart { message } = &mut message_start {

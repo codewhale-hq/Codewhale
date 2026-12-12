@@ -642,3 +642,302 @@ async fn program_discovery_does_not_spend_the_turn_tool_budget() {
     let receipt: Value = serde_json::from_str(&receipt).expect("program receipt JSON");
     assert_eq!(receipt["body"]["return"], "ran", "{receipt}");
 }
+
+#[test]
+fn engine_handle_cancel_turn_only_fires_the_named_turns_token() {
+    let _env = lock_test_env();
+    let (mut engine, handle) = Engine::new(
+        deterministic_engine_config(tempdir().expect("tempdir").path()),
+        &Config::default(),
+    );
+    assert!(!handle.cancel_turn("turn-1", CancelReason::User));
+    assert!(!handle.is_cancelled());
+
+    let _first = engine.begin_turn_control();
+    install_turn_cancel_slot_in(
+        &engine.shared_cancel_token,
+        Some("turn-1".to_string()),
+        &engine.cancel_token,
+    );
+    assert!(handle.cancel_turn("turn-1", CancelReason::User));
+    assert!(engine.cancel_token.is_cancelled());
+
+    let _followup = engine.begin_turn_control();
+    install_turn_cancel_slot_in(
+        &engine.shared_cancel_token,
+        Some("turn-2".to_string()),
+        &engine.cancel_token,
+    );
+    let followup_token = engine.cancel_token.clone();
+    assert!(!handle.cancel_turn("turn-1", CancelReason::User));
+    assert!(
+        !followup_token.is_cancelled(),
+        "stale turn-bound cancel must not fire the follow-up turn's token"
+    );
+    assert!(
+        engine
+            .cancel_reason
+            .lock()
+            .expect("cancel reason latch")
+            .is_none(),
+        "stale turn-bound cancel must not latch a cancel reason"
+    );
+    assert!(handle.cancel_turn("turn-2", CancelReason::User));
+    assert!(followup_token.is_cancelled());
+}
+
+#[test]
+fn engine_handle_stop_disposition_publishes_without_firing_any_token() {
+    let _env = lock_test_env();
+    let (mut engine, handle) = Engine::new(
+        deterministic_engine_config(tempdir().expect("tempdir").path()),
+        &Config::default(),
+    );
+    let _turn = engine.begin_turn_control();
+    install_turn_cancel_slot_in(
+        &engine.shared_cancel_token,
+        Some("turn-1".to_string()),
+        &engine.cancel_token,
+    );
+    let token = engine.cancel_token.clone();
+
+    handle.publish_stop_disposition(CancelReason::User);
+    assert!(
+        !token.is_cancelled(),
+        "disposition-only stop fired the installed turn's token"
+    );
+    assert!(!handle.is_cancelled());
+    assert_eq!(
+        *handle.cancel_reason.lock().expect("cancel reason latch"),
+        Some(CancelReason::User),
+        "disposition-only stop must latch the cancel reason"
+    );
+}
+
+#[tokio::test]
+async fn cancel_turn_binding_spares_unnamed_turns_and_hits_the_observed_turn() {
+    let _env = lock_test_env();
+    let workspace = tempdir().expect("tempdir");
+    let entered = std::sync::Arc::new(tokio::sync::Notify::new());
+    let request_dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let client: crate::core::model_client::SharedModelClient =
+        std::sync::Arc::new(BlockingModelClient {
+            entered: std::sync::Arc::clone(&entered),
+            request_dropped: std::sync::Arc::clone(&request_dropped),
+        });
+    let (engine, handle) = Engine::new_with_model_client(
+        deterministic_engine_config(workspace.path()),
+        &Config::default(),
+        client,
+    );
+    let task = tokio::spawn(engine.run());
+    handle
+        .send(external_user_message_op(
+            "Cancel must bind to the observed turn id.",
+            AppMode::Agent,
+            &Config::default(),
+        ))
+        .await
+        .expect("send turn");
+    let turn_id = {
+        let mut rx = handle.rx_event.write().await;
+        loop {
+            let event = tokio::time::timeout(model_turn_event_timeout(), rx.recv())
+                .await
+                .expect("timed out waiting for TurnStarted")
+                .expect("engine event");
+            if let Event::TurnStarted { turn_id, .. } = event {
+                break turn_id;
+            }
+        }
+    };
+    tokio::time::timeout(model_turn_event_timeout(), entered.notified())
+        .await
+        .expect("model request was never entered");
+
+    assert!(!handle.cancel_turn("turn-that-never-ran", CancelReason::User));
+    assert!(
+        !handle.is_cancelled(),
+        "turn-bound cancel with a foreign turn id fired the live token"
+    );
+    assert!(!request_dropped.load(std::sync::atomic::Ordering::SeqCst));
+
+    assert!(handle.cancel_turn(&turn_id, CancelReason::User));
+    let mut rx = handle.rx_event.write().await;
+    while let Some(event) = tokio::time::timeout(model_turn_event_timeout(), rx.recv())
+        .await
+        .expect("timed out waiting for cancellation")
+    {
+        if let Event::TurnComplete { status, error, .. } = event {
+            assert_eq!(status, TurnOutcomeStatus::Interrupted, "{error:?}");
+            break;
+        }
+    }
+    drop(rx);
+    assert!(
+        request_dropped.load(std::sync::atomic::Ordering::SeqCst),
+        "turn-bound cancellation must drop the active provider future"
+    );
+    handle.send(Op::Shutdown).await.expect("shutdown engine");
+    task.await.expect("engine task");
+}
+
+struct CompleteOnceThenBlockModelClient {
+    calls: std::sync::atomic::AtomicUsize,
+    entered: std::sync::Arc<tokio::sync::Notify>,
+    request_dropped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[async_trait::async_trait]
+impl crate::core::model_client::ModelClient for CompleteOnceThenBlockModelClient {
+    fn provider_name(&self) -> &str {
+        "deterministic-complete-then-block"
+    }
+
+    fn model(&self) -> &str {
+        "deterministic-complete-then-block-model"
+    }
+
+    async fn create_message(
+        &self,
+        _request: codewhale_models::MessageRequest,
+    ) -> anyhow::Result<codewhale_models::MessageResponse> {
+        std::future::pending().await
+    }
+
+    async fn create_message_stream(
+        &self,
+        _request: codewhale_models::MessageRequest,
+    ) -> anyhow::Result<crate::llm_client::StreamEventBox> {
+        use crate::llm_client::mock::canned;
+
+        if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            let events = vec![
+                canned::message_start("first_completed_turn"),
+                canned::text_block_start(0),
+                canned::text_delta(0, "first turn completes"),
+                canned::block_stop(0),
+                canned::message_delta("end_turn", None),
+                canned::message_stop(),
+            ];
+            return Ok(Box::pin(futures_util::stream::iter(
+                events.into_iter().map(Ok),
+            )));
+        }
+        let _drop_signal = DropSignal(std::sync::Arc::clone(&self.request_dropped));
+        self.entered.notify_one();
+        std::future::pending().await
+    }
+
+    async fn health_check(&self) -> anyhow::Result<bool> {
+        Ok(true)
+    }
+}
+
+#[tokio::test]
+async fn idle_subagent_completion_self_start_ignores_a_stale_previous_turn_cancel() {
+    let _env = lock_test_env();
+    let workspace = tempdir().expect("tempdir");
+    let entered = std::sync::Arc::new(tokio::sync::Notify::new());
+    let request_dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let client: crate::core::model_client::SharedModelClient =
+        std::sync::Arc::new(CompleteOnceThenBlockModelClient {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            entered: std::sync::Arc::clone(&entered),
+            request_dropped: std::sync::Arc::clone(&request_dropped),
+        });
+    let (engine, handle) = Engine::new_with_model_client(
+        deterministic_engine_config(workspace.path()),
+        &Config::default(),
+        client,
+    );
+    let completion_tx = engine.tx_subagent_completion.clone();
+    let owner_session_id = engine.session.id.clone();
+    let task = tokio::spawn(engine.run());
+    handle
+        .send(external_user_message_op(
+            "Watch the child agent.",
+            AppMode::Agent,
+            &Config::default(),
+        ))
+        .await
+        .expect("send turn");
+    let first_turn_id = {
+        let mut rx = handle.rx_event.write().await;
+        loop {
+            let event = tokio::time::timeout(model_turn_event_timeout(), rx.recv())
+                .await
+                .expect("timed out waiting for the first turn")
+                .expect("engine event");
+            if let Event::TurnStarted { turn_id, .. } = event {
+                break turn_id;
+            }
+        }
+    };
+    {
+        let mut rx = handle.rx_event.write().await;
+        loop {
+            let event = tokio::time::timeout(model_turn_event_timeout(), rx.recv())
+                .await
+                .expect("timed out waiting for the first turn to settle")
+                .expect("engine event");
+            if let Event::TurnComplete { status, error, .. } = event {
+                assert_eq!(status, TurnOutcomeStatus::Completed, "{error:?}");
+                break;
+            }
+        }
+    }
+    completion_tx
+        .send(crate::tools::subagent::SubAgentCompletion {
+            owner_session_id,
+            agent_id: "idle-child".to_string(),
+            payload: "child finished its work".to_string(),
+        })
+        .await
+        .expect("inject idle sub-agent completion");
+    let self_started_turn_id = {
+        let mut rx = handle.rx_event.write().await;
+        loop {
+            let event = tokio::time::timeout(model_turn_event_timeout(), rx.recv())
+                .await
+                .expect("timed out waiting for the self-started turn")
+                .expect("engine event");
+            if let Event::TurnStarted { turn_id, .. } = event {
+                break turn_id;
+            }
+        }
+    };
+    assert_ne!(
+        first_turn_id, self_started_turn_id,
+        "the idle child completion must self-start a new turn"
+    );
+    tokio::time::timeout(model_turn_event_timeout(), entered.notified())
+        .await
+        .expect("self-started turn never entered its model request");
+
+    assert!(!handle.cancel_turn(&first_turn_id, CancelReason::User));
+    assert!(
+        !handle.is_cancelled(),
+        "stale cancel fired the self-started follow-up turn's token"
+    );
+    assert!(!request_dropped.load(std::sync::atomic::Ordering::SeqCst));
+
+    assert!(handle.cancel_turn(&self_started_turn_id, CancelReason::User));
+    let mut rx = handle.rx_event.write().await;
+    while let Some(event) = tokio::time::timeout(model_turn_event_timeout(), rx.recv())
+        .await
+        .expect("timed out waiting for cancellation")
+    {
+        if let Event::TurnComplete { status, error, .. } = event {
+            assert_eq!(status, TurnOutcomeStatus::Interrupted, "{error:?}");
+            break;
+        }
+    }
+    drop(rx);
+    assert!(
+        request_dropped.load(std::sync::atomic::Ordering::SeqCst),
+        "turn-bound cancellation must drop the active provider future"
+    );
+    handle.send(Op::Shutdown).await.expect("shutdown engine");
+    task.await.expect("engine task");
+}
