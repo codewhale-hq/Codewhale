@@ -156,8 +156,8 @@ fn keyword_matches(haystack: &[u8], keyword: &[u8]) -> bool {
                 return false;
             }
             let end = start + keyword.len();
-            let start_ok = start == 0 || is_word(haystack[start - 1]) != is_word(haystack[start]);
-            let end_ok = end == len || is_word(haystack[end - 1]) != is_word(haystack[end]);
+            let start_ok = start == 0 || !is_word(haystack[start - 1]) || !is_word(haystack[start]);
+            let end_ok = end == len || !is_word(haystack[end - 1]) || !is_word(haystack[end]);
             start_ok && end_ok
         })
 }
@@ -231,6 +231,20 @@ mod tests {
         let keywords = vec!["box".to_string()];
         let candidates = [candidate("box", &[], &keywords)];
         assert_eq!(match_plugin_keyword("try boxing drills", &candidates), None);
+    }
+
+    #[test]
+    fn keywords_with_non_word_edges_match_inside_a_draft() {
+        for (keyword, draft) in [
+            ("c++", "review my c++ code"),
+            (".net", "port this .net service"),
+            ("翻译文档", "请帮我翻译文档谢谢"),
+            ("翻译文档", "请帮我 翻译文档 谢谢"),
+        ] {
+            let keywords = vec![keyword.to_string()];
+            let candidates = [candidate("plugin", &[], &keywords)];
+            assert_eq!(match_plugin_keyword(draft, &candidates), Some(0), "{draft}");
+        }
     }
 
     #[test]
