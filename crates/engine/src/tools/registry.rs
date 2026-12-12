@@ -1939,7 +1939,11 @@ impl ToolSpec for McpToolAdapter {
     }
 
     fn input_schema(&self) -> Value {
-        self.tool.input_schema.clone()
+        if self.tool.input_schema.is_null() {
+            serde_json::json!({ "type": "object" })
+        } else {
+            self.tool.input_schema.clone()
+        }
     }
 
     fn capabilities(&self) -> Vec<ToolCapability> {
