@@ -3158,6 +3158,57 @@ fn agent_mail_request(
 }
 
 #[tokio::test]
+async fn agent_mail_recovers_the_admitted_turn_at_the_attempt_limit() -> Result<()> {
+    let root = test_runtime_dir();
+    let manager = test_manager(root.clone())?;
+    let request = |name: &str| CreateThreadRequest {
+        workspace: Some(root.clone()),
+        task_id: Some(name.to_string()),
+        ..CreateThreadRequest::default()
+    };
+    let source = manager.create_thread(request("task_a")).await?;
+    let target = manager.create_thread(request("task_b")).await?;
+    let worker = install_mock_engine(&manager, &target.id).await;
+    let mut claim = manager
+        .queue_agent_mail(agent_mail_request(
+            "mail_final_claim",
+            &source.id,
+            &target.id,
+            "task_a",
+            "Review the progress report",
+            AgentMailDeliveryMode::QueueOnly,
+        ))
+        .await?
+        .envelope;
+    claim.attempt_count = MAX_AGENT_MAIL_DELIVERY_ATTEMPTS - 1;
+    manager.store.save_agent_mail(&claim)?;
+    let (delivered, _) = manager
+        .deliver_agent_mail(&target.id, &claim.message_id)
+        .await?;
+    let turn_id = delivered
+        .delivery_turn_id
+        .context("missing delivery turn")?;
+    claim.status = AgentMailStatus::Delivering;
+    claim.attempt_count = MAX_AGENT_MAIL_DELIVERY_ATTEMPTS;
+    manager.store.save_agent_mail(&claim)?;
+    drop(worker);
+    drop(manager);
+
+    let reopened = test_manager(root)?;
+    let (recovered, _) = reopened
+        .deliver_agent_mail(&target.id, &claim.message_id)
+        .await?;
+    assert_eq!(recovered.status, AgentMailStatus::Delivered);
+    assert_eq!(
+        recovered.delivery_turn_id.as_deref(),
+        Some(turn_id.as_str())
+    );
+    assert_eq!(recovered.attempt_count, MAX_AGENT_MAIL_DELIVERY_ATTEMPTS);
+    assert_eq!(reopened.store.list_turns_for_thread(&target.id)?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn agent_mail_interrupted_claim_is_eligible_for_wake_after_restart() -> Result<()> {
     let root = test_runtime_dir();
     let manager = test_manager(root.clone())?;

@@ -7393,19 +7393,6 @@ impl RuntimeThreadManager {
             };
             if let Some(event) = terminal_event {
                 (None, Some((envelope, None, event)))
-            } else if envelope.attempt_count >= MAX_AGENT_MAIL_DELIVERY_ATTEMPTS {
-                envelope.status = AgentMailStatus::Failed;
-                envelope.failure = Some(AgentMailFailureReceipt {
-                    code: AgentMailFailureCode::AttemptLimit,
-                    message: "Agent Mail delivery attempt limit reached".to_string(),
-                    retryable: false,
-                    failed_at: Utc::now(),
-                });
-                self.store.save_agent_mail(&envelope)?;
-                (
-                    None,
-                    Some((envelope, None, AGENT_MAIL_EVENT_DELIVERY_FAILED)),
-                )
             } else if let Some(turn) = self
                 .store
                 .list_turns_for_thread(thread_id)?
@@ -7422,6 +7409,19 @@ impl RuntimeThreadManager {
                 (
                     None,
                     Some((envelope, Some(turn), AGENT_MAIL_EVENT_DELIVERED)),
+                )
+            } else if envelope.attempt_count >= MAX_AGENT_MAIL_DELIVERY_ATTEMPTS {
+                envelope.status = AgentMailStatus::Failed;
+                envelope.failure = Some(AgentMailFailureReceipt {
+                    code: AgentMailFailureCode::AttemptLimit,
+                    message: "Agent Mail delivery attempt limit reached".to_string(),
+                    retryable: false,
+                    failed_at: Utc::now(),
+                });
+                self.store.save_agent_mail(&envelope)?;
+                (
+                    None,
+                    Some((envelope, None, AGENT_MAIL_EVENT_DELIVERY_FAILED)),
                 )
             } else {
                 envelope.status = AgentMailStatus::Delivering;
