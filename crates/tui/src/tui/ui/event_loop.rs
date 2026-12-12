@@ -2242,6 +2242,7 @@ pub(crate) async fn run_event_loop(
     let mut pending_thinking_translations = 0usize;
     let mut last_queue_state = offline_queue_projection(app);
     let mut last_queue_was_empty = offline_queue_is_empty(app);
+    let mut work_checkpoint_retry = WorkCheckpointRetry::default();
     let mut last_task_refresh = Instant::now()
         .checked_sub(Duration::from_secs(2))
         .unwrap_or_else(Instant::now);
@@ -2770,15 +2771,7 @@ pub(crate) async fn run_event_loop(
             if crate::tui::shell_job_routing::refresh_live_shell_job_pager(app) {
                 app.needs_redraw = true;
             }
-            if app
-                .runtime_services
-                .work
-                .as_ref()
-                .is_some_and(|work| work.has_pending_publish())
-                && let Err(err) = persist_pending_work_checkpoint(app).await
-            {
-                tracing::warn!(error = %err, "background Work lifecycle checkpoint remains pending");
-            }
+            work_checkpoint_retry.refresh(app, Instant::now()).await;
             last_task_refresh = Instant::now();
         }
 

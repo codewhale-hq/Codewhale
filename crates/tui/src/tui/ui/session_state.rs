@@ -202,6 +202,84 @@ pub(crate) fn expect_fresh_session(app: &mut App, id: &str) -> Result<(), String
     Ok(())
 }
 
+#[derive(Default)]
+pub(super) struct WorkCheckpointRetry {
+    session: Option<String>,
+    owner: Option<codewhale_engine::session_manager::SessionWriteOwner>,
+    revision: u64,
+    failures: usize,
+    retry_at: Option<Instant>,
+}
+
+impl WorkCheckpointRetry {
+    #[cfg(test)]
+    pub(super) fn attempts(&self) -> usize {
+        self.failures
+    }
+
+    pub(super) async fn refresh(&mut self, app: &mut App, now: Instant) {
+        const DELAYS: [u64; 3] = [5, 15, 60];
+        let Some(revision) = app
+            .runtime_services
+            .work
+            .as_ref()
+            .and_then(|work| work.pending_revision())
+        else {
+            if self.failures > 0 {
+                app.retire_work_projection_pending();
+                *self = Self::default();
+            }
+            return;
+        };
+        if app.dispatch_in_flight {
+            return;
+        }
+        if self.failures > 0
+            && self.session == app.current_session_id
+            && self.owner == app.session_write_owner
+            && self.revision == revision
+        {
+            if self.retry_at.is_none_or(|deadline| now < deadline) {
+                return;
+            }
+        } else {
+            self.failures = 0;
+            self.session.clone_from(&app.current_session_id);
+            self.owner.clone_from(&app.session_write_owner);
+            self.revision = revision;
+        }
+        let error = match persist_pending_work_checkpoint(app).await {
+            Err(error) => error,
+            Ok(WorkProjectionPublish::PendingNewerUpdate) => {
+                if app
+                    .runtime_services
+                    .work
+                    .as_ref()
+                    .and_then(|work| work.pending_revision())
+                    != Some(revision)
+                {
+                    return;
+                }
+                "Work state was unavailable for the checkpoint".to_string()
+            }
+            Ok(_) => {
+                *self = Self::default();
+                return;
+            }
+        };
+        self.retry_at = DELAYS
+            .get(self.failures)
+            .map(|seconds| now + Duration::from_secs(*seconds));
+        self.failures += 1;
+        if self.retry_at.is_none() {
+            tracing::warn!(%error, attempts = self.failures, "background Work checkpoint retries paused until work or session changes");
+            app.surface_work_checkpoint_failure(&error);
+        } else {
+            tracing::debug!(%error, attempts = self.failures, "background Work checkpoint retry scheduled");
+        }
+    }
+}
+
 pub(crate) async fn persist_pending_work_checkpoint(
     app: &mut App,
 ) -> Result<WorkProjectionPublish, String> {
@@ -223,9 +301,9 @@ pub(crate) async fn persist_pending_work_checkpoint(
     if app.current_session_id.is_none() {
         app.set_current_session_id(Some(session.metadata.id.clone()));
     }
-    if !try_persist_session(app, PersistRequest::SaveCheckpoint { session }) {
-        return Err("persistence actor is unavailable".to_string());
-    }
+    let mut request = PersistRequest::SaveCheckpoint { session };
+    prepare_session_publication(app, &mut request)?;
+    persistence_actor::persist_checked(request)?;
     publish_saved_work_projection(app, &projection).await
 }
 

@@ -433,6 +433,25 @@ impl App {
         );
     }
 
+    pub(crate) fn surface_work_checkpoint_failure(&mut self, error: &str) {
+        let text = self
+            .tr(MessageId::SessionSaveFailed)
+            .replace(
+                "{id}",
+                self.current_session_id
+                    .as_deref()
+                    .map(codewhale_engine::session_manager::truncate_id)
+                    .unwrap_or("—"),
+            )
+            .replace("{error}", error);
+        self.retire_work_projection_pending();
+        self.push_status_toast_record(StatusToast::standing(
+            text,
+            StatusToastLevel::Error,
+            WORK_PROJECTION_PENDING_TOAST,
+        ));
+    }
+
     pub(crate) fn retire_work_projection_pending(&mut self) {
         self.retire_event_notices(WORK_PROJECTION_PENDING_TOAST);
     }

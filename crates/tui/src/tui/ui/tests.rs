@@ -22926,6 +22926,73 @@ fn recovery_snapshot_waits_for_dispatch_admission_without_error() {
 }
 
 #[tokio::test]
+async fn pending_work_checkpoint_bounds_idle_retries_until_work_changes() {
+    let _home = SettingsHomeGuard::new();
+    let mut app = create_test_app();
+    app.current_session_id = Some("work-retry".to_string());
+    let mut desired = codewhale_engine::tools::todo::TodoList::new();
+    desired.add(
+        "pending task".to_string(),
+        codewhale_engine::tools::todo::TodoStatus::InProgress,
+    );
+    app.runtime_services
+        .work
+        .as_ref()
+        .expect("Work Graph runtime")
+        .apply_todo_update("work-retry", "work_update", &desired.snapshot())
+        .await
+        .expect("mark pending work publish");
+    assert!(
+        app.runtime_services
+            .work
+            .as_ref()
+            .expect("Work Graph runtime")
+            .has_pending_publish()
+    );
+
+    app.session_write_owner = None;
+    let mut retry = super::session_state::WorkCheckpointRetry::default();
+    let start = Instant::now();
+    app.dispatch_in_flight = true;
+    retry.refresh(&mut app, start).await;
+    assert_eq!(retry.attempts(), 0);
+    app.dispatch_in_flight = false;
+    let before = app.status_toasts.len();
+    for tick in 0..=37_440 {
+        let now = start + Duration::from_millis(tick * 2500);
+        retry.refresh(&mut app, now).await;
+        let expected = match tick {
+            0..=1 => 1,
+            2..=7 => 2,
+            8..=31 => 3,
+            _ => 4,
+        };
+        assert_eq!(retry.attempts(), expected);
+        assert_eq!(app.status_toasts.len(), before + usize::from(expected == 4));
+    }
+    assert!(
+        app.status_toasts
+            .back()
+            .unwrap()
+            .text
+            .contains("admitted native owner")
+    );
+    let work = app.runtime_services.work.as_ref().unwrap();
+    assert!(work.has_pending_publish());
+    desired.add(
+        "next".to_string(),
+        codewhale_engine::tools::todo::TodoStatus::Pending,
+    );
+    work.apply_todo_update("work-retry", "work_update", &desired.snapshot())
+        .await
+        .unwrap();
+    retry
+        .refresh(&mut app, start + Duration::from_secs(93_603))
+        .await;
+    assert_eq!(retry.attempts(), 1);
+}
+
+#[tokio::test]
 async fn pending_work_checkpoint_waits_for_dispatch_admission_without_error() {
     let _home = SettingsHomeGuard::new();
     let mut app = create_test_app();
