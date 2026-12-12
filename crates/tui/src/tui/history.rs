@@ -1122,16 +1122,23 @@ pub fn history_cells_from_message_in_workspace(
 
 /// Whether a saved call asked the built-in `request_user_input`.
 ///
-/// Only the exact built-in name counts. The registry resolves other spellings
-/// to this tool when nothing else holds them, but a name as close as
-/// `request-user-input` is not reserved (`is_reserved_tool_name` compares
-/// case-insensitively only), so a plugin or dynamic tool can register it and
-/// return its own `{"answers": …}` shape. Normalising the name here would turn
-/// that tool's output into a message attributed to the person — words they
-/// never said, written into the verbatim record. Exactness is the guarantee that
-/// keeps a third party out of the person's voice.
+/// A case-insensitive match, and nothing looser.
+///
+/// `is_reserved_tool_name` compares with `eq_ignore_ascii_case`, which ignores
+/// case but not separators. So `request_user_input` and `REQUEST_USER_INPUT`
+/// both name the built-in — the engine resolves either, and no plugin can
+/// register it — while `RequestUserInput` (same letters, no underscore) and
+/// `request-user-input` are not reserved and can be owned by a plugin or
+/// dynamic tool that returns its own `{"answers": …}` shape. Normalising past
+/// that boundary would write a third party's text into the verbatim record as
+/// words the person said.
+///
+/// The cost is real and accepted: a model that writes `RequestUserInput` gets
+/// its call resolved by the engine, but the answer is not rebuilt on resume. The
+/// card and its result stay readable, which is a smaller loss than a message the
+/// person never wrote.
 fn is_request_user_input(name: &str) -> bool {
-    name == codewhale_tools::names::REQUEST_USER_INPUT_NAME
+    name.eq_ignore_ascii_case(codewhale_tools::names::REQUEST_USER_INPUT_NAME)
 }
 
 // === Tool Cells ===

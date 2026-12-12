@@ -4659,14 +4659,48 @@ fn a_call_whose_earlier_twin_answered_alone_is_not_replayed() {
 }
 
 #[test]
-fn a_near_name_a_third_party_could_register_is_not_replayed_as_an_answer() {
-    // `is_reserved_tool_name` compares case-insensitively only, so a plugin or
-    // dynamic tool can own these and return its own `{"answers": …}` shape.
-    // Reading it as the person's words would put text they never said into the
-    // verbatim record.
+fn a_reserved_name_in_another_case_still_restores() {
+    // `is_reserved_tool_name` ignores case but not separators, so these two
+    // spellings are the built-in and no plugin can own them.
+    for name in ["request_user_input", "REQUEST_USER_INPUT"] {
+        let call = Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolUse {
+                execution_id: None,
+                id: format!("ask-{name}"),
+                name: name.to_string(),
+                input: serde_json::json!({
+                    "questions": [{"id": "pick", "question": "Which?", "options": [{"label": "Ship it"}]}],
+                }),
+                caller: None,
+                thought_signature: None,
+            }],
+        };
+        let results = Message {
+            role: Role::User,
+            content: vec![answer_result(
+                &format!("ask-{name}"),
+                shipped_answer(),
+                None,
+            )],
+        };
+        let transcript = vec![call.clone(), results];
+        let cells = super::history_cells_from_message_with_results(&call, &transcript);
+        let [HistoryCell::Tool(_), HistoryCell::Answer { content }] = cells.as_slice() else {
+            panic!("{name}: a reserved spelling must still restore, got {cells:?}");
+        };
+        assert_eq!(content, "Ship it", "{name}");
+    }
+}
+
+#[test]
+fn an_unreserved_spelling_a_third_party_could_own_is_not_replayed_as_an_answer() {
+    // These are not reserved (`is_reserved_tool_name` ignores case only), so a
+    // plugin or dynamic tool can own them and return its own `{"answers": …}`
+    // shape. Reading it as the person's words would write text they never said
+    // into the verbatim record.
     for name in [
         "RequestUserInput",
-        "REQUEST-USER-INPUT",
         "request-user-input",
         "request_user_input_tool",
         "request_user_inputtool",
@@ -4696,7 +4730,7 @@ fn a_near_name_a_third_party_could_register_is_not_replayed_as_an_answer() {
         let cells = super::history_cells_from_message_with_results(&call, &transcript);
         let [HistoryCell::Tool(_)] = cells.as_slice() else {
             panic!(
-                "{name}: a tool outside the built-in name must not speak for the person, got {cells:?}"
+                "{name}: a tool outside the reserved name must not speak for the person, got {cells:?}"
             );
         };
     }
