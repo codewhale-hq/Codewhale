@@ -494,9 +494,10 @@ fn every_required_parameter_is_also_an_allowed_one() {
 fn edit_description_discloses_only_the_contract_fallback() {
     let d = EditTool.description();
     assert!(d.contains("NFKC"));
-    assert!(d.contains("punctuation and Unicode-space mapping"));
-    assert!(d.contains("per-line trailing whitespace"));
-    assert!(d.contains("indentation must still match exactly"));
+    assert!(d.contains("punctuation"));
+    assert!(d.contains("Unicode spaces"));
+    assert!(d.contains("trailing whitespace"));
+    assert!(d.contains("indentation is preserved"));
     assert!(!d.contains("leading-whitespace-tolerant"));
 }
 

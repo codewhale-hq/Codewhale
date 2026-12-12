@@ -137,7 +137,7 @@ impl ToolSpec for EditTool {
     }
 
     fn description(&self) -> &'static str {
-        "Edit one file with targeted text replacements. Every edits[].oldText must identify a unique, non-overlapping region of the original file. When no exact match is found, the tool retries automatically with Unicode (NFKC) folding plus punctuation and Unicode-space mapping, and ignores line-ending differences and per-line trailing whitespace, so a replacement can succeed even when oldText differs cosmetically from the file; indentation must still match exactly. Merge nearby or overlapping changes into one edit."
+        "Edit one file with targeted text replacements. Every edits[].oldText must identify a unique, non-overlapping region of the original file. On no exact match, retries normalize NFKC folding, punctuation, Unicode spaces, line endings, and trailing whitespace; indentation is preserved. Merge nearby or overlapping changes into one edit."
     }
 
     fn input_schema(&self) -> Value {
