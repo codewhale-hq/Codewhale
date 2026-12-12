@@ -168,7 +168,12 @@ impl TurnControls {
 /// token currently occupies it, plus that token. The engine installs the
 /// token first (with `turn_id: None`) when a turn control begins and binds
 /// the minted turn id at turn start, so in the between-phase window the
-/// slot names no turn and every turn-bound cancel skips.
+/// slot names no turn and every turn-bound cancel skips. Settlement
+/// retires the identity the same way (back to `turn_id: None`, token
+/// kept) before `TurnComplete` publishes the terminal, so the slot again
+/// names no turn from publication until the next begin and a turn-bound
+/// cancel cannot match a finished turn or fire the token a later idle
+/// handoff reuses.
 #[derive(Clone, Debug)]
 pub struct TurnCancelSlot {
     /// Id of the installed turn (the same string as
@@ -846,15 +851,18 @@ impl EngineHandle {
     /// Cancel exactly the turn named by `turn_id` — the same string as
     /// `Event::TurnStarted.turn_id` — and latch `reason` so downstream
     /// "request cancelled" error messages can name a cause. The identity
-    /// check and the reason latches are resolved under the slot lock;
-    /// `true` is returned iff the slot still named `turn_id` at that
-    /// moment, which is a slot match, not proof the turn was live — it can
-    /// be returned for a just-finished turn whose identity install is
-    /// still in place. A `false` return is a total no-op: no token fire,
-    /// no reason latch.
+    /// check, the token fire, and the reason latches are resolved under
+    /// the controls + slot locks (the same critical section
+    /// `cancel_with_reason` uses); a match therefore linearizes before any
+    /// later identity install. `true` is returned iff the slot still
+    /// named `turn_id` at that moment — settlement retires the identity
+    /// before `TurnComplete` publishes the terminal, so a match means the
+    /// turn was still inside its settlement window, never a finished turn
+    /// whose install survived publication. A `false` return is a total
+    /// no-op: no token fire, no reason latch.
     #[must_use = "the bool reports a slot-name match, not turn liveness; a false return means nothing was cancelled"]
     pub fn cancel_turn(&self, turn_id: &str, reason: CancelReason) -> bool {
-        let token = {
+        {
             let controls = self
                 .turn_controls
                 .lock()
@@ -876,9 +884,14 @@ impl EngineHandle {
                 Ok(mut latch) => *latch = Some(reason),
                 Err(poisoned) => *poisoned.into_inner() = Some(reason),
             }
-            slot.token.clone()
-        };
-        token.cancel();
+            // Fire while the controls + slot locks are held so the match,
+            // the fire, and the next identity install cannot interleave;
+            // cloning the token out and firing after the unlock left a
+            // window where the fired token belonged to an already-reused
+            // slot. `CancellationToken::cancel` is sync and takes no other
+            // project lock here.
+            slot.token.cancel();
+        }
         self.cancel_tail();
         true
     }

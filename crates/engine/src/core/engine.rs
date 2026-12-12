@@ -3278,6 +3278,11 @@ impl Engine {
             .await;
         let pending_post_turn = self.reserve_post_turn_snapshot();
         let status = terminal_turn_status_at_settlement(status, self.cancel_token.is_cancelled());
+        // The identity is settled: retire it from the cancel slot before
+        // TurnComplete publishes the terminal. A turn-bound cancel arriving
+        // after this no longer matches the finished turn, so it can never
+        // fire the token a later idle handoff is about to reuse.
+        install_turn_cancel_slot_in(&self.shared_cancel_token, None, &self.cancel_token);
         terminal_permit.send(Event::TurnComplete {
             source_accounting: true,
 
@@ -8132,6 +8137,11 @@ impl Engine {
                 TurnOutcomeStatus::Failed,
                 self.cancel_token.is_cancelled(),
             );
+            // The identity is settled: retire it from the cancel slot before
+            // TurnComplete publishes the terminal. A turn-bound cancel arriving
+            // after this no longer matches the finished turn, so it can never
+            // fire the token a later idle handoff is about to reuse.
+            install_turn_cancel_slot_in(&self.shared_cancel_token, None, &self.cancel_token);
             let error = (status == TurnOutcomeStatus::Failed).then_some(message.clone());
             terminal_permit.send(Event::TurnComplete {
                 source_accounting: true,
@@ -8602,6 +8612,11 @@ impl Engine {
         // Cancellation still owns the decision while mailbox/snapshot
         // bookkeeping runs. The reserved completion itself never waits.
         status = terminal_turn_status_at_settlement(status, self.cancel_token.is_cancelled());
+        // The identity is settled: retire it from the cancel slot before
+        // TurnComplete publishes the terminal. A turn-bound cancel arriving
+        // after this no longer matches the finished turn, so it can never
+        // fire the token a later idle handoff is about to reuse.
+        install_turn_cancel_slot_in(&self.shared_cancel_token, None, &self.cancel_token);
         // `event_sent` means the TurnComplete event reached the UI channel —
         // never that the user saw model output. (#6184: the old `delivered`
         // name was read as user-visible delivery on Interrupted turns that
