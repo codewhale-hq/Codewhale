@@ -350,6 +350,31 @@ pub(crate) fn apply_inline_fleet_trigger_with_external(
     InlineFleetTrigger::Activated
 }
 
+fn prepare_queued_fleet(
+    app: &mut App,
+    mut message: QueuedMessage,
+    recovery: DispatchRecovery,
+) -> Option<QueuedMessage> {
+    if let DispatchRecovery::Queued {
+        restore_index,
+        was_held,
+    } = recovery
+        && message.owner_input
+        && message.extension_command.is_none()
+        && (!message.fleet_coordination || app.external_agent.is_some())
+    {
+        match apply_inline_fleet_trigger(app, &message.display) {
+            InlineFleetTrigger::NotPresent => {}
+            InlineFleetTrigger::Activated => message.fleet_coordination = true,
+            InlineFleetTrigger::BlockedExternal => {
+                restore_queued_message(app, Some(restore_index.unwrap_or(0)), was_held, message);
+                return None;
+            }
+        }
+    }
+    Some(message)
+}
+
 pub(crate) fn parse_fleet_worker_mention(
     input: &str,
     known_workers: &[(String, String)],
@@ -697,7 +722,7 @@ pub(crate) async fn dispatch_user_message_with_recovery(
     app: &mut App,
     config: &Config,
     engine_handle: &EngineHandle,
-    mut message: QueuedMessage,
+    message: QueuedMessage,
     recovery: DispatchRecovery,
 ) -> Result<()> {
     if app.pending_fresh_session.is_some() {
@@ -741,6 +766,9 @@ pub(crate) async fn dispatch_user_message_with_recovery(
         );
         return Ok(());
     }
+    let Some(mut message) = prepare_queued_fleet(app, message, recovery) else {
+        return Ok(());
+    };
     app.stopped_turn = false;
     if app.external_agent.is_some() {
         if let Err(error) = crate::tui::external_agent::dispatch_external_turn(app, message.clone())
@@ -1849,6 +1877,9 @@ pub(crate) fn attempt_steer_with_queue_fallback(
         return false;
     }
     let Some(message) = reject_if_queue_full(app, message) else {
+        return false;
+    };
+    let Some(message) = prepare_queued_fleet(app, message, recovery) else {
         return false;
     };
     let mentions = MentionContext::capture(app, &message, std::env::current_dir().ok());

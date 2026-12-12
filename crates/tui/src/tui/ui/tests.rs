@@ -22405,6 +22405,71 @@ async fn steer_user_message_records_prompt_for_cancel_restore() {
 }
 
 #[tokio::test]
+async fn queued_inline_fleet_activates_only_for_owner_input_after_turn_completion() {
+    use codewhale_engine::core::events::TurnOutcomeStatus;
+    for owner in [true, false] {
+        let mut app = create_test_app();
+        let engine = codewhale_engine::core::engine::mock_engine_handle();
+        let message =
+            super::dispatch::build_queued_message(&mut app, "review with /fleet".to_string());
+        assert!(!message.fleet_coordination);
+        app.queue_message(if owner {
+            message
+        } else {
+            message.without_owner_input()
+        });
+        let queued = app
+            .settle_queue_after_turn(TurnOutcomeStatus::Completed)
+            .unwrap();
+        super::dispatch::dispatch_user_message_with_recovery(
+            &mut app,
+            &Config::default(),
+            &engine.handle,
+            queued,
+            DispatchRecovery::Queued {
+                restore_index: None,
+                was_held: false,
+            },
+        )
+        .await
+        .expect("dispatch queued follow-up");
+        assert_eq!(app.fleet_coordination_mode, owner);
+        let submitted = app
+            .unanswered_submission
+            .as_ref()
+            .expect("submitted follow-up");
+        assert_eq!(submitted.message.fleet_coordination, owner);
+    }
+}
+
+#[tokio::test]
+async fn queued_inline_fleet_activates_before_steering_a_running_turn() {
+    let mut app = create_test_app();
+    app.is_loading = true;
+    let text = "review with /fleet";
+    let message = super::dispatch::build_queued_message(&mut app, text.to_string());
+    assert!(!message.fleet_coordination);
+    app.queue_message(message);
+    let mut engine = codewhale_engine::core::engine::mock_engine_handle();
+    let mut rx = steer_completion_channel(&mut app);
+    assert!(
+        send_next_queued_message_now(&mut app, &Config::default(), &engine.handle)
+            .await
+            .expect("steer queued follow-up")
+    );
+    assert!(app.fleet_coordination_mode);
+    assert!(
+        app.preparing_steers
+            .front()
+            .unwrap()
+            .message
+            .fleet_coordination
+    );
+    apply_steer_completion(&mut rx, &mut app, &engine.handle).await;
+    assert_eq!(engine.rx_steer.recv().await.as_deref(), Some(text));
+}
+
+#[tokio::test]
 async fn empty_enter_sends_next_queued_message_into_running_turn() {
     let mut app = create_test_app();
     app.is_loading = true;
