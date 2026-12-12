@@ -6758,6 +6758,8 @@ impl Engine {
         // "unlimited".
         let max_duration = self.config.stream_max_duration;
         let max_duration_secs = max_duration.as_secs();
+        let stream_deadline = tokio::time::sleep(max_duration);
+        tokio::pin!(stream_deadline);
         let max_content_bytes = self.config.stream_max_content_bytes;
         let child_request_deadline = self
             .child_job()
@@ -6786,11 +6788,13 @@ impl Engine {
                 } => Some(Err(anyhow::Error::new(LlmError::Timeout(
                     self.child_job().expect("captured child").authority.runtime.step_api_timeout,
                 )))),
+                () = &mut stream_deadline => None,
                 result = tokio::time::timeout(chunk_timeout, stream.next()) => {
                     match result {
                         Ok(Some(event_result)) => Some(event_result),
                         Ok(None) => None, // stream ended normally
                         Err(_) => {
+                            drop(stream);
                             let envelope = StreamError::Stall {
                                 timeout_secs: chunk_timeout_secs,
                             }
@@ -6807,8 +6811,8 @@ impl Engine {
                                         self.api_provider.provider().display_name(),
                                         stream_request.model
                                     )),
-                                    turn_id: None,
-                                    provider_request: None,
+                                    turn_id: request_receipt.as_ref().map(|r| r.turn_id.clone()),
+                                    provider_request: request_receipt.as_ref().map(|r| r.request_id.clone()),
                                     since_progress: chunk_timeout,
                                     bound: Some(chunk_timeout),
                                 },
@@ -6825,21 +6829,20 @@ impl Engine {
                                 )
                             });
                             let _ = self.send_stream_event(Event::error(envelope)).await;
-                            None
+                            break;
                         }
                     }
                 }
             };
-            let Some(event_result) = poll_outcome else {
-                break;
-            };
-
             if self.cancel_token.is_cancelled() {
                 break;
             }
 
-            // Guard: max wall-clock duration
-            if stream_start.elapsed() > max_duration {
+            if stream_deadline.is_elapsed()
+                || (poll_outcome.is_some() && stream_start.elapsed() >= max_duration)
+            {
+                drop(stream);
+                stream_errors = stream_errors.saturating_add(1);
                 let envelope = StreamError::DurationLimit {
                     limit_secs: max_duration_secs,
                 }
@@ -6856,6 +6859,9 @@ impl Engine {
                 break;
             }
 
+            let Some(event_result) = poll_outcome else {
+                break;
+            };
             let event = match event_result {
                 Ok(e) => {
                     self.turn_heartbeat.stream_progress(
@@ -9269,6 +9275,50 @@ mod tests {
             Some("first_signature")
         );
         assert!(outcome.tool_uses[1].thought_signature.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn process_stream_enforces_the_earlier_deadline_during_a_pending_read() {
+        use crate::llm_client::mock::canned;
+
+        for (max_secs, idle_secs, limit_secs, code) in [
+            (10, 60, 10, "stream_duration_limit"),
+            (60, 10, 18, "stream_stall"),
+        ] {
+            let tmp = tempdir().unwrap();
+            let (mut engine, model, mut rx) = stream_backpressure_fixture(tmp.path(), 16);
+            engine.config.stream_max_duration = Duration::from_secs(max_secs);
+            engine.config.stream_chunk_timeout = Duration::from_secs(idle_secs);
+            let stream = async_stream::stream! {
+                yield Ok(canned::text_delta(0, "partial"));
+                tokio::time::sleep(Duration::from_secs(8)).await;
+                yield Ok(StreamEvent::Ping);
+                std::future::pending::<()>().await;
+            };
+            let started = tokio::time::Instant::now();
+            let outcome = tokio::time::timeout(
+                Duration::from_secs(limit_secs + 1),
+                engine.process_stream(
+                    Box::pin(stream),
+                    &stream_backpressure_request(),
+                    Instant::now(),
+                    None,
+                ),
+            )
+            .await
+            .expect("a pending read must not extend the earlier stream deadline");
+            assert!(started.elapsed() >= Duration::from_secs(limit_secs));
+            assert_eq!(outcome.stream_errors, 1);
+            assert_eq!(outcome.current_text_visible, "partial");
+            assert_eq!(model.call_count(), 0);
+            let errors: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+                .filter_map(|event| match event {
+                    Event::Error { envelope, .. } => Some(envelope.code),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(errors, [code]);
+        }
     }
 
     #[tokio::test]

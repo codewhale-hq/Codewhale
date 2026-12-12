@@ -43,6 +43,7 @@ visible credit in commits, the changelog or release notes, and this contributor 
 
 **Contributions**
 
+- **[bevis-wong](https://github.com/bevis-wong)** — reported silent turns during long tool sessions and followed up with diagnostics that guided the stream timeout investigation ([#6184](https://github.com/codewhale-hq/Codewhale/issues/6184)).
 - **[laozidabo](https://github.com/laozidabo)** — updated `pet/tui/Cargo.lock` security dependencies ([#7742](https://github.com/codewhale-hq/Codewhale/pull/7742)) and reconciled bundled Models.dev curated selections and corrections ([#7744](https://github.com/codewhale-hq/Codewhale/issues/7744)).
 - **[SparkofSpike](https://github.com/SparkofSpike)** — unified Simplified Chinese documentation, glossary, website dictionary, and TUI `zh-Hans` locale terminology ([#7740](https://github.com/codewhale-hq/Codewhale/pull/7740), [#7741](https://github.com/codewhale-hq/Codewhale/pull/7741)) and restored every persisted tool card when a session resumes ([#7745](https://github.com/codewhale-hq/Codewhale/pull/7745)).
 - **[asto18089](https://github.com/asto18089)** — reported and scoped omitting the dangling `## Authority Recap` trailer when a base-prompt constitution override lacks `### Whose word wins` ([#7720](https://github.com/codewhale-hq/Codewhale/issues/7720)). Added host APIs for inspecting route output ceilings ([#7783](https://github.com/codewhale-hq/Codewhale/pull/7783)) and cancelling a specific turn ([#7784](https://github.com/codewhale-hq/Codewhale/pull/7784)).
