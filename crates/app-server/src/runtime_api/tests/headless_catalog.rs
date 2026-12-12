@@ -199,3 +199,90 @@ async fn headless_reload_publishes_only_the_accepted_identity_and_endpoint() -> 
     );
     Ok(())
 }
+
+const LOOPBACK_MODEL: &str = "loopback-live-model";
+const UNREACHABLE_ENDPOINT: &str = "http://127.0.0.1:9/unreachable/v1";
+
+fn config_with_loopback_and_unreachable_routes(loopback_endpoint: &str) -> Config {
+    let mut config = Config::default();
+    config.provider = Some("loopback".to_string());
+    let providers = config.providers.get_or_insert_with(Default::default);
+    let loopback = providers.custom.entry("loopback".to_string()).or_default();
+    loopback.kind = Some("openai-compatible".to_string());
+    loopback.base_url = Some(loopback_endpoint.to_string());
+    loopback.auth_mode = Some("none".to_string());
+    loopback.model = Some("configured-model".to_string());
+    let unreachable = providers
+        .custom
+        .entry("unreachable".to_string())
+        .or_default();
+    unreachable.kind = Some("openai-compatible".to_string());
+    unreachable.base_url = Some(UNREACHABLE_ENDPOINT.to_string());
+    unreachable.auth_mode = Some("none".to_string());
+    unreachable.model = Some("unreachable-model".to_string());
+    config
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn startup_probe_publishes_a_cold_loopback_roster_and_survives_an_unreachable_route()
+-> Result<()> {
+    let _workshop = codewhale_runtime::active_workshop::active_workshop_test_guard();
+    let _offline = EnvVarGuard::set("CODEWHALE_DISABLE_CLOUD_FACTS", "1");
+    let _live = codewhale_engine::provider_lake::lock_live_snapshot();
+    let home = tempfile::tempdir()?;
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", home.path());
+    let _probe = EnvVarGuard::set("CODEWHALE_TEST_LOOPBACK_CATALOG_PROBE", "1");
+    let _reset = CatalogReset;
+    cold_process();
+
+    let upstream = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path("/v1/models"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"data":[{"id":LOOPBACK_MODEL}]})),
+        )
+        .mount(&upstream)
+        .await;
+
+    let config = config_with_loopback_and_unreachable_routes(&format!("{}/v1", upstream.uri()));
+    let active = config
+        .active_provider_identity()
+        .map_err(anyhow::Error::msg)?;
+    let unreachable = config
+        .resolve_persisted_provider_identity(Some("custom"), Some("unreachable"))
+        .map_err(anyhow::Error::msg)?;
+
+    let _manager = open_server_manager(&config, home.path())?;
+
+    let mut published = false;
+    for _ in 0..400 {
+        if provider_models_for_api(&config, &active).contains(&LOOPBACK_MODEL.to_string()) {
+            published = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(
+        published,
+        "startup must probe the cold loopback endpoint and publish its roster"
+    );
+    assert!(
+        upstream
+            .received_requests()
+            .await
+            .is_some_and(|rows| !rows.is_empty()),
+        "the startup probe must reach the configured endpoint"
+    );
+
+    let unreachable_models = provider_models_for_api(&config, &unreachable);
+    assert!(
+        unreachable_models.contains(&"unreachable-model".to_string()),
+        "an unreachable route keeps its configured row: {unreachable_models:?}"
+    );
+    assert!(
+        !unreachable_models.contains(&LOOPBACK_MODEL.to_string()),
+        "an unreachable route must not inherit the loopback roster"
+    );
+    Ok(())
+}
