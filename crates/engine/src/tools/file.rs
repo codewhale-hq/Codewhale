@@ -4535,7 +4535,7 @@ impl ToolSpec for EditFileTool {
     }
 
     fn description(&self) -> &'static str {
-        "Edit one file after `read` in this session. By default `search` must match once. An exact miss triggers leading-whitespace-tolerant fuzzy matching and punctuation/line-ending normalization fallbacks. Set `expected_hash` to the read’s `content_hash` to refuse changes if the file moved on. Returns a compact unified diff. Use `apply_patch` for structural or multi-file edits and `write` for a whole file."
+        "Open the file with `read` in this session before exact search/replace. By default `search` must match once. Misses trigger leading-whitespace-tolerant fuzzy matching and punctuation/line-ending normalization fallbacks. Set `expected_hash` to the prior `content_hash` to reject stale edits. Returns a compact unified diff. `apply_patch` handles structural or multi-file edits. Use `write` for whole files."
     }
 
     fn input_schema(&self) -> Value {
