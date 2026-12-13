@@ -77,7 +77,7 @@ export const home: HomeDict = {
   mapManyAgents: "Bir görevde birçok ajan",
   mapManyAgentsSentence: "Alt ajanlar, Fleet'ler ve iş akışları, birkaç ajanın her biri kendi rolüyle bir görevi paylaşmasını sağlar.",
   mapDesktop: "Masaüstü uygulaması",
-  mapDesktopSentence: "Aynı motor üzerinde bir masaüstü uygulaması geliştiriyoruz ve henüz herkese açık bir indirmesi yok.",
+  mapDesktopSentence: "İndirin ve terminalle aynı motor üzerinde birkaç oturumu yan yana çalıştırın.",
   mapCloud: "Bulut bilgisayarları",
   mapCloudSentence: "Bulut bilgisayarları yalnızca davetle erişilebilir; bir oturum bulutta bir makinede çalışmaya devam edebilsin diye onları geliştiriyoruz.",
   mapOneSession: "Hepsini kapsayan tek bir oturum",

@@ -33,6 +33,7 @@ const PART_DOC: Partial<Record<ProductMapId, string>> = {
   terminal: "/install",
   localBrowser: "/docs/web",
   manyAgents: "/docs/fleet",
+  desktop: "/app",
 };
 
 const SESSION_STEPS = [

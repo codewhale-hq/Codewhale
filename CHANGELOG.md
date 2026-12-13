@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a Codewhale account session expires while terminal sign-in is closed, the CLI and account guide point you to Settings > Account in Codewhale Desktop for the same profile.
 - WeCom reply and timeout checks now run from Windows paths and folders containing spaces or a number sign.
 - The to-do reminder stays in the conversation once, even when a model request also shows the current step and usage.
+- The website's home page now says what the released desktop app does and links it to its downloads, and the account guide, user guide and roadmap no longer describe the app as macOS-only or still in development.
 - Fleet Overview scrolls to the selected worker so you can see who you are about to stop on shorter screens.
 - After a restart, Agent Mail now recognizes a turn that already started on the last delivery attempt and avoids reporting a false failure.
 - Thread graphs now show running external agents, including those waiting on approval. Desktop runtime checks skip unnecessary file lookups when reporting sandbox availability.

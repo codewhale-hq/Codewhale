@@ -74,7 +74,7 @@ export const home: HomeDict = {
   mapManyAgents: "Nhiều agent trên một nhiệm vụ",
   mapManyAgentsSentence: "Sub-agent, Fleet và quy trình làm việc cho phép nhiều agent chia sẻ một nhiệm vụ, mỗi agent một vai trò.",
   mapDesktop: "Ứng dụng máy tính",
-  mapDesktopSentence: "Chúng tôi đang xây dựng một ứng dụng máy tính trên cùng động cơ, và nó chưa có bản tải công khai.",
+  mapDesktopSentence: "Tải ứng dụng về và chạy nhiều phiên song song trên cùng một động cơ với terminal.",
   mapCloud: "Máy tính đám mây",
   mapCloudSentence: "Máy tính đám mây chỉ dành cho người được mời, và chúng tôi đang xây dựng chúng để một phiên có thể tiếp tục làm việc trên một máy trong đám mây.",
   mapOneSession: "Một phiên xuyên suốt tất cả",

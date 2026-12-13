@@ -48,7 +48,7 @@ from your terminal to a computer in the cloud, and it stays yours the whole way.
 | Terminal app | Released | Install it on macOS, Linux or Windows and run `codewhale` in any repository. |
 | Local browser client | Released | Run `codewhale web` to read the conversation, send a task and answer approvals in your browser; it comes with the terminal and needs no account. |
 | Many agents on one task | Released | Sub-agents, Fleets and workflows let several agents share one task, each with its own role. |
-| Desktop app | In development, no download | We are building a desktop app on the same engine, and it has no public download yet. |
+| Desktop app | Released | Download it and run several sessions side by side on the same engine as the terminal. |
 | Cloud computers | Invite-only | Cloud computers are invite-only, and we are building them so a session can keep working on a machine in the cloud. |
 | One session across them | Being built | We are building one session that goes with you from the terminal to the desktop, the browser and the cloud, and stays yours the whole way. |
 

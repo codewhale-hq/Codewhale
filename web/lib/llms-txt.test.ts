@@ -118,12 +118,11 @@ describe("llms.txt", () => {
       expect(body, row.id).toContain(mapLine(row.id, row.state));
       expect(body.includes(EN_HOME[PRODUCT_MAP_TEXT_KEYS[row.id].sentence]), row.id).toBe(row.sentenceHolds);
     }
-    expect(body).toContain(`${mapLine("desktop", "developing")} ${EN_HOME.mapDesktopSentence}`);
+    expect(body).not.toContain(EN_HOME.mapDesktopSentence);
 
     const flipped = buildLlmsTxt({ surface: { desktopRelease } });
-    expect(flipped).toContain(mapLine("desktop", "released"));
+    expect(flipped).toContain(`${mapLine("desktop", "released")} ${EN_HOME.mapDesktopSentence}`);
     expect(flipped).not.toContain(mapLine("desktop", "developing"));
-    expect(flipped).not.toContain(EN_HOME.mapDesktopSentence);
     for (const row of rows.filter((entry) => entry.id !== "desktop")) expect(flipped, row.id).toContain(mapLine(row.id, row.state));
   });
 

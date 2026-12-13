@@ -74,7 +74,7 @@ export const home: HomeDict = {
   mapManyAgents: "1 つのタスクに多数のエージェント",
   mapManyAgentsSentence: "サブエージェント、Fleet、ワークフローにより、複数のエージェントがそれぞれの役割で 1 つのタスクを分担できます。",
   mapDesktop: "デスクトップアプリ",
-  mapDesktopSentence: "同じエンジンの上でデスクトップアプリを構築中で、公開ダウンロードはまだありません。",
+  mapDesktopSentence: "ダウンロードして、ターミナルと同じエンジンの上で複数のセッションを並べて実行します。",
   mapCloud: "クラウドコンピューター",
   mapCloudSentence: "クラウドコンピューターは招待制で、セッションがクラウド上のマシンで作業を続けられるよう構築中です。",
   mapOneSession: "それらをつなぐ 1 つのセッション",

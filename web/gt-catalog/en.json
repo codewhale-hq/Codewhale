@@ -388,7 +388,7 @@
     "mapManyAgents": "Many agents on one task",
     "mapManyAgentsSentence": "Sub-agents, Fleets and workflows let several agents share one task, each with its own role.",
     "mapDesktop": "Desktop app",
-    "mapDesktopSentence": "We are building a desktop app on the same engine, and it has no public download yet.",
+    "mapDesktopSentence": "Download it and run several sessions side by side on the same engine as the terminal.",
     "mapCloud": "Cloud computers",
     "mapCloudSentence": "Cloud computers are invite-only, and we are building them so a session can keep working on a machine in the cloud.",
     "mapOneSession": "One session across them",

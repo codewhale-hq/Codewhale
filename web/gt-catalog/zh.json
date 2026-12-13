@@ -387,7 +387,7 @@
     "mapManyAgents": "多个智能体共同完成一项任务",
     "mapManyAgentsSentence": "子智能体、Fleet 和工作流让多个智能体各司其职，共同完成一项任务。",
     "mapDesktop": "桌面应用",
-    "mapDesktopSentence": "我们正在基于同一个引擎构建桌面应用，目前还没有公开下载。",
+    "mapDesktopSentence": "下载桌面应用，在与终端相同的引擎上并排运行多个会话。",
     "mapCloud": "云端计算机",
     "mapCloudSentence": "云端计算机仅限邀请，我们正在构建它们，让会话可以在云端的一台机器上持续工作。",
     "mapOneSession": "跨越它们的同一个会话",

@@ -74,7 +74,7 @@ export const home: HomeDict = {
   mapManyAgents: "Banyak agen pada satu tugas",
   mapManyAgentsSentence: "Sub-agen, Fleet, dan alur kerja memungkinkan beberapa agen berbagi satu tugas, masing-masing dengan perannya sendiri.",
   mapDesktop: "Aplikasi desktop",
-  mapDesktopSentence: "Kami sedang membangun aplikasi desktop di atas mesin yang sama, dan belum ada unduhan publik.",
+  mapDesktopSentence: "Unduh aplikasinya dan jalankan beberapa sesi berdampingan di atas mesin yang sama dengan terminal.",
   mapCloud: "Komputer cloud",
   mapCloudSentence: "Komputer cloud hanya untuk undangan, dan kami sedang membangunnya agar sebuah sesi dapat terus bekerja di mesin di cloud.",
   mapOneSession: "Satu sesi di semuanya",

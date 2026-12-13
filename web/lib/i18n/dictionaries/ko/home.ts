@@ -74,7 +74,7 @@ export const home: HomeDict = {
   mapManyAgents: "하나의 작업에 여러 에이전트",
   mapManyAgentsSentence: "서브 에이전트, Fleet, 워크플로를 통해 여러 에이전트가 각자의 역할로 하나의 작업을 나눕니다.",
   mapDesktop: "데스크톱 앱",
-  mapDesktopSentence: "같은 엔진 위에 데스크톱 앱을 만들고 있으며, 아직 공개 다운로드는 없습니다.",
+  mapDesktopSentence: "다운로드하고 터미널과 같은 엔진 위에서 여러 세션을 나란히 실행하세요.",
   mapCloud: "클라우드 컴퓨터",
   mapCloudSentence: "클라우드 컴퓨터는 초대 전용이며, 세션이 클라우드의 컴퓨터에서 계속 작업할 수 있도록 만들고 있습니다.",
   mapOneSession: "이 모두를 잇는 하나의 세션",

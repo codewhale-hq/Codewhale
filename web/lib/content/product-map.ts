@@ -37,7 +37,7 @@ const SENTENCE_STATE: Record<ProductMapId, ProductMapState> = {
   terminal: "released",
   localBrowser: "released",
   manyAgents: "released",
-  desktop: "developing",
+  desktop: "released",
   cloud: "inviteOnly",
   oneSession: "beingBuilt",
 };

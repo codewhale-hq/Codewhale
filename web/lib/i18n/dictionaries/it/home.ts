@@ -79,7 +79,7 @@ export const home: HomeDict = {
   mapManyAgents: "Molti agenti su un compito",
   mapManyAgentsSentence: "Subagenti, Fleet e workflow permettono a più agenti di condividere un compito, ciascuno con il proprio ruolo.",
   mapDesktop: "App desktop",
-  mapDesktopSentence: "Stiamo costruendo un’app desktop sullo stesso motore, e non ha ancora un download pubblico.",
+  mapDesktopSentence: "Scaricala ed esegui più sessioni affiancate sullo stesso motore del terminale.",
   mapCloud: "Computer nel cloud",
   mapCloudSentence: "I computer nel cloud sono solo su invito, e li stiamo costruendo perché una sessione possa continuare a lavorare su una macchina nel cloud.",
   mapOneSession: "Una sessione attraverso tutti",

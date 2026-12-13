@@ -923,9 +923,8 @@ and TUI log after the error toast expires. The footer then shows `/rc status`;
 run it to inspect the failure and whether retrying must wait for a prior lease.
 
 > Note: the hosted browser app at app.codewhale.net is not open yet. The
-> desktop app (Electron and React, a development build) is the client being
-> built. The local browser client, `codewhale web`, is released and needs no
-> account.
+> desktop app is released, and `codewhale.net/app` lists its downloads. The
+> local browser client, `codewhale web`, is released and needs no account.
 
 ### What should I do when the model gets confused?
 

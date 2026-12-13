@@ -2,8 +2,8 @@
  * app-page.ts — the copy for /app, the page about the desktop app and the
  * hosted browser app.
  *
- * TRUTH CONTRACT: the desktop app is released for macOS, and its download is
- * rendered from data/desktop-published-release.json, never typed here. The
+ * TRUTH CONTRACT: the desktop app is released, and its platforms and downloads
+ * are rendered from data/desktop-published-release.json, never typed here. The
  * hosted browser app is not open yet. The terminal and the local browser
  * client (codewhale web) are released and need no account. Nothing here names
  * prices, plans, hours, dates or an auth vendor, and the page never links to
