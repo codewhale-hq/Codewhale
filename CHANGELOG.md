@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The Desktop page now offers 0.10.5 for Apple silicon and Intel Macs and Linux x64. Each platform shows the version available for download.
 - When a Codewhale account session expires while terminal sign-in is closed, the CLI and account guide point you to Settings > Account in Codewhale Desktop for the same profile.
 - WeCom reply and timeout checks now run from Windows paths and folders containing spaces or a number sign.
 - The to-do reminder stays in the conversation once, even when a model request also shows the current step and usage.
