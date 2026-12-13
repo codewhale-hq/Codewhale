@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "c3062f7b89d91c7cc14ce2d5662a1dbe673df53179426cae2df77e1167ef536f"
+    "sha256": "9b303261d8c73e9f34e4ad8a05a29c031ab956b1a65539bc0bf3f89aef843194"
   },
   "features": [
     {
@@ -1090,7 +1090,7 @@
     {
       "id": "account-login",
       "name": "Account login",
-      "summary": "Cancellable account sign-in inside the TUI; account sign-out preserves local model connections and work.",
+      "summary": "Account commands reuse a saved profile. While terminal sign-in is closed, use Settings > Account in Codewhale Desktop to renew a Codewhale session for the same profile. Signing out preserves local models and work.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"

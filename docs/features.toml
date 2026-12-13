@@ -820,7 +820,7 @@ owner = "crates/tui/src/tui/ui/apply.rs"
 [[feature]]
 id = "account-login"
 name = "Account login"
-summary = "Cancellable account sign-in inside the TUI; account sign-out preserves local model connections and work."
+summary = "Account commands reuse a saved profile. While terminal sign-in is closed, use Settings > Account in Codewhale Desktop to renew a Codewhale session for the same profile. Signing out preserves local models and work."
 status = "stable"
 surfaces = { tui = "stable" }
 owner = "crates/tui/src/commands/groups/config/config.rs"

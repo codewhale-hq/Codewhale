@@ -94,8 +94,8 @@ export const DOC_TOPICS: DocTopic[] = [
     slug: "account",
     label: { en: "Sign in to Codewhale", zh: "登录 Codewhale" },
     description: {
-      en: "Sign in to an existing account from the web, the desktop app, or the terminal, sign out, and find data export and deletion.",
-      zh: "在网页、桌面应用或终端登录已有账户、退出登录，以及找到数据导出和删除的入口。",
+      en: "Sign in from the desktop app, recover a shared terminal session, sign out, and find data export and deletion.",
+      zh: "在桌面应用登录，恢复终端共享会话，退出登录，以及查找导出和删除数据的入口。",
     },
     repoSource: ["docs/CONFIGURATION.md", "docs/PROVIDERS.md"],
     hasPage: true,

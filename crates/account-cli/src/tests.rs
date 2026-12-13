@@ -1033,10 +1033,47 @@ fn terminal_refresh_auth_failures_clear_the_local_session() {
         .expect("terminal refresh response should fail the request")
         .to_string();
     assert!(error.contains("session expired"));
+    assert!(error.contains("Settings > Account"));
+    assert!(!error.contains("codewhale login"));
     assert!(
         client.load_auth().unwrap().is_none(),
         "HTTP 401 must clear the terminal session"
     );
+}
+
+#[test]
+fn rejected_retry_uses_the_same_desktop_recovery_as_a_failed_refresh() {
+    let (secrets, _) = test_secrets();
+    let transport = FakeTransport::new(vec![
+        response(401, json!({})),
+        response(
+            200,
+            auth_json("access-new-secret", "refresh-new-secret", "acct-refresh"),
+        ),
+        response(401, json!({})),
+    ]);
+    let client = CloudClient::new(&transport, &secrets, "default", DEFAULT_API_BASE);
+    client
+        .save_auth(auth(
+            "access-old-secret",
+            "refresh-old-secret",
+            "acct-refresh",
+        ))
+        .unwrap();
+
+    let error = client.me().err().expect("retry should fail").to_string();
+    assert!(error.contains("Settings > Account"));
+    assert!(!error.contains("codewhale login"));
+    assert!(client.load_auth().unwrap().is_none());
+    assert_eq!(transport.requests().len(), 3);
+}
+
+#[test]
+fn session_recovery_respects_terminal_sign_in_and_account_origin() {
+    let custom = expired_session_message(false, "https://custom.example");
+    assert!(!custom.contains("Desktop"));
+    assert!(!custom.contains("codewhale login"));
+    assert!(expired_session_message(true, DEFAULT_API_BASE).contains("codewhale login"));
 }
 
 #[test]

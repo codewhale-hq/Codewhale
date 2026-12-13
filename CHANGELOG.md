@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- When a Codewhale account session expires while terminal sign-in is closed, the CLI points you to Settings > Account in Codewhale Desktop for the same profile.
 - WeCom reply and timeout checks now run from Windows paths and folders containing spaces or a number sign.
 - The to-do reminder stays in the conversation once, even when a model request also shows the current step and usage.
 - Fleet Overview scrolls to the selected worker so you can see who you are about to stop on shorter screens.

@@ -1724,7 +1724,10 @@ impl<'a, T: CloudTransport> CloudClient<'a, T> {
         }
         let renewed = self.refresh_snapshot(&snapshot)?;
         let Some((next, next_snapshot)) = renewed else {
-            bail!("The Codewhale account session expired. Run `codewhale login` again");
+            bail!(expired_session_message(
+                ACCOUNT_SIGN_IN_OPEN,
+                &stored.api_base
+            ));
         };
         // The rotated token is durable before a potentially failing retry.
         let retried = self.transport.execute(CloudRequest {
@@ -1735,7 +1738,10 @@ impl<'a, T: CloudTransport> CloudClient<'a, T> {
         })?;
         if retried.status == 401 {
             self.account_store.clear_if_unchanged(&next_snapshot)?;
-            bail!("The Codewhale account session expired. Run `codewhale login` again");
+            bail!(expired_session_message(
+                ACCOUNT_SIGN_IN_OPEN,
+                &stored.api_base
+            ));
         }
         Ok((retried, next_snapshot))
     }
@@ -3177,6 +3183,16 @@ pub fn run(args: CloudArgs, profile: Option<&str>, config: &mut ConfigStore) -> 
         &mut opener,
         &mut sleeper,
     )
+}
+
+fn expired_session_message(sign_in_open: bool, api_base: &str) -> &'static str {
+    if sign_in_open {
+        "The Codewhale account session expired. Run `codewhale login` again."
+    } else if api_base == DEFAULT_API_BASE {
+        "The Codewhale account session expired. Terminal sign-in is unavailable. In Codewhale Desktop, open Settings > Account and sign in again using the same profile."
+    } else {
+        "The Codewhale account session expired. Terminal sign-in is unavailable for this server."
+    }
 }
 
 fn account_command_is_closed(sign_in_open: bool, command: &CloudCommand) -> bool {
