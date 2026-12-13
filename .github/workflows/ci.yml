@@ -130,7 +130,7 @@ jobs:
           fi
           echo "scoped=${scoped}" >> "${GITHUB_OUTPUT}"
           echo "scoped_os=${scoped_os}" >> "${GITHUB_OUTPUT}"
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
       - name: Check the dispatched commit
@@ -157,7 +157,7 @@ jobs:
     timeout-minutes: 15
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@1.100.0
@@ -240,7 +240,7 @@ jobs:
     timeout-minutes: 5
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
@@ -261,7 +261,7 @@ jobs:
     timeout-minutes: 15
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - name: Check Lighthouse SSH policy
         run: python3 scripts/tencent-lighthouse/test_bootstrap_ssh.py
       - uses: actions/setup-node@v7.1.0
@@ -324,7 +324,7 @@ jobs:
         working-directory: crates/engine/extension-host
         shell: bash
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@v7.1.0
         with:
           node-version: 22
@@ -359,7 +359,7 @@ jobs:
       run:
         working-directory: extensions/vscode
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.1.0
         with:
           # The extension targets VS Code >=1.90, whose extension host is
@@ -390,7 +390,7 @@ jobs:
     timeout-minutes: 30
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.0
@@ -455,7 +455,7 @@ jobs:
     timeout-minutes: 75
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@master
@@ -647,7 +647,7 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: "1.98"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.98"
@@ -668,7 +668,7 @@ jobs:
     timeout-minutes: 30
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
@@ -707,7 +707,7 @@ jobs:
     timeout-minutes: 210
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
@@ -921,7 +921,7 @@ jobs:
     timeout-minutes: 45
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
@@ -993,7 +993,7 @@ jobs:
       SCOPE_CRATE: ${{ inputs.crate }}
       SCOPE_FILTER: ${{ inputs.filter }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - name: Point terminal failure diagnostics at the runner temp directory
         shell: bash
         run: echo "QA_PTY_DIAGNOSTICS_DIR=${RUNNER_TEMP}/pty-failures" >> "${GITHUB_ENV}"
@@ -1057,7 +1057,7 @@ jobs:
     timeout-minutes: 210
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
@@ -1082,7 +1082,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
@@ -1136,7 +1136,7 @@ jobs:
     timeout-minutes: 30
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
@@ -1182,7 +1182,7 @@ jobs:
     timeout-minutes: 15
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - name: Run actionlint
         shell: bash
         run: |
@@ -1202,7 +1202,7 @@ jobs:
     timeout-minutes: 60
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@1.100.0
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
