@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- WeCom reply and timeout checks now run from Windows paths and folders containing spaces or a number sign.
 - The to-do reminder stays in the conversation once, even when a model request also shows the current step and usage.
 - Fleet Overview scrolls to the selected worker so you can see who you are about to stop on shorter screens.
 - After a restart, Agent Mail now recognizes a turn that already started on the last delivery attempt and avoids reporting a false failure.

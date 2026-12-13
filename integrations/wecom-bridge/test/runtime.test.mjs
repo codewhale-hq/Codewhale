@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
@@ -41,7 +41,7 @@ export function resolve(specifier, context, nextResolve) {
 `;
 
 async function repliesFor(t, events, { endStream = true, timeoutMs = 900_000 } = {}) {
-  const dir = await mkdtemp(path.join(tmpdir(), "codewhale-wecom-replies-"));
+  const dir = await mkdtemp(path.join(tmpdir(), "codewhale-wecom #replies-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await writeFile(path.join(dir, "transport.mjs"), transport);
   const loaderPath = path.join(dir, "loader.mjs");
@@ -73,7 +73,7 @@ async function repliesFor(t, events, { endStream = true, timeoutMs = 900_000 } =
     server.closeAllConnections();
   }));
 
-  const { stdout } = await run(process.execPath, ["--experimental-loader", loaderPath, entry], {
+  const { stdout } = await run(process.execPath, ["--experimental-loader", pathToFileURL(loaderPath).href, entry], {
     timeout: 8_000,
     env: {
       WECOM_BOT_ID: "fixture-bot",
