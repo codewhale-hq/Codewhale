@@ -57,7 +57,7 @@ const APT = {
   keyUrl: "https://downloads.codewhale.net/desktop/apt/codewhale-archive-keyring.asc",
   suite: "stable",
   component: "main",
-  architecture: "amd64",
+  architecture: "amd64" as const,
   package: "codewhale-desktop",
   keyFingerprint: "FE6EED0815F6796F0617D07A8D1B59648C382CE9",
 };
@@ -306,6 +306,16 @@ describe("the Linux desktop download", () => {
     expect(desktopDownload(withLinux)).toEqual(desktopDownload(fixture));
     expect(linuxDownloads(fixture)).toBeNull();
     expect(linuxDownloads(null)).toBeNull();
+  });
+
+  it("labels Linux independently when macOS moves ahead and rejects conflicting Linux packages", () => {
+    const newerMac = { ...withLinux, tag: "v1.2.4", version: "1.2.4" };
+    const linux = linuxDownloads(newerMac)!;
+    expect(linux.version).toBe("1.2.3");
+    expect(renderToStaticMarkup(LinuxDownloadBlock({ linux, locale: "en" }))).toContain("Version 1.2.3");
+    const newerImage = { ...appImage, name: appImage.name.replace("1.2.3", "1.2.4"), url: appImage.url.replace("1.2.3", "1.2.4") };
+    expect(linuxDownloads({ ...newerMac, assets: [deb, newerImage] })).toBeNull();
+    expect(linuxDownloads({ ...newerMac, assets: [{ ...appImage, url: newerImage.url }] })).toBeNull();
   });
 
   it("renders the apt lines, the key URL and the AppImage checksum", () => {

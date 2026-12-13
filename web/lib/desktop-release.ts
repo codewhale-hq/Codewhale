@@ -199,12 +199,18 @@ export function desktopDownload(release: DesktopReleaseFact | null = DESKTOP_REL
 
 export function linuxDownloads(release: DesktopReleaseFact | null = DESKTOP_RELEASE): LinuxDownloads | null {
   if (!release) return null;
+  let version: string | undefined;
   let apt: AptSource | null = null;
   let appImage: LinuxDownloads["appImage"] = null;
   for (const asset of release.assets) {
     if (asset.platform !== "linux") continue;
+    const published = asset.kind === "deb"
+      ? /^codewhale-desktop_(\d+\.\d+\.\d+)_amd64\.deb$/.exec(asset.name)
+      : /^Codewhale-(\d+\.\d+\.\d+)-(?:x86_64|x64)\.AppImage$/.exec(asset.name);
+    if (!published || !asset.url.endsWith(`/${asset.name}`) || (version && version !== published[1])) return null;
+    version = published[1];
     if (asset.kind === "deb") apt ??= asset.apt;
     else appImage ??= { name: asset.name, size: asset.size, sha256: asset.sha256, url: asset.url };
   }
-  return apt || appImage ? { version: release.version, apt, appImage } : null;
+  return version ? { version, apt, appImage } : null;
 }

@@ -1,36 +1,36 @@
 {
-  "tag": "v0.10.4",
-  "version": "0.10.4",
-  "publishedAt": "2026-11-25T15:12:01Z",
+  "tag": "v0.10.5",
+  "version": "0.10.5",
+  "publishedAt": "2026-12-13T22:47:16Z",
   "url": "https://downloads.codewhale.net/desktop/latest-mac.yml",
-  "readAt": "2026-11-25T15:14:00Z",
+  "readAt": "2026-12-13T22:54:36Z",
   "assets": [
     {
-      "name": "Codewhale-0.10.4-arm64.dmg",
+      "name": "Codewhale-0.10.5-arm64.dmg",
       "platform": "macos",
-      "size": 263541229,
-      "sha256": "93aee0ddc27bdf33479ab6c026899a9b9d2e787fb7b96631a92b2fd0daafef91",
+      "size": 193200776,
+      "sha256": "1a440cbd4d6630889ffd7ecb404e089d5eadb3e556b86b329a0202067d3326bb",
       "signed": true,
       "notarized": true,
-      "url": "https://downloads.codewhale.net/desktop/Codewhale-0.10.4-arm64.dmg"
+      "url": "https://downloads.codewhale.net/desktop/Codewhale-0.10.5-arm64.dmg"
     },
     {
-      "name": "Codewhale-0.10.4-x64.dmg",
+      "name": "Codewhale-0.10.5-x64.dmg",
       "platform": "macos",
-      "size": 276667963,
-      "sha256": "3ff2d138118f34edf1f72e9f265e8d8fe232184370c2c8b7b4e800ef18dec5f6",
+      "size": 206907708,
+      "sha256": "5446d0b8cc7f1766af50a4cb3c8d7b661b0a9b81bc9d871f5b7a813097e7ff45",
       "signed": true,
       "notarized": true,
-      "url": "https://downloads.codewhale.net/desktop/Codewhale-0.10.4-x64.dmg"
+      "url": "https://downloads.codewhale.net/desktop/Codewhale-0.10.5-x64.dmg"
     },
     {
-      "name": "codewhale-desktop_0.10.4_amd64.deb",
+      "name": "codewhale-desktop_0.10.5_amd64.deb",
       "platform": "linux",
       "kind": "deb",
       "arch": "x64",
-      "size": 155293392,
-      "sha256": "36625c6e96f5ec06a7bc0a1cc96f4e3c48a4e25fd5934dab1051d0927e3a7734",
-      "url": "https://downloads.codewhale.net/desktop/apt/pool/main/c/codewhale-desktop/codewhale-desktop_0.10.4_amd64.deb",
+      "size": 164025492,
+      "sha256": "3e056457298cfe0e9c2044a48388bbb38873604f3240cfda370436dba2e2f448",
+      "url": "https://downloads.codewhale.net/desktop/apt/pool/main/c/codewhale-desktop/codewhale-desktop_0.10.5_amd64.deb",
       "apt": {
         "repository": "https://downloads.codewhale.net/desktop/apt",
         "keyUrl": "https://downloads.codewhale.net/desktop/apt/codewhale-archive-keyring.asc",
@@ -42,13 +42,13 @@
       }
     },
     {
-      "name": "Codewhale-0.10.4-x86_64.AppImage",
+      "name": "Codewhale-0.10.5-x86_64.AppImage",
       "platform": "linux",
       "kind": "appimage",
       "arch": "x64",
-      "size": 181892911,
-      "sha256": "6e2169ffbe14971fa27ae74fd1ad5f09d813ec08608554d5588e104c2d267f0e",
-      "url": "https://downloads.codewhale.net/desktop/Codewhale-0.10.4-x86_64.AppImage"
+      "size": 191453986,
+      "sha256": "7c40ec69e841b169f31de29c178f4be226c833f98c6de8209d5cdb4786b64c8a",
+      "url": "https://downloads.codewhale.net/desktop/Codewhale-0.10.5-x86_64.AppImage"
     }
   ]
 }
