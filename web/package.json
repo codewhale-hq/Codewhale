@@ -57,7 +57,7 @@
     "tailwindcss": "^3.4.17",
     "typescript": "^5.7.3",
     "vitest": "^5.0.5",
-    "wrangler": "4.161.0"
+    "wrangler": "4.169.0"
   },
   "overrides": {
     "esbuild": "0.28.1",
