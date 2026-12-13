@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "9b303261d8c73e9f34e4ad8a05a29c031ab956b1a65539bc0bf3f89aef843194"
+    "sha256": "9ef303c6fe1f7796f3ccf36bde84e1f2a42ea392ba7618634c88eee4213ebfc5"
   },
   "features": [
     {
@@ -1090,7 +1090,7 @@
     {
       "id": "account-login",
       "name": "Account login",
-      "summary": "Account commands reuse a saved profile. While terminal sign-in is closed, use Settings > Account in Codewhale Desktop to renew a Codewhale session for the same profile. Signing out preserves local models and work.",
+      "summary": "Renew expired sessions for the same profile in Desktop under Settings > Account while terminal sign-in is closed.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
