@@ -2029,7 +2029,12 @@ async fn apply_command_result_inner(
                                 StatusToastLevel::Error,
                             );
                     } else {
-                        match codewhale_engine::session_roles::resolve(&role_id, &app.workspace) {
+                        match codewhale_engine::session_roles::resolve_async(
+                            &role_id,
+                            &app.workspace,
+                        )
+                        .await
+                        {
                             Ok(role) => {
                                 let _ = engine_handle
                                     .send(Op::SetSessionRole {

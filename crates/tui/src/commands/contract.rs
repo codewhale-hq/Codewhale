@@ -897,6 +897,8 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
         role: Option<&str>,
     ) -> Result<SessionNewReceipt, String> {
         let app = self.host.app.borrow();
+        // Synchronous by design: the command layer runs on the TUI's own loop,
+        // not on an async worker, and the read is byte-bounded.
         if let Some(role_id) = role.map(str::trim).filter(|id| !id.is_empty())
             && let Err(refusal) = codewhale_engine::session_roles::resolve(role_id, &app.workspace)
         {

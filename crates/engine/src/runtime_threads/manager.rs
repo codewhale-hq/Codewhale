@@ -9381,7 +9381,8 @@ impl RuntimeThreadManager {
                     .map_err(|refusal| anyhow::anyhow!("{refusal}"))?,
             ),
             (None, Some(id)) => Some(
-                crate::session_roles::resolve(id, &workspace)
+                crate::session_roles::resolve_async(id, &workspace)
+                    .await
                     .map_err(|refusal| anyhow::anyhow!("{refusal}"))?,
             ),
             (None, None) => None,
@@ -11284,6 +11285,41 @@ impl RuntimeThreadManager {
             } else {
                 None
             };
+            // A requested role is resolved before the mutation lock: the read is
+            // blocking work and this guard is not `Send`, so it must not be held
+            // across an await.
+            let requested_role = if req.role.is_some() || req.role_text.is_some() {
+                let role_workspace = self
+                    .store
+                    .load_thread(id)
+                    .with_context(|| format!("Thread not found: {id}"))?
+                    .workspace;
+                let resolved: Result<
+                    Option<crate::session_roles::SessionRole>,
+                    crate::session_roles::RoleRefusal,
+                > = match (
+                    req.role_text
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty()),
+                    req.role
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty()),
+                ) {
+                    (Some(text), id) => {
+                        crate::session_roles::from_inline(id.unwrap_or("session-role"), text)
+                            .map(Some)
+                    }
+                    (None, Some(id)) => crate::session_roles::resolve_async(id, &role_workspace)
+                        .await
+                        .map(Some),
+                    (None, None) => Ok(None),
+                };
+                Some(resolved.map_err(|refusal| anyhow::anyhow!("{refusal}"))?)
+            } else {
+                None
+            };
             let _thread_mutation = self.store.thread_mutation.lock();
             let mut thread = self
                 .store
@@ -11567,35 +11603,15 @@ impl RuntimeThreadManager {
                     changes.insert("system_prompt".to_string(), json!(new_sys));
                 }
             }
-            if req.role.is_some() || req.role_text.is_some() {
+            if let Some(requested) = requested_role {
                 if thread.latest_turn_id.is_some() {
                     bail!(
                         "The session role is fixed once the thread has its first turn; start a new thread to choose a different role"
                     );
                 }
-                let role = match (
-                    req.role_text
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|text| !text.is_empty()),
-                    req.role
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|id| !id.is_empty()),
-                ) {
-                    (Some(text), id) => Some(
-                        crate::session_roles::from_inline(id.unwrap_or("session-role"), text)
-                            .map_err(|refusal| anyhow::anyhow!("{refusal}"))?,
-                    ),
-                    (None, Some(id)) => Some(
-                        crate::session_roles::resolve(id, &thread.workspace)
-                            .map_err(|refusal| anyhow::anyhow!("{refusal}"))?,
-                    ),
-                    (None, None) => None,
-                };
-                if thread.session_role != role {
-                    let id = role.as_ref().map(|role| role.id.clone());
-                    thread.session_role = role;
+                if thread.session_role != requested {
+                    let id = requested.as_ref().map(|role| role.id.clone());
+                    thread.session_role = requested;
                     changes.insert("session_role".to_string(), json!(id));
                 }
             }

@@ -16080,7 +16080,7 @@ async fn run_interactive_prepared(
                     "--role chooses the identity of a new session; it cannot be combined with --resume or --continue.",
                 );
             }
-            match codewhale_engine::session_roles::resolve(id, &workspace) {
+            match codewhale_engine::session_roles::resolve_async(id, &workspace).await {
                 Ok(role) => Some(role),
                 Err(refusal) => exit_refused("codewhale", &refusal.to_string()),
             }
@@ -16662,7 +16662,7 @@ async fn run_exec_command(
                         "--role chooses the identity of a new session; it cannot be combined with --resume.",
                     );
                 }
-                match codewhale_engine::session_roles::resolve(id, &workspace) {
+                match codewhale_engine::session_roles::resolve_async(id, &workspace).await {
                     Ok(role) => Some(role),
                     Err(refusal) => exit_refused("codewhale exec", &refusal.to_string()),
                 }

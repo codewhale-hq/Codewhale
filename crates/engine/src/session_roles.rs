@@ -195,27 +195,18 @@ pub fn resolve(id: &str, workspace: &Path) -> Result<SessionRole, RoleRefusal> {
             RoleSource::Markdown(path) => (path, false),
             RoleSource::AgentProfile(path) => (path, true),
         };
-        let metadata = match std::fs::metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(_) => {
-                return Err(RoleRefusal::Unreadable {
-                    id: id.to_string(),
-                });
-            }
-        };
-        let limit = if agent_profile {
+        let cap = if agent_profile {
             MAX_AGENT_PROFILE_BYTES
         } else {
             MAX_ROLE_BYTES as u64
         };
-        if metadata.len() > limit {
-            return Err(RoleRefusal::TooLarge);
-        }
+        let Some(raw) = read_role_source(&path, cap, id)? else {
+            continue;
+        };
         return if agent_profile {
-            load_agent_profile(&path, id)
+            parse_agent_profile(&raw, &path, id)
         } else {
-            load_markdown_role(&path, id)
+            finish(id, raw, Some(path))
         };
     }
     Err(RoleRefusal::UnknownRole {
@@ -223,11 +214,51 @@ pub fn resolve(id: &str, workspace: &Path) -> Result<SessionRole, RoleRefusal> {
     })
 }
 
-fn load_markdown_role(path: &Path, id: &str) -> Result<SessionRole, RoleRefusal> {
-    let text = std::fs::read_to_string(path).map_err(|_| RoleRefusal::Unreadable {
-        id: id.to_string(),
-    })?;
-    finish(id, text, Some(path.to_path_buf()))
+/// Resolve a role on a blocking thread rather than an async worker.
+///
+/// Thread creation and updates reach resolution from async code, and a role
+/// read is synchronous file I/O. `spawn_blocking` is the same lane this manager
+/// already uses for its other synchronous store reads.
+pub async fn resolve_async(id: &str, workspace: &Path) -> Result<SessionRole, RoleRefusal> {
+    let role_id = id.trim().to_string();
+    let error_id = role_id.clone();
+    let workspace = workspace.to_path_buf();
+    match tokio::task::spawn_blocking(move || resolve(&role_id, &workspace)).await {
+        Ok(result) => result,
+        // The blocking job panicked; report that as unreadable rather than
+        // guessing a role.
+        Err(_) => Err(RoleRefusal::Unreadable { id: error_id }),
+    }
+}
+
+/// Read one role source with a hard byte ceiling, from a single regular-file
+/// handle, so a file that grows after a metadata check still cannot be read
+/// whole (the same shape as `project_context::read_instruction_file_bounded`).
+///
+/// `Ok(None)` means the path does not exist and the caller continues to the
+/// next source. Every other failure refuses by name.
+fn read_role_source(path: &Path, cap: u64, id: &str) -> Result<Option<String>, RoleRefusal> {
+    use std::io::Read as _;
+
+    let unreadable = || RoleRefusal::Unreadable { id: id.to_string() };
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(unreadable()),
+    };
+    if !file.metadata().map_err(|_| unreadable())?.is_file() {
+        return Err(unreadable());
+    }
+    // One byte past the ceiling is enough to prove the file is over it without
+    // reading the rest.
+    let mut bytes = Vec::new();
+    file.take(cap.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|_| unreadable())?;
+    if bytes.len() as u64 > cap {
+        return Err(RoleRefusal::TooLarge);
+    }
+    String::from_utf8(bytes).map(Some).map_err(|_| unreadable())
 }
 
 #[derive(serde::Deserialize)]
@@ -248,15 +279,12 @@ struct AgentProfileInstructionsLite {
     text: Option<String>,
 }
 
-/// A saved Fleet agent profile is a valid role: it already carries the same
+/// Parse a saved Fleet agent profile into a role: it already carries the same
 /// identity fields the roster uses (`display_name` / `name`, `persona`,
 /// `instructions.text`). The profile's route and permission fields are
 /// deliberately ignored — a role never grants authority.
-fn load_agent_profile(path: &Path, id: &str) -> Result<SessionRole, RoleRefusal> {
-    let raw = std::fs::read_to_string(path).map_err(|_| RoleRefusal::Unreadable {
-        id: id.to_string(),
-    })?;
-    let parsed: AgentProfileLite = toml::from_str(&raw).map_err(|_| RoleRefusal::Unreadable {
+fn parse_agent_profile(raw: &str, path: &Path, id: &str) -> Result<SessionRole, RoleRefusal> {
+    let parsed: AgentProfileLite = toml::from_str(raw).map_err(|_| RoleRefusal::Unreadable {
         id: id.to_string(),
     })?;
     let text = parsed
@@ -391,6 +419,33 @@ mod tests {
             resolve("big", dir.path()).unwrap_err(),
             RoleRefusal::TooLarge
         ));
+    }
+
+    #[test]
+    fn oversized_agent_profile_is_refused_not_truncated() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let agents = dir.path().join(WORKSPACE_AGENT_DIR);
+        std::fs::create_dir_all(&agents).expect("agents dir");
+        let oversized = format!(
+            "persona = \"{}\"\n",
+            "x".repeat(MAX_AGENT_PROFILE_BYTES as usize)
+        );
+        std::fs::write(agents.join("big.toml"), oversized).expect("write profile");
+        assert!(matches!(
+            resolve("big", dir.path()).unwrap_err(),
+            RoleRefusal::TooLarge
+        ));
+    }
+
+    #[test]
+    fn role_file_exactly_at_the_ceiling_is_accepted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let roles = workspace_role_dir(dir.path());
+        std::fs::create_dir_all(&roles).expect("roles dir");
+        // No trailing newline: the byte count is exactly the ceiling.
+        std::fs::write(roles.join("exact.md"), "y".repeat(MAX_ROLE_BYTES)).expect("write");
+        let role = resolve("exact", dir.path()).expect("role at the ceiling");
+        assert_eq!(role.text.len(), MAX_ROLE_BYTES);
     }
 
     #[test]

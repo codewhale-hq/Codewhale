@@ -2252,6 +2252,8 @@ pub(crate) fn poll_fresh_session(app: &mut App, engine: &EngineHandle) -> bool {
             // held instead of silently inheriting it.
             let fresh_role_id = app.pending_fresh_role.take();
             let fresh_role = match fresh_role_id.as_deref() {
+                // Synchronous by design: this runs on the TUI's own loop, not on
+                // an async worker, and the read is byte-bounded.
                 Some(id) => match codewhale_engine::session_roles::resolve(id, &app.workspace) {
                     Ok(role) => Some(role),
                     Err(refusal) => {

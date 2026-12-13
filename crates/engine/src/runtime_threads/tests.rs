@@ -3082,9 +3082,45 @@ async fn thread_role_change_is_refused_after_the_first_turn() -> Result<()> {
     );
 
     let stored = manager.get_thread(&thread.id).await?;
-    assert!(
-        stored.session_role.is_some(),
-        "the original role is retained"
+    let retained = stored.session_role.expect("the original role is retained");
+    assert_eq!(retained.id, "session-role");
+    assert_eq!(retained.text, "First role");
+    Ok(())
+}
+
+#[tokio::test]
+async fn oversized_role_update_is_refused_and_leaves_the_role_intact() -> Result<()> {
+    let _env = crate::test_support::lock_test_env();
+    let dir = tempfile::tempdir()?;
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", dir.path());
+    let manager = test_manager(dir.path().to_path_buf())?;
+
+    let thread = manager
+        .create_thread(CreateThreadRequest {
+            role_text: Some("Keep me".to_string()),
+            ..CreateThreadRequest::default()
+        })
+        .await?;
+
+    let refusal = manager
+        .update_thread_with_shell_policy(
+            &thread.id,
+            UpdateThreadRequest {
+                role_text: Some("x".repeat(crate::session_roles::MAX_ROLE_BYTES + 1)),
+                ..UpdateThreadRequest::default()
+            },
+            None,
+            None,
+        )
+        .await
+        .expect_err("an oversized role must be refused");
+    assert!(refusal.to_string().contains("4096-byte limit"), "{refusal}");
+
+    let stored = manager.get_thread(&thread.id).await?;
+    assert_eq!(
+        stored.session_role.map(|role| role.text),
+        Some("Keep me".to_string()),
+        "a refused update leaves the previous role intact"
     );
     Ok(())
 }
