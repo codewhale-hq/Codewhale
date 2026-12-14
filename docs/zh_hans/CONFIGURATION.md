@@ -1967,6 +1967,10 @@ curl -sS "$BASE/search?q=codewhale&format=json" | jq '.results[0] | {title,url,s
 
 Codewhale 按 `score` 从高到低排序返回行，再对排序结果应用 `max_results`；实例未给出可用分数的行保持原始相对顺序。
 
+**搜索中文、日文和韩文资料。** 如果免密钥搜索找不到中文页面，可以分次尝试 `安装教程`、`安装 教程` 和 `安裝教學`。分词由搜索服务处理。Codewhale 保留原始查询，不会为拼写变体自动发送额外请求。要换用其他索引，可以把 `[search]` 中的 `provider` 设为 `"baidu"`、`"bocha"` 或 `"metaso"`，并配置相应服务的密钥。所选服务会收到查询内容。
+
+使用 Bing 或 DuckDuckGo 时，可以在 `web_search` 请求中指定地区。例如，搜索 `東京天気` 时可指定 `"locale": "ja-JP"`，搜索韩文资料时可指定 `"ko-KR"`。如果查询含常用汉字但没有日文假名或韩文字母，且未指定地区，则默认使用 `zh-CN`。搜索台湾或香港的资料时可分别指定 `zh-TW` 或 `zh-HK`。
+
 **秘塔(Metaso)**([metaso.cn](https://metaso.cn))需要用户提供的 key。设置 `METASO_API_KEY` 或 `[search] api_key`；Codewhale 不提供共享 key。
 
 **Firecrawl**([docs](https://docs.firecrawl.dev/sdks/cli))用其有界的按 IP 每日配额无 key 搜索 Firecrawl Cloud。设置 `FIRECRAWL_API_KEY` 或 `[search] api_key` 用于认证限额。Codewhale 在无 key 模式不发送 `Authorization` 头。

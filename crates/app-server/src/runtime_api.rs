@@ -6676,17 +6676,27 @@ async fn get_fleet_worker(
     Ok(Json(response))
 }
 
+fn fleet_interrupt_error(action: &str, worker_id: &str, err: anyhow::Error) -> ApiError {
+    use codewhale_engine::fleet::manager::FleetControlError;
+
+    let message = format!("Failed to {action} Fleet worker '{worker_id}': {err}");
+    match err.downcast_ref::<FleetControlError>() {
+        Some(FleetControlError::NoActiveTask { .. } | FleetControlError::LeaseChanged { .. }) => {
+            ApiError::conflict(message)
+        }
+        _ => ApiError::bad_request(message),
+    }
+}
+
 async fn interrupt_fleet_worker(
     State(state): State<RuntimeApiState>,
     Path(worker_id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let response = tokio::task::spawn_blocking(move || {
         let manager = open_fleet_manager(&state)?;
-        let inspection = manager.interrupt_worker(&worker_id).map_err(|err| {
-            ApiError::bad_request(format!(
-                "Failed to interrupt Fleet worker '{worker_id}': {err}"
-            ))
-        })?;
+        let inspection = manager
+            .interrupt_worker(&worker_id)
+            .map_err(|err| fleet_interrupt_error("interrupt", &worker_id, err))?;
         let ledger_state = manager.rebuild_state().ok();
         Ok::<_, ApiError>(json!({
             "action": "interrupt",
@@ -6706,9 +6716,9 @@ async fn stop_fleet_worker(
 ) -> Result<Json<Value>, ApiError> {
     let response = tokio::task::spawn_blocking(move || {
         let manager = open_fleet_manager(&state)?;
-        let inspection = manager.interrupt_worker(&worker_id).map_err(|err| {
-            ApiError::bad_request(format!("Failed to stop Fleet worker '{worker_id}': {err}"))
-        })?;
+        let inspection = manager
+            .interrupt_worker(&worker_id)
+            .map_err(|err| fleet_interrupt_error("stop", &worker_id, err))?;
         let ledger_state = manager.rebuild_state().ok();
         Ok::<_, ApiError>(json!({
             "action": "stop",

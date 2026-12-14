@@ -1467,10 +1467,10 @@ impl FleetLedger {
         })
     }
 
-    /// Atomically cancel an active task, optionally requiring one exact lease.
+    /// Atomically cancel an active task, optionally matching its current worker.
     ///
     /// `expected_worker_id = Some` is a compare-and-set for an operator command
-    /// targeting a specific live worker. `None` expresses run-wide cancellation
+    /// targeting any attempt of a live worker. `None` expresses run-wide cancellation
     /// and accepts either a queued task or whichever worker leased it before
     /// this transaction acquired the lock.
     pub fn cancel_task_if_active(
@@ -1478,6 +1478,41 @@ impl FleetLedger {
         run_id: &FleetRunId,
         task_id: &str,
         expected_worker_id: Option<&str>,
+        timestamp: &str,
+        signal: Option<&str>,
+        cancelled_by: Option<&str>,
+    ) -> Result<bool> {
+        self.cancel_matching_task(
+            run_id,
+            task_id,
+            expected_worker_id.map(|worker| (worker, None)),
+            timestamp,
+            signal,
+            cancelled_by,
+        )
+    }
+
+    pub(super) fn interrupt_lease(
+        &self,
+        task: &FleetTaskState,
+        worker_id: &str,
+        timestamp: &str,
+    ) -> Result<bool> {
+        self.cancel_matching_task(
+            &task.entry.run_id,
+            &task.entry.task_id,
+            Some((worker_id, Some(task.entry.attempts))),
+            timestamp,
+            Some("operator"),
+            Some("operator"),
+        )
+    }
+
+    fn cancel_matching_task(
+        &self,
+        run_id: &FleetRunId,
+        task_id: &str,
+        lease: Option<(&str, Option<u32>)>,
         timestamp: &str,
         signal: Option<&str>,
         cancelled_by: Option<&str>,
@@ -1494,9 +1529,10 @@ impl FleetLedger {
             ) {
                 return Ok(false);
             }
-            if expected_worker_id.is_some_and(|expected| {
+            if lease.is_some_and(|(worker, attempt)| {
                 task.status != FleetTaskLedgerStatus::Leased
-                    || task.leased_to.as_deref() != Some(expected)
+                    || task.leased_to.as_deref() != Some(worker)
+                    || attempt.is_some_and(|expected| task.entry.attempts != expected)
             }) {
                 return Ok(false);
             }
@@ -3807,6 +3843,7 @@ mod tests {
         let state = ledger.rebuild_state().unwrap();
         let expected_seq = state.latest_seq["worker-1:run-1:task-a"];
         let expected_heartbeat = state.heartbeats["worker-1"].timestamp.clone();
+        let interrupted = &state.tasks["run-1:task-a"];
         let root = tmp.path().to_path_buf();
         let barrier = Arc::new(Barrier::new(2));
         let handles = (0..2)
@@ -3841,7 +3878,16 @@ mod tests {
             .count();
 
         assert_eq!(winners, 1);
+        assert!(
+            !ledger
+                .interrupt_lease(interrupted, "worker-1", "2026-06-12T17:03:00Z")
+                .unwrap()
+        );
         let state = ledger.rebuild_state().unwrap();
+        assert_eq!(
+            state.tasks["run-1:task-a"].status,
+            FleetTaskLedgerStatus::Leased
+        );
         assert_eq!(state.tasks["run-1:task-a"].entry.attempts, 2);
         assert_eq!(state.latest_seq["worker-1:run-1:task-a"], expected_seq + 2);
     }

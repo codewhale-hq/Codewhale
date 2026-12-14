@@ -3749,6 +3749,63 @@ mod tests {
     }
 
     #[test]
+    fn openrouter_withheld_rate_survives_dispatch_and_receipt_replay() {
+        let _env = crate::test_support::lock_test_env();
+        let _live = crate::provider_lake::lock_live_snapshot();
+        let home = tempfile::tempdir().expect("test home");
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
+        let _reset = ProviderCatalogTestReset;
+        crate::provider_catalog_live::reset_cache_for_test();
+        crate::provider_lake::clear_live_snapshot();
+
+        let dispatched_at = Utc::now();
+        let fetched_at = u64::try_from(dispatched_at.timestamp()).expect("timestamp");
+        let model = "qwen/qwen3.8-flash";
+        let fingerprint = codewhale_config::catalog::base_url_fingerprint(
+            codewhale_config::descriptors::defaults::DEFAULT_OPENROUTER_BASE_URL,
+        );
+        let mut delta = priced_provider_delta_with_rates(
+            "openrouter",
+            model,
+            &fingerprint,
+            fetched_at,
+            2.0,
+            4.0,
+        );
+        delta.offerings[0].cost = Some(Default::default());
+        crate::provider_catalog_live::record_success(delta);
+        let route = provider_live_usage_envelope(
+            ProviderKind::Openrouter,
+            ProviderKind::Openrouter.as_str(),
+            model,
+            &fingerprint,
+            Some(crate::pricing::AGGREGATOR_BILLING_SURFACE),
+            RouteBillingMode::Metered,
+            dispatched_at,
+        );
+        let quote = route.provider_live_pricing.as_ref().expect("withheld rate");
+        assert!(quote.carries_pricing_decision());
+        assert!(!quote.carries_rates());
+        let usage = Usage {
+            input_tokens: 1_000_000,
+            ..Usage::default()
+        };
+        let audit = route.audit(&usage);
+        assert!(audit.estimate.is_none());
+        let saved = serde_json::to_string(&route).unwrap();
+        crate::provider_catalog_live::record_success(priced_provider_delta_with_rates(
+            "openrouter",
+            model,
+            &fingerprint,
+            fetched_at,
+            19.0,
+            29.0,
+        ));
+        let replay: EffectiveRouteEnvelope = serde_json::from_str(&saved).unwrap();
+        assert_eq!(replay.audit(&usage), audit);
+    }
+
+    #[test]
     fn openrouter_offline_bundled_price_is_immutable_after_dispatch() {
         let _env = crate::test_support::lock_test_env();
         let _live = crate::provider_lake::lock_live_snapshot();
@@ -3780,9 +3837,16 @@ mod tests {
             ..Usage::default()
         };
         let offline = route.audit(&usage);
+        let input_rate = crate::provider_lake::bundled_catalog_offering_for_model(
+            ProviderKind::Openrouter,
+            model,
+        )
+        .and_then(|row| row.cost?.input)
+        .expect("bundled OpenRouter input rate per million");
+        assert!(input_rate.is_finite() && input_rate > 0.0);
         assert_eq!(
             offline.estimate.expect("bundled OpenRouter price").usd,
-            0.113
+            input_rate
         );
         assert_eq!(
             offline.provenance,

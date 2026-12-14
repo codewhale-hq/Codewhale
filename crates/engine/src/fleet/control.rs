@@ -681,12 +681,14 @@ pub fn execute_fleet_control_with(
                     // leased again. Classified by type, not by message text.
                     let message = format!("{err:#}");
                     let failure = match err.downcast_ref::<FleetControlError>() {
-                        Some(FleetControlError::NoActiveTask { .. }) => {
-                            ControlFailure::conflict(message)
-                        }
-                        Some(FleetControlError::UnknownRun { .. }) => {
-                            ControlFailure::not_found(message)
-                        }
+                        Some(
+                            FleetControlError::NoActiveTask { .. }
+                            | FleetControlError::LeaseChanged { .. },
+                        ) => ControlFailure::conflict(message),
+                        Some(
+                            FleetControlError::UnknownRun { .. }
+                            | FleetControlError::UnknownWorker { .. },
+                        ) => ControlFailure::not_found(message),
                         None => ControlFailure::backend(message),
                     };
                     ControlReceipt::failed(descriptor, surface, Some(target), failure)

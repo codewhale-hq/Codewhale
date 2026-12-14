@@ -36,7 +36,7 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 
 ### Changed
 
-- DeepSeek’s default `deepseek-flash` now serves V4.1 Flash 1214. The direct DeepSeek providers also accept the release name as a shortcut for that rolling model. OpenRouter lists the exact release as `deepseek/deepseek-v4.1-flash-1214`. Existing selections stay unchanged.
+- DeepSeek’s default `deepseek-flash` now serves V4.1 Flash 1214. The direct DeepSeek providers also accept the release name as a shortcut for that rolling model. OpenRouter lists the exact release as `deepseek/deepseek-v4.1-flash-1214`. Codewhale leaves the estimate blank when the gateway rate varies by time of day. Existing selections stay unchanged.
 
 - CodeMode stays on by default. Tool discovery shows Python examples and nested parameter types. Agent calls explain unsupported fields and suggest corrections. Request receipts include the harness meter when the model sees it.
 - Project settings report invalid permission values. Config checks flag unreachable rules and likely misspellings. Duplicate skills share a single notice, with details in `/skills`.
@@ -55,6 +55,10 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 
 ### Fixed
 
+- OpenRouter refreshes no longer quote a flat price for models with time-based rates. Previously cached Flash 1214 rates are also withheld.
+- With no region selected, Bing and DuckDuckGo no longer default to China when a query mixes Han characters with half-width Japanese or Korean text. When a Chinese query returns no results, `web_search` can suggest alternate wording. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7791](https://github.com/codewhale-hq/Codewhale/issues/7791)).
+- If a Fleet worker restarts while Codewhale is cancelling its previous attempt, the replacement keeps running. Stopping an inactive worker reports a conflict.
+- The catalog audit now respects the Z.ai default of GLM-5.3 and still detects an accidental change to that default.
 - Restarting a Fleet worker now reports a conflict if its task changed or the worker is busy, so clients can distinguish a retry from an invalid request.
 
 - Changing project trust resolves the project path off the request thread. Tool discovery guidance now accounts for sessions without a direct search tool.
