@@ -11751,6 +11751,8 @@ impl RuntimeThreadManager {
             self.auto_review_blocks.lock().remove(&thread.id);
         }
 
+        let restored_home =
+            thread.whale_id.is_some() && changes.get("archived") == Some(&json!(false));
         if !changes.is_empty() {
             self.emit_event(
                 &thread.id,
@@ -11771,6 +11773,10 @@ impl RuntimeThreadManager {
 
         if let Some((from, to)) = model_receipt {
             self.publish_model_changed(&thread, &from, &to).await?;
+        }
+
+        if restored_home && let Err(error) = self.reconcile_restored_home(&thread).await {
+            tracing::warn!(thread_id = %thread.id, "Restored home outcome reconciliation failed: {error:#}");
         }
 
         Ok(thread)
@@ -18785,7 +18791,7 @@ source_usage_records: Default::default(),
             event_tx: self.event_tx.clone(),
             notices: self.notices.clone(),
             owner: Arc::downgrade(&self._process_owner_lock),
-            child_outcomes: Arc::new(Mutex::new(())),
+            child_outcomes: self.child_outcome_lock(&thread.id),
         });
         let input_settlement = self.user_input_settlement(&thread.id);
         let allow_reactive_wake = !self.is_acp_host() && thread.executor.is_none();

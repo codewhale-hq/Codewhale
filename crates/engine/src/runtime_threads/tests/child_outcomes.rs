@@ -243,7 +243,7 @@ async fn whale_home_receives_one_outcome_per_child_with_its_terminal_state() -> 
     agent_completed_events(&manager, &home.id, "child_done", 1).await?;
     assert_eq!(
         manager
-            .reconcile_child_outcomes_for_test(&home, workers.clone())
+            .reconcile_child_outcomes_for_thread(&home, workers.clone())
             .await?,
         0
     );
@@ -350,7 +350,7 @@ async fn ordinary_parent_keeps_its_receipt_and_gets_no_outcome() -> Result<()> {
     let receipts = agent_completed_events(&manager, &parent.id, "plain_child", 1).await?;
     assert_eq!(
         manager
-            .reconcile_child_outcomes_for_test(&parent, workers.clone())
+            .reconcile_child_outcomes_for_thread(&parent, workers.clone())
             .await?,
         0
     );
@@ -431,13 +431,13 @@ async fn outcome_is_posted_once_after_restart_between_terminal_state_and_post() 
     );
     assert_eq!(
         reopened
-            .reconcile_child_outcomes_for_test(&home, workers.clone())
+            .reconcile_child_outcomes_for_thread(&home, workers.clone())
             .await?,
         1
     );
     assert_eq!(
         reopened
-            .reconcile_child_outcomes_for_test(&home, workers.clone())
+            .reconcile_child_outcomes_for_thread(&home, workers.clone())
             .await?,
         0
     );
@@ -448,7 +448,7 @@ async fn outcome_is_posted_once_after_restart_between_terminal_state_and_post() 
         .await?;
     assert_eq!(
         reopened
-            .reconcile_child_outcomes_for_test(&home, workers.clone())
+            .reconcile_child_outcomes_for_thread(&home, workers.clone())
             .await?,
         0
     );
@@ -514,7 +514,7 @@ async fn crash_after_item_save_converges_without_a_duplicate() -> Result<()> {
     })?;
     assert_eq!(
         manager
-            .reconcile_child_outcomes_for_test(&home, workers.clone())
+            .reconcile_child_outcomes_for_thread(&home, workers.clone())
             .await?,
         1
     );
@@ -538,7 +538,7 @@ async fn crash_after_item_save_converges_without_a_duplicate() -> Result<()> {
     .await?;
     assert_eq!(
         manager
-            .reconcile_child_outcomes_for_test(&home, pending)
+            .reconcile_child_outcomes_for_thread(&home, pending)
             .await?,
         0
     );
@@ -585,7 +585,7 @@ async fn child_outcome_waits_for_a_readable_unarchived_home() -> Result<()> {
     assert!(manager.thread_reports_child_outcomes(&home.id).is_err());
     assert!(
         manager
-            .reconcile_child_outcomes_for_test(&home, workers.clone())
+            .reconcile_child_outcomes_for_thread(&home, workers.clone())
             .await
             .is_err()
     );
@@ -594,7 +594,7 @@ async fn child_outcome_waits_for_a_readable_unarchived_home() -> Result<()> {
     manager.store.save_thread(&archived)?;
     assert_eq!(
         manager
-            .reconcile_child_outcomes_for_test(&home, workers.clone())
+            .reconcile_child_outcomes_for_thread(&home, workers.clone())
             .await?,
         0
     );
@@ -606,12 +606,22 @@ async fn child_outcome_waits_for_a_readable_unarchived_home() -> Result<()> {
             .context("child")?
             .parent_outcome_due()
     );
-    manager.store.save_thread(&home)?;
+    let manager = Arc::new(manager);
+    manager.attach_subagent_manager(workers.clone()).await?;
+    manager
+        .update_thread(
+            &home.id,
+            UpdateThreadRequest {
+                archived: Some(false),
+                ..Default::default()
+            },
+        )
+        .await?;
     assert_eq!(
         manager
-            .reconcile_child_outcomes_for_test(&home, workers)
+            .reconcile_child_outcomes_for_thread(&home, workers)
             .await?,
-        1
+        0
     );
     assert_eq!(outcome_items(&manager, &home.id)?.len(), 1);
     Ok(())
@@ -645,13 +655,13 @@ async fn child_interrupted_by_restart_reports_once_as_continuable() -> Result<()
     assert_eq!(record.status, AgentWorkerStatus::Interrupted);
     assert_eq!(
         manager
-            .reconcile_child_outcomes_for_test(&home, workers.clone())
+            .reconcile_child_outcomes_for_thread(&home, workers.clone())
             .await?,
         1
     );
     assert_eq!(
         manager
-            .reconcile_child_outcomes_for_test(&home, workers.clone())
+            .reconcile_child_outcomes_for_thread(&home, workers.clone())
             .await?,
         0
     );
@@ -659,7 +669,7 @@ async fn child_interrupted_by_restart_reports_once_as_continuable() -> Result<()
     let reopened = ledger_workers(&home.workspace, &state_root);
     assert_eq!(
         manager
-            .reconcile_child_outcomes_for_test(&home, reopened)
+            .reconcile_child_outcomes_for_thread(&home, reopened)
             .await?,
         0
     );
@@ -690,7 +700,7 @@ async fn resumed_child_that_finishes_again_posts_a_second_outcome() -> Result<()
     .await?;
     assert_eq!(
         manager
-            .reconcile_child_outcomes_for_test(&home, workers.clone())
+            .reconcile_child_outcomes_for_thread(&home, workers.clone())
             .await?,
         1
     );
@@ -711,7 +721,7 @@ async fn resumed_child_that_finishes_again_posts_a_second_outcome() -> Result<()
     }
     assert_eq!(
         manager
-            .reconcile_child_outcomes_for_test(&home, workers.clone())
+            .reconcile_child_outcomes_for_thread(&home, workers.clone())
             .await?,
         1
     );
@@ -749,7 +759,7 @@ async fn terminal_children_without_the_marker_are_not_backfilled() -> Result<()>
     }
     assert_eq!(
         manager
-            .reconcile_child_outcomes_for_test(&home, workers.clone())
+            .reconcile_child_outcomes_for_thread(&home, workers.clone())
             .await?,
         0
     );
@@ -801,7 +811,7 @@ async fn recorded_pull_request_is_carried_into_the_outcome_and_not_forked() -> R
         .set_worker_runtime_thread_id("child_pr", child.id.clone());
     assert_eq!(
         manager
-            .reconcile_child_outcomes_for_test(&home, workers.clone())
+            .reconcile_child_outcomes_for_thread(&home, workers.clone())
             .await?,
         1
     );

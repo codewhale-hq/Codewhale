@@ -286,8 +286,17 @@ impl RuntimeThreadManager {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) async fn reconcile_child_outcomes_for_test(
+    pub(super) fn child_outcome_lock(&self, thread_id: &str) -> Arc<Mutex<()>> {
+        self.projection_lock(&format!("child-outcomes/{thread_id}"))
+    }
+
+    pub(super) async fn reconcile_restored_home(&self, thread: &ThreadRecord) -> Result<usize> {
+        let workers = self.subagent_manager().await?;
+        self.reconcile_child_outcomes_for_thread(thread, workers)
+            .await
+    }
+
+    pub(crate) async fn reconcile_child_outcomes_for_thread(
         &self,
         thread: &ThreadRecord,
         workers: SharedSubAgentManager,
@@ -302,7 +311,7 @@ impl RuntimeThreadManager {
             event_tx: self.event_tx.clone(),
             notices: self.notices.clone(),
             owner: Arc::downgrade(&self._process_owner_lock),
-            child_outcomes: Arc::new(Mutex::new(())),
+            child_outcomes: self.child_outcome_lock(&thread.id),
         }
         .reconcile_child_outcomes()
         .await
