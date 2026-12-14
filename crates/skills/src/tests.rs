@@ -815,6 +815,29 @@ fn mixed_description_lengths_share_the_shortened_budget_without_losing_rows() {
 }
 
 #[test]
+fn names_only_index_keeps_names_before_individual_warning_details() {
+    let tmpdir = TempDir::new().unwrap();
+    let root = tmpdir.path().join("skills");
+    let description = "a".repeat(super::DEFAULT_SKILL_DESCRIPTION_CHARS + 1);
+    for i in 0..65 {
+        write_skill(&root, &format!("skill-sample-{i:03}"), &description, "body");
+    }
+
+    let rendered = crate::render_available_skills_context(&root).unwrap();
+    assert_eq!(
+        rendered
+            .lines()
+            .filter(|line| line.starts_with("- skill-sample-"))
+            .count(),
+        65,
+        "{rendered}"
+    );
+    assert!(!rendered.contains("additional skills omitted"));
+    assert!(rendered.contains("additional warnings omitted"));
+    assert!(rendered.chars().count() <= super::MIN_AVAILABLE_SKILLS_CHARS);
+}
+
+#[test]
 fn names_only_index_omits_skills_only_when_bare_names_overflow() {
     let tmpdir = TempDir::new().unwrap();
     let root = tmpdir.path().join("skills");
