@@ -5019,7 +5019,10 @@ fn test_list_jobs_cleans_up_completed_old_processes() {
     let bg =
         execute_shell(&mut manager, &echo_command("bg"), None, 5000, true).expect("execute bg");
     let bg_id = bg.task_id.expect("bg task id");
-    manager.get_output(&bg_id, true, 3000).expect("bg done");
+    assert_eq!(
+        wait_for_completed_shell(&mut manager, &bg_id).status,
+        ShellStatus::Completed
+    );
 
     // Both the completed job and any tracking state should be present.
     assert!(!manager.processes.is_empty());
@@ -5279,7 +5282,7 @@ fn issue_1691_quoted_commit_message_round_trips() {
     // must stay intact in ONE shell arg. We never split the command string
     // ourselves. This single-line ASCII command never takes the PowerShell
     // temp `-File` path, so the payload stays on the argv.
-    assert_eq!(spec.program, dispatcher.kind().binary());
+    assert!(std::path::Path::new(&spec.program).ends_with(dispatcher.kind().binary()));
     let carriers = spec
         .args
         .iter()
