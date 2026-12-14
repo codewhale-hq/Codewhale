@@ -116,8 +116,10 @@ fn contract_read_truncates_long_lines_at_a_char_boundary() {
         2,
         true,
         READ_DEFAULT_MAX_BYTES,
+        0,
     );
     assert!(window.line_truncated);
+    assert_eq!(window.continue_at, Some((1, 2_001)));
     assert!(!window.truncated_by_bytes);
     assert_eq!(
         window.content,
@@ -557,9 +559,79 @@ async fn contract_read_truncates_a_huge_first_line_with_a_marker() {
     assert_eq!(
         result.content,
         format!(
-            "[lines 1-1 of 1 | {size} bytes | truncated=true]\n1: {}... [line truncated at 2000 chars]",
+            "[lines 1-1 of 1 | {size} bytes | truncated=true]\n1: {}... [line truncated at 2000 chars]\n\n[Line 1 is truncated. Continue with offset=1 limit=1 column=2001.]",
             "x".repeat(READ_MAX_LINE_CHARS)
         )
+    );
+}
+
+#[tokio::test]
+async fn contract_read_column_windows_walk_an_overlong_line_to_its_end() {
+    let temporary = tempfile::tempdir().expect("tempdir");
+    let long: String = (0..4_500)
+        .map(|index| char::from(b'a' + (index % 26) as u8))
+        .collect();
+    std::fs::write(
+        temporary.path().join("wide.txt"),
+        format!("short\n{long}\nend\n"),
+    )
+    .expect("fixture");
+    let context = ToolContext::new(temporary.path());
+
+    let first = ReadFileTool::execute_contract_read(json!({"path": "wide.txt"}), &context)
+        .await
+        .expect("first window");
+    assert!(
+        first
+            .content
+            .ends_with("[Line 2 is truncated. Continue with offset=2 limit=1 column=2001.]"),
+        "{}",
+        first.content
+    );
+
+    let next_column = |content: &str| -> Option<usize> {
+        let (_, rest) = content.split_once("column=")?;
+        rest.split(|ch: char| !ch.is_ascii_digit())
+            .next()?
+            .parse()
+            .ok()
+    };
+    let mut column = 2_001;
+    let mut rebuilt: String = long.chars().take(2_000).collect();
+    loop {
+        let window = ReadFileTool::execute_contract_read(
+            json!({"path": "wide.txt", "offset": 2, "limit": 1, "column": column}),
+            &context,
+        )
+        .await
+        .expect("column window");
+        let body = window.content.split_once("\n2: ").expect("line 2").1;
+        let shown = body.split("... [line truncated").next().expect("text");
+        rebuilt.push_str(shown.split("\n\n[").next().expect("text"));
+        match next_column(&window.content) {
+            Some(next) => {
+                assert!(next > column, "{}", window.content);
+                column = next;
+            }
+            None => break,
+        }
+    }
+    assert_eq!(rebuilt, long);
+    assert_eq!(column, 4_001);
+
+    let shifted =
+        ReadFileTool::execute_contract_read(json!({"path": "wide.txt", "column": 10}), &context)
+            .await
+            .expect("short lines past the column read as empty");
+    assert!(
+        shifted.content.contains("\n1: \n2: jklm"),
+        "{}",
+        shifted.content
+    );
+    assert!(
+        shifted.content.ends_with("column=2010.]"),
+        "{}",
+        shifted.content
     );
 }
 
@@ -911,6 +983,177 @@ async fn contract_write_receipt_carries_written_size_and_sha256() {
             "sha256": codewhale_runtime::hashing::sha256_hex(&on_disk),
         }])
     );
+}
+
+async fn contract_read_hash(context: &ToolContext, path: &str, extra: Value) -> String {
+    let mut input = json!({"path": path});
+    if let (Some(input), Some(extra)) = (input.as_object_mut(), extra.as_object()) {
+        input.extend(extra.clone());
+    }
+    let result = ReadFileTool::execute_contract_read(input, context)
+        .await
+        .expect("read");
+    result.metadata.clone().expect("read metadata")["content_hash"]
+        .as_str()
+        .expect("content_hash metadata")
+        .to_string()
+}
+
+#[tokio::test]
+async fn contract_read_reports_the_whole_file_content_hash_for_any_window() {
+    let temporary = tempfile::tempdir().expect("tempdir");
+    let bytes = b"\xEF\xBB\xBFalpha\r\nbeta\r\ngamma";
+    std::fs::write(temporary.path().join("doc.txt"), bytes).expect("fixture");
+    std::fs::write(temporary.path().join("empty.txt"), b"").expect("fixture");
+    let context = ToolContext::new(temporary.path());
+
+    let whole = contract_read_hash(&context, "doc.txt", json!({})).await;
+    assert_eq!(whole, content_hash(bytes));
+    let windowed = contract_read_hash(&context, "doc.txt", json!({"offset": 2, "limit": 1})).await;
+    assert_eq!(windowed, whole);
+    assert_eq!(
+        contract_read_hash(&context, "empty.txt", json!({})).await,
+        content_hash(b"")
+    );
+}
+
+#[tokio::test]
+async fn contract_edit_expected_hash_guards_the_bytes_on_disk() {
+    let temporary = tempfile::tempdir().expect("tempdir");
+    let path = temporary.path().join("doc.txt");
+    std::fs::write(&path, "alpha\nbeta\n").expect("fixture");
+    let context = ToolContext::new(temporary.path());
+
+    let hash = contract_read_hash(&context, "doc.txt", json!({})).await;
+    std::fs::write(&path, "alpha\nBETA\n").expect("concurrent writer");
+    let error = EditFileTool::execute_contract_edits(
+        json!({
+            "path": "doc.txt",
+            "edits": [{"oldText": "alpha", "newText": "one"}],
+            "expected_hash": hash
+        }),
+        &context,
+    )
+    .await
+    .expect_err("stale hash must refuse");
+    assert!(
+        error.to_string().contains("changed since it was read"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "alpha\nBETA\n");
+
+    let fresh = contract_read_hash(&context, "doc.txt", json!({})).await;
+    let result = EditFileTool::execute_contract_edits(
+        json!({
+            "path": "doc.txt",
+            "edits": [{"oldText": "alpha", "newText": "one"}],
+            "expected_hash": fresh
+        }),
+        &context,
+    )
+    .await
+    .expect("matching hash edits");
+    assert!(result.success, "{}", result.content);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\nBETA\n");
+}
+
+#[tokio::test]
+async fn contract_edit_dry_run_previews_without_writing_and_its_hash_applies() {
+    let temporary = tempfile::tempdir().expect("tempdir");
+    let path = temporary.path().join("doc.txt");
+    std::fs::write(&path, "alpha\r\nbeta\r\n").expect("fixture");
+    let context = ToolContext::new(temporary.path());
+    let call = |extra: Value| {
+        let mut input = json!({
+            "path": "doc.txt",
+            "edits": [{"oldText": "beta", "newText": "two"}]
+        });
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        input
+    };
+
+    let preview = EditFileTool::execute_contract_edits(call(json!({"dry_run": true})), &context)
+        .await
+        .expect("dry run");
+    assert_eq!(std::fs::read(&path).unwrap(), b"alpha\r\nbeta\r\n");
+    assert!(
+        preview.content.starts_with("Dry run:"),
+        "{}",
+        preview.content
+    );
+    assert!(preview.content.contains("-beta"), "{}", preview.content);
+    assert!(preview.content.contains("+two"), "{}", preview.content);
+    let metadata = preview.metadata.clone().expect("dry-run metadata");
+    assert_eq!(metadata["dry_run"], true);
+    assert!(metadata.get("event").is_none(), "{metadata}");
+    let hash = content_hash(b"alpha\r\nbeta\r\n");
+    assert_eq!(metadata["content_hash"], hash);
+    assert!(preview.content.contains(&hash), "{}", preview.content);
+
+    EditFileTool::execute_contract_edits(call(json!({"expected_hash": hash})), &context)
+        .await
+        .expect("previewed hash applies");
+    let written = std::fs::read(&path).unwrap();
+    assert_eq!(written, b"alpha\r\ntwo\r\n");
+    assert_eq!(
+        metadata["sha256"],
+        codewhale_runtime::hashing::sha256_hex(&written)
+    );
+}
+
+#[tokio::test]
+async fn contract_write_expected_hash_and_dry_run_never_touch_a_stale_or_missing_target() {
+    let temporary = tempfile::tempdir().expect("tempdir");
+    let path = temporary.path().join("doc.txt");
+    std::fs::write(&path, "original\n").expect("fixture");
+    let context = ToolContext::new(temporary.path());
+
+    let stale = WriteFileTool::execute_contract_write(
+        json!({"path": "doc.txt", "content": "clobbered\n", "expected_hash": content_hash(b"other\n")}),
+        &context,
+    )
+    .await
+    .expect_err("stale hash must refuse");
+    assert!(
+        stale.to_string().contains("changed since it was read"),
+        "{stale}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "original\n");
+
+    let missing = WriteFileTool::execute_contract_write(
+        json!({"path": "new.txt", "content": "x\n", "expected_hash": content_hash(b"x\n")}),
+        &context,
+    )
+    .await
+    .expect_err("a hash cannot guard a create");
+    assert!(missing.to_string().contains("does not exist"), "{missing}");
+    assert!(!temporary.path().join("new.txt").exists());
+
+    let preview = WriteFileTool::execute_contract_write(
+        json!({"path": "nested/new.txt", "content": "x\n", "dry_run": true}),
+        &context,
+    )
+    .await
+    .expect("create preview");
+    assert!(
+        preview.content.contains("would create"),
+        "{}",
+        preview.content
+    );
+    assert!(!temporary.path().join("nested").exists());
+
+    let hash = content_hash(b"original\n");
+    let replaced = WriteFileTool::execute_contract_write(
+        json!({"path": "doc.txt", "content": "replaced\n", "expected_hash": hash}),
+        &context,
+    )
+    .await
+    .expect("matching hash writes without a prior read");
+    assert!(replaced.success, "{}", replaced.content);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "replaced\n");
 }
 
 /// B6: bytes that are not UTF-8 survive an edit elsewhere in the file.

@@ -592,6 +592,12 @@ impl Engine {
         // helper that seeded this turn and that `/preview-request`
         // reports, so a deferred tool activated mid-turn is reflected
         // identically in both places.
+        let harness_meter = self.render_turn_harness_meter(
+            turn,
+            estimated_input,
+            route_window_tokens,
+            !zero_tool_turn && tool_policy.allows_tool(codewhale_tools::names::PRUNE_CONTEXT_NAME),
+        );
         let mut request = prepare_primary_turn_request(PrimaryTurnRequest {
             model: self.session.model.clone(),
             messages: {
@@ -602,14 +608,8 @@ impl Engine {
                         UserInputProvenance::Runtime,
                     ));
                 }
-                if let Some(meter) = self.render_turn_harness_meter(
-                    turn,
-                    estimated_input,
-                    route_window_tokens,
-                    !zero_tool_turn
-                        && tool_policy.allows_tool(codewhale_tools::names::PRUNE_CONTEXT_NAME),
-                ) {
-                    append_harness_meter_to_messages(&mut messages, meter);
+                if let Some(meter) = &harness_meter {
+                    append_harness_meter_to_messages(&mut messages, meter.clone());
                 }
                 messages
             },
@@ -781,6 +781,7 @@ impl Engine {
 
         PhaseResult::Ready(PreparedModelStep {
             request_nudge,
+            harness_meter,
             prefix_check,
             request: stream_request,
             zero_tool_turn,
@@ -1008,6 +1009,7 @@ impl Engine {
             .await;
         PhaseResult::Ready(PreparedModelStep {
             request_nudge: None,
+            harness_meter: None,
             prefix_check: json!({"outcome": "unavailable", "surface": "rlm"}),
             request,
             zero_tool_turn: true,
@@ -1194,7 +1196,9 @@ fn format_harness_meter_line(input: &HarnessMeterInput) -> String {
         parts.push(format!("{}s", input.elapsed_secs));
     }
     if input.include_prune_tip {
-        parts.push("tip: call prune_context to drop stale outputs".to_string());
+        parts.push(
+            "tip: load prune_context if deferred, then call it to drop stale outputs".to_string(),
+        );
     }
     if let Some((hits, active_backoff)) = input.rate_limit_pressure {
         let hit_label = if hits == 1 { "429" } else { "429s" };
@@ -1275,7 +1279,11 @@ mod harness_meter_tests {
         });
         assert!(line.starts_with("[harness] step 6 | ctx 110.0k/200.0k (55%)"));
         assert!(line.contains("$1.25 | 42s"));
-        assert!(line.ends_with("tip: call prune_context to drop stale outputs"));
+        assert!(
+            line.ends_with(
+                "tip: load prune_context if deferred, then call it to drop stale outputs"
+            )
+        );
     }
 
     #[test]

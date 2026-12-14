@@ -1020,6 +1020,7 @@
                     role: Role::User,
                     content: vec![ContentBlock::ToolResult {
                         execution: Some(Box::new(codewhale_protocol::ToolExecutionRecord {
+                            hook_input: None,
                             resolved_name: Some("local-execution-sentinel".into()),
                             native_user_input: false,
                             request: None,

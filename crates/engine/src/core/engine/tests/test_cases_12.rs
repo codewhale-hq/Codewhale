@@ -228,6 +228,10 @@ async fn run_auto_review_question(rewrite: bool) {
         record.resolved_name.as_deref(),
         Some(REQUEST_USER_INPUT_NAME)
     );
+    assert_eq!(record.hook_input.is_some(), rewrite);
+    if let Some(input) = record.hook_input.as_ref() {
+        assert_eq!(input["questions"][0]["header"], "Actual");
+    }
     assert!(record.native_user_input);
     let question = &record.request.as_ref().unwrap().questions[0];
     assert_eq!(question.id, expected_id);

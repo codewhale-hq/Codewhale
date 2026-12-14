@@ -1081,6 +1081,7 @@ mod tests {
         for (session, body) in [("session-A", "text from A"), ("session-B", "text from B")] {
             let state = OfflineQueueState {
                 messages: vec![QueuedSessionMessage {
+                    submit_original_sha256: None,
                     display: body.to_string(),
                     skill_instruction: None,
                     fleet_coordination: false,
@@ -1139,6 +1140,7 @@ mod tests {
 
         let state = OfflineQueueState {
             messages: vec![QueuedSessionMessage {
+                submit_original_sha256: None,
                 display: "queued from enter".to_string(),
                 skill_instruction: None,
                 fleet_coordination: false,
@@ -1978,6 +1980,7 @@ mod tests {
         pending.absorb(PersistRequest::OfflineQueue {
             state: OfflineQueueState {
                 draft: Some(QueuedSessionMessage {
+                    submit_original_sha256: None,
                     display: "last edited draft".into(),
                     skill_instruction: None,
                     fleet_coordination: false,

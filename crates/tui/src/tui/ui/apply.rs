@@ -366,20 +366,7 @@ pub(crate) fn apply_message_submit_outcome(
     match outcome {
         codewhale_engine::hooks::MessageSubmitOutcome::Unchanged { .. } => Ok(()),
         codewhale_engine::hooks::MessageSubmitOutcome::Replaced { text, .. } => {
-            // A queued message was already echoed with its pre-hook text.
-            // Retarget that one cell so dispatch reuses it instead of adding a
-            // second User cell beside the stale echo (U02-03).
-            if message.history_echoed
-                && let Some(idx) =
-                    crate::tui::ui::dispatch::echoed_user_turn_cell(app, &message.display)
-            {
-                app.history[idx] = HistoryCell::User {
-                    content: text.clone(),
-                };
-                app.bump_history_cell(idx);
-            }
-            message.display = text;
-            message.owner_input = false;
+            message.apply_submit_rewrite(text);
             Ok(())
         }
         codewhale_engine::hooks::MessageSubmitOutcome::Blocked { reason } => Err(reason),

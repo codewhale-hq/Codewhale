@@ -77,6 +77,7 @@ enum PhaseResult<T> {
 
 struct PreparedModelStep {
     request_nudge: Option<String>,
+    harness_meter: Option<String>,
     prefix_check: serde_json::Value,
     request: codewhale_models::MessageRequest,
     zero_tool_turn: bool,
@@ -94,6 +95,7 @@ pub(super) struct PendingProviderRequestReceipt {
     pub(super) invoked: bool,
     pub(super) turn_id: String,
     pub(super) request_index: u32,
+    pub(super) harness_meter: Option<String>,
     pub(super) prefix_check: serde_json::Value,
     pub(super) reused_preparation: bool,
     pub(super) wire: crate::llm_client::OutboundWireObservations,
@@ -2569,6 +2571,19 @@ impl Engine {
                             hook_requires_approval = true;
                         }
                         if let Some(updated) = hook_outcome.updated_input {
+                            if source == ToolCallSource::Model
+                                && let Some(Some(record)) = executions.get_mut(index)
+                            {
+                                let mut sanitized =
+                                    codewhale_sanitize::redact::redact_json_secrets(&updated);
+                                crate::tools::web::consent::strip_consent_marker(&mut sanitized);
+                                let safe =
+                                    self.redact_tool_output_for_transcript(&sanitized.to_string());
+                                record.hook_input = Some(
+                                    serde_json::from_str(&safe)
+                                        .unwrap_or_else(|_| json!({"redacted": true})),
+                                );
+                            }
                             tool_input = updated;
                             reprepared_after_hook = true;
                             prepared_policy = match reprepare_tool_call_after_hook(
@@ -3540,6 +3555,31 @@ impl Engine {
                             approval_force_prompt = true;
                         }
                     }
+                }
+            }
+
+            if blocked_error.is_none()
+                && matches!(
+                    batch_sandbox_policy,
+                    codewhale_sandbox::SandboxPolicy::DangerFullAccess
+                )
+                && crate::core::authority::auto_review::shell_targets_denied_read(
+                    &tool_name,
+                    &tool_input,
+                    &self.session.workspace,
+                    &codewhale_sandbox::read_guard::active(),
+                )
+            {
+                if owner_can_prompt {
+                    approval_required = true;
+                    approval_force_prompt = true;
+                    approval_description = format!(
+                        "{approval_description} — this command targets a protected file. Allow this call once?"
+                    );
+                } else {
+                    blocked_error = Some(ToolError::permission_denied(
+                        "This command targets a protected file and requires interactive confirmation.",
+                    ));
                 }
             }
 
@@ -4812,6 +4852,7 @@ impl Engine {
                     let bounded_tool = self.config.record_restore_points
                         && self.config.snapshots_enabled
                         && result_override.is_none()
+                        && !is_file_dry_run(&tool_name, &tool_input)
                         && !plan.read_only;
                     let mut tool_restore_point = false;
                     if bounded_tool
@@ -6700,6 +6741,9 @@ impl Engine {
             "elapsed_ms": u64::try_from(pending.started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
             "cache_attribution": "Local prefix changes and wire schema measurements are context for reported usage, not proof that eviction caused a miss or that unreported retries were free.",
         });
+        if let Some(meter) = pending.harness_meter {
+            receipt["harness_meter"] = json!(meter);
+        }
         if let Some(cause) = cause {
             receipt["cause"] = json!(cause);
         }
@@ -7973,6 +8017,11 @@ fn first_stream_event_timeout(config: &EngineConfig) -> Duration {
         .min(stream_chunk_timeout_budget(config).1)
 }
 
+pub(super) fn is_file_dry_run(tool_name: &str, input: &Value) -> bool {
+    matches!(tool_name, "write" | "edit")
+        && input.get("dry_run").and_then(Value::as_bool) == Some(true)
+}
+
 /// Whether a per-tool pre-execution snapshot should be taken before running
 /// `tool_name` (#384).
 ///
@@ -7990,6 +8039,7 @@ fn should_pre_tool_snapshot(
 ) -> bool {
     snapshots_enabled
         && !has_result_override
+        && !is_file_dry_run(tool_name, input)
         && matches!(
             canonical_action_alias(tool_name, input),
             "write_file" | "edit_file" | "apply_patch"
@@ -8049,7 +8099,7 @@ fn code_mode_refusal(error: ToolError, name: &str, catalog: &[Tool]) -> ToolErro
         catalog
             .iter()
             .find(|tool| tool.name == wanted)
-            .map(super::tool_catalog::render_ts_signature)
+            .map(crate::tools::codemode::python_signature)
     };
     let invalid = |message: String| match signature(name) {
         Some(signature) => {
@@ -8173,14 +8223,17 @@ mod code_mode_refusal_tests {
             &catalog,
         )
         .to_string();
-        assert!(unknown.contains("todo_write({ todos:"), "{unknown}");
+        assert!(
+            unknown.contains("todo_write(args: {\"todos\": list[str]"),
+            "{unknown}"
+        );
         assert!(unknown.contains("tools.search"), "{unknown}");
         assert!(!unknown.contains("tool_search"), "{unknown}");
 
         let invalid = code_mode_refusal(ToolError::missing_field("todos"), "todo_write", &catalog)
             .to_string();
         assert!(
-            invalid.contains("expected signature: todo_write({ todos:"),
+            invalid.contains("expected signature: todo_write(args: {\"todos\": list[str]"),
             "{invalid}"
         );
     }
@@ -8218,6 +8271,27 @@ mod pre_tool_snapshot_gate_tests {
                 &json!({"action": action})
             ));
         }
+    }
+
+    #[test]
+    fn dry_run_skips_only_supported_file_previews() {
+        let preview = json!({"dry_run": true});
+        for tool in ["write", "edit"] {
+            assert!(!should_pre_tool_snapshot(true, false, tool, &preview));
+            for value in [json!(false), json!("true"), Value::Null] {
+                assert!(should_pre_tool_snapshot(
+                    true,
+                    false,
+                    tool,
+                    &json!({"dry_run": value})
+                ));
+            }
+        }
+        for tool in ["write_file", "edit_file", "apply_patch"] {
+            assert!(should_pre_tool_snapshot(true, false, tool, &preview));
+        }
+        assert!(!is_file_dry_run("bash", &preview));
+        assert!(!is_file_dry_run("execute_tools", &preview));
     }
 
     #[test]
@@ -8746,6 +8820,7 @@ fn tool_execution_record(
     spec: Option<&dyn crate::tools::spec::ToolSpec>,
 ) -> codewhale_protocol::ToolExecutionRecord {
     codewhale_protocol::ToolExecutionRecord {
+        hook_input: None,
         resolved_name: (definition.is_some() || spec.is_some()).then(|| name.to_owned()),
         native_user_input: name == REQUEST_USER_INPUT_NAME
             && spec.is_some_and(|spec| spec.native_user_input()),
@@ -10409,6 +10484,7 @@ mod tests {
             invoked: true,
             turn_id: "turn-accounting-err".to_string(),
             request_index: 1,
+            harness_meter: Some("[harness] step 3".into()),
             prefix_check: json!({ "outcome": "stable" }),
             reused_preparation: false,
             wire: retry_observation.wire_observations.clone(),
@@ -10438,6 +10514,7 @@ mod tests {
         let Event::ProviderRequestReceipt { receipt } = event else {
             panic!("expected ProviderRequestReceipt, got {event:?}");
         };
+        assert_eq!(receipt["harness_meter"], "[harness] step 3");
         assert_eq!(receipt["accounting_error"].as_str(), Some(err.as_str()));
         assert!(
             receipt.get("cause").is_none(),
@@ -10472,6 +10549,7 @@ mod tests {
             invoked: true,
             turn_id: "turn-open-failed".to_string(),
             request_index: 1,
+            harness_meter: None,
             prefix_check: json!({ "outcome": "stable" }),
             reused_preparation: false,
             wire: retry_observation.wire_observations.clone(),
@@ -10501,6 +10579,7 @@ mod tests {
         let Event::ProviderRequestReceipt { receipt } = event else {
             panic!("expected ProviderRequestReceipt, got {event:?}");
         };
+        assert!(receipt.get("harness_meter").is_none());
         assert_eq!(receipt["outcome"], "open_failed");
         assert_eq!(receipt["cause"]["code"], "llm_network_error");
         assert_eq!(receipt["cause"]["category"], "network");

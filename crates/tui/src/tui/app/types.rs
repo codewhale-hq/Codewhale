@@ -275,6 +275,22 @@ pub struct QueuedMessage {
     /// Queue/offline submit echoes before the model runs; Immediate prepare skips
     /// a second paint when this is set so drained queued turns do not double.
     pub history_echoed: bool,
+    pub submit_rewrite: Option<SubmitRewrite>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct SubmitRewrite {
+    pub original: String,
+    pub original_sha256: String,
+}
+
+impl std::fmt::Debug for SubmitRewrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SubmitRewrite")
+            .field("original", &"<redacted>")
+            .field("original_sha256", &self.original_sha256)
+            .finish()
+    }
 }
 
 /// The message the current turn was dispatched with, and the transcript cell
@@ -391,7 +407,37 @@ impl QueuedMessage {
             approved_plan: None,
             owner_input: true,
             history_echoed: false,
+            submit_rewrite: None,
         }
+    }
+
+    #[must_use]
+    pub fn authored_text(&self) -> &str {
+        self.submit_rewrite
+            .as_ref()
+            .map_or(self.display.as_str(), |rewrite| rewrite.original.as_str())
+    }
+
+    pub(crate) fn restored_rewrite(digest: Option<String>) -> Option<SubmitRewrite> {
+        digest.map(|hash| SubmitRewrite {
+            original: "[Original message omitted after restart]".to_string(),
+            original_sha256: if hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                hash
+            } else {
+                "unavailable".into()
+            },
+        })
+    }
+
+    pub fn apply_submit_rewrite(&mut self, replacement: String) {
+        let original = std::mem::replace(&mut self.display, replacement);
+        if self.submit_rewrite.is_none() {
+            self.submit_rewrite = Some(SubmitRewrite {
+                original_sha256: codewhale_runtime::hashing::sha256_hex(&original),
+                original,
+            });
+        }
+        self.owner_input = false;
     }
 
     #[must_use]

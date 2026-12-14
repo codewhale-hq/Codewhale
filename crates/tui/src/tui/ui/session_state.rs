@@ -1111,7 +1111,7 @@ pub(crate) fn restore_queued_or_draft_message(
     match recovery {
         DispatchRecovery::Draft => {
             app.stash_typed_draft_before_restore();
-            app.input.clone_from(&message.display);
+            app.input = message.authored_text().to_owned();
             app.cursor_position = app.input.chars().count();
             app.active_skill = message.skill_instruction.clone();
             app.active_skill_provenance = message.skill_provenance.clone();
@@ -1395,10 +1395,11 @@ pub(crate) fn keep_unsent_message_for_connect(app: &mut App, message: QueuedMess
 pub(crate) fn take_back_unsent_submission(app: &mut App) -> Option<QueuedMessage> {
     let submission = app.unanswered_submission.take()?;
     let cell = submission.history_cell;
-    let bubble_is_last = cell + 1 == app.history.len()
+    let painted = 1 + usize::from(submission.message.submit_rewrite.is_some());
+    let bubble_is_last = cell + painted == app.history.len()
         && matches!(
             &app.history[cell],
-            HistoryCell::User { content } if content == &submission.message.display
+            HistoryCell::User { content } if content == submission.message.authored_text()
         );
     if bubble_is_last {
         app.truncate_history_to(cell);
@@ -1421,7 +1422,7 @@ pub(crate) fn restore_failed_immediate_submit(
         "immediate user message dispatch failed; restored composer"
     );
     app.stash_typed_draft_before_restore();
-    app.input = message.display;
+    app.input = message.authored_text().to_owned();
     app.cursor_position = app.input.chars().count();
     app.active_skill = message.skill_instruction;
     app.active_skill_provenance = message.skill_provenance;

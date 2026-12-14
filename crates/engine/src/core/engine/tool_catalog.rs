@@ -1379,6 +1379,14 @@ fn discover_tools_with_regex_in<'a>(
 
 const TOOL_SEARCH_SYNONYM_GROUPS: &[(&[&str], &[&str])] = &[
     (
+        &["session", "history", "archive", "recall"],
+        &["session", "context_archive_search"],
+    ),
+    (&["patch", "hunk", "diff"], &["apply_patch"]),
+    (&["review", "audit", "critique"], &["review"]),
+    (&["schedule", "scheduled", "cron", "recurring"], &["cron"]),
+    (&["github", "issues", "pull", "pr"], &["github"]),
+    (
         &[
             "pdf",
             "image",
@@ -1403,7 +1411,7 @@ const TOOL_SEARCH_SYNONYM_GROUPS: &[(&[&str], &[&str])] = &[
         &[
             "test", "tests", "lint", "check", "build", "verify", "verifier", "cargo", "pytest",
         ],
-        &["run", "verify", "run_tests"],
+        &["run", "verify"],
     ),
     (
         &[
@@ -1439,7 +1447,7 @@ const TOOL_SEARCH_SYNONYM_GROUPS: &[(&[&str], &[&str])] = &[
         &[
             "web", "url", "http", "https", "fetch", "browse", "internet", "search",
         ],
-        &["web", "web.run", "fetch_url", "web_search"],
+        &["web"],
     ),
     (
         &[
@@ -2631,175 +2639,6 @@ fn readmission_search_input(name: &str) -> Value {
     })
 }
 
-fn render_ts_type(schema: &Value, depth: usize) -> String {
-    if let Some(variants) = schema.get("enum").and_then(Value::as_array) {
-        let mut rendered = Vec::new();
-        for variant in variants.iter().take(6) {
-            rendered.push(match variant {
-                Value::String(s) => format!("\"{}\"", s.replace('"', "\\\"")),
-                other => other.to_string(),
-            });
-        }
-        if variants.len() > 6 {
-            rendered.push("...".to_string());
-        }
-        if !rendered.is_empty() {
-            return rendered.join(" | ");
-        }
-    }
-    if let Some(const_val) = schema.get("const") {
-        return match const_val {
-            Value::String(s) => format!("\"{}\"", s.replace('"', "\\\"")),
-            other => other.to_string(),
-        };
-    }
-    if depth < 2 {
-        for union_key in ["anyOf", "oneOf"] {
-            if let Some(branches) = schema.get(union_key).and_then(Value::as_array) {
-                let mut parts = Vec::new();
-                for branch in branches.iter().take(4) {
-                    let rendered = render_ts_type(branch, depth + 1);
-                    if !parts.contains(&rendered) {
-                        parts.push(rendered);
-                    }
-                }
-                if !parts.is_empty() {
-                    return parts.join(" | ");
-                }
-            }
-        }
-    }
-    match schema.get("type") {
-        Some(Value::String(kind)) => match kind.as_str() {
-            "string" => "string".to_string(),
-            "integer" | "number" => "number".to_string(),
-            "boolean" => "boolean".to_string(),
-            "null" => "null".to_string(),
-            "array" => {
-                if depth < 2
-                    && let Some(items) = schema.get("items")
-                {
-                    let inner = render_ts_type(items, depth + 1);
-                    if inner.contains(" | ") {
-                        format!("({inner})[]")
-                    } else {
-                        format!("{inner}[]")
-                    }
-                } else {
-                    "unknown[]".to_string()
-                }
-            }
-            "object" => {
-                if depth < 1
-                    && let Some(props) = schema.get("properties").and_then(Value::as_object)
-                    && !props.is_empty()
-                {
-                    let required: HashSet<&str> = schema
-                        .get("required")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .collect();
-                    let mut keys: Vec<&String> = props.keys().collect();
-                    keys.sort_by(|a, b| {
-                        let a_req = required.contains(a.as_str());
-                        let b_req = required.contains(b.as_str());
-                        b_req.cmp(&a_req).then_with(|| a.cmp(b))
-                    });
-                    let mut fields = Vec::new();
-                    for key in keys.iter().take(6) {
-                        let opt = if required.contains(key.as_str()) {
-                            ""
-                        } else {
-                            "?"
-                        };
-                        let ty = render_ts_type(&props[*key], depth + 1);
-                        fields.push(format!("{key}{opt}: {ty}"));
-                    }
-                    if keys.len() > 6 {
-                        fields.push(format!("...(+{})", keys.len() - 6));
-                    }
-                    format!("{{ {} }}", fields.join(", "))
-                } else {
-                    "Record<string, unknown>".to_string()
-                }
-            }
-            _ => "unknown".to_string(),
-        },
-        Some(Value::Array(kinds)) => {
-            let mut parts = Vec::new();
-            for kind in kinds {
-                if let Some(s) = kind.as_str() {
-                    let mapped = match s {
-                        "string" => "string",
-                        "integer" | "number" => "number",
-                        "boolean" => "boolean",
-                        "null" => "null",
-                        "array" => "unknown[]",
-                        "object" => "Record<string, unknown>",
-                        _ => "unknown",
-                    };
-                    if !parts.contains(&mapped) {
-                        parts.push(mapped);
-                    }
-                }
-            }
-            if parts.is_empty() {
-                "unknown".to_string()
-            } else {
-                parts.join(" | ")
-            }
-        }
-        _ => "unknown".to_string(),
-    }
-}
-
-pub(crate) fn render_ts_signature(tool: &Tool) -> String {
-    let Some(props) = tool
-        .input_schema
-        .get("properties")
-        .and_then(Value::as_object)
-    else {
-        return format!("{}(): Promise<unknown>", tool.name);
-    };
-    if props.is_empty() {
-        return format!("{}(): Promise<unknown>", tool.name);
-    }
-    let required: HashSet<&str> = tool
-        .input_schema
-        .get("required")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
-    let mut keys: Vec<&String> = props.keys().collect();
-    keys.sort_by(|a, b| {
-        let a_req = required.contains(a.as_str());
-        let b_req = required.contains(b.as_str());
-        b_req.cmp(&a_req).then_with(|| a.cmp(b))
-    });
-    let mut fields = Vec::new();
-    for key in keys.iter().take(12) {
-        let opt = if required.contains(key.as_str()) {
-            ""
-        } else {
-            "?"
-        };
-        let ty = render_ts_type(&props[*key], 0);
-        fields.push(format!("{key}{opt}: {ty}"));
-    }
-    if keys.len() > 12 {
-        fields.push(format!("...(+{})", keys.len() - 12));
-    }
-    format!(
-        "{}({{ {} }}): Promise<unknown>",
-        tool.name,
-        fields.join(", ")
-    )
-}
-
 pub(crate) fn summarize_tool_description(description: &str) -> String {
     let first_line = description
         .lines()
@@ -2854,7 +2693,7 @@ fn suggested_signatures(catalog: &[Tool], requested: &str) -> Vec<String> {
     suggest_tools_for_codemode(catalog, requested, PROGRAM_SUGGESTION_LIMIT)
         .iter()
         .filter_map(|name| catalog.iter().find(|tool| &tool.name == name))
-        .map(render_ts_signature)
+        .map(crate::tools::codemode::python_signature)
         .collect()
 }
 
@@ -2951,7 +2790,7 @@ fn resolve_program_tool(
             "`{namespace}.{op}` matches more than one tool: {}; pass the exact name to tools.call(name, args)",
             several
                 .iter()
-                .map(|tool| render_ts_signature(tool))
+                .map(|tool| crate::tools::codemode::python_signature(tool))
                 .collect::<Vec<_>>()
                 .join("; ")
         ))),
@@ -2970,7 +2809,7 @@ fn program_tool_entry(
         "summary": summarize_tool_description(&tool.description),
     });
     if include_signature {
-        entry["signature"] = json!(render_ts_signature(tool));
+        entry["signature"] = json!(crate::tools::codemode::python_signature(tool));
     }
     if crate::tools::codemode::refusal_before_gate(&tool.name, &json!({})).is_some() {
         entry["direct_only"] = json!(true);
@@ -3128,22 +2967,19 @@ pub(crate) fn describe_tools_for_program(
         } => {
             let scoped = scoped(namespace);
             let names = if query.trim().is_empty() {
-                scoped
-                    .iter()
-                    .take(limit)
-                    .map(|tool| tool.name.clone())
-                    .collect()
+                scoped.iter().map(|tool| tool.name.clone()).collect()
             } else if regex {
-                discover_tools_with_regex_in(scoped.iter().copied(), query, limit)?
+                discover_tools_with_regex_in(scoped.iter().copied(), query, scoped.len())?
             } else {
-                discover_tools_with_bm25_like_in(scoped.iter().copied(), query, limit)
+                discover_tools_with_bm25_like_in(scoped.iter().copied(), query, scoped.len())
             };
             let tools: Vec<Value> = names
                 .iter()
+                .take(limit)
                 .filter_map(|name| find_program_tool(&scoped, name))
                 .map(|tool| program_tool_entry(tool, true, false, include_schema))
                 .collect();
-            program_tools_result(&tools, tools.len())
+            program_tools_result(&tools, names.len())
         }
         ProgramDiscovery::Resolve { namespace, op } => {
             let name = resolve_program_tool(catalog, &discoverable, namespace, op)?;

@@ -513,7 +513,7 @@ fn primitive_schemas_are_separate_and_small_contract_shaped() {
             .keys()
             .cloned()
             .collect::<std::collections::BTreeSet<_>>(),
-        ["limit", "max_bytes", "offset", "pages", "path"]
+        ["column", "limit", "max_bytes", "offset", "pages", "path"]
             .into_iter()
             .map(str::to_string)
             .collect()
@@ -525,7 +525,7 @@ fn primitive_schemas_are_separate_and_small_contract_shaped() {
             .keys()
             .cloned()
             .collect::<std::collections::BTreeSet<_>>(),
-        ["content", "line_ending", "path"]
+        ["content", "dry_run", "expected_hash", "line_ending", "path"]
             .into_iter()
             .map(str::to_string)
             .collect()
@@ -533,6 +533,66 @@ fn primitive_schemas_are_separate_and_small_contract_shaped() {
     assert_eq!(
         EditTool.input_schema()["required"],
         json!(["path", "edits"])
+    );
+    let edit = EditTool.input_schema();
+    assert_eq!(edit["properties"]["expected_hash"]["type"], "string");
+    assert_eq!(edit["properties"]["dry_run"]["type"], "boolean");
+}
+
+#[tokio::test]
+async fn primitive_tools_accept_their_advertised_guard_and_preview_parameters() {
+    let tmp = tempdir().expect("tempdir");
+    std::fs::write(tmp.path().join("doc.txt"), "alpha\n").expect("write");
+    let ctx = ToolContext::new(tmp.path().to_path_buf());
+
+    let read = ReadTool
+        .execute(json!({"path": "doc.txt", "column": 2}), &ctx)
+        .await
+        .expect("read with column");
+    assert!(read.content.ends_with("1: lpha"), "{}", read.content);
+    let hash = read.metadata.expect("read metadata")["content_hash"]
+        .as_str()
+        .expect("content_hash")
+        .to_string();
+
+    let preview = EditTool
+        .execute(
+            json!({"path": "doc.txt", "edits": [{"oldText": "alpha", "newText": "beta"}], "dry_run": true}),
+            &ctx,
+        )
+        .await
+        .expect("edit dry run");
+    assert!(
+        preview.content.starts_with("Dry run:"),
+        "{}",
+        preview.content
+    );
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("doc.txt")).unwrap(),
+        "alpha\n"
+    );
+
+    EditTool
+        .execute(
+            json!({"path": "doc.txt", "edits": [{"oldText": "alpha", "newText": "beta"}], "expected_hash": hash}),
+            &ctx,
+        )
+        .await
+        .expect("guarded edit");
+    let stale = WriteTool
+        .execute(
+            json!({"path": "doc.txt", "content": "gamma\n", "expected_hash": hash}),
+            &ctx,
+        )
+        .await
+        .expect_err("the pre-edit hash is stale");
+    assert!(
+        stale.to_string().contains("changed since it was read"),
+        "{stale}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("doc.txt")).unwrap(),
+        "beta\n"
     );
 }
 

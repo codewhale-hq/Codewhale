@@ -6058,6 +6058,7 @@ mod tests {
             approved_plan: None,
             owner_input: false,
             history_echoed: false,
+            submit_rewrite: None,
         });
         {
             let mut bundle = app.command_contexts();

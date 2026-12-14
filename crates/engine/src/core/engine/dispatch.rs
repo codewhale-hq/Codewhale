@@ -554,7 +554,7 @@ pub(super) fn format_tool_error_with_schema(
         "category": category,
         "bad_field": bad_field,
         "valid_shape": valid_shape,
-        "retryable": true,
+        "retryable": matches!(err, ToolError::InvalidInput { .. } | ToolError::MissingField { .. }),
         "side_effect_status": "not_started"
     });
     format!("{message}\nTool validation feedback: {feedback}")

@@ -344,11 +344,13 @@ impl ToolSpec for HandleReadTool {
                 .ok_or_else(|| ToolError::missing_field("handle"))?,
         )?;
         let projection = parse_projection(&input)?;
-        let max_chars = input
-            .get("max_chars")
-            .and_then(Value::as_u64)
-            .map(|n| (n as usize).min(HARD_MAX_CHARS))
-            .unwrap_or(DEFAULT_MAX_CHARS);
+        let max_chars = usize::try_from(crate::tools::spec::optional_u64(
+            &input,
+            "max_chars",
+            DEFAULT_MAX_CHARS as u64,
+        )?)
+        .unwrap_or(HARD_MAX_CHARS)
+        .min(HARD_MAX_CHARS);
 
         let store = context.runtime.handle_store.lock().await;
         let record = store.get(&handle).ok_or_else(|| {
@@ -1069,6 +1071,34 @@ mod tests {
         assert!(message.contains("exactly one"));
         assert!(message.contains("slice"));
         assert!(message.contains("introspect"));
+    }
+
+    #[tokio::test]
+    async fn handle_read_rejects_wrong_typed_max_chars() {
+        let ctx = ctx();
+        let handle = {
+            let mut store = ctx.runtime.handle_store.lock().await;
+            store.insert_text("rlm:test", "body", "abcdef")
+        };
+
+        let err = HandleReadTool
+            .execute(
+                json!({"handle": handle, "slice": {"start": 0, "end": 3}, "max_chars": "2"}),
+                &ctx,
+            )
+            .await
+            .expect_err("string max_chars must not silently fall back to the default");
+        assert!(err.to_string().contains("max_chars"), "{err}");
+
+        let result = HandleReadTool
+            .execute(
+                json!({"handle": handle, "slice": {"start": 0, "end": 3}, "max_chars": 2.0}),
+                &ctx,
+            )
+            .await
+            .expect("whole-number float max_chars is accepted");
+        let body: Value = serde_json::from_str(&result.content).expect("json");
+        assert_eq!(body["truncated"], true);
     }
 
     #[tokio::test]

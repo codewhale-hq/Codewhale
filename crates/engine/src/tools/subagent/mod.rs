@@ -92,6 +92,7 @@ use coord::{
     DecisionRecord, DecisionStatus, PersistedWriteClaim, ReconciliationReceipt, WriteScopeClaim,
 };
 
+mod action_keys;
 pub mod advisor;
 pub mod board;
 pub mod budget_handback;
@@ -16582,12 +16583,16 @@ impl ToolSpec for AgentTool {
                 "action": {
                     "type": "string",
                     "enum": ["start", "roster", "status", "peek", "message", "followup", "interrupt", "wait", "claim", "release", "post_board", "read_board", "wait_board", "plan", "switch_model", "cancel"],
-                    "description": "start launches a worker and returns immediately. Healthy workers continue after an ordinary parent response. roster lists roles with their resolved routes and capability/cost evidence. status/peek inspect running or retained workers; peek with agent_id also returns recent_activity (the child's last 12 tool calls with input/result previews, oldest dropped first under the byte budget), last_assistant_text, and work_summary (tool_calls_total, tool_counts, edit_calls, last_activity_at), or recent_activity_unavailable with the reason. message delivers a note to a running child at its next step boundary without interrupting it (queued when the child has no live input channel). followup delivers notes to a running child or continues an interrupted child from its checkpoint; use the returned agent_id for subsequent waits/messages. Retrying followup on the original interrupted id reuses its successor. Bulk targets return individual continuation mappings and errors. interrupt stops the current turn while preserving the child checkpoint. wait only observes; see until. claim widens your own enforced write scope (see write_roots). release clears write claims whose owner is no longer running; pass agent_id to clear one, omit it to sweep. post_board/read_board/wait_board/plan coordinate on the shared session Fleet board. switch_model resumes a worker on a new model keeping history. cancel permanently cancels a running child."
+                    "description": "Each action accepts only the fields documented for it; other fields are rejected with the closest accepted spelling. start launches a worker and returns immediately; verbose=true returns the full receipt. Healthy workers continue after an ordinary parent response. roster lists roles with their resolved routes and capability/cost evidence. status/peek inspect running or retained workers; peek with agent_id also returns recent_activity (the child's last 12 tool calls with input/result previews, oldest dropped first under the byte budget), last_assistant_text, and work_summary (tool_calls_total, tool_counts, edit_calls, last_activity_at), or recent_activity_unavailable with the reason. message delivers a note to a running child at its next step boundary without interrupting it (queued when the child has no live input channel). followup delivers notes to a running child or continues an interrupted child from its checkpoint; use the returned agent_id for subsequent waits/messages. Retrying followup on the original interrupted id reuses its successor. Bulk targets return individual continuation mappings and errors. interrupt stops the current turn while preserving the child checkpoint; an optional reason string is recorded. wait only observes; see until. claim widens your own enforced write scope (see write_roots). release clears write claims whose owner is no longer running; pass agent_id to clear one, omit it to sweep. post_board/read_board/wait_board/plan coordinate on the shared session Fleet board: post_board also accepts mentions (array of extra @names beyond those in body), and wait_board blocks up to timeout_secs (integer, default 30, max 120). switch_model resumes a worker on a new model keeping history, with an optional reason string. cancel permanently cancels a running child."
                 },
+                "timeout_secs": {"type": "integer", "minimum": 0, "description": "Seconds to wait for wait or wait_board."},
+                "reason": {"type": "string", "description": "Why you interrupt or switch_model."},
+                "verbose": {"type": "boolean", "description": "Full start receipt or detailed status."},
+                "mentions": {"type": "array", "items": {"type": "string"}, "description": "Extra recipients for post_board."},
                 "until": {
                     "type": "string",
                     "enum": ["completion", "all", "activity"],
-                    "description": "For action=wait. A wait blocks until one child settles or the timeout (default 30s, max 120s) elapses; on timeout the receipt reports timed_out=true with any already-settled children, and full results still arrive as completion sentinels. completion (default) returns when any one child settles. all returns only once every child running at call time has settled, with each outcome — the fan-out join: start the batch, make one wait, then synthesize. activity also returns on progress."
+                    "description": "For action=wait. A wait blocks until its until condition holds or timeout_secs (integer, default 30s, max 120s) elapses; agent_id narrows it to one child, and it returns at once when no matching child is running. On timeout the receipt reports timed_out=true with any already-settled children, and full results still arrive as completion sentinels. completion (default) returns when any one child settles. all returns only once every child running at call time has settled, with each outcome — the fan-out join: start the batch, make one wait, then synthesize. activity also returns on progress."
                 },
                 "agent_id": {
                     "type": "string",
@@ -16747,6 +16752,8 @@ impl ToolSpec for AgentTool {
                         "title": {"type": "string"},
                         "line": {"type": "string"}
                     },
+                    "required": ["title", "line"],
+                    "additionalProperties": false,
                     "description": "Mission goal {title, line} for action=plan."
                 },
                 "worker_tasks": {
@@ -16940,6 +16947,7 @@ impl ToolSpec for AgentTool {
 
     async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
         let action = parse_agent_tool_action(&input)?;
+        action_keys::validate_agent_action_input(action, &input)?;
         match action {
             AgentToolAction::Start => {
                 let remote_set = !matches!(input.get("remote"), None | Some(Value::Null));
@@ -21243,6 +21251,9 @@ fn subagent_completion_with_verification(
             serde_json::from_str(&sentinel[opening + 1..closing]).expect("terminal sentinel JSON");
         if let Some(verification) = verification {
             payload["verification"] = json!(verification);
+        }
+        if truncated && let Some(reference) = report_ref {
+            payload["report_ref"] = json!(reference);
         }
         payload["usage"] = usage.cloned().unwrap_or_else(|| {
             json!({

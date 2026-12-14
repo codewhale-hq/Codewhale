@@ -4520,7 +4520,8 @@ fn recorded_input_transcript(name: &str, content: String) -> [Message; 2] {
     *execution_id = Some("host-id".into());
     *spelling = name.into();
     let record = codewhale_protocol::ToolExecutionRecord {
-        resolved_name: Some("request_user_input".into()),
+        hook_input: None,
+resolved_name: Some("request_user_input".into()),
         native_user_input: true,
         request: Some(serde_json::from_value(serde_json::json!({
             "questions": [

@@ -1072,7 +1072,10 @@ pub fn history_cells_from_message_in_workspace(
                     .and_then(|request| serde_json::to_value(request).ok());
                 cells.push(crate::tui::tool_routing::restored_tool_cell(
                     resolved_name.unwrap_or(name),
-                    executed_input.as_ref().unwrap_or(input),
+                    executed_input
+                        .as_ref()
+                        .or_else(|| execution.and_then(|record| record.hook_input.as_ref()))
+                        .unwrap_or(input),
                     restored,
                     workspace,
                     locale,

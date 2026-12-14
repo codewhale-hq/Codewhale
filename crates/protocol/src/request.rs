@@ -542,6 +542,7 @@ mod tests {
         };
         assert!(execution.is_none());
         *execution = Some(Box::new(crate::ToolExecutionRecord {
+            hook_input: Some(serde_json::json!({"path":"after.txt"})),
             resolved_name: None,
             native_user_input: false,
             request: None,

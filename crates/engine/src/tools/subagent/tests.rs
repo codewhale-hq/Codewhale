@@ -7318,6 +7318,10 @@ fn subagent_tool_schemas_advertise_real_type_and_role_vocabulary() {
         "goal",
         "include_status",
         "limit",
+        "mentions",
+        "timeout_secs",
+        "reason",
+        "verbose",
         "mentions_only",
         "message",
         "model",
@@ -7359,8 +7363,6 @@ fn subagent_tool_schemas_advertise_real_type_and_role_vocabulary() {
         "deliberate",
         "dependencies",
         "acceptance",
-        "timeout_secs",
-        "reason",
         "include_archived",
         // Pre-#5324 precedent: parse-accepted but never advertised.
     ] {
@@ -7755,10 +7757,98 @@ fn agent_tool_schema_advertises_lifecycle_and_coordination_actions() {
     assert!(action.contains("cancel"));
     assert!(agent_schema["properties"].get("agent_id").is_some());
     assert!(agent_schema["properties"].get("message").is_some());
-    // `reason` (interrupt), `timeout_secs` (wait) and `include_archived`
-    // (status) moved off the advertised schema with #5324; the pinning test
-    // above asserts their absence and the compat test below their continued
-    // parse-acceptance.
+}
+
+#[test]
+fn agent_schema_text_documents_parse_accepted_coordination_fields() {
+    let tmp = tempdir().expect("tempdir");
+    let manager = new_shared_subagent_manager(tmp.path().to_path_buf(), 1);
+    let agent_schema = AgentTool::new(manager, stub_runtime()).input_schema();
+    let action = schema_property_description(&agent_schema, "action");
+    let board_timeout = format!(
+        "wait_board blocks up to timeout_secs (integer, default {}, max {})",
+        board::DEFAULT_BOARD_WAIT_TIMEOUT_SECS,
+        board::MAX_BOARD_WAIT_TIMEOUT_SECS
+    );
+    for documented in [
+        "verbose=true returns the full receipt",
+        "interrupt stops the current turn while preserving the child checkpoint; an optional reason string",
+        "post_board also accepts mentions (array of extra @names beyond those in body)",
+        board_timeout.as_str(),
+        "switch_model resumes a worker on a new model keeping history, with an optional reason string",
+        "other fields are rejected with the closest accepted spelling",
+    ] {
+        assert!(
+            action.contains(documented),
+            "action description must document {documented:?}: {action}"
+        );
+    }
+    let until = schema_property_description(&agent_schema, "until");
+    assert!(
+        until.contains(&format!(
+            "timeout_secs (integer, default {}s, max {}s)",
+            SUBAGENT_WAIT_DEFAULT_TIMEOUT_SECS, SUBAGENT_WAIT_MAX_TIMEOUT_SECS
+        )) && until.contains("agent_id narrows it to one child")
+            && until.contains("returns at once when no matching child is running"),
+        "until description must document the wait bound and scope: {until}"
+    );
+    for (key, kind) in [
+        ("timeout_secs", "integer"),
+        ("reason", "string"),
+        ("verbose", "boolean"),
+        ("mentions", "array"),
+    ] {
+        assert_eq!(agent_schema["properties"][key]["type"], kind);
+    }
+    assert_eq!(
+        agent_schema["properties"]["goal"]["required"],
+        json!(["title", "line"])
+    );
+}
+
+#[tokio::test]
+async fn agent_tool_refuses_unknown_and_malformed_fields_before_dispatch() {
+    let tmp = tempdir().expect("tempdir");
+    let manager = new_shared_subagent_manager(tmp.path().to_path_buf(), 1);
+    let tool = AgentTool::new(manager, stub_runtime());
+    let context = ToolContext::new(tmp.path());
+    for (input, expected) in [
+        (
+            json!({"action": "wait", "timout_secs": 5}),
+            "Did you mean 'timeout_secs'?",
+        ),
+        (
+            json!({"action": "roster", "agent_id": "a"}),
+            "agent action=roster does not accept 'agent_id'.",
+        ),
+        (
+            json!({"action": "plan", "title": "t", "goal": {"title": "g", "line_ok": "x"}}),
+            "goal.line_ok",
+        ),
+        (
+            json!({"op": "wait_board", "timeout_secs": "soon"}),
+            "timeout_secs",
+        ),
+    ] {
+        let error = tool
+            .execute(input.clone(), &context)
+            .await
+            .expect_err("invalid agent input must be refused")
+            .to_string();
+        assert!(error.contains(expected), "{input}: {error}");
+    }
+    let accepted = tool
+        .execute(
+            json!({"action": "wait", "timeout": 1, "until": "all", "id": null}),
+            &context,
+        )
+        .await
+        .expect("legacy wait aliases and null placeholders stay accepted");
+    assert!(
+        accepted.content.contains("nothing to join"),
+        "{}",
+        accepted.content
+    );
 }
 
 #[test]
@@ -14553,6 +14643,35 @@ fn stamp_subagent_summary_truncates_when_over_budget() {
         stamped.chars().filter(|c| *c == 'a').count() < big.chars().count(),
         "truncation removed middle characters"
     );
+}
+
+#[test]
+fn truncated_completed_child_sentinel_names_saved_report_ref() {
+    let mut result = make_snapshot(SubAgentStatus::Completed);
+    result.result = Some("r".repeat(subagent_summary_char_budget() + 5_000));
+    let reference = "art_sa_agent_test_report";
+
+    let sentinel_json = |payload: &str| -> serde_json::Value {
+        let start = payload
+            .rfind("<codewhale:subagent.done>")
+            .expect("sentinel")
+            + "<codewhale:subagent.done>".len();
+        let end = payload.rfind("</codewhale:subagent.done>").expect("close");
+        serde_json::from_str(&payload[start..end]).expect("sentinel JSON")
+    };
+
+    let saved = subagent_completion_from_result_with_ref(&result, Some(reference));
+    let parsed = sentinel_json(&saved.payload);
+    assert_eq!(parsed["summary_kind"], "truncated");
+    assert_eq!(parsed["report_ref"], reference);
+    assert!(saved.payload.contains(reference));
+
+    let unsaved = subagent_completion_from_result_with_ref(&result, None);
+    assert!(sentinel_json(&unsaved.payload).get("report_ref").is_none());
+
+    result.result = Some("short report".to_string());
+    let short = subagent_completion_from_result_with_ref(&result, Some(reference));
+    assert!(sentinel_json(&short.payload).get("report_ref").is_none());
 }
 
 #[test]

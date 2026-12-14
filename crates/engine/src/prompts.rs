@@ -164,15 +164,9 @@ fn translation_output_instruction(locale_tag: &str) -> String {
         "\
 ## Language Output Requirement\n\
 \n\
-The user requires all responses in {target_language}. \
-Always respond in {target_language} — use natural, professional language for all \
-explanations, code comments, summaries, and conversational turns. \
-Only output English for:\n\
-- Code identifiers (variable names, function names, file paths)\n\
-- Technical terms that lack a standard translation in {target_language}\n\
-- Code blocks the user explicitly requests in English\n\n\
-This is a hard display requirement: the user does not read English, \
-so any English prose in your response will block their decision-making."
+Respond in {target_language} unless the user explicitly requests a different language. \
+Honor a later request to switch languages. Preserve code identifiers and technical \
+terms that lack a standard translation in {target_language}."
     )
 }
 

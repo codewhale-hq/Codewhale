@@ -5,8 +5,8 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use super::file::{
-    EditFileTool, READ_MIN_REQUEST_BYTES, READ_RESULT_ABSOLUTE_MAX_BYTES, ReadFileTool,
-    WriteFileTool,
+    DRY_RUN_DESCRIPTION, EXPECTED_HASH_DESCRIPTION, EditFileTool, READ_COLUMN_DESCRIPTION,
+    READ_MIN_REQUEST_BYTES, READ_RESULT_ABSOLUTE_MAX_BYTES, ReadFileTool, WriteFileTool,
 };
 use super::spec::{
     ApprovalRequirement, RichToolResult, ToolCapability, ToolContext, ToolError, ToolResult,
@@ -43,6 +43,10 @@ impl ToolSpec for ReadTool {
                 "limit": {
                     "type": "number",
                     "description": "Maximum lines, default 2000."
+                },
+                "column": {
+                    "type": "number",
+                    "description": READ_COLUMN_DESCRIPTION
                 },
                 "max_bytes": {
                     "type": "integer",
@@ -106,7 +110,9 @@ impl ToolSpec for WriteTool {
                     "description": "Path to the file to write (relative or absolute)."
                 },
                 "content": { "type": "string", "description": "Content to write to the file." },
-                "line_ending": write["properties"]["line_ending"]
+                "line_ending": write["properties"]["line_ending"],
+                "expected_hash": { "type": "string", "description": EXPECTED_HASH_DESCRIPTION },
+                "dry_run": { "type": "boolean", "description": DRY_RUN_DESCRIPTION }
             },
             "required": ["path", "content"],
             "additionalProperties": false
@@ -163,7 +169,9 @@ impl ToolSpec for EditTool {
                         "additionalProperties": false
                     },
                     "description": "One or more disjoint replacements, all matched against the original file."
-                }
+                },
+                "expected_hash": { "type": "string", "description": EXPECTED_HASH_DESCRIPTION },
+                "dry_run": { "type": "boolean", "description": DRY_RUN_DESCRIPTION }
             },
             "required": ["path", "edits"],
             "additionalProperties": false

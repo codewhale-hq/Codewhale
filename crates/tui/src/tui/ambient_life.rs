@@ -29,6 +29,7 @@ use crate::tui::ocean::{self, OceanColumn};
 mod pet_cameo;
 #[path = "ambient_life/pet_sim.rs"]
 pub mod pet_sim;
+#[cfg(test)]
 #[path = "ambient_life/pet_widget.rs"]
 pub mod pet_widget;
 #[path = "ambient_life/solid_mark.rs"]

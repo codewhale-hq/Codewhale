@@ -1098,12 +1098,14 @@
 
         let state = OfflineQueueState {
             messages: vec![QueuedSessionMessage {
+                submit_original_sha256: None,
                 display: "queued message".to_string(),
                 skill_instruction: Some("Use skill".to_string()),
                 fleet_coordination: false,
                 skill_provenance: None,
             }],
             draft: Some(QueuedSessionMessage {
+                submit_original_sha256: None,
                 display: "draft message".to_string(),
                 skill_instruction: None,
                 fleet_coordination: false,
@@ -1142,6 +1144,7 @@
     fn parked(text: &str) -> OfflineQueueState {
         OfflineQueueState {
             messages: vec![QueuedSessionMessage {
+                submit_original_sha256: None,
                 display: text.to_string(),
                 skill_instruction: None,
                 fleet_coordination: false,

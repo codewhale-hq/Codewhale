@@ -223,8 +223,8 @@ wait for approval before calling the write tool again.
 
 This system context is pinned for the session. Mid-session deltas arrive as
 `<context_update>` messages, and later steps include a request-scoped `[harness]`
-meter; when context grows large, call `prune_context` to offload or drop stale
-outputs before compaction.
+meter. When context grows large, discover and load `prune_context` if deferred,
+then use it to offload or drop stale outputs before compaction.
 "#;
 /// Sub-agent final-message output contract — injected into every sub-agent
 /// brief by the runner in `tools/subagent/mod.rs` so the parent's parser can

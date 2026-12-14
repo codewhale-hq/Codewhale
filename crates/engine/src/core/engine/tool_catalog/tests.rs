@@ -1288,6 +1288,16 @@ fn program_discovery_resolves_one_name_and_reports_cuts_and_gaps() {
         "{ambiguous}"
     );
 
+    let cut = discover(json!({"mode":"search","query":"dup_run","max_results":1})).unwrap();
+    assert_eq!(cut["total"], 2);
+    assert_eq!(cut["truncated"], true);
+    assert_eq!(cut["tools"].as_array().unwrap().len(), 1);
+    assert!(
+        cut["tools"][0]["signature"]
+            .as_str()
+            .unwrap()
+            .contains("args:")
+    );
     let listed = discover(json!({"mode": "list", "max_results": 3})).unwrap();
     assert_eq!(listed["total"], 6);
     assert_eq!(listed["truncated"], true);

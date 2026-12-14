@@ -1591,6 +1591,9 @@ fn tool_error_messages_include_actionable_hints() {
     let path_error = ToolError::path_escape(PathBuf::from("../escape.txt"));
     let formatted = format_tool_error(&path_error, "read_file");
     assert!(formatted.contains("escapes workspace"));
+    assert!(formatted.contains(r#""retryable":false"#));
+    let unavailable = ToolError::not_available("offline");
+    assert!(format_tool_error(&unavailable, "lookup").contains(r#""retryable":false"#));
 
     let missing_field = ToolError::missing_field("path");
     let formatted = format_tool_error(&missing_field, "read_file");

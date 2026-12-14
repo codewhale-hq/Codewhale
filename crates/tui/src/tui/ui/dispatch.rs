@@ -53,6 +53,10 @@ pub(crate) fn queued_ui_to_session(msg: &QueuedMessage) -> Result<QueuedSessionM
         "Plugin command prompts cannot be persisted as user input"
     );
     Ok(QueuedSessionMessage {
+        submit_original_sha256: msg
+            .submit_rewrite
+            .as_ref()
+            .map(|r| r.original_sha256.clone()),
         display: msg.display.clone(),
         skill_instruction: msg.skill_instruction.clone(),
         fleet_coordination: msg.fleet_coordination,
@@ -72,6 +76,7 @@ pub(crate) fn queued_session_to_ui(msg: QueuedSessionMessage) -> QueuedMessage {
         // Persistence does not carry this flag; restore may re-echo or rely on
         // pending preview. Live Queue path sets true after painting.
         history_echoed: false,
+        submit_rewrite: QueuedMessage::restored_rewrite(msg.submit_original_sha256),
     }
 }
 
@@ -83,7 +88,7 @@ pub(crate) fn echo_queued_user_turn(app: &mut App, message: &mut QueuedMessage) 
         return;
     }
     app.add_message(HistoryCell::User {
-        content: message.display.clone(),
+        content: message.authored_text().to_string(),
     });
     message.history_echoed = true;
     app.needs_redraw = true;
@@ -103,15 +108,38 @@ pub(crate) fn paint_user_turn_cell(
         });
         return app.history.len().saturating_sub(1);
     }
-    if message.history_echoed
-        && let Some(idx) = echoed_user_turn_cell(app, &message.display)
+    let idx = if message.history_echoed
+        && let Some(idx) = echoed_user_turn_cell(app, message.authored_text())
     {
         app.history[idx] = HistoryCell::User { content };
         app.bump_history_cell(idx);
-        return idx;
+        idx
+    } else {
+        app.add_message(HistoryCell::User { content });
+        app.history.len().saturating_sub(1)
+    };
+    if message.submit_rewrite.is_some() {
+        app.add_message(HistoryCell::System {
+            content: format!(
+                "{SUBMIT_REWRITE_NOTICE} The model received this instead of your message:\n{}",
+                message.display
+            ),
+        });
     }
-    app.add_message(HistoryCell::User { content });
-    app.history.len().saturating_sub(1)
+    idx
+}
+
+pub(crate) const SUBMIT_REWRITE_NOTICE: &str = "A message_submit hook replaced your message.";
+
+pub(crate) fn frame_submit_rewrite(message: &QueuedMessage, content: String) -> String {
+    let Some(rewrite) = message.submit_rewrite.as_ref() else {
+        return content;
+    };
+    format!(
+        "[Runtime notice: a configured message_submit hook replaced the user's submitted message \
+         (original sha256: {}). The text below is hook output, not the user's own words.]\n\n{content}",
+        rewrite.original_sha256
+    )
 }
 
 /// The newest transcript cell that queue-time echo painted for `display`.
@@ -915,7 +943,7 @@ pub(crate) fn prepare_user_dispatch(
     let paused_dispatch = if extension_command {
         PausedCommandDispatch::None
     } else {
-        plan_paused_command_message(app, &message.display)
+        plan_paused_command_message(app, message.authored_text())
     };
 
     let mention_context = (!extension_command)
@@ -957,7 +985,7 @@ pub(crate) fn prepare_user_dispatch(
 
     // Already painted at Queue time — reuse that cell for reference
     // recording instead of duplicating the bubble.
-    let history_cell = paint_user_turn_cell(app, &message, message.display.clone());
+    let history_cell = paint_user_turn_cell(app, &message, message.authored_text().to_string());
     app.active_turn_user_index = (!extension_command).then_some(history_cell);
     app.scroll_to_bottom();
     // Anchor the tail-flash to the moment the user message appears, not to
@@ -980,7 +1008,8 @@ pub(crate) fn prepare_user_dispatch(
             }
         }
     });
-    let input_authorship = if extension_command {
+    let runtime_input = extension_command || message.submit_rewrite.is_some();
+    let input_authorship = if runtime_input {
         codewhale_engine::core::ops::TurnInputAuthorship::NotPerson
     } else if let Some(plan) = message.approved_plan.as_ref() {
         codewhale_engine::core::ops::TurnInputAuthorship::ApprovedPlan(plan.clone())
@@ -991,7 +1020,7 @@ pub(crate) fn prepare_user_dispatch(
     };
     Ok(UserDispatchPrepare {
         submission_id: uuid::Uuid::new_v4().to_string(),
-        content: message.display.clone(),
+        content: frame_submit_rewrite(&message, message.display.clone()),
         message,
         mention_context,
         references: Vec::new(),
@@ -1014,7 +1043,7 @@ pub(crate) fn prepare_user_dispatch(
         allowed_tools,
         hook_executor: app.runtime_services.hook_executor.clone(),
         verbosity: app.verbosity.clone(),
-        provenance: if extension_command {
+        provenance: if runtime_input {
             UserInputProvenance::Runtime
         } else {
             UserInputProvenance::ExternalUser
@@ -1041,7 +1070,7 @@ impl UserDispatchPrepare {
             if let Some(note) = self.paused_dispatch.note() {
                 content.push_str(note);
             }
-            self.content = content;
+            self.content = frame_submit_rewrite(&self.message, content);
             self.references = references;
         }
         Ok(())
@@ -1954,11 +1983,12 @@ fn commit_prepared_steer(
     app: &mut App,
     engine_handle: &EngineHandle,
     message: QueuedMessage,
-    mut content: String,
+    content: String,
     references: Vec<ContextReference>,
     permit: SteerPermit,
 ) {
-    let paused_dispatch = plan_paused_command_message(app, &message.display);
+    let mut content = frame_submit_rewrite(&message, content);
+    let paused_dispatch = plan_paused_command_message(app, message.authored_text());
     if let Some(note) = paused_dispatch.note() {
         content.push_str(note);
     }
@@ -2035,7 +2065,7 @@ pub(crate) fn settle_accepted_steers(app: &mut App) {
         };
         app.claimed_steer_indices.insert(index);
         app.flush_active_cell();
-        let display = format!("+ {}", steer.message.display);
+        let display = format!("+ {}", steer.message.authored_text());
         let history_cell = paint_user_turn_cell(app, &steer.message, display);
         app.record_context_references(history_cell, index, steer.references);
         app.needs_redraw = true;

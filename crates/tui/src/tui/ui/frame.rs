@@ -1035,6 +1035,7 @@ pub(crate) fn build_preview_request_inputs(
         approved_plan: None,
         owner_input: false,
         history_echoed: false,
+        submit_rewrite: None,
     };
     let context =
         super::dispatch::MentionContext::capture(app, &message, std::env::current_dir().ok());

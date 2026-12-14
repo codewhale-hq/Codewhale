@@ -13,6 +13,7 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 
 ### Added
 
+- Preview an edit or write with `dry_run`. Pass the preview’s `content_hash` as `expected_hash` to reject changes to the file since review. Use `column` to continue reading a long line.
 - OpenRouter’s Muse Ember 1.1 free route now has reviewed tool, reasoning and token limits.
 
 - Added GPT-6.3 Astra (`gpt-6.3-astra`) to the OpenAI API catalog and ChatGPT/Codex fallback roster, with low/medium/high/xhigh/max reasoning. The API supports 1.05M context and 128K output. ChatGPT uses a 272K context fallback when account limits are unavailable.
@@ -23,11 +24,11 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 
 ### Changed
 
-- Project settings report invalid permission values. Config checks flag unreachable rules and likely misspellings. Duplicate skills share a single notice, with details in `/skills`.
-
-- The contributor test helper now accepts sandbox, palette, localization, memory, cloud-facts and app-server-protocol by name or source path.
-
 - DeepSeek’s default `deepseek-flash` now serves V4.1 Flash 1214. The direct DeepSeek providers also accept the release name as a shortcut for that rolling model. OpenRouter lists the exact release as `deepseek/deepseek-v4.1-flash-1214`. Existing selections stay unchanged.
+
+- CodeMode discovery shows Python examples and nested parameter types. Agent calls explain unsupported fields and suggest corrections. Request receipts include the harness meter when the model sees it.
+- Project settings report invalid permission values. Config checks flag unreachable rules and likely misspellings. Duplicate skills share a single notice, with details in `/skills`.
+- The contributor test helper now accepts sandbox, palette, localization, memory, cloud-facts and app-server-protocol by name or source path.
 
 - Local benchmark snapshots stay out of Git. The source and checksum for the optional notification sound now live beside the bundled WAV file.
 
@@ -42,7 +43,9 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 
 ### Fixed
 
+- Replayed tool calls now show the arguments a hook changed. When a hook replaces a submitted message, the conversation identifies the replacement and the model receives a notice.
 - Sandbox rules cover nested environment files. Telemetry checks its destination before sending and refuses redirects.
+- Truncated worker summaries point to the saved report when available. Invalid handle options and unknown actions now explain how to retry.
 
 - The terminal can save a completed turn while the next goal step is already running, without waiting for the Engine to become idle. Thanks to @7jrxt42BxFZo4iAnN4CX for [#7357](https://github.com/codewhale-hq/Codewhale/issues/7357).
 - The Computer Use page now says that some actions on Windows and Linux use your real mouse and keyboard. In 16 languages it also no longer says the plugin supports only Mac, and it gives the Windows setup steps.

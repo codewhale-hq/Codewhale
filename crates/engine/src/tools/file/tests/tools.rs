@@ -2798,12 +2798,6 @@ async fn expected_hash_is_advertised_on_every_mutating_action() {
 /// applies to the built-in defaults with no config required.
 #[test]
 fn read_tools_refuse_paths_under_the_default_sandbox_read_denylist() {
-    // Take the env lock WITHOUT rebinding `HOME`. The sandbox denylist is a
-    // process-wide `OnceLock` (sandbox/read_guard.rs:346-347, 411-416) that
-    // snapshots the home directory the first time it is built, so pointing
-    // `HOME` at a fixture here could never match the cached table. What this
-    // test needs is mutual exclusion against siblings that DO rebind `HOME`,
-    // not a home of its own.
     let _env_lock = crate::test_support::lock_test_env();
     let Some(home) = dirs::home_dir() else {
         // No home directory: only machine-wide rules exist and the assertion
@@ -2811,8 +2805,11 @@ fn read_tools_refuse_paths_under_the_default_sandbox_read_denylist() {
         return;
     };
 
-    let error = enforce_read_denylist(&home.join(".ssh").join("id_ed25519"), "read_file")
-        .expect_err("~/.ssh must be denied by the built-in defaults");
+    let defaults = codewhale_sandbox::read_guard::ReadDenylist::build(true, &[], &[]);
+    let error = codewhale_sandbox::read_guard::with_test_active_denylist(defaults, || {
+        enforce_read_denylist(&home.join(".ssh").join("id_ed25519"), "read_file")
+            .expect_err("~/.ssh must be denied by the built-in defaults")
+    });
     assert!(
         matches!(error, ToolError::PermissionDenied { .. }),
         "a denied read must be an explicit refusal, never an empty or missing-file result: {error:?}"
