@@ -3115,6 +3115,36 @@ fn set_windows_owner_only_acl(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(windows)]
+fn unlock_owned_plugin_entry(path: &Path) -> std::io::Result<()> {
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x0000_0100;
+    const READ_CONTROL_AND_WRITE_DAC: u32 = 0x0006_0000;
+    let io_error = |error: WindowsAclTargetOpenError| std::io::Error::other(error.into_message());
+    let target = match open_windows_acl_target(path, FILE_WRITE_ATTRIBUTES) {
+        Ok(target) => target,
+        Err(error) if error.should_retry_without_write_owner() => {
+            let target =
+                open_windows_acl_target(path, READ_CONTROL_AND_WRITE_DAC).map_err(io_error)?;
+            apply_windows_owner_only_acl_with_inheritance(
+                &target,
+                0x001f_01ff,
+                WindowsAclOwnerMode::VerifyCurrentUser,
+                false,
+            )
+            .map_err(std::io::Error::other)?;
+            drop(target);
+            open_windows_acl_target(path, FILE_WRITE_ATTRIBUTES).map_err(io_error)?
+        }
+        Err(error) => return Err(io_error(error)),
+    };
+    let mut permissions = target.metadata()?.permissions();
+    if permissions.readonly() {
+        permissions.set_readonly(false);
+        target.set_permissions(permissions)?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 #[derive(Clone, Copy)]
 enum WindowsAclOwnerMode {
     // The handle has WRITE_OWNER, so restoring the current-user ownership and
@@ -3898,13 +3928,13 @@ mod windows_acl_tests {
     /// runners can hold backup/restore/take-ownership privileges that bypass
     /// the DACL, making a WRITE_OWNER denial depend on the host identity.
     /// The process token is unchanged, and dropping the guard reverts the thread.
-    struct UnprivilegedThreadToken {
+    pub(super) struct UnprivilegedThreadToken {
         process_token: HANDLE,
         restricted: HANDLE,
     }
 
     impl UnprivilegedThreadToken {
-        fn adopt() -> windows::core::Result<Self> {
+        pub(super) fn adopt() -> windows::core::Result<Self> {
             let mut process_token = HANDLE::default();
             // SAFETY: the pseudo process handle is valid for the current
             // process and the output location is live across the call.
