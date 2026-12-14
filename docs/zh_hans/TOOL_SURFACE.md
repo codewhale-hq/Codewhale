@@ -131,6 +131,17 @@ MCP 工具是动态的。连接成功的服务器会从 `~/.codewhale/mcp.json` 
 
 ### 代码模式（`execute_tools`）
 
+按 Python 函数体的写法编写程序，可以直接使用 `await` 和 `return`。
+如果不确定工具名称或参数，先搜索工具，再查看它的参数说明。
+
+```python
+matches = await tools.search("prune_context")
+return await tools.describe(["prune_context"]) if matches else []
+```
+
+报错行号从提交的程序第一行开始计算。多行字符串会保留原有的缩进，
+传给文件工具的空格也会保留。写入前请先检查字符串的内容。
+
 `execute_tools` 与合成的解释器工具一样由引擎注入。它运行一个 Python 程序，
 程序通过 `tools` 对象访问工具：`await tools.call(name, args)`、
 `await tools.<namespace>.<op>(args)`、发现调用 `tools.list`、`tools.search` 和

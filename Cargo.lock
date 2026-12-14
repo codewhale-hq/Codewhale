@@ -2058,6 +2058,7 @@ dependencies = [
  "jsonschema",
  "monty",
  "monty-types",
+ "ruff_python_parser",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

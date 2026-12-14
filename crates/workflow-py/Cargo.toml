@@ -15,6 +15,7 @@ async-trait.workspace = true
 jsonschema.workspace = true
 monty.workspace = true
 monty-types.workspace = true
+ruff_python_parser.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

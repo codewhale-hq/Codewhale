@@ -197,6 +197,18 @@ commands own a separate pool.
 
 ### Code mode (`execute_tools`)
 
+Write a Python function body. Use top-level `await` and `return` directly.
+Start with discovery when you are unsure of a tool name or its parameters.
+
+```python
+matches = await tools.search("prune_context")
+return await tools.describe(["prune_context"]) if matches else []
+```
+
+Tracebacks count from the first line of the submitted program. A multiline
+string keeps its original indentation, including whitespace sent to a file
+tool. Check the value before writing it.
+
 For a known sequence, prefer a tool’s own batch operation. Use `execute_tools` when the next call depends on an intermediate result, and return the verified outcome. Search unknown names and schemas before acting. An unexpected state, refusal, uncertain delivery or direct-only decision ends that sequence.
 
 `execute_tools` is engine-injected, alongside the synthetic interpreter tools.

@@ -663,3 +663,37 @@ async fn codemode_keeps_a_user_function_named_like_the_wrapper() {
     assert_eq!(error.matches("in __cm_entry").count(), 1, "{error}");
     assert!(error.contains("line 3\n"), "{error}");
 }
+
+#[tokio::test]
+async fn codemode_keeps_literal_whitespace_in_values_and_tool_inputs() {
+    for (code, expected) in [
+        ("return \"\"\"port\nstarboard\"\"\"", "port\nstarboard"),
+        ("return 'port\\\nstarboard'", "portstarboard"),
+        (
+            "return \"\"\"port\\\nstarboard\nend\"\"\"",
+            "portstarboard\nend",
+        ),
+        ("return '舟\\\r\n船'", "舟船"),
+        (
+            "name = 'north'\nreturn f'''port\n{name}\n'''",
+            "port\nnorth\n",
+        ),
+        (
+            "if True:\n    value = '''start\n  indented\n\n舟\n'''\n    return (await tools.echo(x=value))['content']['x']",
+            "start\n  indented\n\n舟\n",
+        ),
+        ("# '''\nx = 4\nreturn str(x)", "4"),
+    ] {
+        let value = WorkflowVm::new()
+            .run_tools_script(
+                code,
+                Value::Null,
+                Arc::new(FakeDriver::new()),
+                Arc::new(MockTools),
+                WorkflowRunCancel::new(),
+            )
+            .await
+            .expect("valid literal");
+        assert_eq!(value, json!(expected), "{code}");
+    }
+}

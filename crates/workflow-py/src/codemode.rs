@@ -8,6 +8,7 @@ use monty_types::{
     MontyObject, MontyUuid, NameLookupResult, ObjectRef, OsPolicy, PrintWriter, ResourceLimits,
     ResourceTracker, SleepMode,
 };
+use ruff_python_parser::{Mode, lexer::lex};
 use serde_json::{Map, Value, json};
 use tokio::task::JoinSet;
 
@@ -830,13 +831,34 @@ fn user_traceback(source: &str, err: MontyException) -> MontyException {
 
 fn wrap_codemode_source(source: &str) -> String {
     let mut indented = String::with_capacity(source.len() + source.lines().count() * 4 + 64);
-    for line in source.split_inclusive('\n') {
-        if line == "\n" || line == "\r\n" {
-            indented.push_str(line);
-        } else {
+    let mut append = |line: &str| {
+        if !line.is_empty() && line != "\n" && line != "\r\n" {
             indented.push_str("    ");
-            indented.push_str(line);
         }
+        indented.push_str(line);
+    };
+    if source.contains('\n')
+        && (source.contains("\"\"\"")
+            || source.contains("'''")
+            || source.contains("\\\n")
+            || source.contains("\\\r\n"))
+    {
+        let mut lexer = lex(source, Mode::Module);
+        let mut start = 0;
+        loop {
+            let token = lexer.next_token();
+            if token.is_eof() {
+                append(&source[start..]);
+                break;
+            }
+            if token.is_any_newline() {
+                let end = lexer.current_range().end().to_usize();
+                append(&source[start..end]);
+                start = end;
+            }
+        }
+    } else {
+        source.split_inclusive('\n').for_each(append);
     }
     if !indented.ends_with('\n') {
         indented.push('\n');
