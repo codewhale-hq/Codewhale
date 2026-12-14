@@ -50,7 +50,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '22'
-      - uses: codewhale-hq/Codewhale@836ba652729f526d1727ebde7f66c3caf5656184
+      - uses: codewhale-hq/Codewhale@c3330dc3c43cce3bb9417f6ded8af6933a607441
         id: review
         with:
           version: 'v0.10.2'
