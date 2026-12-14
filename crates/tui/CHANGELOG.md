@@ -7,27 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- After `codewhale login`, choose which saved API and supported plan keys to share with cloud sessions. Press Enter to skip. Browser sign-ins stay on the device.
-- Remove a provider key from all sessions on one running computer with `codewhale dispatch --thread ID --clear-key PROVIDER`.
-- Web dialogs accept plugin questions with free text, choices and explicit skips. Tool search recognizes requests for definitions and yesterday’s sessions.
-- Expired accounts show the same sign-in steps during model setup as in the terminal. Plugins and overrides cannot claim reserved names from older conversations.
-- A Whale home gets one report-back line when a session it delegated finishes, fails, stops or is interrupted, with its summary and any pull request recorded on the session. Reports recover after a restart without querying GitHub in the background. Session lists now say whether a child was delegated, forked or run by Fleet, and a session can record its GitHub pull request (capabilities `thread_child_outcomes` and `thread_pull_request_refs`). Choosing an existing conversation as a saved whale's home applies that whale's permission posture and child limit, and is refused for an ACP whale or a whale that is not saved.
-
-### Fixed
-
-- Local builds configured for one slot start as soon as the preceding build releases the lock.
-
-- Restoring an archived Whale home collects outstanding session results without waiting for another message.
-
-- Windows can retire read-only plugin snapshots, start PowerShell when it is missing from PATH and locate Python for Operate checks.
-
 ## [0.10.6] - 2026-12-13
 
 Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You can return to an unanswered question from Home, see what a worker finished before reaching its budget, and confirm which worker to stop on the Fleet board. Terminal and Desktop sign-in share the same local profile.
 
 ### Added
+
+- After `codewhale login`, choose which saved API and supported plan keys to share with cloud sessions. Press Enter to skip. Browser sign-ins stay on the device.
+- Remove a provider key from all sessions on one running computer with `codewhale dispatch --thread ID --clear-key PROVIDER`.
+- Web dialogs accept plugin questions with free text, choices and explicit skips. Tool search recognizes requests for definitions and yesterday’s sessions.
+- When a delegated session ends, its Whale home shows a single report with the result and any recorded pull request. You can open the session from the report.
 
 - Desktop can review and enable the bundled Agent Teams service on a fresh profile. Team activity follows the selected local conversation, and disabling or revoking the plugin retires the previous approval for live requests.
 - Approve an Agent Teams plan once. The team can handle follow-up work within its existing permissions, even after a host restart. Changing the running roster or resuming a stopped team requires your approval.
@@ -65,6 +54,12 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 - The website and the docs now start you with the Codewhale desktop app on macOS and Linux x64, and with the terminal app on Windows. The install page has a section for each app, and the README, the install guide and the first-time guide give the desktop app’s first steps.
 
 ### Fixed
+
+- Local builds configured for one slot start as soon as the preceding build releases the lock.
+- Restoring an archived Whale home collects outstanding session results without waiting for another message.
+- Windows can retire read-only plugin snapshots, start PowerShell when it is missing from PATH and locate Python for Operate checks.
+- Model setup now shows the terminal’s sign-in instructions when your account session expires.
+- A plugin cannot replace a reserved tool name. Reopened conversations keep the original names of retired tools.
 
 - Replayed tool calls now show the arguments a hook changed. When a hook replaces a submitted message, the conversation identifies the replacement and the model receives a notice.
 - Sandbox rules cover nested environment files. Telemetry checks its destination before sending and refuses redirects.
