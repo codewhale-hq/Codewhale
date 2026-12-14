@@ -596,3 +596,70 @@ async fn codemode_denies_os_and_wall_clock_naming_execute_tools() {
         assert!(!text.contains("Workflow") && !text.contains("record/replay"));
     }
 }
+
+#[tokio::test]
+async fn codemode_tracebacks_use_submitted_lines_and_keep_user_frames() {
+    for (code, location, detail) in [
+        ("const x = 3", "line 1", "SyntaxError"),
+        ("if True:", "line 1", "if True:"),
+        ("x = 1\nreturn (x +", "line 2", "return (x +"),
+        (
+            "\r\nvalue = 2\r\nreturn value / 0\r\n",
+            "line 3",
+            "ZeroDivisionError",
+        ),
+        (
+            "def broken():\n    return missing\nreturn broken()",
+            "line 2, in broken",
+            "NameError",
+        ),
+        (
+            "raise ValueError('line 33, in __cm_entry')",
+            "line 1",
+            "ValueError: line 33, in __cm_entry",
+        ),
+    ] {
+        let error = WorkflowVm::new()
+            .run_tools_script(
+                code,
+                Value::Null,
+                Arc::new(FakeDriver::new()),
+                Arc::new(MockTools),
+                WorkflowRunCancel::new(),
+            )
+            .await
+            .expect_err("invalid program")
+            .to_string();
+        assert!(
+            error.contains(&format!("File \"execute_tools.py\", {location}\n")),
+            "{error}"
+        );
+        assert!(error.contains(detail), "{error}");
+        assert!(!error.contains("await __cm_entry(args, tools)"), "{error}");
+        assert!(!error.contains("if 'result' in locals()"), "{error}");
+        assert!(
+            !error
+                .lines()
+                .any(|line| line.starts_with("  File ") && line.contains("__cm_entry")),
+            "{error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn codemode_keeps_a_user_function_named_like_the_wrapper() {
+    let error = WorkflowVm::new()
+        .run_tools_script(
+            "def __cm_entry():\n    raise ValueError('boom')\nreturn __cm_entry()",
+            Value::Null,
+            Arc::new(FakeDriver::new()),
+            Arc::new(MockTools),
+            WorkflowRunCancel::new(),
+        )
+        .await
+        .expect_err("nested function raised")
+        .to_string();
+    assert!(error.contains("line 2, in __cm_entry"), "{error}");
+    assert_eq!(error.matches("in __cm_entry").count(), 1, "{error}");
+    assert!(error.contains("line 3\n"), "{error}");
+}
