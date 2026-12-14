@@ -121,7 +121,7 @@ started", "turn completed"). Prompt text, reasoning, tool names, arguments,
 results, and paths are not read, nothing is written to disk or sent anywhere,
 and nothing about the session's model context changes.
 
-## What was removed in 0.10.5
+## Companion features retired with 0.10.5
 
 Earlier versions ran a shared companion process (`codewhale pet serve`) on a
 loopback port. It is gone, with everything only it provided:

@@ -528,6 +528,16 @@ since = "0.10.3"
 owner = "crates/engine/src/tools/show_data.rs"
 
 [[feature]]
+id = "read-byte-limit"
+name = "Byte limit for text reads"
+summary = "Pass max_bytes to read for a smaller numbered text window and use the returned line offset to continue."
+status = "stable"
+surfaces = { tui = "stable", api = "stable" }
+since = "0.10.6"
+docs = "docs/TOOL_SURFACE.md"
+owner = "crates/engine/src/tools/file_tool.rs"
+
+[[feature]]
 id = "read-media"
 name = "read_media"
 summary = "Reads and preprocesses images for vision-capable models with size and privacy guards."
@@ -803,7 +813,7 @@ name = "Answer-required row on Home"
 summary = "An unanswered request_user_input shows a row on Home that reopens the same question sheet."
 status = "stable"
 surfaces = { tui = "stable" }
-since = "unreleased"
+since = "0.10.6"
 docs = "docs/GUIDE.md"
 owner = "crates/tui/src/tui/underwater.rs"
 
@@ -813,7 +823,7 @@ name = "Answer as a transcript message"
 summary = "A chosen request_user_input answer becomes the person's own message and a pinned jump target, rebuilt on resume."
 status = "stable"
 surfaces = { tui = "stable" }
-since = "unreleased"
+since = "0.10.6"
 docs = "docs/GUIDE.md"
 owner = "crates/tui/src/tui/ui/apply.rs"
 
