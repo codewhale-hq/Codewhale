@@ -132,6 +132,41 @@ fn openrouter_routes_carry_app_attribution_headers() {
 }
 
 #[test]
+fn openrouter_time_windows_withhold_the_rate_without_losing_the_model() {
+    let body = r#"{"data":[
+        {"id":"demo/time","context_length":12345,"pricing":{"prompt":"0.000001","completion":"0.000002","overrides":[{"utc_start":0,"utc_end":100,"prompt":"0.000003"}]}},
+        {"id":"demo/day","pricing":{"prompt":"0.000001","overrides":[{"utc_days":["saturday"]}]}},
+        {"id":"demo/flat","pricing":{"prompt":"0.000001","completion":"0.000002","overrides":[]}}
+    ]}"#;
+    let delta = catalog_delta_from_models_body(
+        ProviderKind::Openrouter,
+        "openrouter".into(),
+        codewhale_config::descriptors::defaults::DEFAULT_OPENROUTER_BASE_URL,
+        body,
+        &[],
+    )
+    .expect("OpenRouter response");
+    assert_eq!(delta.offerings.len(), 3);
+    for row in &delta.offerings {
+        let pricing = codewhale_config::pricing::OfferingPricing::from_catalog_offering(row)
+            .expect("pricing decision");
+        if row.wire_model_id == "demo/flat" {
+            assert_eq!(row.cost.as_ref().unwrap().input, Some(1.0));
+            assert!(!pricing.rate_withheld);
+        } else {
+            assert!(pricing.rate_withheld);
+            assert!(!pricing.has_any_price());
+        }
+    }
+    let timed = delta
+        .offerings
+        .iter()
+        .find(|row| row.wire_model_id == "demo/time")
+        .unwrap();
+    assert_eq!(timed.limit.as_ref().unwrap().context, Some(12345));
+}
+
+#[test]
 fn openrouter_pricing_maps_cache_write_per_token_to_per_million() {
     let payload = r#"{"data":[{
             "id":"anthropic/claude-sonnet-4-6",

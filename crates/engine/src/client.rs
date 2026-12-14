@@ -6710,7 +6710,24 @@ struct OpenRouterPricing {
     #[serde(default)]
     input_cache_write: Option<String>,
     #[serde(default)]
+    overrides: Option<Value>,
+    #[serde(default)]
     tiers: Option<Value>,
+}
+
+impl OpenRouterPricing {
+    fn is_time_dependent(&self) -> bool {
+        self.overrides
+            .as_ref()
+            .and_then(Value::as_array)
+            .is_some_and(|rules| {
+                rules.iter().any(|rule| {
+                    ["utc_days", "utc_start", "utc_end"]
+                        .iter()
+                        .any(|key| rule.get(*key).is_some())
+                })
+            })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -7448,7 +7465,17 @@ fn catalog_delta_from_models_body(
         let offerings: Vec<_> = or_models
             .iter()
             .filter_map(|item| {
-                openrouter_to_catalog_offering(item, &provider, &fingerprint, fetched_at).ok()
+                let mut row =
+                    openrouter_to_catalog_offering(item, &provider, &fingerprint, fetched_at)
+                        .ok()?;
+                if item
+                    .pricing
+                    .as_ref()
+                    .is_some_and(OpenRouterPricing::is_time_dependent)
+                {
+                    row.cost = Some(Default::default());
+                }
+                Some(row)
             })
             .collect();
         let skipped = or_models.len() - offerings.len();
