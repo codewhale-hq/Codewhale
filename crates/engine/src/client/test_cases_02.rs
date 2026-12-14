@@ -1502,6 +1502,38 @@ async fn concentrate_error_bodies_surface_verbatim_and_classify() {
     }
 }
 
+#[tokio::test]
+async fn cysuo_discovers_models_with_bearer_auth() {
+    let row = codewhale_config::descriptors::bundled_provider_descriptor("cysuo").unwrap();
+    assert!(provider_api_key_verification_is_observed_for_route(
+        ProviderKind::Custom,
+        &row.base_url
+    ));
+
+    let server = MockServer::start().await;
+    let key = "fixture";
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(header("authorization", format!("Bearer {key}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{"id": row.default_model}, {"id": "glm-5.3"}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let url = reqwest::Url::parse(&row.base_url).unwrap();
+    let base = format!("{}{}", server.uri(), url.path());
+    let delta = verify_provider_api_key(ProviderKind::Custom, key, &base)
+        .await
+        .expect("Cysuo key verification")
+        .expect("Cysuo model list");
+    assert_eq!(delta.offerings.len(), 2);
+    for id in [row.default_model.as_str(), "glm-5.3"] {
+        assert!(delta.offerings.iter().any(|o| o.wire_model_id == id));
+    }
+}
+
 /// Concentrate's `GET /v1/models` is unauthenticated, so a 2xx must not
 /// count as key verification. Guided setup treats the probe as unobserved;
 /// health_check must not issue the request either.

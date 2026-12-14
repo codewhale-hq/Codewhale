@@ -3353,7 +3353,7 @@
       "docs_url": "https://cysuo.com/docs/api-reference/guide",
       "credential_url": "https://cysuo.com/docs/userguide/apikey",
       "models": {
-        "ids": "verbatim",
+        "ids": "catalog",
         "accept": [],
         "strip_prefixes": [],
         "aliases": {},
