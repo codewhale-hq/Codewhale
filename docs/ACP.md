@@ -72,10 +72,10 @@ rules and repository rules apply as they do in the terminal. See
 [Modes and permissions](MODES.md) and
 [Authorization order](AUTHORIZATION_ORDER.md).
 
-**ACP turns do not run [hooks](HOOKS.md).** A blocking `tool_call_before`
-hook cannot prevent an editor tool call, even if it blocks the same call in
-the terminal. If your workflow requires that check, use the terminal with
-hooks enabled.
+ACP runs the workspace’s enabled foreground [`tool_call_before` hooks](HOOKS.md)
+before executing a tool. A denial stops the call even in Full Access. Project
+hooks still require trust and approval. Background hooks, shell environment
+hooks and completion scripts stay off for ACP turns.
 
 At startup Codewhale writes one line to standard error naming the permission
 and sandbox it will run with. Look for it in the editor's agent log when a

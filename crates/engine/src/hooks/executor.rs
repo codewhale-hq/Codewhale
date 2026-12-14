@@ -1574,6 +1574,7 @@ pub struct HookExecutor {
     host_manager: Arc<crate::extension_host::ExtensionHostManager>,
     engine_handle: Option<tokio::runtime::Handle>,
     native_policy: bool,
+    tool_gates_only: bool,
     #[cfg(any(test, feature = "test-support"))]
     lose_message_submit_executor: bool,
 }
@@ -1612,7 +1613,16 @@ impl HookExecutor {
         }
         bound
     }
+    pub(crate) fn tool_gates_only(&self) -> Self {
+        let mut gates = self.clone();
+        gates.tool_gates_only = true;
+        gates
+    }
+
     fn event_hooks(&self, event: HookEvent, context: &HookContext) -> Vec<Hook> {
+        if self.tool_gates_only && event != HookEvent::ToolCallBefore {
+            return Vec::new();
+        }
         let mut hooks: Vec<_> = self
             .config
             .hooks_for_event(event)
@@ -1623,6 +1633,9 @@ impl HookExecutor {
             && let Some(caller) = context.caller.as_ref().or(self.caller.as_ref())
         {
             hooks.extend(self.host_manager.shell_hooks(caller, event));
+        }
+        if self.tool_gates_only {
+            hooks.retain(|hook| !hook.background);
         }
         hooks
     }
@@ -1698,6 +1711,7 @@ impl HookExecutor {
             host_manager: crate::extension_host::manager(),
             engine_handle: tokio::runtime::Handle::try_current().ok(),
             native_policy: codewhale_plugins::activation::extension_host_policy_enabled(),
+            tool_gates_only: false,
             #[cfg(any(test, feature = "test-support"))]
             lose_message_submit_executor: false,
         }
@@ -1725,6 +1739,7 @@ impl HookExecutor {
             host_manager: Arc::clone(&self.host_manager),
             engine_handle: self.engine_handle.clone(),
             native_policy: self.native_policy,
+            tool_gates_only: self.tool_gates_only,
             #[cfg(any(test, feature = "test-support"))]
             lose_message_submit_executor: self.lose_message_submit_executor,
         }
@@ -1748,6 +1763,7 @@ impl HookExecutor {
             host_manager: crate::extension_host::manager(),
             engine_handle: tokio::runtime::Handle::try_current().ok(),
             native_policy: codewhale_plugins::activation::extension_host_policy_enabled(),
+            tool_gates_only: false,
             #[cfg(any(test, feature = "test-support"))]
             lose_message_submit_executor: false,
         }
@@ -1786,8 +1802,16 @@ impl HookExecutor {
     #[must_use]
     pub fn has_hooks_for_event(&self, event: HookEvent) -> bool {
         self.config.enabled
-            && (self.config.hooks.iter().any(|h| h.event == event)
-                || (self.native_policy && self.host_manager.has_shell_hooks(event)))
+            && (!self.tool_gates_only || event == HookEvent::ToolCallBefore)
+            && (self
+                .config
+                .hooks
+                .iter()
+                .any(|h| h.event == event && !(self.tool_gates_only && h.background))
+                || (self.native_policy
+                    && self
+                        .host_manager
+                        .has_shell_hooks_in_scope(event, self.tool_gates_only)))
     }
 
     /// Check if there are any background hooks configured for a specific event.
@@ -1798,7 +1822,7 @@ impl HookExecutor {
     /// as background but expects to block a tool.
     #[must_use]
     pub fn has_background_hooks_for_event(&self, event: HookEvent) -> bool {
-        if !self.config.enabled {
+        if self.tool_gates_only || !self.config.enabled {
             return false;
         }
         self.config

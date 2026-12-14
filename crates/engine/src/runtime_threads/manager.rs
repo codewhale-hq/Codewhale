@@ -17424,9 +17424,13 @@ source_usage_records: Default::default(),
             translation_enabled: false,
             allowed_tools,
             dynamic_tools: req.dynamic_tools,
-            // The turn op re-installs the executor into the engine, so it
-            // must carry the thread's own, never `None`.
-            hook_executor: if narrowing.is_acp() || matches!(&input_source, RuntimeTurnInputSource::Review(_)) { None } else { turn_hook_executor },
+            hook_executor: if matches!(&input_source, RuntimeTurnInputSource::Review(_)) {
+                None
+            } else if self.host_profile.is_acp() || narrowing.is_acp() {
+                turn_hook_executor.map(|hooks| Arc::new(hooks.tool_gates_only()))
+            } else {
+                turn_hook_executor
+            },
             approval_mode: policy.permission,
             verbosity,
             provenance: input_source.provenance(),
@@ -20019,8 +20023,6 @@ source_usage_records: Default::default(),
                 self.host_profile.is_acp() || narrowing.is_acp(),
             )
         };
-        // Lifecycle scripts belong to the original ordinary admission; a
-        // narrowed ACP request cannot run an existing Native hook graph.
         let thread_hooks = if admitted_acp || structured_review {
             None
         } else {

@@ -5385,6 +5385,14 @@ impl Drop for TestManagerGuard {
 
 impl ExtensionHostManager {
     pub fn has_shell_hooks(&self, event: codewhale_config::hooks::HookEvent) -> bool {
+        self.has_shell_hooks_in_scope(event, false)
+    }
+
+    pub(crate) fn has_shell_hooks_in_scope(
+        &self,
+        event: codewhale_config::hooks::HookEvent,
+        foreground_only: bool,
+    ) -> bool {
         activation::extension_host_policy_enabled()
             && self
                 .shared
@@ -5393,7 +5401,7 @@ impl ExtensionHostManager {
                 .expect("registry lock")
                 .live_shell_hooks()
                 .iter()
-                .any(|r| r.hook.event == event)
+                .any(|r| r.hook.event == event && !(foreground_only && r.hook.background))
     }
     pub fn shell_hooks(
         &self,

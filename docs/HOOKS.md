@@ -28,7 +28,8 @@ Runtime API threads behind the desktop app and web drive as well.
 | `codewhale exec` (headless one-shot) | opt-in: `--hooks` fires `tool_call_before` for the root agent's calls, and `shell_env` |
 | Runtime API threads (desktop app, web) | yes: `tool_call_before` for the root agent's calls, `shell_env`, `tool_call_after`, `on_error`; `GET /v1/hooks` lists the set |
 | the `codewhale` CLI dispatcher and its subcommands | no |
-| app-server / ACP | no |
+| app-server | no |
+| ACP editor sessions | foreground `tool_call_before` only |
 | the `workflow` tool and sub-agent *internals* | no — but the TUI fires `subagent_spawn` / `subagent_complete` around them |
 | public API | there is none |
 
