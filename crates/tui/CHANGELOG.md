@@ -91,6 +91,7 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 - Refreshed release documentation and package metadata for 0.10.5 (#7751), including canonical GHCR image names, published-release facts, current SDK and WinGet versions, and timeless install examples.
 - Fixed Windows npm release smoke checks that could lose track of the npm and npx shims when packing or installing from a different directory.
 - Updated build tooling and dependencies (#7567, #7682, #7686, #7772, #7774).
+- The install guide's manual rollback now uses the installer's own recovery folder, so a failed download or install keeps your current Codewhale. The guide also says which copy `uninstall` removes and how the installer upgrades an older copy, and the workflow example in the Fleet tutorial now runs.
 
 ### Known issues
 

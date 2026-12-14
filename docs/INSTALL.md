@@ -245,8 +245,8 @@ What it does (verified):
   `/nix/store`…), into your home directory or `/`, or into a directory that
   other users or groups can write (`chmod go-w <dir>` fixes one you own). It
   also refuses to overwrite an existing `codewhale` that is not a Codewhale
-  release binary unless you ask for it with `CODEWHALE_FORCE_REINSTALL=1` (see
-  [re-running the installer](#re-running-the-installer)).
+  release binary. `CODEWHALE_FORCE_REINSTALL=1` replaces one only if it is a
+  regular file you own (see [re-running the installer](#re-running-the-installer)).
 
 Expected output:
 
@@ -460,14 +460,15 @@ cd codewhale-linux-x64 && ./install.sh               # -> ~/.local/bin; PREFIX=/
 
 The archive's `install.sh` never uses sudo and asks nothing. It upgrades an
 earlier Codewhale in place (old files go to the recovery folder) and refuses,
-without changing it, a file that is not a Codewhale release binary. Like the web installer, it adds the
-marked PATH block to your shell profile when the directory is not on `PATH`
-(`./install.sh --no-modify-path` skips that). (Archives older than 0.10.3 take no
-options and only print an `export` line for the current shell; see
-[Put it on your PATH](#put-it-on-your-path).)
+without changing it, a file that is not a Codewhale release binary. Like the web
+installer, it adds the marked PATH block to your shell profile when the
+directory is not on `PATH` (`./install.sh --no-modify-path` skips that).
+(Archives older than 0.10.3 take no options and only print an `export` line for
+the current shell; see [Put it on your PATH](#put-it-on-your-path).)
 
 **Upgrade:** `codewhale update` works for both 3a and 3b, because they're
-"direct binary" installs. **Uninstall:** delete the two files (see §12).
+"direct binary" installs. **Uninstall:** for 3a, delete the two files. For 3b
+(0.10.3 or later), run that copy's `codewhale uninstall --yes` (see §12).
 
 ---
 
@@ -808,20 +809,21 @@ codewhale update --rollback
 
 Run it again to swap forward. `codewhale update` never downgrades, and
 `CODEWHALE_VERSION=0.9.13 codewhale update` just says "Already up to date". To
-go back further than one version, replace the files:
+go back further than one version, run the installer with the release you want.
+It moves your current `codewhale` and `codew` to
+`~/.codewhale/recovery/<UTC stamp>/` and puts them back if the install fails:
 
 ```bash
-dir="$(dirname "$(command -v codewhale)")"     # the install PATH actually selects
-keep="$(mktemp -d "$dir/.keep.XXXXXX")" && mv "$dir/codewhale" "$dir/codew" "$keep/"
-curl -fsSL https://codewhale.net/install.sh | CODEWHALE_VERSION=v0.9.13 CODEWHALE_INSTALL_DIR="$dir" sh \
-  && [ -x "$dir/codewhale" ] && rm -r "$keep" \
-  || mv "$keep/codewhale" "$keep/codew" "$dir/"   # restore on failure
-hash -r; codewhale --version      # codewhale 0.9.13 (a0b81f619b66)
+dir="$(dirname "$(command -v codewhale)")"
+curl -fsSL https://codewhale.net/install.sh | CODEWHALE_VERSION=v0.9.13 CODEWHALE_INSTALL_DIR="$dir" sh
+hash -r; codewhale --version
 ```
 
-Tested with both the default `~/.local/bin` and a custom
-`CODEWHALE_INSTALL_DIR`. Use it only for installer, manual or archive
-installs. Never point it at an npm, Cargo or Homebrew directory.
+`dir` is the install your PATH selects. The last line prints
+`codewhale 0.9.13 (a0b81f619b66)`. The undo command the installer prints
+(`doctor --restore`) needs 0.10.3 or later; from an older release, run
+`codewhale update` to return to the latest. Use this only for installer, manual
+or archive installs, never for an npm, Cargo or Homebrew directory.
 
 Or keep both versions side by side, and put the old one first on PATH:
 
@@ -1158,7 +1160,7 @@ The `uninstall` command exists in Codewhale 0.10.3 and later. On 0.10.2 or earli
 | Windows setup (NSIS) | Settings > Apps > CodeWhale > Uninstall, or `%LOCALAPPDATA%\Programs\CodeWhale\Uninstall.exe`. `codewhale uninstall` prints this path. |
 | WinGet | `winget uninstall --id HunterBown.CodeWhale` |
 | Scoop | `scoop uninstall codewhale` |
-| older `curl \| sh` install without a receipt | Run the copy you want to remove by its full path, for example `~/.local/bin/codewhale uninstall`, to inspect the plan, then add `--yes`. In a known older curl-installer directory (`~/.local/bin`, `~/.local/codewhale/bin`, `~/.local/codewhale-release.*`, or `%USERPROFILE%\bin` on Windows) it records a receipt for the commands whose bytes match the running program, then removes only those. A symlink, a hard link, or a file you do not own among them stops it before any receipt is written. |
+| older `curl \| sh` install without a receipt | Check `~/.local/bin/codewhale --version` first. On 0.10.2 or earlier, remove the files by hand as described above. On 0.10.3 or later, run the copy you want to remove by its full path, for example `~/.local/bin/codewhale uninstall`, to inspect the plan, then add `--yes`. In a known older curl-installer directory (`~/.local/bin`, `~/.local/codewhale/bin`, `~/.local/codewhale-release.*`, or `%USERPROFILE%\bin` on Windows) it records a receipt for the commands whose bytes match the running program, then removes only those. A symlink, a hard link, or a file you do not own among them stops it before any receipt is written. |
 | manual copy elsewhere (§3) | Inspect the exact command paths and provenance before removing them manually; automatic uninstall preserves them. |
 | npm | `npm uninstall -g codewhale` (`codewhale uninstall` prints the `--prefix` for this copy) |
 | Cargo | `cargo uninstall codewhale-cli` (`codewhale uninstall` prints the owning `--root`) |

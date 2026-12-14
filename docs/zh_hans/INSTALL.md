@@ -173,7 +173,7 @@ curl -fsSL https://codewhale.net/install.sh | sh
 * 先安装 `~/.local/bin/codewhale`，然后在两者字节一致且文件系统支持硬链接时，
   将 `~/.local/bin/codew` 安装为指向 `~/.local/bin/codewhale` 的硬链接
   （不支持或失败时退回单独副本），确保更新后两者不会停留在不同版本。
-* **从不使用 sudo。** 当安装目录不在 `PATH` 上时，它会向你的 shell 配置文件追加一个带标记的三行块（见[把它加入 PATH](#把它加入-path)），原样打印它加了什么，并可用 `--no-modify-path` 跳过。它拒绝安装到系统或包管理器目录（`/usr/bin`、`~/.cargo/bin`、Homebrew 与 MacPorts 的 bin 目录、`node_modules`、`/nix/store` 等）、你的主目录或 `/`，以及其他用户或用户组可写的目录（你自己的目录可用 `chmod go-w <目录>` 修复）；也拒绝覆盖一个不是 Codewhale 发布二进制的已有 `codewhale`，除非你用 `CODEWHALE_FORCE_REINSTALL=1` 明确要求（见[重新运行安装器](#重新运行安装器)）。
+* **从不使用 sudo。** 当安装目录不在 `PATH` 上时，它会向你的 shell 配置文件追加一个带标记的三行块（见[把它加入 PATH](#把它加入-path)），原样打印它加了什么，并可用 `--no-modify-path` 跳过。它拒绝安装到系统或包管理器目录（`/usr/bin`、`~/.cargo/bin`、Homebrew 与 MacPorts 的 bin 目录、`node_modules`、`/nix/store` 等）、你的主目录或 `/`，以及其他用户或用户组可写的目录（你自己的目录可用 `chmod go-w <目录>` 修复）；也拒绝覆盖一个不是 Codewhale 发布二进制的已有 `codewhale`；`CODEWHALE_FORCE_REINSTALL=1` 只会替换属于你的普通文件（见[重新运行安装器](#重新运行安装器)）。
 
 预期输出：
 
@@ -335,7 +335,7 @@ cd codewhale-linux-x64 && ./install.sh               # -> ~/.local/bin; PREFIX=/
 
 压缩包里的 `install.sh` 不用 sudo，也不提问；它会就地升级较早的 Codewhale（旧文件移到恢复文件夹），遇到不是 Codewhale 发布二进制的文件则拒绝，并保持原样；0.10.3 起的压缩包与网页安装器一样，当目录不在 `PATH` 上时会向 shell 配置文件追加带标记的 PATH 块（`./install.sh --no-modify-path` 可跳过）。早于 0.10.3 的压缩包不会：其 `install.sh` 不接受任何选项，只打印当前 shell 用的 `export` 行，请自行添加该块（见[把它加入 PATH](#把它加入-path)）。
 
-**升级：** `codewhale update` 对 3a 和 3b 都适用，因为它们都属于"直接二进制"安装。**卸载：** 删除那两个文件（见 §12）。
+**升级：** `codewhale update` 对 3a 和 3b 都适用，因为它们都属于"直接二进制"安装。**卸载：** 3a 请删除那两个文件；3b（0.10.3 或更高版本）请运行该副本的 `codewhale uninstall --yes`（见 §12）。
 
 ---
 
@@ -572,20 +572,15 @@ codewhale update --rollback
 #   Rolled back to v0.10.4. v0.10.5 will not be installed automatically again; the next newer release will.
 ```
 
-再运行一次可换回较新的版本。`codewhale update` 从不降级，`CODEWHALE_VERSION=0.9.13 codewhale update` 也只会说 "Already up to date"。要退回不止一个版本，请替换文件：
+再运行一次可换回较新的版本。`codewhale update` 从不降级，`CODEWHALE_VERSION=0.9.13 codewhale update` 也只会说 "Already up to date"。要退回不止一个版本，请用安装器安装你想要的版本。它会把当前的 `codewhale` 和 `codew` 移到 `~/.codewhale/recovery/<UTC 时间戳>/`，安装失败时再放回原处：
 
 ```bash
-dir="$(dirname "$(command -v codewhale)")"     # the install PATH actually selects
-keep="$(mktemp -d "$dir/.keep.XXXXXX")" && mv "$dir/codewhale" "$dir/codew" "$keep/"
-curl -fsSL https://codewhale.net/install.sh | CODEWHALE_VERSION=v0.9.13 CODEWHALE_INSTALL_DIR="$dir" sh \
-  && [ -x "$dir/codewhale" ] && rm -r "$keep" \
-  || mv "$keep/codewhale" "$keep/codew" "$dir/"   # restore on failure
-hash -r; codewhale --version      # codewhale 0.9.13 (a0b81f619b66)
+dir="$(dirname "$(command -v codewhale)")"
+curl -fsSL https://codewhale.net/install.sh | CODEWHALE_VERSION=v0.9.13 CODEWHALE_INSTALL_DIR="$dir" sh
+hash -r; codewhale --version
 ```
 
-（注释含义：`dir` 是 PATH 实际选中的安装目录；下载或安装失败时，最后一步会把旧文件放回原处。）
-
-默认的 `~/.local/bin` 和自定义的 `CODEWHALE_INSTALL_DIR` 都测试过。只对通过安装器、手动下载或压缩包安装的使用它。绝不要把它指向 npm、Cargo 或 Homebrew 的目录。
+`dir` 是 PATH 实际选中的安装目录。最后一行会打印 `codewhale 0.9.13 (a0b81f619b66)`。安装器打印的撤销命令（`doctor --restore`）需要 0.10.3 或更高版本；在更早的版本中，请运行 `codewhale update` 回到最新版。只对通过安装器、手动下载或压缩包安装的副本使用它，绝不要用于 npm、Cargo 或 Homebrew 的目录。
 
 或者让两个版本并存，把旧版本放在 PATH 最前面：
 
@@ -837,7 +832,7 @@ codewhale auth clear --provider deepseek
 | npm | `npm uninstall -g codewhale`；`codewhale uninstall` 会显示该副本所属的 `--prefix`。 |
 | Cargo | `cargo uninstall codewhale-cli`；`codewhale uninstall` 会显示所属的 `--root`。 |
 | Homebrew | `brew uninstall codewhale`；不再使用该 tap 时才执行 untap。 |
-| 没有回执的旧 `curl \| sh` 安装 | 用完整路径运行你要移除的那个副本，例如 `~/.local/bin/codewhale uninstall`，先查看计划，再加 `--yes`。如果它位于已知的旧安装目录（`~/.local/bin`、`~/.local/codewhale/bin`、`~/.local/codewhale-release.*`，Windows 为 `%USERPROFILE%\bin`），该命令会为字节与当前程序一致的命令建立回执，再只移除这些命令。其中若有符号链接、硬链接或不属于你的文件，会在写入任何回执之前停止。 |
+| 没有回执的旧 `curl \| sh` 安装 | 先运行 `~/.local/bin/codewhale --version` 查看版本。0.10.2 或更早版本请按上文手动删除文件；0.10.3 或更高版本请用完整路径运行你要移除的那个副本，例如 `~/.local/bin/codewhale uninstall`，先查看计划，再加 `--yes`。如果它位于已知的旧安装目录（`~/.local/bin`、`~/.local/codewhale/bin`、`~/.local/codewhale-release.*`，Windows 为 `%USERPROFILE%\bin`），该命令会为字节与当前程序一致的命令建立回执，再只移除这些命令。其中若有符号链接、硬链接或不属于你的文件，会在写入任何回执之前停止。 |
 | 其他位置的手动副本（§3） | 自动卸载会保留它们；请先核实确切的命令路径和来源，再手动移除。 |
 
 卸载移除所选安装回执拥有的命令、宿主文件和回执；对带回执的发布版安装，还会移除
