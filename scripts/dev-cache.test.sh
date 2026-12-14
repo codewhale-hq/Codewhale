@@ -66,7 +66,14 @@ if contains "$out" "cache_root=$HOME_DIR/.cache/codewhale"; then
 else
   bad "default cache root is HOME/.cache/codewhale" "$out"
 fi
-if printf '%s\n' "$out" | grep -v '^repo_root=' | grep -qE '/Volumes/[^/]+/'; then
+if printf '%s\n' "$out" | awk -v home="$HOME_DIR/" '
+  /^repo_root=/ { next }
+  {
+    value = substr($0, index($0, "=") + 1)
+    if (index(value, home) == 1) value = substr(value, length(home) + 1)
+    print value
+  }
+' | grep -qE '/Volumes/[^/]+/'; then
   bad "default paths must not mention a host-specific /Volumes/ path" "$out"
 else
   ok "default paths do not mention a host-specific /Volumes/ path"
@@ -557,6 +564,26 @@ if [ "$fallback_nx" = "$expected_fallback" ]; then
   ok "unrecognized nextest flag falls back cleanly with --config after nextest run"
 else
   bad "unrecognized nextest flag falls back cleanly with --config after nextest run" "$fallback_nx"
+fi
+
+if python3 - "$repo_root/scripts/build-lock.py" "$work/lock/single.lock" <<'PYLOCK'
+import fcntl, os, runpy, sys
+from unittest.mock import patch
+
+acquire = runpy.run_path(sys.argv[1])["acquire_lock"]
+os.environ["CODEWHALE_BUILD_SLOTS"] = "1"
+with patch("fcntl.flock", side_effect=[BlockingIOError(), None]) as lock, patch("time.sleep") as sleep:
+    fd = acquire(sys.argv[2], ["test"])
+    try:
+        sleep.assert_not_called()
+        lock.assert_called_with(fd, fcntl.LOCK_EX)
+    finally:
+        os.close(fd)
+PYLOCK
+then
+  ok "a busy single build slot waits for release without polling"
+else
+  bad "a busy single build slot waits for release without polling"
 fi
 
 for sig in INT TERM; do

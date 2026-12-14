@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Local builds configured for one slot start as soon as the preceding build releases the lock.
+
 - Restoring an archived Whale home collects outstanding session results without waiting for another message.
 
 - Windows can retire read-only plugin snapshots, start PowerShell when it is missing from PATH and locate Python for Operate checks.

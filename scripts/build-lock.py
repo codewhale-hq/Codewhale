@@ -185,9 +185,13 @@ def acquire_lock(lock_path: str, command: list[str]):
             flush=True,
         )
         started = time.monotonic()
-        while fd is None:
-            time.sleep(1)
-            fd = try_slots()
+        if slots == 1:
+            fd = fds[0]
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        else:
+            while fd is None:
+                time.sleep(1)
+                fd = try_slots()
         print(
             f"build-lock: acquired after {time.monotonic() - started:.0f}s",
             file=sys.stderr,
