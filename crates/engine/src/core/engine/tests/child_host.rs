@@ -180,6 +180,57 @@ async fn child_ceiling_filters_acp_foreground_catalog_without_optional_allow_lis
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn child_shell_feature_flag_removes_shell_without_removing_write_tools() {
+    let dir = tempdir().unwrap();
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let (_parent, _parent_handle, captured, _route) = fixture(dir.path(), None);
+    let mut runtime = captured.runtime.clone();
+    runtime.context.features.disable(Feature::ShellTool);
+    let authority = ChildAuthority::capture(
+        runtime,
+        FleetRole::Worker,
+        "child-no-shell".into(),
+        "worker".into(),
+        None,
+    );
+    assert_eq!(
+        authority.grant.files,
+        codewhale_agent_contract::worker_profile::FileGrant::Write
+    );
+    assert_eq!(
+        authority.grant.shell,
+        codewhale_agent_contract::worker_profile::ShellGrant::None
+    );
+    let api = authority.runtime.api_config.as_deref().unwrap().clone();
+    let (child, _child_handle) = Engine::new_child_admitted(
+        EngineConfig {
+            workspace: dir.path().into(),
+            model: DEFAULT_TEXT_MODEL.into(),
+            ..Default::default()
+        },
+        &api,
+        authority,
+        SystemPrompt::Text("captured child role".into()),
+        None,
+    )
+    .unwrap();
+    let context = child.build_tool_context(AppMode::Agent, false);
+    assert_eq!(
+        context.shell_policy,
+        codewhale_agent_contract::worker_profile::ShellPolicy::None
+    );
+    assert!(!context.features.enabled(Feature::ShellTool));
+    let registry = child
+        .build_turn_tool_registry_builder(AppMode::Agent, child.config.todos.clone())
+        .build(context);
+    for name in ["bash", "Bash", "exec_shell", "task_shell_wait"] {
+        assert!(!registry.contains(name), "{name}");
+    }
+    assert!(registry.contains("write"));
+    assert!(registry.contains("write_file"));
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn child_engine_gets_no_mcp_tools_from_the_acp_tool_build() {
     let dir = tempdir().unwrap();
     let _home = crate::test_support::SealedHome::at(dir.path());
@@ -2784,6 +2835,14 @@ async fn child_engine_inherits_parent_tools_overrides_and_excludes_disabled_tool
 
     let mut overrides = std::collections::HashMap::new();
     overrides.insert(
+        "write".to_string(),
+        codewhale_runtime::config::ToolOverride::Disabled,
+    );
+    overrides.insert(
+        "write_file".to_string(),
+        codewhale_runtime::config::ToolOverride::Disabled,
+    );
+    overrides.insert(
         "tui_help".to_string(),
         codewhale_runtime::config::ToolOverride::Disabled,
     );
@@ -2830,7 +2889,25 @@ async fn child_engine_inherits_parent_tools_overrides_and_excludes_disabled_tool
                 "",
             )
             .await;
-        for disabled in ["tui_help", "tasks", "write", "write_file"] {
+        for name in ["read", "read_file", "edit", "edit_file"] {
+            assert!(
+                restricted.surface.registry.get(name).is_some(),
+                "unrelated file tool {name} must remain available"
+            );
+        }
+        for name in ["write", "write_file"] {
+            let error = restricted
+                .surface
+                .registry
+                .execute_full(
+                    name,
+                    serde_json::json!({"path":"blocked.txt","content":"must not write"}),
+                )
+                .await
+                .unwrap_err();
+            assert!(matches!(error, ToolError::NotAvailable { .. }));
+        }
+        for disabled in ["write", "write_file", "tui_help", "tasks"] {
             assert!(
                 !restricted.surface.registry.names().contains(&disabled),
                 "child registry must exclude disabled tool {disabled}"
@@ -2845,6 +2922,59 @@ async fn child_engine_inherits_parent_tools_overrides_and_excludes_disabled_tool
             );
         }
     }
+
+    let (mut allowed_child, allowed_policy, allowed_route) = build_child(None, None);
+    assert_eq!(
+        allowed_child
+            .child_host
+            .as_ref()
+            .unwrap()
+            .authority
+            .grant
+            .files,
+        codewhale_agent_contract::worker_profile::FileGrant::Write
+    );
+    let allowed = allowed_child
+        .build_turn_tool_registry_and_catalog(
+            &allowed_policy,
+            &[],
+            None,
+            SubAgentWiring::Inert,
+            McpAccess::PassiveSnapshot,
+            &[],
+            allowed_route,
+            "",
+        )
+        .await;
+    assert!(allowed.surface.registry.get("write").is_some());
+    assert!(
+        allowed
+            .surface
+            .catalog
+            .iter()
+            .any(|tool| tool.name == "write"),
+        "write must remain model-visible"
+    );
+    allowed_child
+        .child_host
+        .as_ref()
+        .unwrap()
+        .authority
+        .runtime
+        .manager
+        .write()
+        .await
+        .register_test_write_claim("child-overrides", vec!["allowed.txt".into()], dir.path())
+        .unwrap();
+    allowed
+        .surface
+        .registry
+        .execute_full(
+            "write",
+            serde_json::json!({"path":"allowed.txt","content":"allowed"}),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("write: {error}"));
 }
 
 #[test]

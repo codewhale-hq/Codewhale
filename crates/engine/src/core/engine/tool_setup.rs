@@ -20,6 +20,9 @@ impl Engine {
         options.apply_patch_enabled = self.config.features.enabled(Feature::ApplyPatch);
         options.web_search_enabled = self.config.features.enabled(Feature::WebSearch);
         options.memory_tool_enabled = should_register_remember_tool(self.config.memory_enabled);
+        if !self.config.features.enabled(Feature::ShellTool) {
+            options.shell_policy = ShellPolicy::None;
+        }
         options.vision_config = if self.config.features.enabled(Feature::VisionModel) {
             self.config.vision_config.clone()
         } else {
@@ -74,7 +77,7 @@ impl Engine {
         model: &str,
         todo_list: SharedTodoList,
     ) -> ToolRegistryBuilder {
-        let shell_policy = shell_policy_for_mode(mode, allow_shell);
+        let shell_policy = shell_policy_for_mode(mode, allow_shell && self.shell_tool_enabled());
         if mode != AppMode::Plan {
             let mut builder = ToolRegistryBuilder::new().with_agent_runtime_surface(
                 client.clone(),
@@ -106,10 +109,6 @@ impl Engine {
             .with_file_tools()
             .with_present_tool()
             .with_show_data_tool()
-            // Foreground-only shell registration: never add terminal_*
-            // lifecycle tools to Plan merely to keep the `bash` identity
-            // stable across modes.
-            .with_foreground_shell_tools()
             .with_search_tools()
             // Compaction replaces history in Plan exactly as it does in Work,
             // so the archive read tool has to exist there too or the summary
@@ -131,6 +130,10 @@ impl Engine {
                     None,
                 ),
             );
+
+        if self.shell_tool_enabled() {
+            builder = builder.with_foreground_shell_tools();
+        }
 
         builder = builder
             .with_review_tool(client.clone(), model.to_string())
@@ -188,6 +191,50 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::should_register_remember_tool;
+    use crate::core::engine::{Config, Engine, EngineConfig};
+    use codewhale_config::AppMode;
+    use codewhale_runtime::features::Feature;
+
+    #[test]
+    fn shell_tool_feature_suppresses_agent_and_plan_registration_and_execution() {
+        let dir = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::SealedHome::at(dir.path());
+        let mut config = EngineConfig {
+            workspace: dir.path().to_path_buf(),
+            snapshots_enabled: false,
+            memory_enabled: false,
+            ..Default::default()
+        };
+        config.features.disable(Feature::ShellTool);
+        let (engine, _handle) = Engine::new(config, &Config::default());
+        for mode in [AppMode::Agent, AppMode::Plan] {
+            let registry = engine
+                .build_turn_tool_registry_builder(mode, engine.config.todos.clone())
+                .build(engine.build_tool_context(mode, false));
+            for name in ["bash", "Bash", "exec_shell", "task_shell_wait"] {
+                assert!(!registry.contains(name), "{mode:?}: {name}");
+            }
+            assert!(
+                registry
+                    .to_api_tools()
+                    .iter()
+                    .all(|tool| !crate::core::engine::tool_catalog::is_shell_tool_name(&tool.name))
+            );
+        }
+        let registry = engine
+            .build_turn_tool_registry_builder(AppMode::Agent, engine.config.todos.clone())
+            .build(engine.build_tool_context(AppMode::Agent, false));
+        let error = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(registry.execute_full("bash", serde_json::json!({"command":"true"})))
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            crate::tools::spec::ToolError::NotAvailable { .. }
+        ));
+    }
 
     #[test]
     fn remember_tool_registration_requires_memory_opt_in() {

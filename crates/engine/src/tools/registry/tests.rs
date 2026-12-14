@@ -544,6 +544,28 @@ fn script_and_command_overrides_cannot_replace_builtins() {
 }
 
 #[test]
+fn disabled_file_and_shell_overrides_remove_compatibility_aliases() {
+    let tmp = tempdir().expect("tempdir");
+    for disabled in ["write", "write_file", "bash", "exec_shell"] {
+        let mut registry = ToolRegistryBuilder::new()
+            .with_file_tools()
+            .with_shell_tools()
+            .build(ToolContext::new(tmp.path().to_path_buf()));
+        let builtins = builtin_names(&registry);
+        let overrides = HashMap::from([(disabled.to_string(), ToolOverride::Disabled)]);
+        registry.apply_overrides(&overrides, tmp.path(), &builtins);
+        let aliases: &[&str] = match disabled {
+            "write" | "write_file" => &["write", "write_file"],
+            "bash" | "exec_shell" => &["bash", "exec_shell"],
+            _ => unreachable!(),
+        };
+        for alias in aliases {
+            assert!(!registry.contains(alias), "{disabled} must remove {alias}");
+        }
+    }
+}
+
+#[test]
 fn creator_tool_names_are_reserved_against_scripts_and_overrides_even_before_registration() {
     let tmp = tempdir().unwrap();
     let tools_dir = tmp.path().join("tools");
