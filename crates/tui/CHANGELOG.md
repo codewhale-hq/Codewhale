@@ -26,6 +26,7 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 
 ### Fixed
 
+- The Android archive now installs both commands in Termux when Android blocks hard links. The installer keeps existing files intact if another process creates them during installation ([#7756](https://github.com/codewhale-hq/Codewhale/issues/7756)).
 - The Desktop page now offers 0.10.5 for Apple silicon and Intel Macs and Linux x64. Each platform shows the version available for download.
 - The website’s terminal frames and desktop screenshots now come from the released 0.10.5 terminal and desktop app, and their captions name the build and model they were recorded on. A terminal frame no longer shows a folder path from the recording machine, and frames keep emoji and other double-width characters on the character grid. A frame with a colour gradient is drawn in runs of near-identical colour, so the pages that show these frames stay about as light as before.
 - Resuming or branching a session restores answers to the questions you actually saw, even after a hook rewrites a question or the tool output moves to an artifact. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7790](https://github.com/codewhale-hq/Codewhale/issues/7790)).
