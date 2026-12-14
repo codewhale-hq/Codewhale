@@ -2,7 +2,6 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { authorsBetween, creditedPairs, releaseCredits } from "../scripts/repo-activity-lib.mjs";
 import ContributePage from "../app/[locale]/contribute/page";
 import HomePage from "../app/[locale]/page";
 import { readAsOf } from "../components/project-pulse";
@@ -16,7 +15,6 @@ import {
   liveRecord,
   parseExclusions,
   readRepoActivity,
-  releaseAuthors,
   repoActivityView,
 } from "./repo-activity";
 
@@ -46,12 +44,14 @@ const render = async (page: Page, locale: string) =>
   renderToStaticMarkup((await page({ params: Promise.resolve({ locale }) })) as never);
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
 describe("pages with every GitHub call failing", () => {
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse(String(snapshot.readAt)) + 60_000 });
     vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("network down"); }));
     vi.spyOn(console, "error").mockImplementation(() => {});
   });
@@ -79,6 +79,16 @@ describe("pages with every GitHub call failing", () => {
     const person = view?.people[0];
     expect(html).toContain(`alt="${person?.login}"`);
     expect(html).toContain(view!.pulls[0].url);
+  });
+
+  it("drops merged work older than the freshness limit without leaving an empty section", async () => {
+    vi.setSystemTime(Date.parse(String(snapshot.readAt)) + LIVE_RECORD_MAX_AGE_MS + 60_000);
+    const contribute = await render(ContributePage as Page, "en");
+    expect(contribute).not.toContain('id="contribute-merged"');
+    expect(contribute).toContain('id="milestones"');
+    const home = await render(HomePage as Page, "en");
+    expect(home).not.toContain('class="home-merged"');
+    expect(home).toContain('class="home-count"');
   });
 
   it("announces the read date of the count and the milestone progress to assistive technology", async () => {
@@ -144,7 +154,6 @@ describe("the contributor exclusion list", () => {
         pull(7, "old", "2026-09-01T00:00:00Z"),
       ],
       milestones: [],
-      releases: [],
     };
     const activity = readRepoActivity({ readAt: fixture.readAt, activity: fixture });
     expect(activity).not.toBeNull();
@@ -167,12 +176,10 @@ describe("the contributor exclusion list", () => {
 });
 
 describe("the committed snapshot", () => {
-  it("reads as activity with merged pull requests, milestones and release credits", () => {
+  it("reads as activity with merged pull requests, milestones", () => {
     const activity = readRepoActivity();
     expect(activity?.merged.length).toBeGreaterThan(0);
     expect(activity?.milestones.length).toBeGreaterThan(0);
-    expect(activity?.releases.length).toBeGreaterThan(0);
-    for (const release of activity!.releases) expect(releaseAuthors(release.tag)?.length).toBeGreaterThan(0);
   });
 
   it("is unknown, never a partial, when any part is malformed", () => {
@@ -181,40 +188,6 @@ describe("the committed snapshot", () => {
     const activity = snapshot.activity as { merged: unknown[] };
     expect(readRepoActivity({ ...snapshot, activity: { ...activity, merged: [...activity.merged, { number: 1 }] } })).toBeNull();
     expect(readRepoActivity({ ...snapshot, readAt: "not a date" })).toBeNull();
-  });
-});
-
-describe("release-scoped authors", () => {
-  const releases = [
-    { tag_name: "v2", html_url: "https://github.com/example/repo/releases/tag/v2", published_at: "2026-02-10T12:00:00Z" },
-    { tag_name: "v1", html_url: "https://github.com/example/repo/releases/tag/v1", published_at: "2026-02-01T12:00:00Z" },
-    { tag_name: "v0", html_url: "https://github.com/example/repo/releases/tag/v0", published_at: "2026-01-15T12:00:00Z" },
-  ];
-  const pulls = [
-    pull(1, "before", "2026-01-20T00:00:00Z"),
-    pull(2, "at-previous-tag", "2026-02-01T12:00:00Z"),
-    pull(3, "just-after-previous", "2026-02-01T12:00:01Z"),
-    pull(4, "middle", "2026-02-05T00:00:00Z"),
-    pull(5, "middle", "2026-02-06T00:00:00Z"),
-    pull(6, "at-tag", "2026-02-10T12:00:00Z"),
-    pull(7, "after", "2026-02-10T12:00:01Z"),
-  ];
-
-  it("returns exactly the authors merged after the previous tag and up to this one", () => {
-    expect(authorsBetween(pulls, "2026-02-01T12:00:00Z", "2026-02-10T12:00:00Z").map((person) => person.login)).toEqual([
-      "just-after-previous",
-      "middle",
-      "at-tag",
-    ]);
-    const credits = releaseCredits(creditedPairs(releases), () => pulls);
-    expect(credits.map((credit) => credit.tag)).toEqual(["v2", "v1"]);
-    expect(credits[0].authors.map((person) => person.login)).toEqual(["just-after-previous", "middle", "at-tag"]);
-    expect(credits[1].authors.map((person) => person.login)).toEqual(["before", "at-previous-tag"]);
-  });
-
-  it("ignores drafts and prereleases when choosing the previous tag", () => {
-    const withDraft = [{ ...releases[1], tag_name: "v1-rc", draft: true }, ...releases];
-    expect(creditedPairs(withDraft).map((pair) => `${pair.release.tag_name}<-${pair.previous.tag_name}`)).toEqual(["v2<-v1", "v1<-v0"]);
   });
 });
 

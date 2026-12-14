@@ -162,6 +162,12 @@ jobs:
           node scripts/check-cloud-facts.mjs
           node scripts/check-facts.mjs
           node scripts/check-release-docs.mjs
+      - name: Refresh GitHub activity
+        continue-on-error: true
+        env:
+          CLOUDFLARE_API_TOKEN: ''
+          GITHUB_TOKEN: ${{ github.token }}
+        run: npm run sync:repo-stats
       - name: Record deployed/source drift
         # Read-only and credential-free. A mismatch is the normal state here —
         # it is the gap this run is about to close — so this step reports

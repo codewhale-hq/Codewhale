@@ -31,20 +31,11 @@ export interface ActivityMilestone {
   closed: number;
 }
 
-export interface ActivityReleaseCredit {
-  tag: string;
-  url: string;
-  publishedAt: string;
-  previousPublishedAt: string;
-  authors: ActivityPerson[];
-}
-
 export interface RepoActivity {
   readAt: string;
   windowDays: number;
   merged: ActivityPull[];
   milestones: ActivityMilestone[];
-  releases: ActivityReleaseCredit[];
 }
 
 export interface ContributorExclusions {
@@ -117,7 +108,7 @@ export function isExcluded(login: string, exclusions: ContributorExclusions): bo
 export function readRepoActivity(raw: unknown = SNAPSHOT): RepoActivity | null {
   if (!isRecord(raw) || !isDate(raw.readAt) || !isRecord(raw.activity)) return null;
   const activity = raw.activity;
-  if (!Array.isArray(activity.merged) || !Array.isArray(activity.releases)) return null;
+  if (!Array.isArray(activity.merged)) return null;
   const windowDays = activity.windowDays;
   if (typeof windowDays !== "number" || !Number.isSafeInteger(windowDays) || windowDays <= 0) return null;
 
@@ -131,15 +122,7 @@ export function readRepoActivity(raw: unknown = SNAPSHOT): RepoActivity | null {
     milestones.push({ title: row.title, url: row.url, open: row.open, closed: row.closed });
   }
 
-  const releases: ActivityReleaseCredit[] = [];
-  for (const entry of activity.releases) {
-    if (!isRecord(entry) || typeof entry.tag !== "string" || !isHttps(entry.url) || !isDate(entry.publishedAt) || !isDate(entry.previousPublishedAt) || !Array.isArray(entry.authors)) return null;
-    const authors = entry.authors.map(parsePerson);
-    if (authors.some((person) => person === null)) return null;
-    releases.push({ tag: entry.tag, url: entry.url, publishedAt: entry.publishedAt, previousPublishedAt: entry.previousPublishedAt, authors: authors as ActivityPerson[] });
-  }
-
-  return { readAt: raw.readAt, windowDays, merged: merged as ActivityPull[], milestones, releases };
+  return { readAt: raw.readAt, windowDays, merged: merged as ActivityPull[], milestones };
 }
 
 export function repoActivityView(
@@ -167,17 +150,6 @@ export function repoActivityView(
     milestone: activity.milestones[0] ?? null,
     milestones: activity.milestones,
   };
-}
-
-export function releaseAuthors(
-  tag: string,
-  activity: RepoActivity | null = readRepoActivity(),
-  exclusions: ContributorExclusions = parseExclusions(),
-): ActivityPerson[] | null {
-  const release = activity?.releases.find((entry) => entry.tag === tag);
-  if (!release) return null;
-  const authors = release.authors.filter((person) => !isExcluded(person.login, exclusions));
-  return authors.length > 0 ? authors : null;
 }
 
 export function liveRecord(raw: unknown = SNAPSHOT, now: number = Date.now()): LiveRecord {

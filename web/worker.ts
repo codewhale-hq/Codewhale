@@ -3,6 +3,7 @@ import handler from "./.open-next/worker.js";
 import type { AgentEnv } from "./lib/community-agent-tasks";
 import { runFactsDrift } from "./lib/facts-drift";
 import { runLinkCheck, runSemanticDrift } from "./lib/content-watch";
+import { runRepoStatsRefresh } from "./lib/repo-snapshot";
 import { fetchWithStaticInstaller } from "./lib/static-installer";
 import { applyDraftLock, type DraftLockRequest } from "./lib/draft-claim-lock";
 
@@ -31,7 +32,11 @@ export default {
     ctx.waitUntil((async () => {
       const agentEnv = env as unknown as AgentEnv;
       if (expr === "0 */6 * * *") {
-        await runFactsDrift(agentEnv);
+        const results = await Promise.allSettled([runFactsDrift(agentEnv), runRepoStatsRefresh(agentEnv)]);
+        for (const result of results) {
+          if (result.status === "rejected") throw result.reason;
+          if (!result.value.ok) throw new Error(result.value.reason);
+        }
       }
       else if (expr === "0 0 * * *") {
         await runLinkCheck(agentEnv);

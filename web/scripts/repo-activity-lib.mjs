@@ -1,14 +1,14 @@
 export const ACTIVITY_WINDOW_DAYS = 30;
-export const RELEASES_CREDITED = 5;
 export const SEARCH_RESULT_CAP = 1000;
 export const READ_DEADLINE_MS = 20_000;
 export const READ_MAX_BYTES = 2_000_000;
+export const DEFAULT_REPO = "codewhale-hq/CodeWhale";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export async function readCappedJson(url, { headers = {}, fetchImpl = fetch, deadlineMs = READ_DEADLINE_MS, maxBytes = READ_MAX_BYTES } = {}) {
   const response = await fetchImpl(url, { headers, signal: AbortSignal.timeout(deadlineMs) });
-  if (!response.ok) throw new Error(`GitHub returned ${response.status} for ${url}`);
+  if (!response.ok) throw Object.assign(new Error(`GitHub returned ${response.status} for ${url}`), { status: response.status });
   const declared = Number(response.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > maxBytes) throw new Error(`response for ${url} is larger than ${maxBytes} bytes`);
   const reader = response.body?.getReader();
@@ -25,7 +25,13 @@ export async function readCappedJson(url, { headers = {}, fetchImpl = fetch, dea
     }
     chunks.push(value);
   }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
 }
 
 export function windowStart(readAtIso, days = ACTIVITY_WINDOW_DAYS) {
@@ -53,18 +59,6 @@ export function mergedPullFromSearchItem(item) {
   };
 }
 
-export function authorsBetween(pulls, afterIso, untilIso) {
-  const after = afterIso === null ? -Infinity : Date.parse(afterIso);
-  const until = Date.parse(untilIso);
-  const seen = new Map();
-  for (const pull of [...pulls].sort((a, b) => Date.parse(a.mergedAt) - Date.parse(b.mergedAt))) {
-    const mergedAt = Date.parse(pull.mergedAt);
-    if (!(mergedAt > after && mergedAt <= until)) continue;
-    if (!seen.has(pull.login)) seen.set(pull.login, { login: pull.login, avatar: pull.avatar });
-  }
-  return [...seen.values()];
-}
-
 export function versionedMilestones(rows) {
   const candidates = [];
   for (const row of Array.isArray(rows) ? rows : []) {
@@ -86,23 +80,74 @@ export function versionedMilestones(rows) {
   return candidates.map(({ title, url, open, closed }) => ({ title, url, open, closed }));
 }
 
-export function creditedPairs(releases) {
-  const published = releases
-    .filter((release) => release && !release.draft && !release.prerelease && typeof release.tag_name === "string" && Number.isFinite(Date.parse(release.published_at)))
-    .sort((a, b) => Date.parse(b.published_at) - Date.parse(a.published_at));
-  const pairs = [];
-  for (let index = 0; index < published.length - 1 && pairs.length < RELEASES_CREDITED; index += 1) {
-    pairs.push({ release: published[index], previous: published[index + 1] });
-  }
-  return pairs;
-}
+export async function collectRepoSnapshot({
+  repo = DEFAULT_REPO,
+  token,
+  fetchImpl = fetch,
+  now = () => Date.now(),
+  sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
+} = {}) {
+  const headers = { accept: "application/vnd.github+json", "user-agent": "codewhale-facts-sync" };
+  if (token) headers.authorization = `Bearer ${token}`;
+  const read = async (path) => {
+    const url = `https://api.github.com${path}`;
+    try {
+      return await readCappedJson(url, { headers, fetchImpl });
+    } catch (error) {
+      if ((error.status !== 401 && error.status !== 403) || !headers.authorization) throw error;
+      delete headers.authorization;
+      return readCappedJson(url, { headers, fetchImpl });
+    }
+  };
+  const count = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : null);
 
-export function releaseCredits(pairs, pullsFor) {
-  return pairs.map(({ release, previous }) => ({
-    tag: release.tag_name,
-    url: release.html_url,
-    publishedAt: release.published_at,
-    previousPublishedAt: previous.published_at,
-    authors: authorsBetween(pullsFor(release, previous), previous.published_at, release.published_at),
-  }));
+  let lastSearch = null;
+  async function searchMerged(range) {
+    const query = encodeURIComponent(`repo:${repo} is:pr is:merged merged:${range}`);
+    const pulls = [];
+    let seen = 0;
+    for (let page = 1; ; page += 1) {
+      const wait = lastSearch === null ? 0 : lastSearch + (headers.authorization ? 2_200 : 7_000) - now();
+      if (wait > 0) await sleep(wait);
+      lastSearch = now();
+      const body = await read(`/search/issues?q=${query}&per_page=100&page=${page}`);
+      const total = count(body.total_count);
+      if (body.incomplete_results || total === null || total > SEARCH_RESULT_CAP) {
+        throw new Error(`GitHub search for merged:${range} is not complete`);
+      }
+      const items = Array.isArray(body.items) ? body.items : [];
+      for (const item of items) {
+        const pull = mergedPullFromSearchItem(item);
+        if (pull) pulls.push(pull);
+      }
+      seen += items.length;
+      if (seen >= total) return pulls;
+      if (items.length === 0) throw new Error(`GitHub search for merged:${range} ended early`);
+    }
+  }
+
+  const readAt = new Date(now()).toISOString();
+  const repoRow = await read(`/repos/${repo}`);
+  const openPullSearch = await read(`/search/issues?q=${encodeURIComponent(`repo:${repo} is:pr is:open`)}&per_page=1`);
+  const stars = count(repoRow.stargazers_count);
+  const forks = count(repoRow.forks_count);
+  const openPulls = count(openPullSearch.total_count);
+  const openTotal = count(repoRow.open_issues_count);
+  if (!stars || forks === null || openPulls === null || openTotal === null) throw new Error("GitHub returned an unusable repository record");
+
+  const merged = (await searchMerged(`>=${windowStart(readAt)}`)).sort((a, b) => Date.parse(b.mergedAt) - Date.parse(a.mergedAt));
+  if (merged.length === 0) throw new Error("GitHub returned no merged pull requests");
+
+  const milestoneRows = await read(`/repos/${repo}/milestones?state=open&per_page=100`);
+  if (!Array.isArray(milestoneRows)) throw new Error("GitHub returned an unusable milestone list");
+  const milestones = versionedMilestones(milestoneRows);
+
+  return {
+    stars,
+    forks,
+    openIssues: Math.max(0, openTotal - openPulls),
+    openPulls,
+    readAt,
+    activity: { windowDays: ACTIVITY_WINDOW_DAYS, merged, milestones },
+  };
 }

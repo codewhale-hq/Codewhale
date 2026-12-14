@@ -3,12 +3,13 @@ import { getEnv } from "@/lib/kv";
 import type { AgentEnv } from "@/lib/community-agent-tasks";
 import { runFactsDrift } from "@/lib/facts-drift";
 import { runLinkCheck, runSemanticDrift } from "@/lib/content-watch";
+import { runRepoStatsRefresh } from "@/lib/repo-snapshot";
 import { safeEqual } from "@/lib/community-agent";
 import { CRON_SECRET_UNAVAILABLE, secretStrongEnough } from "@/lib/maintainer-token";
 
 export const dynamic = "force-dynamic";
 
-const TASKS = ["facts-drift", "linkcheck", "semantic-drift"] as const;
+const TASKS = ["facts-drift", "repo-stats", "linkcheck", "semantic-drift"] as const;
 type Task = (typeof TASKS)[number];
 
 /**
@@ -90,6 +91,9 @@ export async function GET(req: Request) {
     switch (task) {
       case "facts-drift":
         result = await runFactsDrift(watchEnv) as unknown as Record<string, unknown>;
+        break;
+      case "repo-stats":
+        result = await runRepoStatsRefresh(watchEnv) as unknown as Record<string, unknown>;
         break;
       case "linkcheck":
         result = await runLinkCheck(watchEnv) as unknown as Record<string, unknown>;

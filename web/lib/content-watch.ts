@@ -14,6 +14,7 @@
  * `draft:semantic-drift:<...>`, picked up by the existing /admin listing.
  */
 import { fetchBoundedText } from "./bounded-body";
+import { withPublicFallback } from "./github-auth";
 import { agentChat, draftStorageKey, getDraft, saveDraft, type AgentDraft, type DeepSeekEnv, type DraftClaimStores, VOICE_CONSTRAINTS } from "./community-agent";
 
 // --- Canonical draft identities ---
@@ -281,16 +282,12 @@ export async function runSemanticDrift(env: WatchEnv): Promise<{ ok: boolean; dr
     return { ok: false, drafted: 0, reason: "missing CURATED_KV, DRAFT_CLAIM_LOCK or DEEPSEEK_API_KEY" };
   }
 
-  const ghHeaders: Record<string, string> = {
-    Accept: "application/vnd.github+json",
-    "User-Agent": "codewhale-web-semantic-drift",
-  };
-  if (env.GITHUB_TOKEN) ghHeaders["Authorization"] = `Bearer ${env.GITHUB_TOKEN}`;
+  const agent = { "User-Agent": "codewhale-web-semantic-drift" };
 
   // Fetch CHANGELOG (truncated), recent commits, and live homepage HTML.
   const [changelog, commits, homepageHtml, docsHtml] = await Promise.all([
-    fetchBoundedText("https://raw.githubusercontent.com/codewhale-hq/CodeWhale/main/CHANGELOG.md", { headers: ghHeaders }).then((r) => r.text).catch(() => ""),
-    fetchBoundedText("https://api.github.com/repos/codewhale-hq/CodeWhale/commits?per_page=30", { headers: ghHeaders }).then((r) => r.ok ? JSON.parse(r.text) as { commit: { message: string }; sha: string }[] : []).catch(() => []),
+    fetchBoundedText("https://raw.githubusercontent.com/codewhale-hq/CodeWhale/main/CHANGELOG.md", { headers: agent }).then((r) => r.text).catch(() => ""),
+    withPublicFallback(env.GITHUB_TOKEN, (auth) => fetchBoundedText("https://api.github.com/repos/codewhale-hq/CodeWhale/commits?per_page=30", { headers: { ...agent, Accept: "application/vnd.github+json", ...auth } })).then((r) => r.ok ? JSON.parse(r.text) as { commit: { message: string }; sha: string }[] : []).catch(() => []),
     fetchBoundedText("https://codewhale.net/en", { headers: { "User-Agent": "codewhale-watch" } }).then((r) => r.text).catch(() => ""),
     fetchBoundedText("https://codewhale.net/en/docs", { headers: { "User-Agent": "codewhale-watch" } }).then((r) => r.text).catch(() => ""),
   ]);

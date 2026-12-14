@@ -1,5 +1,6 @@
 import { fetchBoundedText } from "./bounded-body";
 import type { PublishedReleaseFact } from "./facts";
+import { withPublicFallback } from "./github-auth";
 
 const REPOSITORIES = {
   terminal: "codewhale-hq/CodeWhale",
@@ -13,18 +14,20 @@ export async function fetchLatestPublishedRelease(
   if (process.env.NEXT_PHASE === "phase-production-build") return null;
   const repo = REPOSITORIES[channel];
   try {
-    const response = await fetchBoundedText(
-      `https://api.github.com/repos/${repo}/releases/latest`,
-      {
-        headers: {
-          Accept: "application/vnd.github+json",
-          "User-Agent": "codewhale-web",
-          "X-GitHub-Api-Version": "2022-11-28",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    const response = await withPublicFallback(token, (auth) =>
+      fetchBoundedText(
+        `https://api.github.com/repos/${repo}/releases/latest`,
+        {
+          headers: {
+            Accept: "application/vnd.github+json",
+            "User-Agent": "codewhale-web",
+            "X-GitHub-Api-Version": "2022-11-28",
+            ...auth,
+          },
+          next: { revalidate: 300 },
         },
-        next: { revalidate: 300 },
-      },
-      { timeoutMs: 5000, maxBytes: 128 * 1024 },
+        { timeoutMs: 5000, maxBytes: 128 * 1024 },
+      ),
     );
     if (!response.ok) return null;
     const release = JSON.parse(response.text) as Record<string, unknown> | null;

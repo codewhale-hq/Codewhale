@@ -26,6 +26,7 @@ import { pluralText } from "@/lib/i18n/plural";
 import { serializeJsonLd } from "@/lib/json-ld";
 import { RELEASED_CAPTURE_FRAMES, type ReleasedCaptureFrameId } from "@/lib/released-capture.generated";
 import { parseExclusions, repoActivityView, type ActivityPull } from "@/lib/repo-activity";
+import { freshRepoActivity, getRepoSnapshot } from "@/lib/repo-snapshot";
 import { buildSoftwareApplicationJsonLd } from "@/lib/software-application-schema";
 
 export const revalidate = 300;
@@ -144,7 +145,7 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
     ...(manyAgents?.state === "released" ? [plain("agents", manyAgents.name, `/${locale}${PART_DOC.manyAgents}`)] : []),
   ];
 
-  const activity = repoActivityView();
+  const activity = repoActivityView(freshRepoActivity(await getRepoSnapshot()));
   const merged = latestPerAccount(activity?.pulls ?? [], MERGED_ROWS);
   const accountForms = parseExclusions().confirmed ? contribute.mergedPeopleCount : contribute.mergedAccountsCount;
   const accounts = activity?.count != null ? pluralText(accountForms, activity.count, locale, chrome.dateLocale) : null;

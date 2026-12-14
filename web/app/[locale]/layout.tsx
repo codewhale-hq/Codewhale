@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import localFont from "next/font/local";
 import { notFound } from "next/navigation";
 import { Nav } from "@/components/nav";
+import { readRepoStatsSnapshot } from "@/lib/github";
+import { getRepoSnapshot } from "@/lib/repo-snapshot";
 import { Footer } from "@/components/footer";
 import { UsageCounting } from "@/components/usage-counting";
 import { desktopDownloads } from "@/lib/desktop-release";
@@ -84,7 +86,7 @@ export default async function LocaleLayout({
         <a href="#main-content" className="skip-link">
           {chrome.skipToContent}
         </a>
-        <Nav locale={locale} />
+        <Nav locale={locale} stats={readRepoStatsSnapshot(await getRepoSnapshot())} />
         <main id="main-content">{children}</main>
         <Footer locale={locale} />
         {/* Aggregate usage counting, on by default — see lib/telemetry. The

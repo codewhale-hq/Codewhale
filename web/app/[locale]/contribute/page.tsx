@@ -160,7 +160,7 @@ export default async function ContributePage({ params }: { params: Promise<{ loc
           </Section>
         ) : null}
 
-        {pulse.merged.length > 0 || pulse.faces.length > 0 ? (
+        {pulse.merged.length > 0 ? (
           <Section
             id="contribute-merged"
             layout="split"

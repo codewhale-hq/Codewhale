@@ -534,6 +534,15 @@ describe("no page links to a missing or gone route", () => {
 });
 
 describe("numbers from the build-time snapshot carry the date they were read", () => {
+  beforeEach(() => {
+    const { readAt } = JSON.parse(readFileSync(join(WEB, "data/repo-stats-snapshot.json"), "utf8")) as { readAt: string };
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse(readAt) + 60_000 });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it.each(LOCALES)("on the home page in %s", async (locale) => {
     const snapshot = JSON.parse(readFileSync(join(WEB, "data/repo-stats-snapshot.json"), "utf8")) as { readAt: string };
     const date = new Intl.DateTimeFormat(getChrome(locale).dateLocale, { dateStyle: "medium", timeZone: "UTC" }).format(new Date(snapshot.readAt));
