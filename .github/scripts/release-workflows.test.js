@@ -172,8 +172,8 @@ for (const [file, source] of fs.readdirSync(path.join(repoRoot, ".github/workflo
 const jobNames = (source) => [...source.matchAll(/^  [A-Za-z0-9_-]+:\n    name: (.+)$/gm)].map((m) => m[1]);
 assert.deepEqual(
   [...jobNames(ci), ...jobNames(ciSuite)].filter((name) => /^Test \(/.test(name) || name === "Lint"),
-  ["Lint"],
-  "ci.yml has one Lint job and no separate Test job",
+  ["Lint", "Test (windows-latest)"],
+  "ci.yml has one Lint job and the required Windows test gate",
 );
 
 const gates = ["safety-gate", "msrv", "test-ubuntu", "test-macos", "test-windows", "portable-boundaries", "npm-wrapper-smoke", "mobile-smoke"];
@@ -1282,6 +1282,15 @@ for (const job of ["Change detection", "Lint", "Shared-process tests"]) {
   assert.ok(ci.split("\n").includes(`    name: ${job}`), `ci.yml must still name the "${job}" job`);
   assert.ok(fullCiReceipt.includes(`"${job}"`), `require-full-ci-receipt.sh must check "${job}"`);
 }
+const requiredWindowsGate = jobBlock(ci, "test-windows-required");
+assert.match(requiredWindowsGate, /^    name: Test \(windows-latest\)\n/m, "ci.yml must publish the branch protection's required Windows check name");
+assert.match(requiredWindowsGate, /^    needs: \[changes, test-windows\]\n/m, "the required Windows gate must wait for change detection and the Windows test workflow");
+assert.match(jobIf(ci, "test-windows-required"), /always\(\)/, "the required Windows gate must run after a failed Windows test workflow");
+assert.match(
+  namedStep(requiredWindowsGate, "Require the Windows test workflow to pass"),
+  /WINDOWS_TEST_RESULT.*\n[\s\S]*if \[\[ "\$\{WINDOWS_TEST_RESULT\}" != "success" \]\]; then[\s\S]*exit 1/,
+  "the required Windows gate must fail unless the Windows workflow succeeded",
+);
 assert.match(ci, /^    name: Scoped test \(/m, "ci.yml must still name the Scoped test job");
 assert.match(ciSuite, /^    name: Suite check\n/m, "ci-test-suite.yml must still name the Suite check job");
 for (const os of ["ubuntu-latest", "macos-latest", "windows-latest"]) {
