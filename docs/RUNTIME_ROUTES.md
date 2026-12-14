@@ -244,6 +244,7 @@ registration index.
 | POST | `/v1/threads/{id}/notifications/prepare` |
 | GET / POST | `/v1/threads/{id}/patch-undo` |
 | GET | `/v1/threads/{id}/plan` |
+| PUT | `/v1/threads/{id}/pull-request` |
 | POST | `/v1/threads/{id}/read` |
 | GET | `/v1/threads/{id}/receipt` |
 | POST | `/v1/threads/{id}/resume` |
@@ -296,4 +297,4 @@ registration index.
 | GET / POST | `/v1/worktrees` |
 | POST | `/v1/worktrees/remove` |
 
-The source contains 276 distinct literal paths in this table.
+The source contains 277 distinct literal paths in this table.

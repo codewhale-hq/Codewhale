@@ -32669,3 +32669,121 @@ fn fleet_board_mailbox_messages_roundtrip_serde() {
     assert_eq!(decoded, msg);
     assert_eq!(decoded.agent_id(), "scout-1");
 }
+
+#[test]
+fn parent_outcome_obligation_survives_history_retention_until_posted() {
+    let tmp = tempdir().expect("tempdir");
+    let mut manager = SubAgentManager::new(tmp.path().to_path_buf(), 4);
+    manager.register_worker(make_worker_spec("owed-child", tmp.path().to_path_buf()));
+    manager
+        .settle_test_worker_for_parent_outcome(
+            "owed-child",
+            Some("thr_home"),
+            AgentWorkerStatus::Completed,
+            "done",
+        )
+        .expect("settle owed child");
+    for index in 0..=MAX_AGENT_WORKER_RECORDS {
+        let id = format!("settled-{index:03}");
+        manager.register_worker(make_worker_spec(&id, tmp.path().to_path_buf()));
+        manager.record_worker_event(&id, AgentWorkerStatus::Completed, None, None, None);
+    }
+    manager.register_worker(make_worker_spec("trigger", tmp.path().to_path_buf()));
+    let owed = manager
+        .get_worker_record("owed-child")
+        .expect("owed outcome record is retained");
+    assert!(owed.parent_outcome_due());
+    let terminal_seq = owed.terminal_seq().expect("terminal");
+    manager
+        .mark_parent_outcome_posted("owed-child", terminal_seq)
+        .expect("mark posted");
+    let posted = manager
+        .get_worker_record("owed-child")
+        .expect("still present");
+    assert!(!posted.parent_outcome_due());
+    assert_eq!(
+        posted.parent_outcome.as_ref().and_then(|o| o.posted_seq),
+        Some(terminal_seq)
+    );
+    for index in 0..4 {
+        let id = format!("later-{index}");
+        manager.register_worker(make_worker_spec(&id, tmp.path().to_path_buf()));
+        manager.record_worker_event(&id, AgentWorkerStatus::Completed, None, None, None);
+    }
+    assert!(manager.get_worker_record("owed-child").is_none());
+}
+
+#[test]
+fn parent_outcome_marker_is_optional_on_the_ledger_record() {
+    let tmp = tempdir().expect("tempdir");
+    let mut manager = SubAgentManager::new(tmp.path().to_path_buf(), 4);
+    manager.register_worker(make_worker_spec("legacy-child", tmp.path().to_path_buf()));
+    manager.record_worker_event(
+        "legacy-child",
+        AgentWorkerStatus::Completed,
+        None,
+        None,
+        None,
+    );
+    let record = manager.get_worker_record("legacy-child").expect("record");
+    let value = serde_json::to_value(&record).expect("serialize");
+    assert!(value.get("parent_outcome").is_none());
+    let restored: AgentWorkerRecord = serde_json::from_value(value).expect("legacy shape loads");
+    assert_eq!(restored.parent_outcome, None);
+    assert!(!restored.parent_outcome_due());
+}
+
+#[test]
+fn resumed_worker_owes_a_second_parent_outcome() {
+    let tmp = tempdir().expect("tempdir");
+    let mut manager = SubAgentManager::new(tmp.path().to_path_buf(), 4);
+    manager.register_worker(make_worker_spec("resumed-child", tmp.path().to_path_buf()));
+    manager
+        .settle_test_worker_for_parent_outcome(
+            "resumed-child",
+            Some("thr_home"),
+            AgentWorkerStatus::Completed,
+            "first",
+        )
+        .expect("first settle");
+    let first = manager
+        .get_worker_record("resumed-child")
+        .and_then(|record| record.terminal_seq())
+        .expect("first terminal");
+    manager
+        .mark_parent_outcome_posted("resumed-child", first)
+        .expect("post first");
+    manager
+        .settle_test_worker_for_parent_outcome(
+            "resumed-child",
+            None,
+            AgentWorkerStatus::Completed,
+            "repeat",
+        )
+        .expect("repeated terminal event");
+    assert!(
+        !manager
+            .get_worker_record("resumed-child")
+            .expect("record")
+            .parent_outcome_due(),
+        "a repeated terminal event is not a new outcome"
+    );
+    manager.record_worker_event(
+        "resumed-child",
+        AgentWorkerStatus::Running,
+        None,
+        None,
+        None,
+    );
+    manager
+        .settle_test_worker_for_parent_outcome(
+            "resumed-child",
+            None,
+            AgentWorkerStatus::Failed,
+            "second",
+        )
+        .expect("second settle");
+    let record = manager.get_worker_record("resumed-child").expect("record");
+    assert!(record.parent_outcome_due());
+    assert!(record.terminal_seq().expect("second terminal") > first);
+}

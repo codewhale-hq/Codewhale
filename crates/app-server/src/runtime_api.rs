@@ -1428,6 +1428,12 @@ struct ThreadSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     parent_thread_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    parent_edge_kind: Option<codewhale_engine::runtime_threads::thread_graph::ThreadGraphEdgeKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    whale_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pull_request: Option<codewhale_engine::runtime_threads::ThreadPullRequestRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     executor: Option<ThreadSummaryExecutor>,
     #[serde(skip_serializing_if = "Option::is_none")]
     environment: Option<codewhale_engine::runtime_threads::ThreadEnvironment>,
@@ -1763,6 +1769,8 @@ fn default_runtime_capabilities() -> RuntimeCapabilities {
         session_provider_keys: false,
         threads: true,
         thread_graph: true,
+        thread_child_outcomes: true,
+        thread_pull_request_refs: true,
         thread_create_idempotency: true,
         exact_route_thread_create: true,
         thread_idle_precondition: true,
@@ -3297,6 +3305,10 @@ pub fn build_router(state: RuntimeApiState) -> Router {
         .route("/v1/threads/{id}/fleet-runs", get(list_thread_fleet_runs))
         .route("/v1/threads/{id}/graph", get(get_thread_graph))
         .route(
+            "/v1/threads/{id}/pull-request",
+            axum::routing::put(put_thread_pull_request),
+        )
+        .route(
             "/v1/fleet/runs/{run_id}/workers",
             get(list_fleet_run_workers),
         )
@@ -4663,7 +4675,15 @@ async fn list_threads_summary(
             unread,
             child_count,
             session_id: thread.session_id,
+            parent_edge_kind: thread.parent_thread_id.as_ref().map(|_| {
+                thread.parent_edge_kind.map_or(
+                    codewhale_engine::runtime_threads::thread_graph::ThreadGraphEdgeKind::Unknown,
+                    Into::into,
+                )
+            }),
             parent_thread_id: thread.parent_thread_id,
+            whale_id: thread.whale_id,
+            pull_request: thread.pull_request,
             executor: thread.executor.map(|executor| ThreadSummaryExecutor {
                 kind: executor.kind,
                 agent_id: executor.agent_id,
@@ -11233,6 +11253,42 @@ async fn update_thread(
     {
         mobile.revoke_remote_session(&id);
     }
+    Ok(Json(thread))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThreadPullRequestBody {
+    url: String,
+    #[serde(default)]
+    repository: Option<String>,
+    #[serde(default)]
+    number: Option<u64>,
+    #[serde(default)]
+    state: Option<codewhale_engine::runtime_threads::ThreadPullRequestState>,
+    #[serde(default)]
+    head_sha: Option<String>,
+}
+
+async fn put_thread_pull_request(
+    State(state): State<RuntimeApiState>,
+    Path(id): Path<String>,
+    Json(body): Json<ThreadPullRequestBody>,
+) -> Result<Json<ThreadRecord>, ApiError> {
+    let pull_request = codewhale_engine::runtime_threads::ThreadPullRequestRef::from_github_url(
+        &body.url,
+        body.repository.as_deref(),
+        body.number,
+        body.state
+            .unwrap_or(codewhale_engine::runtime_threads::ThreadPullRequestState::Open),
+        body.head_sha.as_deref(),
+    )
+    .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let thread = state
+        .runtime_threads
+        .set_thread_pull_request(&id, pull_request)
+        .await
+        .map_err(map_thread_err)?;
     Ok(Json(thread))
 }
 

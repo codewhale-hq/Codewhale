@@ -1,6 +1,7 @@
 use super::*;
 use codewhale_app_server_protocol::runtime::watch_event::WatchEventReceipt;
 
+pub(crate) mod child_outcome;
 pub(super) mod external_agent;
 pub mod history;
 mod permission_rules;
@@ -1738,6 +1739,8 @@ pub struct UpdateThreadRequest {
     pub model_provider_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whale_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3521,6 +3524,8 @@ pub(super) struct RuntimeWorkerEventSink {
     pub(super) event_tx: broadcast::Sender<RuntimeEventRecord>,
     pub(super) notices: Arc<parking_lot::Mutex<HashMap<String, Vec<ActiveNotice>>>>,
     pub(super) owner: std::sync::Weak<RuntimeProcessOwnerLock>,
+    pub(super) network_policy: Option<Arc<codewhale_net::network_policy::NetworkPolicyDecider>>,
+    pub(super) child_outcomes: Arc<Mutex<()>>,
 }
 
 impl RuntimeWorkerEventSink {
@@ -9395,6 +9400,7 @@ impl RuntimeThreadManager {
             executor,
             environment: None,
             agent_preset,
+            pull_request: None,
         };
         let route_selection = req.route_selection;
         if let Some(operation_key) = req.operation_key {
@@ -10856,8 +10862,15 @@ impl RuntimeThreadManager {
             && req.model_provider_id.is_none()
             && req.route_selection.is_none()
             && req.agent_preset.is_none()
+            && req.whale_id.is_none()
         {
             bail!("At least one thread field is required");
+        }
+        if let Some(id) = req.whale_id.as_deref() {
+            anyhow::ensure!(
+                crate::saved_whales::valid_id(id) || id == "default",
+                "Invalid whale ID"
+            );
         }
         let preset_selection = match req.agent_preset.as_deref() {
             Some(preset_id) => {
@@ -11318,6 +11331,18 @@ impl RuntimeThreadManager {
                 );
             }
             let mut changes = serde_json::Map::new();
+            if let Some(whale_id) = req.whale_id.as_deref()
+                && thread.whale_id.as_deref() != Some(whale_id)
+            {
+                anyhow::ensure!(
+                    thread.whale_id.is_none()
+                        && thread.executor.is_none()
+                        && thread.parent_thread_id.is_none(),
+                    "whale_id can only be set once, on a root conversation"
+                );
+                thread.whale_id = Some(whale_id.to_string());
+                changes.insert("whale_id".to_string(), json!(whale_id));
+            }
             let policy_patch = if req.mode.is_some()
                 || req.permission_posture.is_some()
                 || req.auto_approve.is_some()
@@ -13030,6 +13055,7 @@ impl RuntimeThreadManager {
         forked.parent_thread_id = Some(source.id.clone());
         forked.origin = None;
         forked.parent_edge_kind = Some(super::ThreadEdgeKind::Fork);
+        forked.pull_request = None;
 
         let (source_turns, mut items_by_turn) = {
             let store = self.store.clone();
@@ -13700,6 +13726,7 @@ impl RuntimeThreadManager {
         forked.parent_thread_id = Some(source.id.clone());
         forked.origin = None;
         forked.parent_edge_kind = Some(super::ThreadEdgeKind::Fork);
+        forked.pull_request = None;
 
         // The fork keeps only the prefix it was cut at, in a document of its
         // own — see `bind_fork_to_own_session`.
@@ -18617,7 +18644,7 @@ source_usage_records: Default::default(),
         let active = Arc::downgrade(&self.active);
         let wake = self.event_reader_wake.clone();
         let stop = self.event_pump_stop.clone();
-        let sink = RuntimeWorkerEventSink {
+        let sink = Arc::new(RuntimeWorkerEventSink {
             thread_id: thread.id.clone(),
             workspace: thread.workspace.clone(),
             manager: engine.subagent_manager(),
@@ -18627,7 +18654,15 @@ source_usage_records: Default::default(),
             event_tx: self.event_tx.clone(),
             notices: self.notices.clone(),
             owner: Arc::downgrade(&self._process_owner_lock),
-        };
+            network_policy: self.read_config().network.clone().map(|policy| {
+                Arc::new(
+                    codewhale_net::network_policy::NetworkPolicyDecider::with_default_audit(
+                        codewhale_net::network_policy::NetworkPolicy::from(policy),
+                    ),
+                )
+            }),
+            child_outcomes: Arc::new(Mutex::new(())),
+        });
         let input_settlement = self.user_input_settlement(&thread.id);
         let allow_reactive_wake = !self.is_acp_host() && thread.executor.is_none();
         let weak_wake_manager = self.weak_wake_manager();
@@ -18635,6 +18670,7 @@ source_usage_records: Default::default(),
         let handle = engine.clone();
         let thread_id = thread.id.clone();
         let pump = tokio::spawn(async move {
+            sink.spawn_child_outcome_reconcile();
             'pump: loop {
                 let event = tokio::select! {
                     biased;
@@ -18711,6 +18747,7 @@ source_usage_records: Default::default(),
                             match signal {
                                 WakeTurnSignal::Started => {
                                     manager.async_wake_on_turn_started(&thread_id);
+                                    sink.spawn_child_outcome_reconcile();
                                 }
                                 WakeTurnSignal::Complete => {
                                     manager.async_wake_on_turn_complete(&thread_id);
@@ -18752,6 +18789,10 @@ source_usage_records: Default::default(),
                             break;
                         }
                     };
+                    if matches!(&event, EngineEvent::AgentComplete { owner_session_id, .. } if owner_session_id == &thread_id)
+                    {
+                        sink.spawn_child_outcome_reconcile();
+                    }
                     let owns_origin =
                         if let (Some(origin), Some(active)) = (origin, active.upgrade()) {
                             active
@@ -23220,6 +23261,12 @@ impl crate::tools::subagent::SubAgentThreadHost for RuntimeThreadSubagentHost {
                 .await?;
             Ok(thread.id)
         })
+    }
+
+    fn reports_child_outcomes(&self, parent_thread_id: &str) -> bool {
+        self.manager
+            .upgrade()
+            .is_some_and(|manager| manager.thread_reports_child_outcomes(parent_thread_id))
     }
 }
 

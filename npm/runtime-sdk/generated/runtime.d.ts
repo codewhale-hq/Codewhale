@@ -61,6 +61,8 @@ export type RuntimeCapabilities = {
   session_provider_keys: boolean
   threads: boolean
   thread_graph: boolean
+  thread_child_outcomes: boolean
+  thread_pull_request_refs: boolean
   thread_create_idempotency: boolean
   exact_route_thread_create: boolean
   thread_idle_precondition: boolean

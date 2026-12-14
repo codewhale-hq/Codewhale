@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A Whale home gets one report-back line when a session it delegated finishes, fails, stops or is interrupted, with the session, its summary and any pull request, posted exactly once even across a restart. Session lists now say whether a child was delegated, forked or run by Fleet, and a session can record its GitHub pull request (capabilities `thread_child_outcomes` and `thread_pull_request_refs`).
+
 ## [0.10.6] - 2026-12-13
 
 Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You can return to an unanswered question from Home, see what a worker finished before reaching its budget, and confirm which worker to stop on the Fleet board. Terminal and Desktop sign-in share the same local profile.

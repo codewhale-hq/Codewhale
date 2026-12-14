@@ -292,6 +292,306 @@ async fn host_output(
         .map_err(|_| ToolError::execution_failed(format!("{label} output was not UTF-8")))
 }
 
+const BRANCH_PULL_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BranchPullRequestLookup {
+    Found(crate::runtime_threads::ThreadPullRequestRef),
+    None,
+    Unavailable,
+    Skipped,
+}
+
+impl BranchPullRequestLookup {
+    pub(crate) const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Found(_) => "found",
+            Self::None => "none",
+            Self::Unavailable => "unavailable",
+            Self::Skipped => "skipped",
+        }
+    }
+}
+
+pub(crate) fn github_repository_from_remote(remote: &str) -> Option<String> {
+    let remote = remote.trim();
+    let path = if let Some(rest) = remote.strip_prefix("git@github.com:") {
+        rest.to_string()
+    } else {
+        let url = url::Url::parse(remote).ok()?;
+        if !matches!(url.scheme(), "https" | "ssh")
+            || !url
+                .host_str()
+                .is_some_and(|host| host.eq_ignore_ascii_case("github.com"))
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return None;
+        }
+        url.path().to_string()
+    };
+    let path = path.trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let parts = path.split('/').collect::<Vec<_>>();
+    match parts.as_slice() {
+        [owner, name]
+            if !owner.is_empty()
+                && !name.is_empty()
+                && owner.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) =>
+        {
+            Some(format!("{owner}/{name}"))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn branch_pull_request_skipped(
+    branch: &str,
+    parent_branch: Option<&str>,
+    default_branch: Option<&str>,
+) -> bool {
+    branch.is_empty()
+        || branch == "HEAD"
+        || branch.starts_with('-')
+        || matches!(branch, "main" | "master")
+        || parent_branch == Some(branch)
+        || default_branch == Some(branch)
+}
+
+pub(crate) fn parse_branch_pull_request(
+    text: &str,
+    repository: &str,
+) -> anyhow::Result<Option<crate::runtime_threads::ThreadPullRequestRef>> {
+    use crate::runtime_threads::{ThreadPullRequestRef, ThreadPullRequestState};
+    let rows: Vec<Value> = serde_json::from_str(text)?;
+    let Some(row) = rows.first() else {
+        return Ok(None);
+    };
+    let number = row
+        .get("number")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| anyhow::anyhow!("gh pull request number is missing"))?;
+    let url = row
+        .get("url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("gh pull request url is missing"))?;
+    let draft = row.get("isDraft").and_then(Value::as_bool).unwrap_or(false);
+    let state = match row.get("state").and_then(Value::as_str) {
+        Some(state) if state.eq_ignore_ascii_case("open") && draft => ThreadPullRequestState::Draft,
+        Some(state) if state.eq_ignore_ascii_case("open") => ThreadPullRequestState::Open,
+        Some(state) if state.eq_ignore_ascii_case("merged") => ThreadPullRequestState::Merged,
+        Some(state) if state.eq_ignore_ascii_case("closed") => ThreadPullRequestState::Closed,
+        _ => anyhow::bail!("gh pull request state is unknown"),
+    };
+    ThreadPullRequestRef::from_github_url(
+        url,
+        Some(repository),
+        Some(number),
+        state,
+        row.get("headRefOid").and_then(Value::as_str),
+    )
+    .map(Some)
+}
+
+async fn bounded_git_line(workspace: &std::path::Path, args: &[&str]) -> Option<String> {
+    let mut command = codewhale_dependencies::Git::tokio_command()?;
+    command.args(args).current_dir(workspace);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let timer = cancel.clone();
+    let guard = tokio::spawn(async move {
+        tokio::time::sleep(BRANCH_PULL_REQUEST_TIMEOUT).await;
+        timer.cancel();
+    });
+    let output = host_output(&mut command, &[], &cancel, "Git repository inspection").await;
+    guard.abort();
+    output
+        .ok()
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty())
+}
+
+pub(crate) async fn lookup_branch_pull_request(
+    workspace: &std::path::Path,
+    parent_workspace: &std::path::Path,
+    network_policy: Option<&codewhale_net::network_policy::NetworkPolicyDecider>,
+) -> BranchPullRequestLookup {
+    use codewhale_net::network_policy::Decision;
+    let Some(branch) = bounded_git_line(workspace, &["rev-parse", "--abbrev-ref", "HEAD"]).await
+    else {
+        return BranchPullRequestLookup::Skipped;
+    };
+    let parent_branch =
+        bounded_git_line(parent_workspace, &["rev-parse", "--abbrev-ref", "HEAD"]).await;
+    let default_branch = bounded_git_line(
+        workspace,
+        &[
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "refs/remotes/origin/HEAD",
+        ],
+    )
+    .await
+    .map(|name| name.trim_start_matches("origin/").to_string());
+    if branch_pull_request_skipped(&branch, parent_branch.as_deref(), default_branch.as_deref()) {
+        return BranchPullRequestLookup::Skipped;
+    }
+    let Some(repository) = bounded_git_line(workspace, &["remote", "get-url", "origin"])
+        .await
+        .as_deref()
+        .and_then(github_repository_from_remote)
+    else {
+        return BranchPullRequestLookup::Skipped;
+    };
+    if network_policy
+        .is_some_and(|policy| policy.evaluate("github.com", "github") != Decision::Allow)
+    {
+        return BranchPullRequestLookup::Unavailable;
+    }
+    let mut command = if let Ok(binary) =
+        std::env::var("CODEWHALE_GH_BIN").or_else(|_| std::env::var("DEEPSEEK_GH_BIN"))
+    {
+        tokio::process::Command::new(binary)
+    } else {
+        match codewhale_dependencies::Gh::tokio_command() {
+            Some(command) => command,
+            None => return BranchPullRequestLookup::Unavailable,
+        }
+    };
+    codewhale_util::utils::suppress_tokio_console_window(&mut command);
+    command
+        .args([
+            "pr",
+            "list",
+            "--head",
+            &branch,
+            "--state",
+            "all",
+            "--limit",
+            "1",
+            "--json",
+            "number,url,state,isDraft,headRefOid",
+            "--repo",
+            &format!("github.com/{repository}"),
+        ])
+        .env("GH_HOST", "github.com")
+        .env_remove("GH_REPO")
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_PAGER", "cat")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .current_dir(workspace);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let timer = cancel.clone();
+    let guard = tokio::spawn(async move {
+        tokio::time::sleep(BRANCH_PULL_REQUEST_TIMEOUT).await;
+        timer.cancel();
+    });
+    let output = host_output(&mut command, &[], &cancel, "GitHub").await;
+    guard.abort();
+    match output
+        .ok()
+        .map(|text| parse_branch_pull_request(&text, &repository))
+    {
+        Some(Ok(Some(pull_request))) => BranchPullRequestLookup::Found(pull_request),
+        Some(Ok(None)) => BranchPullRequestLookup::None,
+        _ => BranchPullRequestLookup::Unavailable,
+    }
+}
+
+#[cfg(test)]
+mod branch_pull_request_tests {
+    use super::*;
+    use crate::runtime_threads::ThreadPullRequestState;
+
+    #[test]
+    fn github_remote_forms_resolve_to_one_repository() {
+        for remote in [
+            "git@github.com:octo/widgets.git",
+            "https://github.com/octo/widgets",
+            "https://github.com/octo/widgets.git",
+            "ssh://git@github.com/octo/widgets.git",
+        ] {
+            assert_eq!(
+                github_repository_from_remote(remote).as_deref(),
+                Some("octo/widgets"),
+                "{remote}"
+            );
+        }
+        for remote in [
+            "https://gitlab.com/octo/widgets.git",
+            "https://github.com/octo",
+            "https://user:secret@github.com/octo/widgets.git",
+            "file:///tmp/widgets",
+            "https://github.com/octo/widgets/extra",
+        ] {
+            assert_eq!(github_repository_from_remote(remote), None, "{remote}");
+        }
+    }
+
+    #[test]
+    fn branch_skip_rules_refuse_default_and_parent_branches() {
+        assert!(branch_pull_request_skipped("main", None, None));
+        assert!(branch_pull_request_skipped("master", None, None));
+        assert!(branch_pull_request_skipped("HEAD", None, None));
+        assert!(branch_pull_request_skipped("trunk", None, Some("trunk")));
+        assert!(branch_pull_request_skipped(
+            "feature/x",
+            Some("feature/x"),
+            Some("main")
+        ));
+        assert!(!branch_pull_request_skipped(
+            "codewhale/child-1",
+            Some("feature/x"),
+            Some("main")
+        ));
+    }
+
+    #[test]
+    fn gh_pull_request_json_maps_state_and_validates_identity() {
+        let sha = "a".repeat(40);
+        let open = format!(
+            r#"[{{"number":43,"url":"https://github.com/octo/widgets/pull/43","state":"OPEN","isDraft":true,"headRefOid":"{sha}"}}]"#
+        );
+        let parsed = parse_branch_pull_request(&open, "octo/widgets")
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed.number, 43);
+        assert_eq!(parsed.repository, "octo/widgets");
+        assert_eq!(parsed.url, "https://github.com/octo/widgets/pull/43");
+        assert_eq!(parsed.state, ThreadPullRequestState::Draft);
+        assert_eq!(parsed.head_sha.as_deref(), Some(sha.as_str()));
+        for (state, draft, expected) in [
+            ("OPEN", false, ThreadPullRequestState::Open),
+            ("MERGED", false, ThreadPullRequestState::Merged),
+            ("CLOSED", false, ThreadPullRequestState::Closed),
+        ] {
+            let text = format!(
+                r#"[{{"number":7,"url":"https://github.com/octo/widgets/pull/7","state":"{state}","isDraft":{draft}}}]"#
+            );
+            assert_eq!(
+                parse_branch_pull_request(&text, "octo/widgets")
+                    .unwrap()
+                    .unwrap()
+                    .state,
+                expected
+            );
+        }
+        assert_eq!(
+            parse_branch_pull_request("[]", "octo/widgets").unwrap(),
+            None
+        );
+        let foreign = r#"[{"number":7,"url":"https://github.com/other/repo/pull/7","state":"OPEN","isDraft":false}]"#;
+        assert!(parse_branch_pull_request(foreign, "octo/widgets").is_err());
+        let mismatched = r#"[{"number":8,"url":"https://github.com/octo/widgets/pull/7","state":"OPEN","isDraft":false}]"#;
+        assert!(parse_branch_pull_request(mismatched, "octo/widgets").is_err());
+        assert!(parse_branch_pull_request("not json", "octo/widgets").is_err());
+    }
+}
+
 #[cfg(all(test, unix))]
 mod host_tests {
     use super::*;

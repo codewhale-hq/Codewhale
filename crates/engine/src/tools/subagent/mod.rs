@@ -1110,6 +1110,15 @@ pub struct AgentWorkerRecord {
     pub parked_at_turn_end: bool,
     #[serde(default)]
     pub events: VecDeque<AgentWorkerEvent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_outcome: Option<ParentOutcomeObligation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ParentOutcomeObligation {
+    pub parent_thread_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posted_seq: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -1198,8 +1207,38 @@ impl AgentWorkerRecord {
             steps_taken: 0,
             parked_at_turn_end: false,
             events: VecDeque::new(),
+            parent_outcome: None,
         }
     }
+
+    #[must_use]
+    pub fn terminal_seq(&self) -> Option<u64> {
+        if !self.status.is_terminal() {
+            return None;
+        }
+        Some(
+            self.events
+                .iter()
+                .rev()
+                .take_while(|event| event.status.is_terminal())
+                .last()
+                .map_or(0, |event| event.seq),
+        )
+    }
+
+    #[must_use]
+    pub fn parent_outcome_due(&self) -> bool {
+        let Some(obligation) = self.parent_outcome.as_ref() else {
+            return false;
+        };
+        self.status.is_terminal()
+            && obligation.posted_seq.is_none_or(|posted| {
+                self.events
+                    .iter()
+                    .any(|event| event.seq > posted && !event.status.is_terminal())
+            })
+    }
+
     fn prepared_attempt(&self, spec: AgentWorkerSpec, sequence: &mut u64, now_ms: u64) -> Self {
         let generation = spec
             .launch_manifest
@@ -4557,6 +4596,52 @@ impl SubAgentManager {
         self.thread_host.clone()
     }
 
+    pub fn mark_parent_outcome_posted(&mut self, worker_id: &str, terminal_seq: u64) -> Result<()> {
+        self.with_store_transaction(|manager| {
+            if !manager.owns_store_record(worker_id) {
+                return Ok(());
+            }
+            let Some(obligation) = manager
+                .worker_records
+                .get_mut(worker_id)
+                .and_then(|record| record.parent_outcome.as_mut())
+            else {
+                return Ok(());
+            };
+            if obligation
+                .posted_seq
+                .is_some_and(|posted| posted >= terminal_seq)
+            {
+                return Ok(());
+            }
+            obligation.posted_seq = Some(terminal_seq);
+            manager.persist_state_synchronously()
+        })
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn settle_test_worker_for_parent_outcome(
+        &mut self,
+        worker_id: &str,
+        parent_thread_id: Option<&str>,
+        status: AgentWorkerStatus,
+        summary: &str,
+    ) -> Result<()> {
+        self.with_store_transaction(|manager| {
+            if let Some(record) = manager.worker_records.get_mut(worker_id) {
+                if let Some(parent) = parent_thread_id {
+                    record.parent_outcome = Some(ParentOutcomeObligation {
+                        parent_thread_id: parent.to_string(),
+                        posted_seq: None,
+                    });
+                }
+                record.result_summary = Some(summary.to_string());
+            }
+            manager.record_worker_event(worker_id, status, Some(summary.to_string()), None, None);
+            manager.persist_state_synchronously()
+        })
+    }
+
     pub fn set_worker_runtime_thread_id(&mut self, agent_id: &str, thread_id: String) {
         if let Some(record) = self.worker_records.get_mut(agent_id) {
             record.runtime_thread_id = Some(thread_id);
@@ -7291,6 +7376,7 @@ impl SubAgentManager {
                     self.owns_store_record(id)
                         && record.prepared_generation.is_none()
                         && !record.recovery_interrupted
+                        && !record.parent_outcome_due()
                         && !lineage_records.contains(id)
                         && !self.agent_has_retained_activation(id)
                         && !self
@@ -11207,9 +11293,21 @@ impl SubAgentManager {
         } else {
             None
         };
+        let parent_outcome = (runtime.spawn_depth == 1
+            && options.workflow_run_id.is_none()
+            && !runtime.context.state_namespace.is_empty()
+            && self
+                .thread_host
+                .as_ref()
+                .is_some_and(|host| host.reports_child_outcomes(&runtime.context.state_namespace)))
+        .then(|| ParentOutcomeObligation {
+            parent_thread_id: runtime.context.state_namespace.clone(),
+            posted_seq: None,
+        });
         let durable_registration = public_child_id.is_some()
             || options.reserved_agent_id.is_some()
             || write_capable
+            || parent_outcome.is_some()
             || runtime_origin_turn_id.is_some()
             || continuation_from.is_some()
             || origin
@@ -11445,6 +11543,9 @@ impl SubAgentManager {
             precomputed_delivery_evidence,
             runtime_origin_turn_id,
         );
+        if let Some(record) = self.worker_records.get_mut(&agent_id) {
+            record.parent_outcome = parent_outcome;
+        }
         self.install_worker_origin(&agent_id, origin);
 
         // Shared-workspace writers may execute only after their exact worker
@@ -19182,6 +19283,10 @@ pub trait SubAgentThreadHost: Send + Sync {
         &self,
         reg: SubAgentThreadRegistration,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send>>;
+
+    fn reports_child_outcomes(&self, _parent_thread_id: &str) -> bool {
+        false
+    }
 }
 
 /// Run synchronous spawn preparation (file reads, git) on the blocking pool.
