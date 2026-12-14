@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:6e4e4480960f -->
+<!-- source: README.md sha256:4703743b3c8c -->
 <div align="center">
 
 <picture>
@@ -24,9 +24,9 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 [English](../../README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [Tiếng Việt](README.vi.md) · [Bahasa Indonesia](README.id.md) · [한국어](README.ko-KR.md) · [Español](README.es-419.md) · [Português](README.pt-BR.md) · [Русский](README.ru.md) · [Українська](README.uk.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [繁體中文](README.zh-TW.md) · [Türkçe](README.tr.md) · [Italiano](README.it.md) · [Polski](README.pl.md) · [العربية](README.ar.md) · [Català](README.ca.md)
 
-<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="लोकल Ollama (qwen3:4b) पर एक असली कार्य के बाद टर्मिनल में Codewhale v0.10.4: इसने ls.py को संपादित किया, python3 -m unittest -v test_ls.py चलाने से पहले अनुमति का इंतज़ार किया, 2 पास होने वाले टेस्ट चलाए और परिणाम बताया।">
+<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="StepFun (step-5) पर एक असली कार्य के बाद टर्मिनल में Codewhale v0.10.5: इसने ls.py को संपादित किया, python3 -m unittest -v test_ls.py चलाने से पहले अनुमति का इंतज़ार किया, 2 पास होने वाले टेस्ट चलाए और परिणाम बताया।">
 
-<sub>Accept Edits मोड में लोकल Ollama (qwen3:4b) चलाते हुए प्रकाशित Codewhale v0.10.4 (48669ad108fa) पर वास्तविक सत्र।</sub>
+<sub>Accept Edits मोड में StepFun पर step-5 चलाते हुए प्रकाशित Codewhale v0.10.5 (fbfb04730783) पर वास्तविक सत्र।</sub>
 
 </div>
 

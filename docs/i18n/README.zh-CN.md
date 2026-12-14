@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:6e4e4480960f -->
+<!-- source: README.md sha256:4703743b3c8c -->
 <div align="center">
 
 <picture>
@@ -26,9 +26,9 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 <sub>本翻译为机器草稿，尚未经母语者审校。</sub>
 
-<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="Codewhale v0.10.4 在终端中运行本地 Ollama (qwen3:4b) 完成真实任务后的界面：它编辑了 ls.py，在运行 python3 -m unittest -v test_ls.py 前等待批准，2 项测试全部通过并汇报了结果。">
+<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="Codewhale v0.10.5 在终端中使用 StepFun (step-5) 完成真实任务后的界面：它编辑了 ls.py，在运行 python3 -m unittest -v test_ls.py 前等待批准，2 项测试全部通过并汇报了结果。">
 
-<sub>在已发布的 Codewhale v0.10.4 (48669ad108fa) 上使用本地 Ollama (qwen3:4b) 以 Accept Edits 模式运行的真实会话。</sub>
+<sub>在已发布的 Codewhale v0.10.5 (fbfb04730783) 上使用 StepFun 的 step-5 以 Accept Edits 模式运行的真实会话。</sub>
 
 </div>
 

@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:6e4e4480960f -->
+<!-- source: README.md sha256:4703743b3c8c -->
 <div align="center">
 
 <picture>
@@ -24,9 +24,9 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 [English](../../README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [Tiếng Việt](README.vi.md) · [Bahasa Indonesia](README.id.md) · [한국어](README.ko-KR.md) · [Español](README.es-419.md) · [Português](README.pt-BR.md) · [Русский](README.ru.md) · [Українська](README.uk.md) · Français · [Deutsch](README.de.md) · [繁體中文](README.zh-TW.md) · [हिन्दी](README.hi.md) · [Türkçe](README.tr.md) · [Italiano](README.it.md) · [Polski](README.pl.md) · [العربية](README.ar.md) · [Català](README.ca.md)
 
-<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="Codewhale v0.10.4 dans un terminal après une tâche réelle avec Ollama local (qwen3:4b) : il a modifié ls.py, demandé confirmation avant d’exécuter python3 -m unittest -v test_ls.py, exécuté 2 tests réussis et présenté le résultat.">
+<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="Codewhale v0.10.5 dans un terminal après une tâche réelle avec StepFun (step-5) : il a modifié ls.py, demandé confirmation avant d’exécuter python3 -m unittest -v test_ls.py, exécuté 2 tests réussis et présenté le résultat.">
 
-<sub>Session réelle sur la version publiée Codewhale v0.10.4 (48669ad108fa) avec Ollama local (qwen3:4b) en mode Accept Edits.</sub>
+<sub>Session réelle sur la version publiée Codewhale v0.10.5 (fbfb04730783) avec step-5 sur StepFun en mode Accept Edits.</sub>
 
 </div>
 

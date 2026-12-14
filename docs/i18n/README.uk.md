@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:6e4e4480960f -->
+<!-- source: README.md sha256:4703743b3c8c -->
 <div align="center">
 
 <picture>
@@ -24,9 +24,9 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 [English](../../README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [Tiếng Việt](README.vi.md) · [Bahasa Indonesia](README.id.md) · [한국어](README.ko-KR.md) · [Español](README.es-419.md) · [Português](README.pt-BR.md) · [Русский](README.ru.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [繁體中文](README.zh-TW.md) · [हिन्दी](README.hi.md) · [Türkçe](README.tr.md) · [Italiano](README.it.md) · [Polski](README.pl.md) · [العربية](README.ar.md) · [Català](README.ca.md)
 
-<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="Codewhale v0.10.4 у терміналі після реального завдання на локальній Ollama (qwen3:4b): відредагував ls.py, запросив підтвердження перед запуском python3 -m unittest -v test_ls.py, виконав 2 успішні тести та повідомив результат.">
+<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="Codewhale v0.10.5 у терміналі після реального завдання на StepFun (step-5): відредагував ls.py, запросив підтвердження перед запуском python3 -m unittest -v test_ls.py, виконав 2 успішні тести та повідомив результат.">
 
-<sub>Реальний сеанс на опублікованому Codewhale v0.10.4 (48669ad108fa) із локальною Ollama (qwen3:4b) у режимі Accept Edits.</sub>
+<sub>Реальний сеанс на опублікованому Codewhale v0.10.5 (fbfb04730783) із моделлю step-5 на StepFun у режимі Accept Edits.</sub>
 
 </div>
 

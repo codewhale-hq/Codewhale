@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:6e4e4480960f -->
+<!-- source: README.md sha256:4703743b3c8c -->
 <div align="center">
 
 <picture>
@@ -24,9 +24,9 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 [English](../../README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [Tiếng Việt](README.vi.md) · [Bahasa Indonesia](README.id.md) · [한국어](README.ko-KR.md) · [Español](README.es-419.md) · [Português](README.pt-BR.md) · [Русский](README.ru.md) · [Українська](README.uk.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [繁體中文](README.zh-TW.md) · [हिन्दी](README.hi.md) · [Türkçe](README.tr.md) · [Italiano](README.it.md) · [العربية](README.ar.md) · [Català](README.ca.md)
 
-<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="Codewhale v0.10.4 w terminalu po rzeczywistym zadaniu na lokalnym Ollama (qwen3:4b): edytował ls.py, poczekał na zatwierdzenie przed uruchomieniem python3 -m unittest -v test_ls.py, uruchomił 2 przechodzące testy i zwrócił wynik.">
+<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="Codewhale v0.10.5 w terminalu po rzeczywistym zadaniu na StepFun (step-5): edytował ls.py, poczekał na zatwierdzenie przed uruchomieniem python3 -m unittest -v test_ls.py, uruchomił 2 przechodzące testy i zwrócił wynik.">
 
-<sub>Rzeczywista sesja w opublikowanym Codewhale v0.10.4 (48669ad108fa) na lokalnym Ollama (qwen3:4b) w trybie Accept Edits.</sub>
+<sub>Rzeczywista sesja w opublikowanym Codewhale v0.10.5 (fbfb04730783) z modelem step-5 w StepFun w trybie Accept Edits.</sub>
 
 </div>
 

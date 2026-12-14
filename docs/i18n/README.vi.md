@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:6e4e4480960f -->
+<!-- source: README.md sha256:4703743b3c8c -->
 <div align="center">
 
 <picture>
@@ -26,9 +26,9 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 <sub>Bản dịch này là bản nháp do máy dịch và chưa được người bản ngữ xem lại.</sub>
 
-<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="Codewhale v0.10.4 trong terminal sau một tác vụ thật trên Ollama cục bộ (qwen3:4b): sửa ls.py, chờ phê duyệt trước khi chạy python3 -m unittest -v test_ls.py, chạy 2 bài kiểm thử đạt và báo cáo kết quả.">
+<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="Codewhale v0.10.5 trong terminal sau một tác vụ thật trên StepFun (step-5): sửa ls.py, chờ phê duyệt trước khi chạy python3 -m unittest -v test_ls.py, chạy 2 bài kiểm thử đạt và báo cáo kết quả.">
 
-<sub>Phiên làm việc thật trên bản phát hành Codewhale v0.10.4 (48669ad108fa) chạy Ollama cục bộ (qwen3:4b) ở chế độ Accept Edits.</sub>
+<sub>Phiên làm việc thật trên bản phát hành Codewhale v0.10.5 (fbfb04730783) chạy step-5 trên StepFun ở chế độ Accept Edits.</sub>
 
 </div>
 

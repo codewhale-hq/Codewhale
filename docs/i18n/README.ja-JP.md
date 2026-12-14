@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:6e4e4480960f -->
+<!-- source: README.md sha256:4703743b3c8c -->
 <div align="center">
 
 <picture>
@@ -26,9 +26,9 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 <sub>この翻訳は機械翻訳による下書きで、ネイティブによるレビューはまだありません。</sub>
 
-<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="ローカル Ollama (qwen3:4b) で実際のタスクを完了したターミナルの Codewhale v0.10.4：ls.py を編集し、python3 -m unittest -v test_ls.py の実行前に承認を待ち、2 件のテストに合格して結果を報告しています。">
+<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="StepFun (step-5) で実際のタスクを完了したターミナルの Codewhale v0.10.5：ls.py を編集し、python3 -m unittest -v test_ls.py の実行前に承認を待ち、2 件のテストに合格して結果を報告しています。">
 
-<sub>公開版 Codewhale v0.10.4 (48669ad108fa) でローカル Ollama (qwen3:4b) を Accept Edits モードで実行した実際のセッション。</sub>
+<sub>公開版 Codewhale v0.10.5 (fbfb04730783) で StepFun の step-5 を Accept Edits モードで実行した実際のセッション。</sub>
 
 </div>
 

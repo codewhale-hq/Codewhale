@@ -66,26 +66,26 @@ export const APP_COPY = {
 
   shotsHeading: { en: "What the desktop app looks like", zh: "桌面应用长什么样" },
   shotsScope: {
-    en: "These screens come from a development build of the desktop app running the published 0.10.4 engine and a real model, DeepSeek V4.1 Flash. The released app can differ in detail.",
-    zh: "以下画面来自桌面应用的开发版本，运行的是已发布的 0.10.4 引擎和真实模型 DeepSeek V4.1 Flash。正式发布的应用在细节上可能有所不同。",
+    en: "These screens come from the released 0.10.5 desktop app for macOS, running its bundled engine and a real model, step-5 through StepFun.",
+    zh: "以下画面来自已发布的 macOS 版 0.10.5 桌面应用，运行其内置引擎和真实模型：通过 StepFun 使用 step-5。",
   },
   shots: [
     {
       file: "review",
       alt: {
-        en: "The desktop app with the session list on the left, a finished task in the middle that explains the cause and the fix and reports 3 passed, and on the right the review panel showing the change to core.py with Mark this diff reviewed and Commit and history.",
-        zh: "桌面应用：左侧是会话列表，中间是一项已完成的任务，说明了原因和修复并报告 3 个测试通过；右侧审阅面板显示对 core.py 的修改，以及“标记此差异已审阅”和“提交与历史”。",
+        en: "The desktop app with the session list on the left, a finished task in the middle that explains the cause and the fix and shows 3 tests passing, and on the right the review panel showing the change to core.py with Stage, Discard, Viewed, and Commit and history.",
+        zh: "桌面应用：左侧是会话列表，中间是一项已完成的任务，说明了原因和修复并显示 3 个测试通过；右侧审阅面板显示对 core.py 的修改，以及 Stage、Discard、Viewed 和 Commit and history。",
       },
       caption: {
-        en: "A finished task with its change open in the review panel. You can mark the diff reviewed and commit from the same panel.",
-        zh: "一项已完成的任务，修改在审阅面板中打开。你可以在同一面板中标记差异已审阅并提交。",
+        en: "A finished task with its change open in the review panel. You can stage the change, mark it viewed and commit from the same panel.",
+        zh: "一项已完成的任务，修改在审阅面板中打开。你可以在同一面板中暂存修改、标记为已查看并提交。",
       },
     },
     {
       file: "approval",
       alt: {
-        en: "The desktop app asking to run python3 -m pytest on tests/test_core.py, with Allow and Deny, while a task to fix a failing test in tally/core.py works in Accept Edits.",
-        zh: "桌面应用请求运行针对 tests/test_core.py 的 python3 -m pytest，提供 Allow 和 Deny 按钮；一项修复 tally/core.py 中失败测试的任务正在 Accept Edits 模式下进行。",
+        en: "The desktop app asking to run python3 -m unittest on tests/test_core.py, with Allow and Deny, after a task to fix a failing test edited tally/core.py in Accept Edits.",
+        zh: "桌面应用请求运行针对 tests/test_core.py 的 python3 -m unittest，提供 Allow 和 Deny 按钮；此前，一项修复失败测试的任务已在 Accept Edits 模式下修改了 tally/core.py。",
       },
       caption: {
         en: "Accept Edits lets most file edits through without asking; the test command waits for your answer with the exact command in view.",
@@ -106,8 +106,8 @@ export const APP_COPY = {
     {
       file: "sessions",
       alt: {
-        en: "The desktop app with four sessions in the tally folder, two marked Needs you, and the open session showing its finished three-point explanation of the project.",
-        zh: "桌面应用中 tally 文件夹下的四个会话，其中两个标记为 Needs you；打开的会话显示它已完成的三点项目说明。",
+        en: "The desktop app with five sessions in the tally folder, grouped as Needs you, Ready and Idle, two of them marked Needs you, and the open session showing its finished three-point explanation of the project.",
+        zh: "桌面应用中 tally 文件夹下的五个会话，按 Needs you、Ready 和 Idle 分组，其中两个标记为 Needs you；打开的会话显示它已完成的三点项目说明。",
       },
       caption: {
         en: "Several sessions work in the same folder, and the list shows which ones need you.",

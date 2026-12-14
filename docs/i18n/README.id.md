@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:6e4e4480960f -->
+<!-- source: README.md sha256:4703743b3c8c -->
 <div align="center">
 
 <picture>
@@ -26,9 +26,9 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 <sub>Terjemahan ini adalah draf mesin yang belum ditinjau oleh penutur asli.</sub>
 
-<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="Codewhale v0.10.4 di terminal setelah tugas nyata dengan Ollama lokal (qwen3:4b): menyunting ls.py, menunggu persetujuan sebelum menjalankan python3 -m unittest -v test_ls.py, lulus 2 tes, dan melaporkan hasilnya.">
+<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="Codewhale v0.10.5 di terminal setelah tugas nyata dengan StepFun (step-5): menyunting ls.py, menunggu persetujuan sebelum menjalankan python3 -m unittest -v test_ls.py, lulus 2 tes, dan melaporkan hasilnya.">
 
-<sub>Sesi nyata pada rilis Codewhale v0.10.4 (48669ad108fa) yang menjalankan Ollama lokal (qwen3:4b) dalam mode Accept Edits.</sub>
+<sub>Sesi nyata pada rilis Codewhale v0.10.5 (fbfb04730783) yang menjalankan step-5 di StepFun dalam mode Accept Edits.</sub>
 
 </div>
 

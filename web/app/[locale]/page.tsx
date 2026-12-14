@@ -44,8 +44,8 @@ const SESSION_STEPS = [
 ] as const satisfies readonly { key: string; name: keyof HomeDict; summary: keyof HomeDict }[];
 const SESSION_OPENS_ON = 3;
 const PROVIDER_ROWS = [7, 17] as const;
-const RECEIPT_ROWS_WIDE = [6, 37] as const;
-const RECEIPT_ROWS_NARROW = [2, 34] as const;
+const RECEIPT_ROWS_WIDE = [17, 37] as const;
+const RECEIPT_ROWS_NARROW = [11, 34] as const;
 const MERGED_ROWS = 8;
 const AGENT_ROLES = [
   { name: "explore", text: "agentRoleExplore" },

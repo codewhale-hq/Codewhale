@@ -29,7 +29,11 @@ describe("/app copy", () => {
   });
 
   it("pairs every capture with alt text and a caption, under a scope that names the build and the model", () => {
-    expect(APP_COPY.shotsScope.en).toContain("development build of the desktop app");
+    const captured = /Codewhale Desktop (\d+\.\d+\.\d+) for macOS, the published build/.exec(desktopMedia.capture.surface)?.[1];
+    expect(captured).toBeTruthy();
+    expect(APP_COPY.shotsScope.en).toContain(`released ${captured} desktop app`);
+    expect(APP_COPY.shotsScope.zh).toContain(captured);
+    expect(APP_COPY.shotsScope.en).not.toContain("development build");
     expect(APP_COPY.shotsScope.en).toContain(desktopMedia.capture.provider);
     for (const shot of APP_COPY.shots) {
       expect(shot.alt.en.length).toBeGreaterThan(40);

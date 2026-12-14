@@ -65,4 +65,12 @@ if (captured !== latest.tag) {
     `media freshness: the home terminal frames come from ${captured ?? `an unpublished build (${provenance.binary?.version_line})`}, and the latest published release is ${latest.tag}. Re-capture them from ${latest.tag} when it is the release the site describes.`,
   );
 }
+const desktopRelease = JSON.parse(readFileSync(path.join(webRoot, "data/desktop-published-release.json"), "utf8"));
+const desktopMedia = JSON.parse(readFileSync(path.join(webRoot, "data/desktop-media.json"), "utf8"));
+const shot = /Codewhale Desktop (\d+\.\d+\.\d+)/.exec(desktopMedia.capture?.surface ?? "")?.[1] ?? null;
+if (shot !== desktopRelease.version) {
+  console.warn(
+    `media freshness: the desktop screenshots come from ${shot ? `Desktop ${shot}` : "an unpublished build"}, and the published desktop release is ${desktopRelease.version}. Re-capture them from ${desktopRelease.version} when it is the release the site describes.`,
+  );
+}
 console.log("media honesty check passed");

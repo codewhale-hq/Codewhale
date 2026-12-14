@@ -656,6 +656,7 @@ a.dir-row:hover .dir-action { color: var(--text); }
 .term-capture-row { display: block; height: 1.25em; }
 .term-capture-row > span { display: inline-block; height: 100%; vertical-align: top; }
 .term-capture-cell { display: inline-block; width: 1ch; overflow: hidden; vertical-align: top; }
+.term-capture-wide { width: 2ch; text-align: center; }
 
 /* ---------- figure ---------- */
 .figure { display: grid; gap: var(--space-3); min-width: 0; }

@@ -80,16 +80,16 @@ export const PLUGINS_COPY = {
   kindsTitle: { en: "What a plugin can add", zh: "插件能添加什么" },
   desktopTitle: { en: "Browse plugins in the desktop app", zh: "在桌面应用中浏览插件" },
   desktopLead: {
-    en: "The desktop app's Discover tab lists the plugins Codewhale maintains in the open.",
-    zh: "桌面应用的“发现”页列出了 Codewhale 公开维护的插件。",
+    en: "In the desktop app, Add plugin opens a catalog, and its Official filter lists the plugins Codewhale maintains in the open.",
+    zh: "在桌面应用中，点击 Add plugin 会打开插件目录，其中的 Official 筛选项列出 Codewhale 公开维护的插件。",
   },
   desktopAlt: {
-    en: "The desktop app's Plugins Discover catalog under First-party Codewhale extensions, showing cards for Codewhale for Chrome, Cloudflare, Cloudflare Docs, Codewhale Skills, Computer Use, Design Review, GitHub Workflow, Hello Extension (sample) and Linear Workflow, each with an Install button.",
-    zh: "桌面应用的插件“发现”目录中的官方 Codewhale 扩展列表，展示 Codewhale for Chrome、Cloudflare、Cloudflare Docs、Codewhale Skills、Computer Use、Design Review、GitHub Workflow、Hello Extension (sample) 和 Linear Workflow 等卡片，每张都有安装按钮。",
+    en: "The desktop app's plugin catalog with the Official filter selected, counting 14 plugins and showing cards for Codewhale for Chrome, Cloudflare Workflow, Codewhale Skills, Computer Use, Design Review and Everyday Skills. Computer Use is marked Built-in, and each of the others has an Install button.",
+    zh: "桌面应用的插件目录，已选中 Official 筛选项，共 14 个插件，展示 Codewhale for Chrome、Cloudflare Workflow、Codewhale Skills、Computer Use、Design Review 和 Everyday Skills 的卡片。Computer Use 标记为 Built-in，其余每张卡片都有 Install 按钮。",
   },
   desktopCaption: {
-    en: "A capture of the desktop development build with a real engine.",
-    zh: "桌面开发版本连接真实引擎时的截图。",
+    en: "A capture of the released 0.10.5 desktop app for macOS.",
+    zh: "已发布的 macOS 版 0.10.5 桌面应用的截图。",
   },
   originBefore: { en: "The idea comes from ", zh: "这个想法来自 " },
   originName: { en: "DeepSeek Harness", zh: "DeepSeek Harness" },

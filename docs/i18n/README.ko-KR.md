@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:6e4e4480960f -->
+<!-- source: README.md sha256:4703743b3c8c -->
 <div align="center">
 
 <picture>
@@ -26,9 +26,9 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 <sub>이 번역은 기계 번역 초안이며 원어민 검토를 아직 받지 않았습니다.</sub>
 
-<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="로컬 Ollama (qwen3:4b)로 실제 작업을 마친 터미널의 Codewhale v0.10.4: ls.py를 편집하고 python3 -m unittest -v test_ls.py 실행 전 승인을 기다린 뒤 2개의 테스트를 통과시켜 결과를 보고합니다.">
+<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="StepFun (step-5)로 실제 작업을 마친 터미널의 Codewhale v0.10.5: ls.py를 편집하고 python3 -m unittest -v test_ls.py 실행 전 승인을 기다린 뒤 2개의 테스트를 통과시켜 결과를 보고합니다.">
 
-<sub>배포된 Codewhale v0.10.4 (48669ad108fa)에서 로컬 Ollama (qwen3:4b)를 Accept Edits 모드로 실행한 실제 세션.</sub>
+<sub>배포된 Codewhale v0.10.5 (fbfb04730783)에서 StepFun의 step-5를 Accept Edits 모드로 실행한 실제 세션.</sub>
 
 </div>
 
