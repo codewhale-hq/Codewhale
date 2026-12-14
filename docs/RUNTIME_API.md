@@ -1643,6 +1643,73 @@ with node kinds (`conversation | fork | fleet_coordinator | fleet_worker | subag
 and recorded edge kinds (`fork | spawned | coordinates | resumed_from | unknown`).
 Legacy records without recorded origin or edge kind report `"unknown"`.
 
+When `thread_child_outcomes` is `true`, summary rows with a `parent_thread_id`
+also carry `parent_edge_kind` in the same vocabulary: `spawned` for a session
+the parent delegated, `fork` for a fork, `coordinates` for a Fleet worker, and
+`unknown` for a record written before the edge kind was saved. The value is
+derived when the row is read and is never written back. Root rows omit it. A
+Whale home row carries `whale_id` (`"default"` for the main Whale). `GET
+/v1/threads` keeps returning the raw record.
+
+`PATCH /v1/threads/{id}` accepts `whale_id` once, on a root conversation that
+has none: `"default"` or a valid saved whale ID. Changing or clearing it is
+refused with `400`. A saved whale ID must name a saved native whale: an
+unsaved ID or an ACP whale is refused with `400`. The whale's saved
+`permission_posture` applies unless the request sends one, and its saved
+`child_posture` becomes the conversation's child ceiling, capped at its
+permission posture. Choosing a home that gains a child ceiling is refused while
+a turn is running.
+
+A Whale home receives one `status` item for each delegated child that settles,
+in the home's latest turn, as a normal `item.completed` event. Its `summary`
+reads `Session "<title>" finished` (or `failed`, `stopped`, `interrupted`) and
+`metadata.child_outcome` holds the structured outcome:
+
+```json
+{
+  "version": 1,
+  "agent_id": "agent_7f2c",
+  "child_thread_id": "thr_subagent_…",
+  "title": "Fix the parser",
+  "edge": "spawned",
+  "state": "completed",
+  "continuable": false,
+  "summary": "Parser fixed; tests pass.",
+  "pull_request": {
+    "repository": "octo/widgets",
+    "number": 43,
+    "url": "https://github.com/octo/widgets/pull/43",
+    "state": "draft",
+    "head_sha": "…",
+    "recorded_at": "2026-12-13T10:00:00Z"
+  },
+  "pull_request_lookup": "skipped",
+  "origin_turn_id": "turn_…",
+  "terminal_seq": 17,
+  "finished_at": "2026-12-13T10:00:00Z"
+}
+```
+
+`state` is `completed`, `failed`, `cancelled`, `interrupted` or
+`budget_exhausted`. `child_thread_id`, `pull_request` and `origin_turn_id` may
+be `null`. The item ID is derived from the parent, the child and the terminal
+transition. A resumed child that settles again posts a second item. On attach
+or the next turn the Engine checks pending reports and repairs missing
+`item.completed` events without starting a model turn. Archived homes wait
+until reopened. Workers recorded before this field existed are not backfilled.
+In a Whale home, `agent.completed` carries the worker state without a second
+`item` or `item_id`. Ordinary conversations keep their original
+`agent.completed` item. The background-completion wake is unchanged.
+
+`pull_request_lookup` is `skipped`. Reports use only pull requests recorded
+on the child before the report is saved. The Engine does no background GitHub
+lookup. When `thread_pull_request_refs` is `true`, `PUT
+/v1/threads/{id}/pull-request` records one directly with `{"url", "repository"?,
+"number"?, "state"?, "head_sha"?}`. The URL must be an `https://github.com`
+pull request that agrees with `repository` and `number`. `state` is `open`
+(default), `draft`, `merged` or `closed`. Summary rows and the thread record
+carry it as `pull_request`. Forks do not inherit it.
+
 ### Conversation modes
 
 `GET /v1/modes` lists the conversation modes a client can offer when it starts

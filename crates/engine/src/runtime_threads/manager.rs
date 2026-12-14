@@ -1,6 +1,7 @@
 use super::*;
 use codewhale_app_server_protocol::runtime::watch_event::WatchEventReceipt;
 
+pub(crate) mod child_outcome;
 pub(super) mod external_agent;
 pub mod history;
 mod permission_rules;
@@ -1738,6 +1739,8 @@ pub struct UpdateThreadRequest {
     pub model_provider_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whale_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3521,6 +3524,7 @@ pub(super) struct RuntimeWorkerEventSink {
     pub(super) event_tx: broadcast::Sender<RuntimeEventRecord>,
     pub(super) notices: Arc<parking_lot::Mutex<HashMap<String, Vec<ActiveNotice>>>>,
     pub(super) owner: std::sync::Weak<RuntimeProcessOwnerLock>,
+    pub(super) child_outcomes: Arc<Mutex<()>>,
 }
 
 impl RuntimeWorkerEventSink {
@@ -3721,18 +3725,24 @@ impl RuntimeWorkerEventSink {
                     started_at: Some(Utc::now()),
                     ended_at: Some(Utc::now()),
                 };
-                self.save_item(&item).await?;
-                let mut payload = json!({ "item": item, "agent_id": id, "agent_name": display_name,
+                let mut payload = json!({ "agent_id": id, "agent_name": display_name,
                             "worker_status": worker_status, "parent_run_id": parent_run_id,
                             "spawn_depth": spawn_depth, "continuable": continuable,
                             "usage": usage });
+                let receipt_id = if record.parent_outcome.is_none() {
+                    self.save_item(&item).await?;
+                    payload["item"] = json!(item);
+                    Some(item.id.as_str())
+                } else {
+                    None
+                };
                 if let Some(kind) = limit_kind {
                     payload["limit_kind"] = json!(kind);
                 }
                 self.emit_event(
                     &thread_id,
                     Some(&turn_id),
-                    Some(&item.id),
+                    receipt_id,
                     "agent.completed",
                     payload,
                 )
@@ -9395,6 +9405,7 @@ impl RuntimeThreadManager {
             executor,
             environment: None,
             agent_preset,
+            pull_request: None,
         };
         let route_selection = req.route_selection;
         if let Some(operation_key) = req.operation_key {
@@ -10836,7 +10847,7 @@ impl RuntimeThreadManager {
     async fn update_thread_under_history_guard_inner(
         &self,
         id: &str,
-        req: UpdateThreadRequest,
+        mut req: UpdateThreadRequest,
         config_path: Option<&Path>,
         config_profile: Option<&str>,
         enforce_worker_model_pool: bool,
@@ -10856,8 +10867,15 @@ impl RuntimeThreadManager {
             && req.model_provider_id.is_none()
             && req.route_selection.is_none()
             && req.agent_preset.is_none()
+            && req.whale_id.is_none()
         {
             bail!("At least one thread field is required");
+        }
+        if let Some(id) = req.whale_id.as_deref() {
+            anyhow::ensure!(
+                crate::saved_whales::valid_id(id) || id == "default",
+                "Invalid whale ID"
+            );
         }
         let preset_selection = match req.agent_preset.as_deref() {
             Some(preset_id) => {
@@ -10883,7 +10901,42 @@ impl RuntimeThreadManager {
             }
             None => None,
         };
-        let initial_thread = self.store.load_thread(id).ok();
+        let initial_thread = if req.whale_id.is_some() {
+            Some(self.store.load_thread(id)?)
+        } else {
+            self.store.load_thread(id).ok()
+        };
+        let whale_child_posture = match req.whale_id.clone().filter(|whale_id| {
+            whale_id != "default"
+                && initial_thread.as_ref().is_some_and(|thread| {
+                    thread.whale_id.is_none()
+                        && thread.executor.is_none()
+                        && thread.parent_thread_id.is_none()
+                })
+        }) {
+            Some(whale_id) => {
+                let whale = codewhale_runtime::runtime_control::owner_work(move || {
+                    crate::saved_whales::get(&whale_id)
+                })
+                .await
+                .map_err(|error| {
+                    if error.is::<crate::saved_whales::Missing>() {
+                        anyhow!("Save the whale before choosing this conversation as its home")
+                    } else {
+                        error
+                    }
+                })?;
+                anyhow::ensure!(
+                    whale.settings.external_agent_transport.is_none(),
+                    "This whale runs an ACP agent. Start its home from the whale instead of choosing an existing conversation."
+                );
+                if req.permission_posture.is_none() {
+                    req.permission_posture = whale.settings.permission_posture.clone();
+                }
+                whale.settings.child_posture
+            }
+            None => None,
+        };
         let has_executor = initial_thread
             .as_ref()
             .is_some_and(|thread| thread.executor.is_some());
@@ -11131,6 +11184,7 @@ impl RuntimeThreadManager {
                         provider_switch,
                         bare_model_validated,
                         shell_policy_workspace,
+                        whale_child_posture,
                     )
                     .await
             })
@@ -11146,6 +11200,7 @@ impl RuntimeThreadManager {
             provider_switch,
             bare_model_validated,
             shell_policy_workspace,
+            whale_child_posture,
         )
         .await
     }
@@ -11161,6 +11216,7 @@ impl RuntimeThreadManager {
         provider_switch: Option<(String, Option<String>, String)>,
         bare_model_validated: Option<String>,
         shell_policy_workspace: Option<PathBuf>,
+        whale_child_posture: Option<String>,
     ) -> Result<ThreadRecord> {
         let configured_sandbox_mode = self.read_config().sandbox_mode.clone();
         let mut executor_choices = Vec::new();
@@ -11318,6 +11374,21 @@ impl RuntimeThreadManager {
                 );
             }
             let mut changes = serde_json::Map::new();
+            if let Some(whale_id) = req.whale_id.as_deref()
+                && thread.whale_id.as_deref() != Some(whale_id)
+            {
+                anyhow::ensure!(
+                    thread.whale_id.is_none()
+                        && thread.executor.is_none()
+                        && thread.parent_thread_id.is_none(),
+                    "whale_id can only be set once, on a root conversation"
+                );
+                thread.whale_id = Some(whale_id.to_string());
+                thread.schema_version = thread
+                    .schema_version
+                    .max(super::required_thread_schema_version(&[], true));
+                changes.insert("whale_id".to_string(), json!(whale_id));
+            }
             let policy_patch = if req.mode.is_some()
                 || req.permission_posture.is_some()
                 || req.auto_approve.is_some()
@@ -11336,6 +11407,34 @@ impl RuntimeThreadManager {
                 thread.permission_posture.as_deref(),
                 thread.auto_approve,
             );
+            if changes.contains_key("whale_id")
+                && let Some(saved) = whale_child_posture.as_deref()
+            {
+                let parent = policy_patch
+                    .as_ref()
+                    .map_or(previous_policy.permission, |policy| policy.permission);
+                let ceiling = RuntimePolicyProjection::from_request("agent", Some(saved), None)?;
+                let child_posture = Some(
+                    codewhale_runtime::runtime_policy::approval_wire(
+                        ceiling.permission.capped_at(parent),
+                    )
+                    .to_string(),
+                );
+                if thread.child_posture != child_posture {
+                    if active
+                        .engines
+                        .get(id)
+                        .and_then(|state| state.active_turn.as_ref())
+                        .is_some()
+                    {
+                        bail!(
+                            "thread '{id}' already has an active turn; finish it before choosing it as a whale home"
+                        );
+                    }
+                    thread.child_posture = child_posture.clone();
+                    changes.insert("child_posture".to_string(), json!(child_posture));
+                }
+            }
 
             if let Some(archived) = req.archived
                 && thread.archived != archived
@@ -11539,7 +11638,8 @@ impl RuntimeThreadManager {
             let workspace_changed = changes.contains_key("workspace");
             let rebuild_engine = workspace_changed
                 || changes.contains_key("system_prompt")
-                || changes.contains_key("agent_preset");
+                || changes.contains_key("agent_preset")
+                || changes.contains_key("child_posture");
             if rebuild_engine
                 && active
                     .engines
@@ -13030,6 +13130,7 @@ impl RuntimeThreadManager {
         forked.parent_thread_id = Some(source.id.clone());
         forked.origin = None;
         forked.parent_edge_kind = Some(super::ThreadEdgeKind::Fork);
+        forked.pull_request = None;
 
         let (source_turns, mut items_by_turn) = {
             let store = self.store.clone();
@@ -13700,6 +13801,7 @@ impl RuntimeThreadManager {
         forked.parent_thread_id = Some(source.id.clone());
         forked.origin = None;
         forked.parent_edge_kind = Some(super::ThreadEdgeKind::Fork);
+        forked.pull_request = None;
 
         // The fork keeps only the prefix it was cut at, in a document of its
         // own — see `bind_fork_to_own_session`.
@@ -18617,7 +18719,7 @@ source_usage_records: Default::default(),
         let active = Arc::downgrade(&self.active);
         let wake = self.event_reader_wake.clone();
         let stop = self.event_pump_stop.clone();
-        let sink = RuntimeWorkerEventSink {
+        let sink = Arc::new(RuntimeWorkerEventSink {
             thread_id: thread.id.clone(),
             workspace: thread.workspace.clone(),
             manager: engine.subagent_manager(),
@@ -18627,7 +18729,8 @@ source_usage_records: Default::default(),
             event_tx: self.event_tx.clone(),
             notices: self.notices.clone(),
             owner: Arc::downgrade(&self._process_owner_lock),
-        };
+            child_outcomes: Arc::new(Mutex::new(())),
+        });
         let input_settlement = self.user_input_settlement(&thread.id);
         let allow_reactive_wake = !self.is_acp_host() && thread.executor.is_none();
         let weak_wake_manager = self.weak_wake_manager();
@@ -18635,6 +18738,7 @@ source_usage_records: Default::default(),
         let handle = engine.clone();
         let thread_id = thread.id.clone();
         let pump = tokio::spawn(async move {
+            sink.spawn_child_outcome_reconcile();
             'pump: loop {
                 let event = tokio::select! {
                     biased;
@@ -18711,6 +18815,7 @@ source_usage_records: Default::default(),
                             match signal {
                                 WakeTurnSignal::Started => {
                                     manager.async_wake_on_turn_started(&thread_id);
+                                    sink.spawn_child_outcome_reconcile();
                                 }
                                 WakeTurnSignal::Complete => {
                                     manager.async_wake_on_turn_complete(&thread_id);
@@ -18752,6 +18857,10 @@ source_usage_records: Default::default(),
                             break;
                         }
                     };
+                    if matches!(&event, EngineEvent::AgentComplete { owner_session_id, .. } if owner_session_id == &thread_id)
+                    {
+                        sink.spawn_child_outcome_reconcile();
+                    }
                     let owns_origin =
                         if let (Some(origin), Some(active)) = (origin, active.upgrade()) {
                             active
@@ -23220,6 +23329,13 @@ impl crate::tools::subagent::SubAgentThreadHost for RuntimeThreadSubagentHost {
                 .await?;
             Ok(thread.id)
         })
+    }
+
+    fn reports_child_outcomes(&self, parent_thread_id: &str) -> Result<bool> {
+        self.manager
+            .upgrade()
+            .context("RuntimeThreadManager was dropped")?
+            .thread_reports_child_outcomes(parent_thread_id)
     }
 }
 

@@ -637,6 +637,7 @@ fn messages_from_thread_detail_batches_tool_results() {
         executor: None,
         environment: None,
         agent_preset: None,
+        pull_request: None,
         disallowed_tools: Vec::new(),
     };
     let turn = TurnRecord {
@@ -880,6 +881,7 @@ fn legacy_exact_thread_export_normalizes_provider_kind_and_id() {
             executor: None,
             environment: None,
             agent_preset: None,
+            pull_request: None,
             disallowed_tools: Vec::new(),
         },
         turns: Vec::new(),
@@ -3769,6 +3771,7 @@ async fn agent_runs_runtime_api_exposes_persisted_worker_receipts() -> Result<()
             step: Some(2),
             tool_name: None,
         }]),
+        parent_outcome: None,
     };
     let state_payload = json!({
         "schema_version": 1,
@@ -33328,6 +33331,7 @@ async fn agent_run_followup_and_fleet_revive_contracts() -> Result<()> {
                 steps_taken: 1,
                 parked_at_turn_end: false,
                 events: VecDeque::new(),
+                parent_outcome: None,
             }
         };
 
@@ -34462,5 +34466,213 @@ for line in sys.stdin:
     handle.abort();
     let _ = handle.await;
     let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[tokio::test]
+async fn thread_summary_reports_parent_edge_kind_whale_and_pull_request() -> Result<()> {
+    use codewhale_engine::runtime_threads::manager::CreateThreadRequest;
+    use codewhale_engine::runtime_threads::{ThreadEdgeKind, ThreadOrigin};
+    let Some((addr, runtime_threads, handle)) = spawn_test_server().await? else {
+        bail!("loopback test server unavailable");
+    };
+    let client = codewhale_release::tls::reqwest_client();
+    let home = runtime_threads
+        .create_thread(CreateThreadRequest {
+            whale_id: Some("default".into()),
+            ..Default::default()
+        })
+        .await?;
+    let child = |edge: Option<ThreadEdgeKind>, origin: Option<ThreadOrigin>| CreateThreadRequest {
+        parent_thread_id: Some(home.id.clone()),
+        parent_edge_kind: edge,
+        origin,
+        ..Default::default()
+    };
+    let spawned = runtime_threads
+        .create_thread(child(
+            Some(ThreadEdgeKind::Spawned),
+            Some(ThreadOrigin::Subagent),
+        ))
+        .await?;
+    let coordinated = runtime_threads
+        .create_thread(child(
+            Some(ThreadEdgeKind::Coordinates),
+            Some(ThreadOrigin::FleetWorker),
+        ))
+        .await?;
+    let legacy = runtime_threads.create_thread(child(None, None)).await?;
+    let fork = runtime_threads.fork_thread(&home.id).await?;
+
+    let put = client
+        .put(format!(
+            "http://{addr}/v1/threads/{}/pull-request",
+            spawned.id
+        ))
+        .json(&json!({
+            "url": "https://github.com/octo/widgets/pull/43",
+            "repository": "octo/widgets",
+            "number": 43,
+            "state": "draft",
+            "head_sha": "A".repeat(40),
+        }))
+        .send()
+        .await?;
+    assert_eq!(put.status(), StatusCode::OK);
+    let put: serde_json::Value = put.json().await?;
+    assert_eq!(put["pull_request"]["number"], 43);
+    assert_eq!(put["pull_request"]["head_sha"], "a".repeat(40));
+
+    let summary: serde_json::Value = client
+        .get(format!("http://{addr}/v1/threads/summary?limit=100"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let row = |id: &str| {
+        summary
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("summary row {id} missing"))
+    };
+    let home_row = row(&home.id);
+    assert!(home_row.get("parent_edge_kind").is_none());
+    assert!(home_row.get("pull_request").is_none());
+    assert_eq!(home_row["whale_id"], "default");
+    assert_eq!(row(&spawned.id)["parent_edge_kind"], "spawned");
+    assert_eq!(row(&spawned.id)["pull_request"]["state"], "draft");
+    assert_eq!(
+        row(&spawned.id)["pull_request"]["url"],
+        "https://github.com/octo/widgets/pull/43"
+    );
+    assert_eq!(row(&coordinated.id)["parent_edge_kind"], "coordinates");
+    assert_eq!(row(&legacy.id)["parent_edge_kind"], "unknown");
+    assert_eq!(row(&fork.id)["parent_edge_kind"], "fork");
+    assert_ne!(row(&fork.id)["parent_edge_kind"], "spawned");
+    assert!(row(&fork.id).get("pull_request").is_none());
+
+    let raw: serde_json::Value = client
+        .get(format!("http://{addr}/v1/threads/{}", legacy.id))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(raw["thread"]["id"], legacy.id);
+    assert!(raw["thread"].get("parent_edge_kind").is_none());
+
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn thread_pull_request_put_validates_github_identity() -> Result<()> {
+    let Some((addr, runtime_threads, handle)) = spawn_test_server().await? else {
+        bail!("loopback test server unavailable");
+    };
+    let client = codewhale_release::tls::reqwest_client();
+    let thread = runtime_threads
+        .create_thread(codewhale_engine::runtime_threads::manager::CreateThreadRequest::default())
+        .await?;
+    for body in [
+        json!({ "url": "https://gitlab.com/octo/widgets/pull/1" }),
+        json!({ "url": "http://github.com/octo/widgets/pull/1" }),
+        json!({ "url": "https://github.com/octo/widgets/issues/1" }),
+        json!({ "url": "https://github.com/octo/widgets/pull/0" }),
+        json!({ "url": "https://github.com/octo/widgets/pull/1?x=1" }),
+        json!({ "url": "https://github.com/octo/widgets/pull/1", "repository": "other/repo" }),
+        json!({ "url": "https://github.com/octo/widgets/pull/1", "number": 2 }),
+        json!({ "url": "https://github.com/octo/widgets/pull/1", "head_sha": "abc" }),
+        json!({ "url": "https://github.com/octo/widgets/pull/1", "state": "approved" }),
+        json!({ "url": "https://github.com/octo/widgets/pull/1", "extra": true }),
+    ] {
+        let response = client
+            .put(format!(
+                "http://{addr}/v1/threads/{}/pull-request",
+                thread.id
+            ))
+            .json(&body)
+            .send()
+            .await?;
+        assert!(
+            response.status().is_client_error(),
+            "{body} was accepted with {}",
+            response.status()
+        );
+    }
+    let missing = client
+        .put(format!("http://{addr}/v1/threads/thr_missing/pull-request"))
+        .json(&json!({ "url": "https://github.com/octo/widgets/pull/1" }))
+        .send()
+        .await?;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    let stored: serde_json::Value = client
+        .put(format!(
+            "http://{addr}/v1/threads/{}/pull-request",
+            thread.id
+        ))
+        .json(&json!({ "url": "https://github.com/Octo/Widgets/pull/9/" }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(stored["pull_request"]["repository"], "Octo/Widgets");
+    assert_eq!(stored["pull_request"]["number"], 9);
+    assert_eq!(stored["pull_request"]["state"], "open");
+    assert_eq!(
+        stored["pull_request"]["url"],
+        "https://github.com/Octo/Widgets/pull/9"
+    );
+    let reread: serde_json::Value = client
+        .get(format!("http://{addr}/v1/threads/{}", thread.id))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(reread["thread"]["pull_request"]["number"], 9);
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn thread_patch_sets_whale_id_only_from_unset() -> Result<()> {
+    let Some((addr, runtime_threads, handle)) = spawn_test_server().await? else {
+        bail!("loopback test server unavailable");
+    };
+    let client = codewhale_release::tls::reqwest_client();
+    let thread = runtime_threads
+        .create_thread(codewhale_engine::runtime_threads::manager::CreateThreadRequest::default())
+        .await?;
+    let patched: serde_json::Value = client
+        .patch(format!("http://{addr}/v1/threads/{}", thread.id))
+        .json(&json!({ "whale_id": "default" }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(patched["whale_id"], "default");
+    let changed = client
+        .patch(format!("http://{addr}/v1/threads/{}", thread.id))
+        .json(&json!({ "whale_id": "reviewer" }))
+        .send()
+        .await?;
+    assert_eq!(changed.status(), StatusCode::BAD_REQUEST);
+    let info: serde_json::Value = client
+        .get(format!("http://{addr}/v1/runtime/info"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(info["capabilities"]["thread_child_outcomes"], true);
+    assert_eq!(info["capabilities"]["thread_pull_request_refs"], true);
+    handle.abort();
     Ok(())
 }

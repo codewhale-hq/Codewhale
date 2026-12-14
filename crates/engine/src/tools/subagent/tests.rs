@@ -32788,3 +32788,225 @@ fn fleet_board_mailbox_messages_roundtrip_serde() {
     assert_eq!(decoded, msg);
     assert_eq!(decoded.agent_id(), "scout-1");
 }
+
+#[test]
+fn parent_outcome_obligation_survives_history_retention_until_posted() {
+    let tmp = tempdir().expect("tempdir");
+    let mut manager = SubAgentManager::new(tmp.path().to_path_buf(), 4);
+    manager.register_worker(make_worker_spec("owed-child", tmp.path().to_path_buf()));
+    manager
+        .settle_test_worker_for_parent_outcome(
+            "owed-child",
+            Some("thr_home"),
+            AgentWorkerStatus::Completed,
+            "done",
+        )
+        .expect("settle owed child");
+    for index in 0..=MAX_AGENT_WORKER_RECORDS {
+        let id = format!("settled-{index:03}");
+        manager.register_worker(make_worker_spec(&id, tmp.path().to_path_buf()));
+        manager.record_worker_event(&id, AgentWorkerStatus::Completed, None, None, None);
+    }
+    manager.register_worker(make_worker_spec("trigger", tmp.path().to_path_buf()));
+    let owed = manager
+        .get_worker_record("owed-child")
+        .expect("owed outcome record is retained");
+    assert!(owed.parent_outcome_due());
+    let terminal_seq = owed.terminal_seq().expect("terminal");
+    manager
+        .mark_parent_outcome_posted("owed-child", terminal_seq)
+        .expect("mark posted");
+    let posted = manager
+        .get_worker_record("owed-child")
+        .expect("still present");
+    assert!(!posted.parent_outcome_due());
+    assert_eq!(
+        posted.parent_outcome.as_ref().and_then(|o| o.posted_seq),
+        Some(terminal_seq)
+    );
+    for index in 0..4 {
+        let id = format!("later-{index}");
+        manager.register_worker(make_worker_spec(&id, tmp.path().to_path_buf()));
+        manager.record_worker_event(&id, AgentWorkerStatus::Completed, None, None, None);
+    }
+    assert!(manager.get_worker_record("owed-child").is_none());
+}
+
+#[test]
+fn parent_outcome_marker_is_optional_on_the_ledger_record() {
+    let tmp = tempdir().expect("tempdir");
+    let mut manager = SubAgentManager::new(tmp.path().to_path_buf(), 4);
+    manager.register_worker(make_worker_spec("legacy-child", tmp.path().to_path_buf()));
+    manager.record_worker_event(
+        "legacy-child",
+        AgentWorkerStatus::Completed,
+        None,
+        None,
+        None,
+    );
+    let record = manager.get_worker_record("legacy-child").expect("record");
+    let value = serde_json::to_value(&record).expect("serialize");
+    assert!(value.get("parent_outcome").is_none());
+    let restored: AgentWorkerRecord = serde_json::from_value(value).expect("legacy shape loads");
+    assert_eq!(restored.parent_outcome, None);
+    assert!(!restored.parent_outcome_due());
+}
+
+#[test]
+fn resumed_worker_owes_a_second_parent_outcome() {
+    let tmp = tempdir().expect("tempdir");
+    let mut manager = SubAgentManager::new(tmp.path().to_path_buf(), 4);
+    manager.register_worker(make_worker_spec("resumed-child", tmp.path().to_path_buf()));
+    manager
+        .settle_test_worker_for_parent_outcome(
+            "resumed-child",
+            Some("thr_home"),
+            AgentWorkerStatus::Completed,
+            "first",
+        )
+        .expect("first settle");
+    let first = manager
+        .get_worker_record("resumed-child")
+        .and_then(|record| record.terminal_seq())
+        .expect("first terminal");
+    manager
+        .mark_parent_outcome_posted("resumed-child", first)
+        .expect("post first");
+    manager
+        .settle_test_worker_for_parent_outcome(
+            "resumed-child",
+            None,
+            AgentWorkerStatus::Completed,
+            "repeat",
+        )
+        .expect("repeated terminal event");
+    assert!(
+        !manager
+            .get_worker_record("resumed-child")
+            .expect("record")
+            .parent_outcome_due(),
+        "a repeated terminal event is not a new outcome"
+    );
+    manager.record_worker_event(
+        "resumed-child",
+        AgentWorkerStatus::Running,
+        None,
+        None,
+        None,
+    );
+    manager
+        .settle_test_worker_for_parent_outcome(
+            "resumed-child",
+            None,
+            AgentWorkerStatus::Failed,
+            "second",
+        )
+        .expect("second settle");
+    let record = manager.get_worker_record("resumed-child").expect("record");
+    assert!(record.parent_outcome_due());
+    assert!(record.terminal_seq().expect("second terminal") > first);
+}
+
+#[test]
+fn parent_outcome_identity_survives_compacted_terminal_and_resume_events() {
+    let tmp = tempdir().expect("tempdir");
+    let mut manager = SubAgentManager::new(tmp.path().to_path_buf(), 4);
+    let id = "compacted";
+    manager.register_worker(make_worker_spec(id, tmp.path().to_path_buf()));
+    manager
+        .settle_test_worker_for_parent_outcome(
+            id,
+            Some("thr_home"),
+            AgentWorkerStatus::Failed,
+            "initial",
+        )
+        .expect("settled");
+    let first = manager
+        .get_worker_record(id)
+        .unwrap()
+        .terminal_seq()
+        .unwrap();
+    manager.record_worker_event(id, AgentWorkerStatus::Cancelled, None, None, None);
+    let compacted = |mut worker: AgentWorkerRecord| {
+        let last = worker.events.pop_back().unwrap();
+        worker.events.truncate(1);
+        worker.events.push_back(last);
+        serde_json::from_value::<AgentWorkerRecord>(serde_json::to_value(worker).unwrap()).unwrap()
+    };
+    let retry = compacted(manager.get_worker_record(id).unwrap());
+    assert_eq!(retry.terminal_seq(), Some(first));
+    assert!(retry.parent_outcome_due());
+    manager.mark_parent_outcome_posted(id, first).unwrap();
+    assert!(!compacted(manager.get_worker_record(id).unwrap()).parent_outcome_due());
+    manager.record_worker_event(id, AgentWorkerStatus::Running, None, None, None);
+    manager.record_worker_event(id, AgentWorkerStatus::Completed, None, None, None);
+    let resumed = compacted(manager.get_worker_record(id).unwrap());
+    assert!(resumed.terminal_seq().unwrap() > first);
+    assert!(resumed.parent_outcome_due());
+}
+
+#[tokio::test]
+async fn parent_outcome_is_registered_durably_before_a_child_starts() -> Result<()> {
+    struct Home;
+    impl SubAgentThreadHost for Home {
+        fn ensure_subagent_thread(
+            &self,
+            _: SubAgentThreadRegistration,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send>> {
+            unreachable!()
+        }
+
+        fn reports_child_outcomes(&self, parent: &str) -> Result<bool> {
+            Ok(parent == "thr_home")
+        }
+    }
+
+    let workspace = tempdir()?;
+    let path = workspace.path().join(SUBAGENT_STATE_FILE);
+    let manager = Arc::new(RwLock::new(
+        SubAgentManager::new(workspace.path().to_path_buf(), 4).with_state_path(path.clone()),
+    ));
+    manager.write().await.set_thread_host(Arc::new(Home));
+    let mut runtime = runtime_with_depth(1, None);
+    runtime.context.workspace = workspace.path().to_path_buf();
+    runtime.context.state_namespace = "thr_home".to_string();
+    runtime.manager = manager.clone();
+    let prepared = manager
+        .write()
+        .await
+        .prepare_background_with_assignment_options(
+            manager.clone(),
+            runtime,
+            FleetRole::Scout,
+            "inspect the local files".to_string(),
+            make_assignment(),
+            None,
+            SubAgentSpawnOptions::default(),
+            None,
+            Some("home-child".to_string()),
+        )?;
+    let store = read_durable_subagent_store(workspace.path(), &path)?;
+    let child = store
+        .state
+        .workers
+        .iter()
+        .find(|worker| worker.spec.worker_id == prepared.identity().child_id)
+        .expect("child registered");
+    assert_eq!(child.status, AgentWorkerStatus::Starting);
+    assert_eq!(
+        child.parent_outcome.as_ref().unwrap().parent_thread_id,
+        "thr_home"
+    );
+    assert!(!child.parent_outcome_due());
+    let abandoned = ChildActivationContext {
+        identity: prepared.identity().clone(),
+        configuration: FrozenChildConfiguration::default(),
+        state: prepared.activation.as_ref().unwrap().clone(),
+    };
+    drop(prepared);
+    let cancelled = tokio::time::timeout(Duration::from_secs(30), abandoned.settled())
+        .await?
+        .expect("cancelled");
+    assert_eq!(cancelled.status, SubAgentStatus::Cancelled);
+    Ok(())
+}
