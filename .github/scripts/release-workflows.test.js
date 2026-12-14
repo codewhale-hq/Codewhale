@@ -1285,7 +1285,7 @@ for (const job of ["Change detection", "Lint", "Shared-process tests"]) {
 const requiredWindowsGate = jobBlock(ci, "test-windows-required");
 assert.match(requiredWindowsGate, /^    name: Test \(windows-latest\)\n/m, "ci.yml must publish the branch protection's required Windows check name");
 assert.match(requiredWindowsGate, /^    needs: \[changes, test-windows\]\n/m, "the required Windows gate must wait for change detection and the Windows test workflow");
-assert.match(jobIf(ci, "test-windows-required"), /always\(\)/, "the required Windows gate must run after a failed Windows test workflow");
+assert.equal(jobIf(ci, "test-windows-required").trim(), "always()", "the required Windows gate must run even when the Windows suite is skipped");
 assert.match(
   namedStep(requiredWindowsGate, "Require the Windows test workflow to pass"),
   /WINDOWS_TEST_RESULT.*\n[\s\S]*if \[\[ "\$\{WINDOWS_TEST_RESULT\}" != "success" \]\]; then[\s\S]*exit 1/,

@@ -916,10 +916,7 @@ jobs:
   test-windows-required:
     name: Test (windows-latest)
     needs: [changes, test-windows]
-    if: >-
-      always() &&
-      needs.changes.outputs.scoped != 'true' &&
-      inputs.workspace_test_mode != 'shared-process-twice'
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

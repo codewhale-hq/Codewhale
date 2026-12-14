@@ -1682,15 +1682,22 @@ pub(crate) fn suggest_tools_for_codemode(
         .collect()
 }
 
+fn normalized_tool_name(name: &str) -> String {
+    name.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 fn suggest_tool_names(catalog: &[Tool], requested: &str, limit: usize) -> Vec<String> {
-    let requested = requested.trim().to_ascii_lowercase();
+    let requested = normalized_tool_name(requested.trim());
     if requested.is_empty() || limit == 0 {
         return Vec::new();
     }
 
     let mut candidates: Vec<(u8, usize, String)> = Vec::new();
     for tool in catalog {
-        let candidate = tool.name.to_ascii_lowercase();
+        let candidate = normalized_tool_name(&tool.name);
         if candidate == requested {
             continue;
         }
