@@ -837,7 +837,7 @@ codewhale auth clear --provider deepseek
 | npm | `npm uninstall -g codewhale`；`codewhale uninstall` 会显示该副本所属的 `--prefix`。 |
 | Cargo | `cargo uninstall codewhale-cli`；`codewhale uninstall` 会显示所属的 `--root`。 |
 | Homebrew | `brew uninstall codewhale`；不再使用该 tap 时才执行 untap。 |
-| 没有回执的旧 `curl \| sh` 安装 | 在已知的旧安装目录（`~/.local/bin`、`~/.local/codewhale/bin`、`~/.local/codewhale-release.*`，Windows 为 `%USERPROFILE%\bin`）中运行 `~/.local/bin/codewhale uninstall --yes`：它会为字节与当前程序一致的命令建立回执，再只移除这些命令。其中若有符号链接、硬链接或不属于你的文件，会在写入任何回执之前停止。 |
+| 没有回执的旧 `curl \| sh` 安装 | 用完整路径运行你要移除的那个副本，例如 `~/.local/bin/codewhale uninstall`，先查看计划，再加 `--yes`。如果它位于已知的旧安装目录（`~/.local/bin`、`~/.local/codewhale/bin`、`~/.local/codewhale-release.*`，Windows 为 `%USERPROFILE%\bin`），该命令会为字节与当前程序一致的命令建立回执，再只移除这些命令。其中若有符号链接、硬链接或不属于你的文件，会在写入任何回执之前停止。 |
 | 其他位置的手动副本（§3） | 自动卸载会保留它们；请先核实确切的命令路径和来源，再手动移除。 |
 
 卸载移除所选安装回执拥有的命令、宿主文件和回执；对带回执的发布版安装，还会移除
