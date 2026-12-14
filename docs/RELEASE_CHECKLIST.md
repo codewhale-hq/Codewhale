@@ -351,7 +351,7 @@ authority.
       gh release view vX.Y.Z --repo codewhale-hq/CodeWhale --json body \
         --jq '.body | test("## (Contributors|Credits)")'
       ```
-- [ ] Releases from 0.10.5 on are signed: the release assets include
+- [ ] Verify that the signed release assets include
       `codewhale-artifacts-sha256.txt.sig`. The tag release fails when the
       signing key secret is absent; a candidate run may still be unsigned. A
       missing `.sig` on a published release is a release blocker.

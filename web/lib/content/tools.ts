@@ -12,6 +12,8 @@ export interface ToolRow {
 
 export const EAGER_SET_CLAIM = { feature: "present-handoff" } as const;
 
+const READ_BYTE_LIMIT = { feature: "read-byte-limit" } as const;
+
 export const TOOLS_COPY = {
   metaTitle: { en: "Built-in tools · Codewhale Docs", zh: "内置工具 · Codewhale 文档" },
   metaDescription: { en: "Core tools, on-demand discovery, and tool names in saved transcripts.", zh: "核心工具、按需发现，以及已保存会话记录中的工具名称。" },
@@ -20,7 +22,8 @@ export const TOOLS_COPY = {
   leadSource: { en: "Every session starts with twelve native tools for reading, editing, running commands, and delegating, plus one discovery tool: execute_tools in code mode, or tool_search where code mode is off or not offered.", zh: "每个会话一开始就带着十二个原生工具，用于阅读、修改、运行命令和委派任务，外加一个发现工具：代码模式下是 execute_tools，代码模式关闭或不提供时是 tool_search。" },
   reference: { en: "Tool contract and design rationale", zh: "工具约定与设计说明" },
   rows: [
-    { name: "read", detail: { en: "path · offset? · limit?", zh: "path · offset? · limit?" } },
+    { name: "read", detail: { en: "path · offset? · limit? · pages?", zh: "path · offset? · limit? · pages?" }, until: READ_BYTE_LIMIT },
+    { name: "read", detail: { en: "path · offset? · limit? · max_bytes? · pages?", zh: "path · offset? · limit? · max_bytes? · pages?" }, capability: READ_BYTE_LIMIT },
     { name: "write", detail: { en: "path · content", zh: "path · content" } },
     { name: "edit", detail: { en: "path · edits", zh: "path · edits" } },
     { name: "list_dir", detail: { en: "List a workspace directory.", zh: "列出工作区目录。" } },

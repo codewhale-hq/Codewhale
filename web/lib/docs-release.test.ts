@@ -121,6 +121,20 @@ describe("docs describe the published release first", () => {
     expect(next.body.map((row) => row.name)).not.toContain("workflow");
   });
 
+  it("shows the read byte limit only in source until 0.10.6", () => {
+    const reads = (version: string) => {
+      const rows = toolRowsFor({ release: { tag: `v${version}`, version }, baseline: null });
+      const details = (items: typeof rows.body) => items.filter((row) => row.name === "read").map((row) => row.detail.en);
+      return { body: details(rows.body), source: details(rows.source) };
+    };
+    const before = reads("0.10.5");
+    const after = reads("0.10.6");
+    expect(before.body).toEqual(["path · offset? · limit? · pages?"]);
+    expect(before.source).toEqual(["path · offset? · limit? · max_bytes? · pages?"]);
+    expect(after.body).toEqual(before.source);
+    expect(after.source).toEqual([]);
+  });
+
   it("shows no source section with no published release", () => {
     const none: CapabilityContext = { release: null, baseline };
     expect(resolveDocsPage(getDocsModes("en"), none).sourceSections).toEqual([]);

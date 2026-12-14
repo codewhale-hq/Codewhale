@@ -732,7 +732,7 @@ Release-binary installs update themselves:
    the line then says `No rollback: …` instead, and `codewhale doctor` says
    the same.
 
-**Signed releases apply automatically; unsigned builds wait for your OK.** Starting with v0.10.5, Codewhale compiles the release Ed25519 public key into the binary and verifies `codewhale-artifacts-sha256.txt.sig` before installing, refusing any release whose signature is missing or does not verify. Older builds without the release key still verify the SHA-256 checksum and ask once on the next start (`Install v0.10.5 now? [y/N]`, no unless you type y); you can also run `/update install` or `codewhale update`. Say no and it does not ask again for that version. The checksum manifest always comes from GitHub Releases; the CNB mirror can only supply a binary whose SHA-256 that manifest already lists. Non-interactive starts never prompt and never apply an unsigned update.
+**Automatic updates require a valid signature.** Codewhale v0.10.5 and later include the release Ed25519 public key. The updater verifies `codewhale-artifacts-sha256.txt.sig` before installing, refusing any release whose signature is missing or does not verify. Older builds without the release key still verify the SHA-256 checksum and ask once on the next start (`Install v0.10.5 now? [y/N]`, no unless you type y); you can also run `/update install` or `codewhale update`. Say no and it does not ask again for that version. The checksum manifest always comes from GitHub Releases; the CNB mirror can only supply a binary whose SHA-256 that manifest already lists. Non-interactive starts never prompt and never apply an unsigned update.
 
 Turn it down or off:
 
@@ -876,15 +876,15 @@ reported.
 
 The Engine verifies `codewhale-artifacts-sha256.txt.sig`, a base64 Ed25519
 signature over `codewhale-release-manifest-v1\n<version>\n<manifest bytes>`
-(`crates/release/src/signing.rs`). Releases are signed from 0.10.5, and the
-release public key is compiled in as `TRUSTED_RELEASE_KEYS`:
+(`crates/release/src/signing.rs`). Codewhale 0.10.5 and later include the
+release public key in `TRUSTED_RELEASE_KEYS`.
 
 - A build that carries the key refuses a release whose signature is missing or
   does not verify, in `codewhale update` and in automatic updates. Nothing is
   installed and the message names the signature file.
 - A build from before 0.10.5 trusts no key, so the update to 0.10.5 itself
   still asks once before installing.
-- From 0.10.5 on, the next release installs without asking.
+- With automatic updates enabled, a build with the key installs a verified release without prompting.
 
 Every release after 0.10.5 must therefore be signed with this key. macOS
 desktop updates do not use it: they are trusted by Developer ID signing.
