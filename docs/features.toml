@@ -89,7 +89,7 @@ owner = "crates/account-cli/src/computer.rs"
 [[feature]]
 id = "shell-tool"
 name = "Shell tool"
-summary = "Runs commands under approval and sandbox rules, tracks skill companions and explains working directory errors. Disabling shell_tool removes shell tools from Agent, Plan and delegated sessions."
+summary = "Runs commands under approval and sandbox rules. Disabling shell_tool removes it from delegated sessions too."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.1.0"
