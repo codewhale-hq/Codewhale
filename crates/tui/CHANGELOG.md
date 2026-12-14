@@ -55,6 +55,8 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 
 ### Fixed
 
+- Restarting a Fleet worker now reports a conflict if its task changed or the worker is busy, so clients can distinguish a retry from an invalid request.
+
 - Changing project trust resolves the project path off the request thread. Tool discovery guidance now accounts for sessions without a direct search tool.
 
 - Local builds configured for one slot start as soon as the preceding build releases the lock.

@@ -3408,7 +3408,7 @@ async fn fleet_status_runtime_api_exposes_state_and_actions() -> Result<()> {
             None,
             false,
             workspace,
-            Some(sub_agent_manager),
+            Some(sub_agent_manager.clone()),
             Some(fake_codewhale.display().to_string()),
         )
         .await?
@@ -3511,10 +3511,24 @@ async fn fleet_status_runtime_api_exposes_state_and_actions() -> Result<()> {
     assert_eq!(interrupted["action"], "interrupt");
     assert_eq!(interrupted["worker"]["last_error"], "cancelled by operator");
 
+    let restart_url = format!("http://{addr}/v1/fleet/workers/{worker_id}/restart");
+    let guard = sub_agent_manager.read().await;
+    let busy = client
+        .post(&restart_url)
+        .timeout(ci_scaled(Duration::from_secs(5)))
+        .send()
+        .await?;
+    drop(guard);
+    assert_eq!(busy.status(), reqwest::StatusCode::CONFLICT);
+    assert!(busy.text().await?.contains("coordination state is busy"));
+    let missing = client
+        .post(format!("http://{addr}/v1/fleet/workers/unknown/restart"))
+        .send()
+        .await?;
+    assert_eq!(missing.status(), reqwest::StatusCode::BAD_REQUEST);
+
     let restarted: serde_json::Value = client
-        .post(format!(
-            "http://{addr}/v1/fleet/workers/{worker_id}/restart"
-        ))
+        .post(restart_url)
         .send()
         .await?
         .error_for_status()?
@@ -19658,8 +19672,9 @@ async fn fleet_native_worker_runs_in_process_thread_with_membership_mail_interru
         .await?;
     assert!(
         restart.status().is_success() || restart.status() == reqwest::StatusCode::CONFLICT,
-        "unexpected restart status {}",
-        restart.status()
+        "unexpected restart status {}: {}",
+        restart.status(),
+        restart.text().await?
     );
 
     handle.abort();

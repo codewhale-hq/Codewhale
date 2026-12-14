@@ -35,9 +35,11 @@ use codewhale_runtime::config::Config;
 const DEFAULT_STALE_AFTER_SECONDS: u64 = 300;
 
 #[derive(Debug, thiserror::Error)]
-#[error("worker {worker_id} task changed before it could be restarted")]
-struct FleetRestartChanged {
-    worker_id: String,
+pub enum FleetRestartConflict {
+    #[error("worker {worker_id} task changed before it could be restarted")]
+    Changed { worker_id: String },
+    #[error("Fleet worker {worker_id} coordination state is busy; retry restart")]
+    Busy { worker_id: String },
 }
 
 #[derive(Clone)]
@@ -1781,7 +1783,10 @@ impl FleetManager {
         let mut coordination_guard = match &self.sub_agent_manager {
             Some(manager) => {
                 let Ok(guard) = manager.try_write() else {
-                    bail!("Fleet worker {worker_id} coordination state is busy; retry restart");
+                    return Err(FleetRestartConflict::Busy {
+                        worker_id: worker_id.to_string(),
+                    }
+                    .into());
                 };
                 Some(guard)
             }
@@ -1831,7 +1836,7 @@ impl FleetManager {
             },
         )?;
         if !restarted {
-            return Err(FleetRestartChanged {
+            return Err(FleetRestartConflict::Changed {
                 worker_id: worker_id.to_string(),
             }
             .into());
@@ -5402,7 +5407,10 @@ while :; do sleep 1; done
                                 Ok(_) => break,
                                 Err(error) => {
                                     assert!(
-                                        error.downcast_ref::<FleetRestartChanged>().is_some(),
+                                        matches!(
+                                            error.downcast_ref::<FleetRestartConflict>(),
+                                            Some(FleetRestartConflict::Changed { .. })
+                                        ),
                                         "{error:#}"
                                     );
                                     let before = active_task_for_worker(&before, &worker_id)

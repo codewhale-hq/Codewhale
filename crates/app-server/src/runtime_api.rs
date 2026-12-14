@@ -6941,9 +6941,12 @@ async fn restart_fleet_worker(
     })
     .await
     .map_err(|err| {
-        ApiError::bad_request(format!(
-            "Failed to restart Fleet worker '{worker_id}': {err}"
-        ))
+        let message = format!("Failed to restart Fleet worker '{worker_id}': {err}");
+        if err.is::<codewhale_engine::fleet::manager::FleetRestartConflict>() {
+            ApiError::conflict(message)
+        } else {
+            ApiError::bad_request(message)
+        }
     })?;
     let worker = fleet_worker_json(&report.inspection, ledger_state.as_ref());
     let run_id = report.run_id.clone();
