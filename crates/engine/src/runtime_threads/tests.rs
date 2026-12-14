@@ -27627,6 +27627,7 @@ mod execution_identity {
         // Restart on the same home: the next request is rebuilt from the
         // persisted records alone.
         drop(harness);
+        tokio::time::timeout(Duration::from_secs(10), manager.shutdown_and_wait()).await??;
         drop(manager);
         let manager = test_manager(runtime)?;
         let reopened = manager.get_thread(&thread.id).await?;
