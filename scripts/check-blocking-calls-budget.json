@@ -140,6 +140,12 @@
   "crates/engine/src/extension_host/windows.rs": {
     "path_canonicalize": 1
   },
+  "crates/engine/src/fleet/build.rs": {
+    "path_canonicalize": 1
+  },
+  "crates/engine/src/fleet/build/history.rs": {
+    "path_canonicalize": 1
+  },
   "crates/engine/src/fleet/executor.rs": {
     "std_fs": 1
   },
@@ -152,6 +158,9 @@
   },
   "crates/engine/src/fleet/manager.rs": {
     "std_fs": 2
+  },
+  "crates/engine/src/fleet/outcome.rs": {
+    "path_canonicalize": 4
   },
   "crates/engine/src/fleet/profile.rs": {
     "std_fs": 3
@@ -193,6 +202,9 @@
   },
   "crates/engine/src/runtime_threads/manager.rs": {
     "path_canonicalize": 4
+  },
+  "crates/engine/src/runtime_threads/manager/native_fleet.rs": {
+    "path_canonicalize": 3
   },
   "crates/engine/src/session_export.rs": {
     "path_canonicalize": 1
@@ -497,6 +509,9 @@
   },
   "crates/tui/src/doctor_fix.rs": {
     "std_fs": 12
+  },
+  "crates/tui/src/fleet_results.rs": {
+    "path_canonicalize": 1
   },
   "crates/tui/src/integrations/dsh/bundle.rs": {
     "std_fs": 12

@@ -237,19 +237,19 @@ pub(super) async fn update_workspace_trust(
     let workspace = state.workspace.clone();
     let trusted = request.trusted;
     let target = workspace.clone();
-    let (config_path, recorded) = tokio::task::spawn_blocking(move || {
+    let (config_path, recorded, canonical_workspace) = tokio::task::spawn_blocking(move || {
         let config_path = codewhale_runtime::config::set_workspace_trust(&target, trusted)?;
         // Read back through the engine's own gate rather than trusting the
         // write: the two are only ever allowed to agree.
         Ok::<_, anyhow::Error>((
             config_path,
             codewhale_runtime::config::is_workspace_trusted(&target),
+            target.canonicalize().ok(),
         ))
     })
     .await
     .map_err(|_| ApiError::internal("workspace trust update failed"))?
     .map_err(|error| ApiError::internal(format!("Failed to update workspace trust: {error}")))?;
-    let canonical_workspace = workspace.canonicalize().ok();
     Ok(Json(WorkspaceTrustResponse {
         workspace,
         canonical_workspace,
@@ -270,7 +270,7 @@ pub(super) async fn update_workspace_trust(
 pub(super) fn collect_workspace_status(workspace: &FsPath) -> WorkspaceStatusResponse {
     let mut status = WorkspaceStatusResponse {
         workspace: workspace.to_path_buf(),
-        canonical_workspace: workspace.canonicalize().ok(),
+        canonical_workspace: canonical_workspace(workspace).ok(),
         git_repo: false,
         branch: None,
         head: None,

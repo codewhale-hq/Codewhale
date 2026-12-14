@@ -31206,6 +31206,9 @@ async fn workspace_trust_is_reported_and_written_through_the_api() -> Result<()>
         .json()
         .await?;
     assert_eq!(revoked["workspace_trusted"], json!(false));
+    for response in [&before, &granted, &revoked] {
+        assert_eq!(response["canonical_workspace"], json!(expected_workspace));
+    }
     let revoked_config = revoked["config_path"]
         .as_str()
         .context("the revoke response must name its document")?;

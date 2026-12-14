@@ -55,6 +55,8 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 
 ### Fixed
 
+- Changing project trust resolves the project path off the request thread. Tool discovery guidance now accounts for sessions without a direct search tool.
+
 - Local builds configured for one slot start as soon as the preceding build releases the lock.
 - Restoring an archived Whale home collects outstanding session results without waiting for another message.
 - Windows can retire read-only plugin snapshots, start PowerShell when it is missing from PATH and locate Python for Operate checks.
