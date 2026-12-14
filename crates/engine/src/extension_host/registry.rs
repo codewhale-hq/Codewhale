@@ -1560,10 +1560,11 @@ impl OwnerRegistry {
             ));
         }
         if self.native_names.contains(&plain_key)
-            || (params.owner.plugin_id != "host:creator"
-                && crate::conversation_modes::CREATOR_TOOL_NAMES
-                    .iter()
-                    .any(|reserved| reserved.eq_ignore_ascii_case(name)))
+            || (crate::tools::registry::is_reserved_tool_name(name)
+                && !(params.owner.plugin_id == "host:creator"
+                    && crate::conversation_modes::CREATOR_TOOL_NAMES
+                        .iter()
+                        .any(|reserved| reserved.eq_ignore_ascii_case(name))))
         {
             return Err(format!(
                 "tool name `{name}` collides with a built-in tool; plugins never shadow core tools; {NAME_HINT}"

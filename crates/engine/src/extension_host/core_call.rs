@@ -1283,19 +1283,7 @@ impl CoreCalls {
                 "user question requires a live root invocation".into(),
             )
         })?;
-        let request = crate::tools::user_input::UserInputRequest {
-            require_typed_answers: true,
-            questions: params
-                .questions
-                .into_iter()
-                .map(|mut question| {
-                    question.allow_free_text = true;
-                    question
-                })
-                .collect(),
-        };
-        request
-            .validate_transport()
+        let request = crate::tools::user_input::UserInputRequest::for_plugin(params.questions)
             .map_err(|error| refuse(error_code::INVALID_PARAMS, error.to_string()))?;
         let withdraw = invocation.cancel.child_token();
         let _withdraw_guard = withdraw.clone().drop_guard();

@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- After `codewhale login`, choose which saved API and supported plan keys to share with cloud sessions. Press Enter to skip. Browser sign-ins stay on the device.
+- Remove a provider key from all sessions on one running computer with `codewhale dispatch --thread ID --clear-key PROVIDER`.
+- Web dialogs accept plugin questions with free text, choices and explicit skips. Tool search recognizes requests for definitions and yesterday’s sessions.
+- Expired accounts show the same sign-in steps during model setup as in the terminal. Plugins and overrides cannot claim reserved names from older conversations.
 - A Whale home gets one report-back line when a session it delegated finishes, fails, stops or is interrupted, with its summary and any pull request recorded on the session. Reports recover after a restart without querying GitHub in the background. Session lists now say whether a child was delegated, forked or run by Fleet, and a session can record its GitHub pull request (capabilities `thread_child_outcomes` and `thread_pull_request_refs`). Choosing an existing conversation as a saved whale's home applies that whale's permission posture and child limit, and is refused for an ACP whale or a whale that is not saved.
 
 ## [0.10.6] - 2026-12-13

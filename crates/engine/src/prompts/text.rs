@@ -77,7 +77,8 @@ polished "done".
 ### Tools
 Use `edit`/`write` for changes and read a file before editing it. For inspection
 and search, `bash`, `read`, `list_dir`, `grep_files`, and `file_search` are all fine — use
-whichever gets the answer in one call. Skills: call `load_skill` with
+whichever gets the answer in one call. When `tool_search` is available, use it
+to find deferred tools for specialist tasks. Skills: call `load_skill` with
 `name="list"` or `query="..."` to find one, then load it by name before starting
 that work. Independent parts go to `agent` children together; never poll for
 results. Use `create_goal` for a verifiable end state over multiple turns.

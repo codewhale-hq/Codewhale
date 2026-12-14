@@ -343,10 +343,12 @@ function ownAnswerValue(collection, id) {
   return undefined;
 }
 
-// Build the exact Runtime answer payload from selected options and custom
-// text. This keeps single-select questions single, rejects stale/forged option
-// values, and preserves the TUI rule that a custom answer is always reachable.
-export function answersForUserInput(request, selections = {}, freeText = {}) {
+function allowsCustomAnswer(request, question) {
+  return request?.require_typed_answers !== true || question.allow_free_text === true;
+}
+
+export function answersForUserInput(request, selections = {}, freeText = {}, skipped = new Set()) {
+  const typed = request?.require_typed_answers === true;
   const questions = Array.isArray(request?.questions) ? request.questions : [];
   if (questions.length === 0) {
     return { ok: false, reason: "invalid-request", question: "the question" };
@@ -378,6 +380,16 @@ export function answersForUserInput(request, selections = {}, freeText = {}) {
     const otherValue = ownAnswerValue(freeText, id);
     const other = String(otherValue || "").trim();
     const count = selected.length + (other ? 1 : 0);
+    if (other && !allowsCustomAnswer(request, question)) {
+      return { ok: false, reason: "invalid-option", question: questionLabel };
+    }
+    if (skipped.has(id)) {
+      if (!typed || count !== 0) {
+        return { ok: false, reason: "multiple-answers", question: questionLabel };
+      }
+      answers.push({ id, kind: "skipped", label: "", value: "" });
+      continue;
+    }
     if (count === 0) {
       return { ok: false, reason: "missing-answer", question: questionLabel };
     }
@@ -385,8 +397,12 @@ export function answersForUserInput(request, selections = {}, freeText = {}) {
       return { ok: false, reason: "multiple-answers", question: questionLabel };
     }
 
-    for (const value of selected) answers.push({ id, label: value, value });
-    if (other) answers.push({ id, label: "Other", value: other });
+    for (const value of selected) {
+      answers.push(typed ? { id, kind: "choice", label: value, value } : { id, label: value, value });
+    }
+    if (other) {
+      answers.push(typed ? { id, kind: "custom", label: "", value: other } : { id, label: "Other", value: other });
+    }
   }
   return { ok: true, answers };
 }
@@ -1907,6 +1923,7 @@ function startBrowserClient() {
     for (const question of questions) {
       const fieldset = element("fieldset", "question-fieldset");
       fieldset.append(element("legend", "", question.question || question.header || "Choose an option"));
+      if (question.detail) fieldset.append(element("p", "approval-request", question.detail));
       const controls = [];
       for (const option of Array.isArray(question.options) ? question.options : []) {
         const label = element("label", "answer-option");
@@ -1921,28 +1938,44 @@ function startBrowserClient() {
         fieldset.append(label);
         controls.push({ input, label: option.label || "", value: option.label || "" });
       }
-      // Match the terminal surface: a custom answer stays available even when
-      // an older request omitted or disabled the legacy allow_free_text hint.
-      const other = document.createElement("input");
-      other.className = "other-answer";
-      other.type = "text";
-      other.placeholder = "Other response";
-      other.setAttribute("aria-label", `${question.header || "Question"} other response`);
-      if (!question.multi_select) {
+      let other = null;
+      let skip = null;
+      if (allowsCustomAnswer(envelope.request, question)) {
+        other = document.createElement("input");
+        other.className = "other-answer";
+        other.type = "text";
+        other.placeholder = controls.length ? "Other response" : "Your answer";
+        other.setAttribute("aria-label", `${question.header || question.question} — ${other.placeholder}`);
         other.addEventListener("input", () => {
-          if (other.value.trim()) {
+          if (!other.value.trim()) return;
+          if (skip) skip.checked = false;
+          if (!question.multi_select) {
             for (const control of controls) control.input.checked = false;
           }
         });
-        for (const control of controls) {
-          control.input.addEventListener("change", () => {
-            if (control.input.checked) other.value = "";
-          });
-        }
+        fieldset.append(other);
       }
-      fieldset.append(other);
+      if (envelope.request.require_typed_answers === true) {
+        const label = element("label", "answer-option");
+        skip = document.createElement("input");
+        skip.type = "checkbox";
+        skip.addEventListener("change", () => {
+          if (!skip.checked) return;
+          if (other) other.value = "";
+          for (const control of controls) control.input.checked = false;
+        });
+        label.append(skip, element("span", "", "Skip this question"));
+        fieldset.append(label);
+      }
+      for (const control of controls) {
+        control.input.addEventListener("change", () => {
+          if (!control.input.checked) return;
+          if (skip) skip.checked = false;
+          if (other && !question.multi_select) other.value = "";
+        });
+      }
       card.append(fieldset);
-      groups.push({ question, controls, other });
+      groups.push({ question, controls, other, skip });
     }
     const actions = element("div", "attention-actions");
     const submit = element("button", "primary-button", "Submit answers");
@@ -1953,13 +1986,15 @@ function startBrowserClient() {
       event.preventDefault();
       const selections = new Map();
       const freeText = new Map();
+      const skipped = new Set();
       for (const group of groups) {
         const selected = [];
         for (const control of group.controls) {
           if (control.input.checked) selected.push(control.value);
         }
         selections.set(group.question.id, selected);
-        freeText.set(group.question.id, group.other.value);
+        if (group.other) freeText.set(group.question.id, group.other.value);
+        if (group.skip?.checked) skipped.add(group.question.id);
       }
       const resolved = resolveUserInputTarget(inputId, app.target, app.threadState);
       if (!resolved.ok) {
@@ -1967,7 +2002,7 @@ function startBrowserClient() {
         renderAttention();
         return;
       }
-      const built = answersForUserInput(envelope.request, selections, freeText);
+      const built = answersForUserInput(envelope.request, selections, freeText, skipped);
       if (!built.ok) {
         const message = built.reason === "missing-answer"
           ? `Choose an answer for ${built.question}.`

@@ -49,6 +49,9 @@ fn unknown_job(id: &str) -> anyhow::Error {
 
 pub fn run(args: DispatchArgs, profile: Option<&str>, config: &mut ConfigStore) -> Result<()> {
     use crate::{AccountDispatch, run_dispatch};
+    if args.computer.clear_key.is_some() && (args.show.is_some() || args.cancel.is_some()) {
+        bail!("Use --clear-key alone with --thread.");
+    }
     let legacy_work = args.agent.is_some()
         || args.seconds.is_some()
         || args.context_file.is_some()

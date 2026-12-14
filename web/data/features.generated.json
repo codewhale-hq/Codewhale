@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "4114bb8f245176555bbd2cb113c63c93d31c94a13d38ff1fd5e75bc73316272b"
+    "sha256": "640902d17a5e3afe7185c5ee8ff9b093f2f53795ed9c087b765f4aa6e6029ca0"
   },
   "features": [
     {
@@ -1104,7 +1104,7 @@
     {
       "id": "account-login",
       "name": "Account login",
-      "summary": "Sign in with codewhale login or /login and share the session with Desktop on the same computer and profile.",
+      "summary": "Share a login with Desktop. Use codewhale login to save or remove selected API and plan keys for cloud sessions.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"

@@ -5274,7 +5274,7 @@ impl Engine {
                 Some(request) = requests.recv() => {
                     let request = match request {
                         crate::tools::codemode::NestedCallRequest::Tool(request) => request,
-                        crate::tools::codemode::NestedCallRequest::UserQuestion { caller, mut request, withdraw, clock, reply } => {
+                        crate::tools::codemode::NestedCallRequest::UserQuestion { caller, request, withdraw, clock, reply } => {
                             if reply.is_closed() || withdraw.is_cancelled() {
                                 continue;
                             }
@@ -5292,14 +5292,13 @@ impl Engine {
                                 )));
                                 continue;
                             }
-                            request.require_typed_answers = true;
-                            for question in &mut request.questions {
-                                question.allow_free_text = true;
-                            }
-                            if let Err(error) = request.validate_transport() {
-                                let _ = reply.send(Err(error));
-                                continue;
-                            }
+                            let request = match UserInputRequest::for_plugin(request.questions) {
+                                Ok(request) => request,
+                                Err(error) => {
+                                    let _ = reply.send(Err(error));
+                                    continue;
+                                }
+                            };
                             let request_id = format!("question_{}", uuid::Uuid::new_v4().simple());
                             let outcome = {
                                 let wait = self.await_user_input_withdrawal(&request_id, request, withdraw, Some(clock.as_ref()), None);

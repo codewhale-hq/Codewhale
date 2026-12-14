@@ -1453,6 +1453,7 @@ const TOOL_SEARCH_SYNONYM_GROUPS: &[(&[&str], &[&str])] = &[
         &[
             "lsp",
             "definition",
+            "defined",
             "references",
             "diagnostics",
             "symbol",
@@ -1462,6 +1463,7 @@ const TOOL_SEARCH_SYNONYM_GROUPS: &[(&[&str], &[&str])] = &[
         ],
         &["lsp"],
     ),
+    (&["yesterday"], &["session_search"]),
     (
         &["todo", "checklist", "plan", "task", "tasks"],
         &["todo_write", "tasks"],

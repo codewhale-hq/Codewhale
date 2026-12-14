@@ -149,6 +149,11 @@ pub struct UserInputRequest {
     pub questions: Vec<UserInputQuestion>,
 }
 
+enum UserInputMode {
+    Model(UserInputLimits),
+    Plugin,
+}
+
 impl UserInputRequest {
     /// Parse and validate against the built-in default limits. Call sites that
     /// hold a session's resolved config use [`Self::from_value_with_limits`].
@@ -161,11 +166,33 @@ impl UserInputRequest {
         value: &Value,
         limits: UserInputLimits,
     ) -> Result<Self, ToolError> {
-        let mut request: UserInputRequest = serde_json::from_value(value.clone()).map_err(|e| {
+        let request: UserInputRequest = serde_json::from_value(value.clone()).map_err(|e| {
             ToolError::invalid_input(format!("Invalid request_user_input payload: {e}"))
         })?;
-        request.require_typed_answers = false;
-        request.validate_with_limits(limits)?;
+        Self::from_questions(request.questions, UserInputMode::Model(limits))
+    }
+
+    pub(crate) fn for_plugin(questions: Vec<UserInputQuestion>) -> Result<Self, ToolError> {
+        Self::from_questions(questions, UserInputMode::Plugin)
+    }
+
+    fn from_questions(
+        questions: Vec<UserInputQuestion>,
+        mode: UserInputMode,
+    ) -> Result<Self, ToolError> {
+        let mut request = Self {
+            require_typed_answers: matches!(mode, UserInputMode::Plugin),
+            questions,
+        };
+        match mode {
+            UserInputMode::Model(limits) => request.validate_with_limits(limits)?,
+            UserInputMode::Plugin => {
+                for question in &mut request.questions {
+                    question.allow_free_text = true;
+                }
+                request.validate_transport()?;
+            }
+        }
         Ok(request)
     }
 
@@ -487,6 +514,29 @@ impl ToolSpec for RequestUserInputTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_choices_and_typed_plugin_questions_have_separate_admission_rules() {
+        let value = json!({
+            "require_typed_answers": true,
+            "questions": [{"id":"name","question":"Name?","allow_free_text":true}]
+        });
+        assert!(UserInputRequest::from_value(&value).is_err());
+        let mut raw: UserInputRequest = serde_json::from_value(value).unwrap();
+        raw.questions[0].allow_free_text = false;
+        let plugin = UserInputRequest::for_plugin(raw.questions).unwrap();
+        assert!(plugin.require_typed_answers);
+        assert!(plugin.questions[0].allow_free_text);
+        let mut answer: UserInputResponse = serde_json::from_value(json!({
+            "answers":[{"id":"name","kind":"custom","label":"","value":"Ada"}]
+        }))
+        .unwrap();
+        plugin.validate_response(&answer).unwrap();
+        answer.answers[0].kind = None;
+        assert!(plugin.validate_response(&answer).is_err());
+        let q = plugin.questions[0].clone();
+        assert!(UserInputRequest::for_plugin(vec![q.clone(), q]).is_err());
+    }
 
     #[test]
     fn validates_request_shape() {

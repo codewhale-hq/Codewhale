@@ -348,6 +348,9 @@ fn registry_reserves_creator_tool_names_for_creator_host_only() {
             "CORDIS_INSPECT_LIST",
             "cordis_inspect_query",
             "Cordis_Inspect_Query",
+            "session_get",
+            "MEMORY_GET",
+            "context_archive_get",
         ] {
             let err = register(&mut registry, owner, name)
                 .expect_err(&format!("{name} must be refused for {}", owner.plugin_id));

@@ -37,7 +37,8 @@ codewhale dispatch --thread CONVERSATION_ID --json
 Inspecting prints messages and pending approvals. Use `--approve APPROVAL_ID`
 or `--deny APPROVAL_ID` after reviewing the request; approvals apply once.
 Answer pending questions in desktop. `--stop` interrupts the turn and leaves
-the computer running. Use `account computers pause COMPUTER_ID` to stop compute.
+the computer running. Find its ID with `codewhale account computers list`, then run
+`codewhale account computers pause COMPUTER_ID` to stop compute.
 
 ## How the model key reaches the computer
 

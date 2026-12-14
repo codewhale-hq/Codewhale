@@ -269,6 +269,14 @@ pub fn install_account_model_access(
     )
     .runtime_info_at(now)
     .map_err(|_| ApiError::conflict("Sign in again before connecting account models."))?;
+    if account.state == codewhale_secrets::account::AccountSessionState::Expired {
+        return Err(ApiError::conflict(
+            codewhale_account_cli::expired_session_message(
+                codewhale_account_cli::ACCOUNT_SIGN_IN_OPEN,
+                codewhale_secrets::account::DEFAULT_ACCOUNT_API_BASE,
+            ),
+        ));
+    }
     let session_expiry = account
         .expires_at
         .as_deref()
@@ -1832,7 +1840,7 @@ mod tests {
             codewhale_config::descriptors::defaults::DEFAULT_CODEWHALE_BASE_URL,
         );
         let _api_key = codewhale_engine::test_support::EnvVarGuard::set("CODEWHALE_API_KEY", "");
-        saved_account_session("fixture-session");
+        let store = saved_account_session("fixture-session");
         let mut config = {
             let __cw_config_init_1_0 = Some("codewhale".into());
             let mut __cw_config_init_1_value: Config = Default::default();
@@ -1857,6 +1865,22 @@ mod tests {
             .provider_config_for_mut(&config.test_identity_for_kind(ProviderKind::Codewhale))
             .unwrap()
             .api_key = None;
+        let auth = store.load().unwrap().unwrap().bundle;
+        let mut stale = auth.clone();
+        let session = stale.session.as_mut().unwrap();
+        let past = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+        session.expires_at = past.clone();
+        session.refresh_expires_at = past;
+        store.save(stale).unwrap();
+        let error = install_account_model_access(&config, None, account_request(None)).unwrap_err();
+        assert_eq!(
+            error.message,
+            codewhale_account_cli::expired_session_message(
+                codewhale_account_cli::ACCOUNT_SIGN_IN_OPEN,
+                codewhale_secrets::account::DEFAULT_ACCOUNT_API_BASE,
+            )
+        );
+        store.save(auth).unwrap();
         let mut expired = account_request(None);
         expired.expires_at = chrono::Utc::now().timestamp() - 1;
         assert!(install_account_model_access(&config, None, expired).is_err());

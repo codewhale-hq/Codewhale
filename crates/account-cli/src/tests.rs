@@ -11,6 +11,8 @@ use serde_json::json;
 
 use super::*;
 
+mod cloud_login;
+
 #[derive(Debug, Parser)]
 #[command(name = "codewhale", bin_name = "codewhale")]
 pub(crate) struct Cli {
@@ -518,6 +520,7 @@ fn device_flow_handles_pending_then_authorized_without_printing_tokens() {
         };
         let mut sleeper = |_| {};
         run_with(
+            None,
             command(if no_open {
                 &["codewhale", "cloud", "login", "--no-open"]
             } else {
@@ -602,6 +605,7 @@ fn run_login(config: &mut ConfigStore, secrets: &Secrets) -> String {
     let mut opener = |_: String| false;
     let mut sleeper = |_| {};
     run_with(
+        None,
         command(&["codewhale", "cloud", "login", "--no-open"]),
         "work",
         "https://api.codewhale.net",
@@ -743,6 +747,7 @@ fn status_refreshes_once_on_unauthorized_and_never_displays_tokens() {
     let mut opener = |_| true;
     let mut sleeper = |_| {};
     run_with(
+        None,
         CloudCommand::Status,
         "default",
         "https://api.codewhale.net",
@@ -785,6 +790,7 @@ fn account_pull_refuses_to_claim_unimplemented_local_import() {
     let mut sleeper = |_| {};
 
     let error = run_with(
+        None,
         command(&["codewhale", "account", "pull"]),
         "default",
         "https://api.codewhale.net",
@@ -832,6 +838,7 @@ fn account_pull_dry_run_is_truthful_and_read_only() {
     let mut sleeper = |_| {};
 
     run_with(
+        None,
         command(&["codewhale", "account", "pull", "--dry-run"]),
         "default",
         "https://api.codewhale.net",
@@ -1128,6 +1135,7 @@ fn set_list_and_remove_use_account_routes_without_secret_output() {
         command(&["codewhale", "cloud", "keys", "remove", "openai"]),
     ] {
         run_with(
+            None,
             cmd,
             "default",
             "https://api.codewhale.net",
@@ -1189,6 +1197,7 @@ fn from_local_uses_config_without_printing_or_requiring_an_inline_key() {
     let mut opener = |_| true;
     let mut sleeper = |_| {};
     run_with(
+        None,
         command(&[
             "codewhale",
             "cloud",
@@ -1244,6 +1253,7 @@ fn catalog_ids_map_to_local_providers_through_the_catalog_not_a_compiled_table()
     let mut opener = |_| true;
     let mut sleeper = |_| {};
     run_with(
+        None,
         command(&[
             "codewhale",
             "cloud",
@@ -1293,6 +1303,7 @@ fn an_id_outside_the_account_catalog_is_refused_and_names_what_is_available() {
     let mut opener = |_| true;
     let mut sleeper = |_| {};
     let error = run_with(
+        None,
         command(&["codewhale", "cloud", "keys", "remove", "not-a-provider"]),
         "default",
         "https://api.codewhale.net",
@@ -1373,6 +1384,7 @@ fn logout_recovers_from_a_corrupt_local_session_record() {
     let mut opener = |_| true;
     let mut sleeper = |_| {};
     run_with(
+        None,
         CloudCommand::Logout,
         "default",
         "https://api.codewhale.net",
@@ -1513,6 +1525,7 @@ fn account_login_timeout_fails_the_command() {
         std::thread::sleep(duration.min(std::time::Duration::from_millis(50)))
     };
     let result = run_with(
+        None,
         command(&[
             "codewhale",
             "cloud",
@@ -1568,6 +1581,7 @@ fn run_account(
     let mut opener = |_| true;
     let mut sleeper = |_| {};
     let result = run_with(
+        None,
         command(argv),
         "default",
         "https://api.codewhale.net",
@@ -2180,6 +2194,7 @@ fn account_computers_use_the_same_account_api_and_report_queued_starts() {
     ];
     for argv in commands {
         run_with(
+            None,
             command(&argv),
             "default",
             DEFAULT_API_BASE,
@@ -2312,6 +2327,7 @@ fn account_computers_json_preserves_server_metering_and_entitlement() {
     ] {
         let mut output = Vec::new();
         run_with(
+            None,
             command(&argv),
             "default",
             DEFAULT_API_BASE,
@@ -2375,6 +2391,7 @@ fn account_computers_boat_trial_and_usage_send_explicit_consent_and_read_receipt
     .enumerate()
     {
         run_with(
+            None,
             command(&argv),
             "default",
             DEFAULT_API_BASE,
@@ -2502,6 +2519,7 @@ fn account_agents_create_model_bound_thread_and_send_with_same_session() {
         ],
     ] {
         run_with(
+            None,
             command(&argv),
             "default",
             DEFAULT_API_BASE,
@@ -5170,6 +5188,7 @@ fn run_claude_org_link(transport: &FakeTransport, opened: &mut Vec<String>) -> R
     };
     let mut sleeper = |_| {};
     run_with(
+        None,
         command(&["codewhale", "account", "claude-org", "link"]),
         "default",
         "https://api.codewhale.net",

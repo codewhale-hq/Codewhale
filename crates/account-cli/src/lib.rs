@@ -2,8 +2,7 @@
 
 //! Codewhale account and BYOK credential commands.
 //!
-//! This module is deliberately separate from the provider-facing `login` and
-//! `auth` commands in `lib.rs`: those configure the local runtime, while this
+//! The provider-facing `auth` commands configure the local runtime, while this
 //! surface signs a CLI profile into the managed Codewhale account and stores
 //! provider keys in that account's remote vault.
 
@@ -29,6 +28,7 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 mod claude_org;
+mod cloud_keys;
 mod computer;
 pub mod dispatch;
 pub mod machine;
@@ -3167,7 +3167,10 @@ pub fn run(args: CloudArgs, profile: Option<&str>, config: &mut ConfigStore) -> 
     };
     let mut opener = |url: String| webbrowser::open(&url).is_ok();
     let mut sleeper = |duration| thread::sleep(duration);
+    let mut login_input = io::BufReader::new(io::stdin());
+    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
     run_with(
+        interactive.then_some(&mut login_input),
         args.command,
         &profile,
         &api_base.display,
@@ -3183,7 +3186,7 @@ pub fn run(args: CloudArgs, profile: Option<&str>, config: &mut ConfigStore) -> 
     )
 }
 
-fn expired_session_message(sign_in_open: bool, api_base: &str) -> &'static str {
+pub fn expired_session_message(sign_in_open: bool, api_base: &str) -> &'static str {
     if sign_in_open && api_base == DEFAULT_API_BASE {
         "The Codewhale account session expired. Run `codewhale login` again or sign in under Settings > Account in Codewhale Desktop using the same profile."
     } else if api_base == DEFAULT_API_BASE {
@@ -3244,6 +3247,7 @@ pub fn reject_inline_api_key(api_key: Option<&str>) -> Result<()> {
 
 #[allow(clippy::too_many_arguments)]
 fn run_with<T: CloudTransport, W: Write>(
+    login_input: Option<&mut dyn io::BufRead>,
     command: CloudCommand,
     profile: &str,
     api_base: &str,
@@ -3309,6 +3313,24 @@ fn run_with<T: CloudTransport, W: Write>(
                 "Keeping your configured {} route.",
                 config.config.provider.as_str()
             )?;
+            if let Some(mut reader) = login_input
+                && !machine.is_present()
+                && api_base == DEFAULT_API_BASE
+                && cloud_keys::offer(
+                    &client,
+                    &user.id,
+                    config,
+                    provider_secrets,
+                    &mut reader,
+                    out,
+                )
+                .is_err()
+            {
+                writeln!(
+                    out,
+                    "Cloud key setup was not confirmed. You’re still signed in."
+                )?;
+            }
             Ok(())
         }
         CloudCommand::ClaudeOrg(args) => {

@@ -830,7 +830,7 @@ owner = "crates/tui/src/tui/ui/apply.rs"
 [[feature]]
 id = "account-login"
 name = "Account login"
-summary = "Sign in with codewhale login or /login and share the session with Desktop on the same computer and profile."
+summary = "Share a login with Desktop. Use codewhale login to save or remove selected API and plan keys for cloud sessions."
 status = "stable"
 surfaces = { tui = "stable" }
 owner = "crates/tui/src/commands/groups/config/config.rs"

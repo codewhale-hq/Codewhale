@@ -1117,6 +1117,7 @@ fn bm25_tool_search_expands_curated_synonyms_without_false_substring_hits() {
         "todo_write",
         "tasks",
         "thread_status",
+        "session_search",
         "prune_cache",
     ]
     .into_iter()
@@ -1157,6 +1158,8 @@ fn bm25_tool_search_expands_curated_synonyms_without_false_substring_hits() {
         ("http", "Web"),
         ("url", "Web"),
         ("definition", "lsp"),
+        ("defined", "lsp"),
+        ("yesterday", "session_search"),
         ("references", "lsp"),
         ("diagnostics", "lsp"),
         ("checklist", "todo_write"),

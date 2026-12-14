@@ -538,11 +538,7 @@ impl ToolRegistry {
                         tracing::warn!("Cannot disable tool '{}': not registered", tool_name);
                     }
                 }
-                _ if builtin_names.contains(tool_name)
-                    || crate::conversation_modes::CREATOR_TOOL_NAMES
-                        .iter()
-                        .any(|reserved| reserved.eq_ignore_ascii_case(tool_name)) =>
-                {
+                _ if builtin_names.contains(tool_name) || is_reserved_tool_name(tool_name) => {
                     tracing::error!("{}", override_refusal_notice(tool_name));
                     refused.push(tool_name.clone());
                 }
@@ -616,10 +612,7 @@ impl ToolRegistry {
                 );
                 continue;
             }
-            if crate::conversation_modes::CREATOR_TOOL_NAMES
-                .iter()
-                .any(|reserved| reserved.eq_ignore_ascii_case(tool.name()))
-            {
+            if is_reserved_tool_name(tool.name()) {
                 tracing::error!(
                     previous_origin = "reserved built-in tool",
                     plugin_origin = ?tool.registration_origin(),

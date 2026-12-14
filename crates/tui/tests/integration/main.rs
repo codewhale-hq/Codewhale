@@ -20,7 +20,6 @@ use codewhale_core::tool_parser;
 mod adaptive_evidence_acceptance;
 #[cfg(unix)]
 mod auto_review_acceptance;
-mod cache_guard;
 mod coordination_acceptance;
 mod creator_exec;
 mod diagnostic_read_only;

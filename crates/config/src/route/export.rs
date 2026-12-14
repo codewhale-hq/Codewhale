@@ -281,8 +281,46 @@ mod tests {
             .collect();
         assert_eq!(
             actual, expected,
-            "route ids are a committed contract; do not remove or respell an id"
+            "Route IDs are a committed contract. Do not remove or respell an ID. \
+             After reviewing additions, regenerate with \
+             WRITE_GOLDEN=1 scripts/dev-cargo.sh test -p codewhale-config --lib -- \
+             --ignored write_golden_route_ids_when_requested"
         );
+    }
+
+    #[test]
+    #[ignore = "set WRITE_GOLDEN=1 to regenerate golden_route_ids.txt"]
+    fn write_golden_route_ids_when_requested() {
+        if std::env::var("WRITE_GOLDEN").ok().as_deref() != Some("1") {
+            return;
+        }
+        let export = ProvidersExport::from_registry(GOLDEN_RUNTIME_VERSION);
+        let ids = export.route_ids();
+        let previous = include_str!("golden_route_ids.txt");
+        for id in previous
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        {
+            assert!(
+                ids.contains(&id),
+                "refusing to remove committed route ID {id}"
+            );
+        }
+        let contents: String = previous
+            .lines()
+            .take_while(|line| line.starts_with('#'))
+            .chain(ids)
+            .flat_map(|line| [line, "\n"])
+            .collect();
+        std::fs::write(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/route/golden_route_ids.txt"
+            ),
+            contents,
+        )
+        .expect("write golden_route_ids.txt");
     }
 
     #[test]

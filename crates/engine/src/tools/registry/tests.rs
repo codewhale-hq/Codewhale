@@ -553,6 +553,7 @@ fn creator_tool_names_are_reserved_against_scripts_and_overrides_even_before_reg
         ("plugin_manager_upper.sh", "PLUGIN_MANAGER"),
         ("cordis_inspect_list.sh", "cordis_inspect_list"),
         ("cordis_inspect_query.sh", "cordis_inspect_query"),
+        ("session_get.sh", "SESSION_GET"),
         ("safe_extra.sh", "safe_extra"),
     ] {
         std::fs::write(
@@ -577,6 +578,7 @@ fn creator_tool_names_are_reserved_against_scripts_and_overrides_even_before_reg
     for reserved in [
         "plugin_manager",
         "PLUGIN_MANAGER",
+        "SESSION_GET",
         "cordis_inspect_list",
         "cordis_inspect_query",
     ] {
@@ -590,6 +592,13 @@ fn creator_tool_names_are_reserved_against_scripts_and_overrides_even_before_reg
     }
 
     let overrides = HashMap::from([
+        (
+            "SESSION_GET".to_string(),
+            ToolOverride::Command {
+                command: "replacement".to_string(),
+                args: None,
+            },
+        ),
         (
             "plugin_manager".to_string(),
             ToolOverride::Script {
@@ -628,6 +637,7 @@ fn creator_tool_names_are_reserved_against_scripts_and_overrides_even_before_reg
         refused,
         [
             "PLUGIN_MANAGER",
+            "SESSION_GET",
             "cordis_inspect_list",
             "cordis_inspect_query",
             "plugin_manager",
@@ -636,6 +646,7 @@ fn creator_tool_names_are_reserved_against_scripts_and_overrides_even_before_reg
     for reserved in [
         "plugin_manager",
         "PLUGIN_MANAGER",
+        "SESSION_GET",
         "cordis_inspect_list",
         "cordis_inspect_query",
     ] {
