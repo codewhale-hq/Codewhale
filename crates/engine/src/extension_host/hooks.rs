@@ -12,10 +12,34 @@ use crate::hooks::HookResult;
 
 const HOOK_DEADLINE: Duration = Duration::from_secs(5);
 
+fn pre_step_context(results: Vec<HookResult>) -> Result<Vec<String>, String> {
+    let mut context = Vec::new();
+    for result in results {
+        if !result.success {
+            return Err("Agent Teams could not verify step admission".to_string());
+        }
+        let response = crate::hooks::parse_tool_call_before_stdout(&result.stdout);
+        if response.decision.is_some() || response.updated_input.is_some() {
+            return Err(response
+                .reason
+                .unwrap_or_else(|| "Agent Teams refused this step".to_string()));
+        }
+        if let Some(text) = response.additional_context {
+            context.push(text);
+        }
+    }
+    Ok(context)
+}
+
 impl HostAttachment {
-    pub async fn agent_pre_step_hooks(&self, payload: HookCallPayload) -> Vec<HookResult> {
-        self.evaluate_admitting_hooks("agent/pre-step", "pre-step", payload)
-            .await
+    pub(crate) async fn agent_pre_step_hooks(
+        &self,
+        payload: HookCallPayload,
+    ) -> Result<Vec<String>, String> {
+        let results = self
+            .evaluate_admitting_hooks("agent/pre-step", "pre-step", payload)
+            .await;
+        pre_step_context(results)
     }
 
     pub async fn tool_before_hooks(&self, payload: HookCallPayload) -> Vec<HookResult> {
@@ -57,6 +81,17 @@ impl HostAttachment {
         let mut results = Vec::with_capacity(hooks.len());
         let batch_started = Instant::now();
         for hook in hooks {
+            let mut call = payload.clone();
+            if event_name == "agent/pre-step" && payload.input["delegated"] == true {
+                let Some(id) = shared.core_calls.team_member_id(
+                    &hook.owner,
+                    &payload.name,
+                    std::path::Path::new(&payload.workspace),
+                ) else {
+                    continue;
+                };
+                call.name = id;
+            }
             let started = Instant::now();
             let answer = async {
                 let host = shared.live_host_for_hook(&hook).await?;
@@ -82,7 +117,7 @@ impl HostAttachment {
                         CoreRequest::HookEvaluate(HookEvaluateParams {
                             handle: hook.handle,
                             event: hook.event.clone(),
-                            payload: payload.clone(),
+                            payload: call,
                             deadline_ms: remaining_ms,
                         }),
                         Some(hook.owner.plugin_id.clone()),
@@ -343,6 +378,31 @@ mod tests {
     use crate::extension_host::test_support::{FixturePlugins, node_for_tests};
     use codewhale_config::AppMode;
     use std::sync::Arc;
+
+    #[test]
+    fn pre_step_keeps_only_annotations_and_refuses_failed_or_mutating_hooks() {
+        let result = |value| HookResult {
+            success: true,
+            stdout: decode_verdict(value).unwrap().1,
+            ..HookResult::default()
+        };
+        assert_eq!(
+            pre_step_context(vec![
+                result(json!({"kind": "abstain"})),
+                result(json!({"kind": "annotate", "text": "Review the plan"})),
+            ])
+            .unwrap(),
+            vec!["Review the plan"]
+        );
+        let refused = result(json!({"kind": "deny", "reason": "Member was stopped"}));
+        assert_eq!(
+            pre_step_context(vec![refused]).unwrap_err(),
+            "Member was stopped"
+        );
+        let revise = result(json!({"kind": "revise", "input": {"messages": []}}));
+        assert!(pre_step_context(vec![revise]).is_err());
+        assert!(pre_step_context(vec![HookResult::default()]).is_err());
+    }
 
     #[tokio::test]
     async fn real_host_hook_timeout_and_owner_revocation_fail_closed_and_do_not_cross_workspaces() {

@@ -53,17 +53,20 @@ pub const FLEET_FINAL_REPORT_NOTICE: &str = "Fleet no-progress final report: per
 pub const FLEET_NO_PROGRESS_STOP: &str = "Fleet worker stopped after repeated permission denials without new evidence. Work and tool results are retained in the transcript; review the blocker before resuming.";
 
 /// Progress observations for one provider response, independent of tool finish
-/// order. Only typed permission denials contribute to the retry guard (#6015).
+/// order. Permission denials and failed requests have separate retry budgets.
 #[derive(Default)]
 pub struct FleetDenialBatch {
     denied: std::collections::HashSet<String>,
     made_progress: bool,
+    failed: std::collections::HashSet<[u8; 32]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FleetDenialAction {
     Continue,
     SwitchStrategy,
+    RepeatedFailure,
+    StopFailures,
     FinalReport,
 }
 
@@ -74,6 +77,7 @@ pub enum FleetDenialAction {
 /// Fleet sub-agent workers run the same guard in their own loop (#6015).
 #[derive(Default)]
 pub struct FleetDenialGuard {
+    failures: std::collections::HashMap<[u8; 32], u8>,
     denied_rounds: std::collections::HashMap<String, u8>,
     switch_requested: bool,
     recovery_denied_rounds: u8,
@@ -154,6 +158,28 @@ impl FleetDenialGuard {
             batch.denied.insert(action.to_owned());
             return;
         }
+        if matches!(
+            status,
+            ToolTerminalStatus::Failed | ToolTerminalStatus::InvalidArguments
+        ) && matches!(
+            action,
+            "read_file"
+                | "write_file"
+                | "edit_file"
+                | "multi_edit"
+                | "apply_patch"
+                | "read"
+                | "write"
+                | "edit"
+        ) {
+            use sha2::{Digest, Sha256};
+            let mut hash = Sha256::new();
+            hash.update(action.as_bytes());
+            hash.update([0]);
+            hash.update(codewhale_runtime::hashing::canonical_json(input).as_bytes());
+            batch.failed.insert(hash.finalize().into());
+            return;
+        }
         let Ok(output) = result else { return };
         if status != ToolTerminalStatus::Succeeded
             || !output.success
@@ -227,11 +253,26 @@ impl FleetDenialGuard {
             return FleetDenialAction::Continue;
         }
         if batch.made_progress {
+            self.failures.clear();
             self.denied_rounds.clear();
             self.switch_requested = false;
             self.recovery_denied_rounds = 0;
             self.denial_rounds_without_progress = 0;
             return FleetDenialAction::Continue;
+        }
+        let mut repeated = 0;
+        for key in batch.failed {
+            if self.failures.len() < Self::MAX_OBSERVATIONS || self.failures.contains_key(&key) {
+                let count = self.failures.entry(key).or_default();
+                *count = count.saturating_add(1);
+                repeated = repeated.max(*count);
+            }
+        }
+        if repeated >= 4 {
+            return FleetDenialAction::StopFailures;
+        }
+        if repeated == 2 && batch.denied.is_empty() {
+            return FleetDenialAction::RepeatedFailure;
         }
         if batch.denied.is_empty() {
             return FleetDenialAction::Continue;

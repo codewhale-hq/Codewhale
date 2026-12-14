@@ -3348,7 +3348,7 @@ fn test_fleet_route_config() -> codewhale_runtime::config::Config {
 async fn fleet_status_runtime_api_exposes_state_and_actions() -> Result<()> {
     let root = std::env::temp_dir().join(format!("codewhale-fleet-api-{}", Uuid::new_v4()));
     let workspace = root.join("workspace");
-    fs::create_dir_all(&workspace)?;
+    codewhale_engine::test_support::trust_workspace(&workspace);
     let sub_agent_manager = runtime_api_sub_agent_manager(&workspace, 2)?;
     let manager = FleetManager::open(&workspace)?
         .with_sub_agent_manager(sub_agent_manager.clone())
@@ -3633,6 +3633,14 @@ fn fleet_worker_json_includes_runtime_state_projection() {
         receipt_summary: None,
         last_error: None,
         alert_state: None,
+        presentation: codewhale_engine::fleet::manager::FleetWorkerPresentation {
+            display_name: "Local worker 1".to_string(),
+            assignment_name: Some("Make the counter work".to_string()),
+            file_scope: vec!["behavior".to_string()],
+            title: Some("Make the counter work · behavior".to_string()),
+            lifecycle: "working",
+            status: FleetWorkerStatus::Busy,
+        },
         runtime_state: Some(FleetWorkerRuntimeProjection {
             agent_status: "running".to_string(),
             steps_taken: 3,
@@ -3649,6 +3657,12 @@ fn fleet_worker_json_includes_runtime_state_projection() {
     assert_eq!(worker["runtime_state"]["steps_taken"], 3);
     assert_eq!(worker["runtime_state"]["latest_message"], "reading files");
     assert_eq!(worker["runtime_state"]["has_session"], true);
+    assert_eq!(worker["display_name"], "Local worker 1");
+    assert_eq!(worker["title"], "Make the counter work · behavior");
+    assert_eq!(worker["assignment_name"], "Make the counter work");
+    assert_eq!(worker["file_scope"], json!(["behavior"]));
+    assert_eq!(worker["lifecycle"], "working");
+    assert_eq!(worker["objective_kind"], "brief");
 }
 
 #[tokio::test]
@@ -3814,6 +3828,18 @@ async fn agent_runs_runtime_api_exposes_persisted_worker_receipts() -> Result<()
     );
     assert!(runs["governor"].get("status").is_none());
     assert_eq!(runs["runs"][0]["follow_up"]["tool"], "handle_read");
+    assert_eq!(runs["runs"][0]["report_kind"], "result");
+    assert_eq!(runs["runs"][0]["objective_kind"], "brief");
+    let mut briefed = serde_json::from_value::<AgentWorkerRecord>(runs["runs"][0].clone())?;
+    briefed.result_summary = None;
+    assert_eq!(agent_run_json(&briefed)["report_kind"], "progress");
+    briefed.latest_message = None;
+    let briefed = agent_run_json(&briefed);
+    assert_eq!(briefed["report_kind"], "brief");
+    assert_eq!(
+        briefed["spec"]["objective"],
+        "Verify run receipt projection"
+    );
     assert_eq!(
         runs["runs"][0]["verification"]["status"],
         "self_report_only"
@@ -18991,6 +19017,7 @@ async fn runtime_info_advertises_thread_goals_capability() -> Result<()> {
 fn fleet_receipt_json_pass_result_has_no_failure_fields() {
     use codewhale_protocol::fleet::{FleetReceipt, FleetRunId, FleetTaskResult};
     let receipt = FleetReceipt {
+        outcome: None,
         run_id: FleetRunId::from("run-1"),
         task_id: "task-a".to_string(),
         worker_id: "worker-1".to_string(),
@@ -19026,6 +19053,7 @@ fn fleet_receipt_json_exposes_native_and_external_resolved_route() {
         FleetReceipt, FleetResolvedRoute, FleetRunId, FleetTaskResult,
     };
     let native_receipt = FleetReceipt {
+        outcome: None,
         run_id: FleetRunId::from("run-1"),
         task_id: "task-native".to_string(),
         worker_id: "worker-native".to_string(),
@@ -19069,6 +19097,7 @@ fn fleet_receipt_json_exposes_native_and_external_resolved_route() {
     assert!(native_json["resolved_route"]["external_agent"].is_null());
 
     let acp_receipt = FleetReceipt {
+        outcome: None,
         run_id: FleetRunId::from("run-1"),
         task_id: "task-acp".to_string(),
         worker_id: "worker-acp".to_string(),
@@ -19117,6 +19146,7 @@ fn fleet_receipt_json_verifier_failure_is_not_retry_eligible() {
         FleetReceipt, FleetRunId, FleetTaskFailureKind, FleetTaskResult,
     };
     let receipt = FleetReceipt {
+        outcome: None,
         run_id: FleetRunId::from("run-v"),
         task_id: "task-v".to_string(),
         worker_id: "worker-v".to_string(),
@@ -19149,6 +19179,7 @@ fn fleet_receipt_json_transport_failure_is_retry_eligible() {
         FleetReceipt, FleetRunId, FleetTaskFailureKind, FleetTaskResult,
     };
     let receipt = FleetReceipt {
+        outcome: None,
         run_id: FleetRunId::from("run-t"),
         task_id: "task-t".to_string(),
         worker_id: "worker-t".to_string(),
@@ -19175,6 +19206,7 @@ fn fleet_receipt_json_receipt_artifact_sets_evidence_available() {
     };
     use std::path::PathBuf;
     let receipt = FleetReceipt {
+        outcome: None,
         run_id: FleetRunId::from("run-e"),
         task_id: "task-e".to_string(),
         worker_id: "worker-e".to_string(),
@@ -19245,6 +19277,38 @@ async fn fleet_home_create_provisions_a_coordinator_for_valid_tasks() -> Result<
             }
         })
     };
+    let ledger = codewhale_engine::fleet::ledger::fleet_ledger_path(&workspace);
+    let list = client.get(&endpoint).send().await?.error_for_status()?;
+    assert_eq!(list.json::<Value>().await?["runs"], json!([]));
+    for absent in [
+        format!("{endpoint}/missing"),
+        format!("{endpoint}/missing/workers"),
+        format!("{endpoint}/missing/receipts"),
+        format!("{endpoint}/missing/receipts/task-1"),
+        format!("{endpoint}/missing/receipts/task-1/evidence"),
+        format!("http://{addr}/v1/fleet/workers/missing"),
+    ] {
+        let resp = client.get(&absent).send().await?;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{absent}");
+    }
+    assert!(!ledger.exists());
+    let blocked = client
+        .post(&endpoint)
+        .json(&request("reviewer"))
+        .send()
+        .await?;
+    assert_eq!(blocked.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        blocked.json::<Value>().await?["error"]["code"],
+        "workspace_trust_required"
+    );
+    assert!(!ledger.exists());
+    let trust = |trusted: bool| {
+        client
+            .post(format!("http://{addr}/v1/workspace/trust"))
+            .json(&json!({ "trusted": trusted }))
+    };
+    trust(true).send().await?.error_for_status()?;
     let unscoped = client
         .post(&endpoint)
         .json(&request("general"))
@@ -19320,6 +19384,47 @@ async fn fleet_home_create_provisions_a_coordinator_for_valid_tasks() -> Result<
         threads.events_since_async(coordinator, None).await?.len(),
         1
     );
+    trust(false).send().await?.error_for_status()?;
+    let before = fs::read(&ledger)?;
+    let denied = client
+        .post(format!("{endpoint}/{run_id}/start"))
+        .send()
+        .await?;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    let denied_mail = client
+        .post(format!("{endpoint}/{run_id}/board"))
+        .json(&json!({
+            "message_id": "mail_denied_trust_1",
+            "source_thread_id": coordinator,
+            "destination_thread_id": coordinator,
+            "sender": {"identity": coordinator, "display_label": "Coordinator"},
+            "summary": "Blocked when untrusted",
+            "delivery_mode": "queue_only",
+            "trigger_turn": false
+        }))
+        .send()
+        .await?;
+    assert_eq!(denied_mail.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        denied_mail.json::<Value>().await?["error"]["code"],
+        "workspace_trust_required"
+    );
+    let denied_patch = client
+        .patch(format!("http://{addr}/v1/fleet/workers/missing"))
+        .json(&json!({ "model": "deepseek-chat" }))
+        .send()
+        .await?;
+    assert_eq!(denied_patch.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        denied_patch.json::<Value>().await?["error"]["code"],
+        "workspace_trust_required"
+    );
+    assert_eq!(fs::read(&ledger)?, before);
+    client
+        .get(format!("{endpoint}/{run_id}"))
+        .send()
+        .await?
+        .error_for_status()?;
     handle.abort();
     Ok(())
 }
@@ -19329,7 +19434,7 @@ async fn fleet_native_worker_runs_in_process_thread_with_membership_mail_interru
 -> Result<()> {
     let root = tempfile::tempdir()?;
     let workspace = root.path().join("workspace");
-    fs::create_dir_all(&workspace)?;
+    codewhale_engine::test_support::trust_workspace(&workspace);
     let Some((addr, threads, handle)) = spawn_test_server_with_root_token_mobile_workspace(
         root.path().to_owned(),
         root.path().join("sessions"),
@@ -19437,6 +19542,60 @@ async fn fleet_native_worker_runs_in_process_thread_with_membership_mail_interru
         }
     };
     let worker_id = worker_id.context("worker_id")?;
+    let listed: Value = client
+        .get(url(&format!("/v1/fleet/runs/{run_id}/workers")))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let shown = listed["workers"]
+        .as_array()
+        .and_then(|workers| {
+            workers
+                .iter()
+                .find(|w| w["worker_id"] == worker_id.as_str())
+        })
+        .context("listed worker")?;
+    let lifecycle = shown["lifecycle"].as_str().context("lifecycle")?;
+    assert!(
+        ["starting", "working", "finished", "failed", "interrupted"].contains(&lifecycle),
+        "{shown}"
+    );
+    assert!(
+        shown["status"] != "unknown" || !["starting", "working"].contains(&lifecycle),
+        "{shown}"
+    );
+    let display_name = shown["display_name"].as_str().context("display_name")?;
+    assert!(
+        !display_name.is_empty() && display_name != worker_id,
+        "{shown}"
+    );
+    assert!(
+        shown["title"]
+            .as_str()
+            .is_some_and(|title| !title.is_empty()),
+        "{shown}"
+    );
+    assert_eq!(shown["objective_kind"], "brief");
+    let detail: Value = client
+        .get(url(&format!("/v1/fleet/runs/{run_id}")))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(
+        detail["agent_counts"]["total"]
+            .as_u64()
+            .is_some_and(|n| n >= 1),
+        "{detail}"
+    );
+    assert!(
+        detail["tasks"][0]["name"]
+            .as_str()
+            .is_some_and(|name| !name.is_empty())
+    );
     let reverse: Value = client
         .get(url(&format!("/v1/threads/{worker_thread_id}/fleet-runs")))
         .send()
@@ -19657,7 +19816,7 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
 
     let root = std::env::temp_dir().join(format!("codewhale-receipt-api-{}", Uuid::new_v4()));
     let workspace = root.join("workspace");
-    fs::create_dir_all(&workspace)?;
+    codewhale_engine::test_support::trust_workspace(&workspace);
 
     let sessions_dir = root.join("sessions");
     let Some((addr, _runtime_threads, handle)) =
@@ -19752,10 +19911,11 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
         },
         1,
     )?;
+    let leased_worker = report.worker_ids[0].clone();
     let verification_input = FleetTaskVerificationInput {
         run_id: run_id.clone(),
         task_id: "task-receipt".to_string(),
-        worker_id: "worker-1".to_string(),
+        worker_id: leased_worker.clone(),
         attempt: 1,
         exit_code: Some(0),
         artifacts: Vec::new(),
@@ -19780,6 +19940,13 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
     )?;
     let evidence_path = workspace.join(&receipt.artifacts.last().unwrap().path);
     let original_evidence = fs::read(&evidence_path)?;
+    ledger.mark_task_terminal_status(
+        &run_id,
+        "task-receipt",
+        Some(&leased_worker),
+        "2026-12-13T00:00:01Z",
+        codewhale_engine::fleet::ledger::FleetTaskLedgerStatus::Completed,
+    )?;
     ledger.record_receipt(receipt)?;
 
     let text_message = |role, text: &str| Message {
@@ -20019,7 +20186,7 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
         .await?;
     assert_eq!(detail["run_id"], run_id.0.as_str());
     assert_eq!(detail["task_id"], "task-receipt");
-    assert_eq!(detail["worker_id"], "worker-1");
+    assert_eq!(detail["worker_id"], leased_worker.as_str());
     assert_eq!(detail["attempt"], 1);
     assert_eq!(detail["result"], "pass");
     assert!(detail["failure_kind"].is_null());
@@ -33251,6 +33418,7 @@ async fn agent_run_followup_and_fleet_revive_contracts() -> Result<()> {
     let sessions_dir = root.join("sessions");
     fs::create_dir_all(workspace.join(".codewhale/state")).context("create state dir")?;
 
+    codewhale_engine::test_support::trust_workspace(&workspace);
     let base_record =
         |run_id: &str, worker_id: &str, owner_session_id: &str, status: AgentWorkerStatus| {
             AgentWorkerRecord {
@@ -33688,7 +33856,7 @@ async fn fleet_native_worker_revive_keeps_ids_restores_ledger_and_refuses_retire
 -> Result<()> {
     let root = tempfile::tempdir()?;
     let workspace = root.path().join("workspace");
-    fs::create_dir_all(&workspace)?;
+    codewhale_engine::test_support::trust_workspace(&workspace);
     let Some((addr, threads, handle)) = spawn_test_server_with_root_token_mobile_workspace(
         root.path().to_owned(),
         root.path().join("sessions"),
@@ -33872,7 +34040,7 @@ async fn fleet_native_worker_revive_keeps_ids_restores_ledger_and_refuses_retire
 async fn fleet_native_worker_idle_mail_auto_wakes_once_and_reads_never_wake() -> Result<()> {
     let root = tempfile::tempdir()?;
     let workspace = root.path().join("workspace");
-    fs::create_dir_all(&workspace)?;
+    codewhale_engine::test_support::trust_workspace(&workspace);
     let Some((addr, threads, handle)) = spawn_test_server_with_root_token_mobile_workspace(
         root.path().to_owned(),
         root.path().join("sessions"),
@@ -34060,7 +34228,7 @@ async fn fleet_native_worker_patch_hotswitch_preflight_pool_deferral_and_wiremoc
         .await;
 
     let workspace = root.path().join("workspace");
-    fs::create_dir_all(&workspace)?;
+    codewhale_engine::test_support::trust_workspace(&workspace);
     let mut custom_providers = codewhale_runtime::config::ProvidersConfig::default();
     custom_providers.custom.insert(
         "route-a".to_string(),
@@ -34216,10 +34384,15 @@ async fn fleet_native_worker_patch_hotswitch_preflight_pool_deferral_and_wiremoc
         {
             break;
         }
-        anyhow::ensure!(
-            tokio::time::Instant::now() < deadline,
-            "worker turn never settled"
-        );
+        if tokio::time::Instant::now() >= deadline {
+            let worker = client
+                .get(url(&format!("/v1/fleet/workers/{worker_id}")))
+                .send()
+                .await?
+                .text()
+                .await?;
+            anyhow::bail!("worker turn never settled: {worker}");
+        }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(provider_a.received_requests().await.unwrap().len(), 1);
@@ -34261,18 +34434,41 @@ async fn fleet_native_worker_patch_hotswitch_preflight_pool_deferral_and_wiremoc
     assert_eq!(switched["model"], "claude-sonnet-4-5");
     assert_eq!(switched["thread"]["model_provider_id"], "route-b");
 
-    let turn2: Value = client
-        .post(url(&format!("/v1/threads/{worker_thread_id}/turns")))
-        .json(&json!({ "prompt": "continue on route B" }))
+    let coord_id = created["run"]["coordinator_thread_id"]
+        .as_str()
+        .context("coordinator_thread_id")?;
+    let previous = manager.get_thread(&worker_thread_id).await?.latest_turn_id;
+    let sent: Value = client
+        .post(url(&format!("/v1/fleet/runs/{run_id}/board")))
+        .json(&json!({
+            "message_id": "mail_hotswitch_followup_1",
+            "source_thread_id": coord_id,
+            "destination_thread_id": worker_thread_id,
+            "sender": { "identity": coord_id, "display_label": "Coordinator" },
+            "summary": "continue on route B",
+            "delivery_mode": "wake_at_safe_boundary",
+            "trigger_turn": true
+        }))
         .send()
         .await?
         .error_for_status()?
         .json()
         .await?;
-    let turn2_id = turn2["turn"]["id"]
-        .as_str()
-        .context("turn2 id")?
-        .to_string();
+    assert_eq!(sent["envelope"]["message_id"], "mail_hotswitch_followup_1");
+    let deadline = tokio::time::Instant::now() + ci_scaled(Duration::from_secs(10));
+    let turn2_id = loop {
+        let thread = manager.get_thread(&worker_thread_id).await?;
+        if let Some(id) = thread.latest_turn_id
+            && Some(&id) != previous.as_ref()
+        {
+            break id;
+        }
+        anyhow::ensure!(
+            tokio::time::Instant::now() < deadline,
+            "coordinator follow-up did not wake the switched worker"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
     let terminal2 = wait_for_terminal_turn_status(
         &client,
         addr,

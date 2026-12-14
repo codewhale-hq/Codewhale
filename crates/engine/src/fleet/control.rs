@@ -15,7 +15,7 @@ use codewhale_lane::control::{
     Availability, ControlContext, ControlDomain, ControlFailure, ControlFailureKind,
     ControlOperation, ControlReceipt, ControlSurface, DEFAULT_RUN_LIST_LIMIT, Known, RunListPage,
     RunRouteDto, RunSummaryDto, RunUsageDto, UnknownReason, parse_target, redact_path,
-    sanitize_line,
+    sanitize_label, sanitize_line,
 };
 use codewhale_protocol::fleet::{
     FleetArtifactKind, FleetReceipt, FleetRun, FleetRunId, FleetRunStatus, FleetWorkerEventPayload,
@@ -181,10 +181,15 @@ pub fn status_lines(status: &FleetStatusSnapshot) -> Vec<String> {
     if !status.workers.is_empty() {
         lines.push("workers:".to_string());
         for (worker_id, worker_status) in status.workers.iter().take(MAX_STATUS_WORKER_ROWS) {
-            lines.push(format!(
-                "  {worker_id} {}",
-                worker_status_label(worker_status)
-            ));
+            lines.push(match status.worker_labels.get(worker_id) {
+                Some(label) => format!(
+                    "  {} · {} ({})",
+                    sanitize_label(label, 120),
+                    worker_status_label(worker_status),
+                    sanitize_label(worker_id, 64)
+                ),
+                None => format!("  {worker_id} {}", worker_status_label(worker_status)),
+            });
         }
         let omitted = status.workers.len().saturating_sub(MAX_STATUS_WORKER_ROWS);
         if omitted > 0 {
@@ -203,6 +208,84 @@ pub fn status_lines(status: &FleetStatusSnapshot) -> Vec<String> {
 #[must_use]
 pub fn render_fleet_status_snapshot(status: &FleetStatusSnapshot) -> String {
     status_lines(status).join("\n")
+}
+
+#[must_use]
+pub fn result_filename(receipt: &FleetReceipt) -> Option<String> {
+    if receipt.attempt.is_some()
+        && let Some(outcome) = &receipt.outcome
+    {
+        return outcome
+            .changed_files
+            .first()
+            .map(|name| sanitize_label(name, 120));
+    }
+    if receipt.attempt != Some(1) {
+        return None;
+    }
+    for artifact in &receipt.artifacts {
+        if artifact.kind == FleetArtifactKind::Receipt {
+            continue;
+        }
+        let path = artifact.path.to_string_lossy();
+        let name = sanitize_label(path.rsplit(['/', '\\']).next().unwrap_or_default(), 80);
+        if matches!(name.as_str(), "" | "." | "..") {
+            continue;
+        }
+        if artifact.kind != FleetArtifactKind::Log {
+            return Some(name);
+        }
+    }
+    None
+}
+
+fn recent_results(state: &FleetLedgerState) -> Vec<String> {
+    const LIMIT: usize = 5;
+    let mut recent = std::collections::BTreeMap::new();
+    for (key, row) in &state.receipts {
+        let Some(receipt) = state.task_result(&row.run_id, &row.task_id) else {
+            continue;
+        };
+        if receipt.attempt.is_none() {
+            continue;
+        }
+        let Ok(time) = chrono::DateTime::parse_from_rfc3339(&receipt.completed_at) else {
+            continue;
+        };
+        recent.insert((std::cmp::Reverse(time), key), receipt);
+        if recent.len() > LIMIT {
+            recent.pop_last();
+        }
+    }
+    if recent.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = vec!["recent results:".to_owned()];
+    for receipt in recent.values() {
+        let file = result_filename(receipt)
+            .map(|name| format!(" · {name}"))
+            .unwrap_or_default();
+        let name = state
+            .runs
+            .get(&receipt.run_id.0)
+            .and_then(|run| {
+                run.task_specs
+                    .iter()
+                    .find(|spec| spec.id == receipt.task_id)
+            })
+            .map(|task| task.name.as_str())
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or(&receipt.task_id);
+        lines.push(format!(
+            "  {} · {} · {}{file} · attempt {} · {}",
+            sanitize_label(name, 64),
+            receipt.completion(),
+            receipt.verification(),
+            receipt.attempt.unwrap_or_default(),
+            sanitize_label(&receipt.run_id.0, 42),
+        ));
+    }
+    lines
 }
 
 /// Durable worker inspection as bounded lines.
@@ -528,12 +611,15 @@ pub fn execute_fleet_control_with(
                 ControlFailure::backend(format!("{err:#}")),
             ),
         },
-        ControlOperation::FleetStatus => match manager.status() {
-            Ok(status) => ControlReceipt::inspected(descriptor, surface, None).with_detail(
-                status_lines(&status).into_iter().chain([format!(
-                    "ledger: {}",
-                    redact_path(&fleet_ledger_path(workspace))
-                )]),
+        ControlOperation::FleetStatus => match manager.rebuild_state() {
+            Ok(state) => ControlReceipt::inspected(descriptor, surface, None).with_detail(
+                status_lines(&manager.status_from_state(None, &state))
+                    .into_iter()
+                    .chain(recent_results(&state))
+                    .chain([format!(
+                        "ledger: {}",
+                        redact_path(&fleet_ledger_path(workspace))
+                    )]),
             ),
             Err(err) => ControlReceipt::failed(
                 descriptor,
@@ -833,6 +919,7 @@ mod tests {
 
     fn receipt_with_route(run_id: &str) -> FleetReceipt {
         FleetReceipt {
+            outcome: None,
             run_id: FleetRunId::from(run_id.to_string()),
             task_id: "task-1".to_string(),
             worker_id: "worker-1".to_string(),
@@ -962,6 +1049,145 @@ mod tests {
         );
     }
 
+    fn output(kind: FleetArtifactKind, path: &str) -> codewhale_protocol::fleet::FleetArtifactRef {
+        codewhale_protocol::fleet::FleetArtifactRef {
+            kind,
+            path: path.into(),
+            checksum: None,
+            mime_type: None,
+            size_bytes: None,
+        }
+    }
+
+    #[test]
+    fn result_filenames_prefer_deliverables_and_suppress_uncertain_history() {
+        let mut receipt = receipt_with_route("r");
+        receipt
+            .artifacts
+            .push(output(FleetArtifactKind::Receipt, "meta/receipt.json"));
+        assert_eq!(result_filename(&receipt), None);
+        receipt
+            .artifacts
+            .push(output(FleetArtifactKind::Log, "logs/check.log"));
+        assert_eq!(result_filename(&receipt), None);
+        receipt.artifacts.push(output(
+            FleetArtifactKind::Report,
+            "C:\\local\\report\u{202e}\n.pdf",
+        ));
+        assert_eq!(result_filename(&receipt).as_deref(), Some("report.pdf"));
+        for attempt in [None, Some(0), Some(2)] {
+            receipt.attempt = attempt;
+            assert_eq!(result_filename(&receipt), None);
+        }
+    }
+
+    #[test]
+    fn result_filenames_come_from_the_attempt_outcome_when_recorded() {
+        use codewhale_protocol::fleet::{FleetCompletion, FleetOutcome, FleetVerification};
+        let mut receipt = receipt_with_route("r");
+        receipt
+            .artifacts
+            .push(output(FleetArtifactKind::Log, "logs/worker.log"));
+        receipt
+            .artifacts
+            .push(output(FleetArtifactKind::Report, "private/report.html"));
+        receipt.attempt = Some(2);
+        receipt.outcome = Some(FleetOutcome {
+            completion: FleetCompletion::Finished,
+            verification: FleetVerification::Unchecked,
+            changed_files: vec![
+                "behavior/counter\u{202e}.js".into(),
+                "style/counter.css".into(),
+            ],
+            file_sha256: Default::default(),
+            diff: None,
+            diff_truncated: false,
+            last_error: None,
+        });
+        assert_eq!(
+            result_filename(&receipt).as_deref(),
+            Some("behavior/counter.js")
+        );
+        receipt.outcome.as_mut().unwrap().changed_files.clear();
+        assert_eq!(result_filename(&receipt), None);
+        receipt.attempt = None;
+        assert_eq!(result_filename(&receipt), None);
+    }
+
+    #[test]
+    fn fleet_status_shows_five_latest_matching_results_in_time_order() {
+        use crate::fleet::ledger::FleetTaskLedgerStatus;
+        use codewhale_protocol::fleet::FleetInboxEntry;
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = FleetLedger::open(dir.path()).unwrap();
+        let run = run("demo");
+        ledger.create_run(&run).unwrap();
+        for n in 0..=8 {
+            let mut r = receipt_with_route("demo");
+            r.task_id = format!("t-{n}");
+            r.completed_at = format!("2026-07-26T00:0{n}:00Z");
+            r.artifacts
+                .push(output(FleetArtifactKind::Report, "private/report.html"));
+            ledger
+                .enqueue(FleetInboxEntry {
+                    run_id: run.id.clone(),
+                    task_id: r.task_id.clone(),
+                    priority: 0,
+                    enqueued_at: run.created_at.clone(),
+                    lease_deadline: None,
+                    attempts: 0,
+                })
+                .unwrap();
+            ledger
+                .lease_task(&run.id, &r.task_id, &r.worker_id, &run.created_at, None)
+                .unwrap();
+            if n == 5 {
+                ledger
+                    .lease_task(&run.id, &r.task_id, &r.worker_id, &r.completed_at, None)
+                    .unwrap();
+                r.attempt = Some(2);
+            }
+            if n != 6 {
+                ledger
+                    .mark_task_terminal_status(
+                        &run.id,
+                        &r.task_id,
+                        Some(&r.worker_id),
+                        &r.completed_at,
+                        FleetTaskLedgerStatus::Completed,
+                    )
+                    .unwrap();
+            }
+            match n {
+                1 => r.completed_at = "2026-07-26T01:04:30+01:00".into(),
+                7 => r.worker_id = "other".into(),
+                8 => r.attempt = Some(2),
+                _ => {}
+            }
+            ledger.record_receipt(r).unwrap();
+        }
+        for surface in ControlSurface::ALL {
+            let lines =
+                execute_fleet_control(*surface, dir.path(), ControlOperation::FleetStatus, None)
+                    .detail;
+            assert!(lines[0].starts_with("fleet: runs=1"));
+            let rows: Vec<_> = lines
+                .iter()
+                .filter(|line| line.contains("· demo"))
+                .collect();
+            assert_eq!(rows.len(), 5);
+            for (row, id) in rows.iter().zip([5, 1, 4, 3, 2]) {
+                let filename = if id == 5 { "" } else { " · report.html" };
+                let attempt = if id == 5 { 2 } else { 1 };
+                assert_eq!(
+                    row.trim(),
+                    format!("t-{id} · Finished · Passed{filename} · attempt {attempt} · demo")
+                );
+            }
+            assert!(lines.last().unwrap().starts_with("ledger: "));
+        }
+    }
+
     #[test]
     fn durable_fleet_status_is_identical_on_every_surface() {
         let dir = tempfile::tempdir().unwrap();
@@ -997,6 +1223,7 @@ mod tests {
     #[test]
     fn fleet_resume_receipt_preserves_established_fleet_detail_prefixes() {
         let dir = tempfile::tempdir().unwrap();
+        crate::test_support::trust_workspace(dir.path());
         let ledger = FleetLedger::open(dir.path()).unwrap();
         ledger.create_run(&run("run-1")).unwrap();
         let manager = FleetManager::open(dir.path()).unwrap();

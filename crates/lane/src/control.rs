@@ -2217,6 +2217,38 @@ const MAX_PRESERVED_INDENT: usize = 8;
 
 #[must_use]
 pub fn sanitize_line(input: &str) -> String {
+    truncate_chars(&redact_line(input), MAX_DETAIL_LINE_CHARS)
+}
+
+#[must_use]
+pub fn sanitize_label(value: &str, limit: usize) -> String {
+    let limit = limit.min(MAX_DETAIL_LINE_CHARS);
+    if limit == 0 {
+        return String::new();
+    }
+    let clean: String = value
+        .chars()
+        .filter(|ch| {
+            !ch.is_control()
+                && !matches!(
+                    ch,
+                    '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                )
+        })
+        .collect();
+    let safe = redact_line(clean.trim());
+    let len = safe.chars().count();
+    if len <= limit {
+        return safe;
+    }
+    let tail = limit / 4;
+    let mut label: String = safe.chars().take(limit - tail - 1).collect();
+    label.push('…');
+    label.extend(safe.chars().skip(len - tail));
+    label
+}
+
+fn redact_line(input: &str) -> String {
     let indent = input
         .chars()
         .take_while(|ch| *ch == ' ' || *ch == '\t')
@@ -2244,7 +2276,7 @@ pub fn sanitize_line(input: &str) -> String {
         // Whitespace-only input carries no content; do not emit bare indent.
         return String::new();
     }
-    truncate_chars(&out, MAX_DETAIL_LINE_CHARS)
+    out
 }
 
 /// Sanitize an arbitrary multi-line blob into bounded, sanitized lines.
@@ -2907,6 +2939,23 @@ mod tests {
             sanitize_line(&format!("{}deep", " ".repeat(40))),
             format!("{}deep", " ".repeat(MAX_PRESERVED_INDENT)),
             "indent is bounded so it cannot pad a receipt"
+        );
+    }
+
+    #[test]
+    fn sanitize_label_redacts_before_shortening_and_preserves_the_suffix() {
+        let long = format!("{}\u{202e}\n\u{1b}.html", "鯨".repeat(250));
+        let short = sanitize_label(&long, 80);
+        assert_eq!(
+            short,
+            format!("{}…{}.html", "鯨".repeat(59), "鯨".repeat(15))
+        );
+        assert_eq!(sanitize_label("token=secret", 80), "token=[redacted]");
+        assert_eq!(sanitize_label("Bearer private", 8), "Beare…d]");
+        assert_eq!(sanitize_label(&long, 0), "");
+        assert_eq!(
+            sanitize_label(&long, usize::MAX).chars().count(),
+            MAX_DETAIL_LINE_CHARS
         );
     }
 

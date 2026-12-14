@@ -251,6 +251,31 @@ pub const BUDGET_ALERT_TASK: &str = "__run__";
 pub const BUDGET_ALERT_CHANNEL: &str = "budget_exceeded";
 
 impl FleetLedgerState {
+    #[must_use]
+    pub fn task_result(&self, run_id: &FleetRunId, task_id: &str) -> Option<&FleetReceipt> {
+        let key = task_key(&run_id.0, task_id);
+        let task = self.tasks.get(&key)?;
+        let receipt = self.receipts.get(&key)?;
+        ((matches!(
+            task.status,
+            FleetTaskLedgerStatus::Completed | FleetTaskLedgerStatus::Failed
+        ) || (task.status == FleetTaskLedgerStatus::Cancelled
+            && receipt.completion() == codewhale_protocol::fleet::FleetCompletion::Interrupted))
+            && &task.entry.run_id == run_id
+            && task.entry.task_id == task_id
+            && &receipt.run_id == run_id
+            && receipt.task_id == task_id
+            && !(task.status == FleetTaskLedgerStatus::Failed
+                && receipt.result == FleetTaskResult::Pass)
+            && !receipt.worker_id.trim().is_empty()
+            && task.leased_to.as_deref() == Some(receipt.worker_id.as_str())
+            && match receipt.attempt {
+                Some(attempt) => attempt > 0 && attempt == task.entry.attempts,
+                None => task.entry.attempts <= 1,
+            })
+        .then_some(receipt)
+    }
+
     /// Accumulated worker usage for one run; zero when nothing reported.
     #[must_use]
     pub fn run_usage(&self, run_id: &FleetRunId) -> FleetRunUsage {
@@ -3250,6 +3275,7 @@ mod tests {
             .unwrap();
         ledger
             .record_receipt(FleetReceipt {
+                outcome: None,
                 run_id: run.id.clone(),
                 task_id: "task-a".to_string(),
                 worker_id: "worker-1".to_string(),
@@ -3357,6 +3383,111 @@ mod tests {
                 .iter()
                 .all(|event| !page.events.iter().any(|old| old.cursor == event.cursor)),
             "a compaction epoch must rotate every retained transition cursor"
+        );
+    }
+
+    #[test]
+    fn task_result_returns_only_the_current_attempt_receipt() {
+        let tmp = TempDir::new().unwrap();
+        let ledger = FleetLedger::open(tmp.path()).unwrap();
+        let run = sample_run("results");
+        ledger.create_run(&run).unwrap();
+        let receipt = |task: &str, worker: &str, attempt: Option<u32>, result: &str| {
+            serde_json::from_value::<FleetReceipt>(serde_json::json!({
+                "run_id": "results", "task_id": task, "worker_id": worker, "attempt": attempt,
+                "completed_at": "2026-12-13T08:00:02Z", "result": result, "artifacts": []
+            }))
+            .unwrap()
+        };
+        let finish = |task: &str, leases: u32, status: Option<FleetTaskLedgerStatus>| {
+            ledger.enqueue(sample_entry("results", task)).unwrap();
+            for _ in 0..leases {
+                ledger
+                    .lease_task(&run.id, task, "w", "2026-12-13T08:00:01Z", None)
+                    .unwrap();
+            }
+            if let Some(status) = status {
+                ledger
+                    .mark_task_terminal_status(
+                        &run.id,
+                        task,
+                        Some("w"),
+                        "2026-12-13T08:00:02Z",
+                        status,
+                    )
+                    .unwrap();
+            }
+        };
+        let done = Some(FleetTaskLedgerStatus::Completed);
+        finish("current", 1, done);
+        ledger
+            .record_receipt(receipt("current", "w", Some(1), "pass"))
+            .unwrap();
+        finish("legacy", 1, done);
+        ledger
+            .record_receipt(receipt("legacy", "w", None, "partial"))
+            .unwrap();
+        finish("stale", 2, done);
+        ledger
+            .record_receipt(receipt("stale", "w", Some(1), "pass"))
+            .unwrap();
+        finish("legacy-retried", 2, done);
+        ledger
+            .record_receipt(receipt("legacy-retried", "w", None, "pass"))
+            .unwrap();
+        finish("other-worker", 1, done);
+        ledger
+            .record_receipt(receipt("other-worker", "x", Some(1), "pass"))
+            .unwrap();
+        finish("running", 1, done);
+        ledger
+            .record_receipt(receipt("running", "w", Some(1), "pass"))
+            .unwrap();
+        ledger
+            .lease_task(&run.id, "running", "w", "2026-12-13T08:00:03Z", None)
+            .unwrap();
+        finish("contradiction", 1, Some(FleetTaskLedgerStatus::Failed));
+        ledger
+            .record_receipt(receipt("contradiction", "w", Some(1), "pass"))
+            .unwrap();
+        finish("failed", 1, Some(FleetTaskLedgerStatus::Failed));
+        ledger
+            .record_receipt(receipt("failed", "w", Some(1), "fail"))
+            .unwrap();
+        finish("timed-out", 1, Some(FleetTaskLedgerStatus::Cancelled));
+        ledger
+            .record_receipt(receipt("timed-out", "w", Some(1), "timeout"))
+            .unwrap();
+        finish("skipped", 1, Some(FleetTaskLedgerStatus::Cancelled));
+        ledger
+            .record_receipt(receipt("skipped", "w", Some(1), "skip"))
+            .unwrap();
+
+        let state = ledger.rebuild_state().unwrap();
+        let visible = |task: &str| state.task_result(&run.id, task).is_some();
+        for task in ["current", "legacy", "failed", "timed-out"] {
+            assert!(visible(task), "{task}");
+        }
+        for task in [
+            "stale",
+            "legacy-retried",
+            "other-worker",
+            "running",
+            "contradiction",
+            "skipped",
+            "absent",
+        ] {
+            assert!(!visible(task), "{task}");
+            assert_eq!(
+                state.receipts.contains_key(&task_key("results", task)),
+                task != "absent",
+                "{task}"
+            );
+        }
+        assert!(
+            state
+                .task_result(&FleetRunId::from("other"), "current")
+                .is_none()
         );
     }
 
@@ -4040,6 +4171,7 @@ mod tests {
         );
 
         let receipt = |attempt, result| FleetReceipt {
+            outcome: None,
             run_id: run_id.clone(),
             task_id: "task-a".to_string(),
             worker_id: "worker-1".to_string(),
@@ -4324,6 +4456,7 @@ mod tests {
             .unwrap();
         ledger
             .record_receipt(FleetReceipt {
+                outcome: None,
                 run_id: FleetRunId::from("run-1"),
                 task_id: "task-a".to_string(),
                 worker_id: "worker-1".to_string(),
@@ -4440,6 +4573,7 @@ mod tests {
                 },
                 Some(FleetTaskLedgerStatus::Failed),
                 FleetReceipt {
+                    outcome: None,
                     run_id: run_id.clone(),
                     task_id: "task-a".to_string(),
                     worker_id: "worker-1".to_string(),
@@ -4687,6 +4821,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let ledger = FleetLedger::open(tmp.path()).unwrap();
         let receipt = FleetReceipt {
+            outcome: None,
             run_id: FleetRunId::from("run-1"),
             task_id: "task-a".to_string(),
             worker_id: "worker-1".to_string(),

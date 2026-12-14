@@ -610,6 +610,7 @@ pub fn prepare_verification_receipt(
     let mut artifacts = input.artifacts.clone();
     artifacts.push(receipt_artifact);
     let receipt = FleetReceipt {
+        outcome: None,
         run_id: input.run_id.clone(),
         task_id: input.task_id.clone(),
         worker_id: input.worker_id.clone(),

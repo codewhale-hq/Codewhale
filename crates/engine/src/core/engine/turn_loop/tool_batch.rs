@@ -235,6 +235,16 @@ impl Engine {
         } else {
             let notice = match denial_action {
                 FleetDenialAction::Continue => None,
+                FleetDenialAction::RepeatedFailure => Some(
+                    "The same file request failed twice. Check the path and arguments. If the assignment asks for a new file and the path is missing, use write within scope. Otherwise report the missing input. Do not repeat the same failed request.",
+                ),
+                FleetDenialAction::StopFailures => {
+                    let error = "The same file request failed four times without progress. Check the file path and tool arguments before retrying.".to_string();
+                    turn.stop_diagnostics.reason = Some(TurnStopReason::NoProgress);
+                    turn.latch_terminal_error_source(TurnErrorSource::Runtime);
+                    let _ = self.send_event(Event::status(error.clone())).await;
+                    return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
+                }
                 FleetDenialAction::SwitchStrategy => {
                     turn.stop_diagnostics.permission_strategy_switches = turn
                         .stop_diagnostics

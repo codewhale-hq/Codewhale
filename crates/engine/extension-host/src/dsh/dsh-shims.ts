@@ -365,6 +365,12 @@ export function foldSubagentDescriptor(events: readonly unknown[]): Record<strin
   for (const ev of events as any[]) {
     if (!ev || typeof ev !== 'object') continue
     if (ev.type === 'subagent/start') {
+      if (ev.data?.mode === 'continuable' && typeof ev.data.label === 'string') {
+        out.mode = ev.data.mode
+        out.label = ev.data.label
+        out.agentProvider = ev.data.agentProvider
+        out.agentModel = ev.data.agentModel
+      }
       out.status = 'running'
       out.count = (out.count as number) + 1
     } else if (ev.type === 'subagent/end') {

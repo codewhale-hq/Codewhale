@@ -573,7 +573,11 @@ impl PluginRegistry {
                     PluginTrustStatus::ContentChanged
                 }
                 Some(_) => PluginTrustStatus::Trusted,
-                None if bundled_agent_teams => PluginTrustStatus::Trusted,
+                None if bundled_agent_teams
+                    && persisted.is_none_or(|entry| entry.review_history.is_empty()) =>
+                {
+                    PluginTrustStatus::Trusted
+                }
                 None => PluginTrustStatus::NeverReviewed,
             };
             let receipt = persisted
@@ -1185,6 +1189,9 @@ impl PluginRegistry {
                     current_entry.and_then(|entry| entry.trust.as_ref()),
                 )
                 || (plugin.trusted()
+                    && !(super::builtin::is_bundled_agent_teams(plugin.scope, plugin.name())
+                        && plugin.approved_by.is_none()
+                        && current_entry.and_then(|entry| entry.trust.as_ref()).is_none())
                     && !current_entry
                         .and_then(|entry| entry.trust.as_ref())
                         .is_some_and(|current| {

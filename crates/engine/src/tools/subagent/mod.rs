@@ -1901,6 +1901,10 @@ pub struct ChildActivationContext {
 }
 
 impl ChildActivationContext {
+    pub(crate) fn awaiting_settlement(&self) -> bool {
+        self.state.settlement.borrow().is_none()
+    }
+
     pub async fn accepted(&self) -> Result<ChildInitialAdmission> {
         let mut receiver = self.state.admission.subscribe();
         loop {
@@ -1926,10 +1930,53 @@ impl ChildActivationContext {
                 .map_err(|_| anyhow!("child settlement owner closed"))?;
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(child_id: &str) -> (Self, impl Fn(Result<(), &str>) + use<>) {
+        let identity = ChildActivationIdentity {
+            owner_session_id: "captain".into(),
+            session_boot_id: "boot".into(),
+            public_child_id: child_id.into(),
+            child_id: child_id.into(),
+            run_id: format!("run-{child_id}"),
+            generation: 1,
+            initial_submission_id: format!("submission-{child_id}"),
+        };
+        let (admission, _) = tokio::sync::watch::channel(None);
+        let (settlement, _) = tokio::sync::watch::channel(None);
+        let state = Arc::new(ChildActivationState {
+            identity: identity.clone(),
+            admission,
+            settlement,
+            persisted_terminal: std::sync::atomic::AtomicBool::new(false),
+            execution_settled: std::sync::atomic::AtomicBool::new(false),
+        });
+        let settle = {
+            let state = Arc::clone(&state);
+            move |outcome: Result<(), &str>| {
+                state.settlement.send_replace(Some(
+                    outcome
+                        .map(|()| tests::make_snapshot(SubAgentStatus::Completed))
+                        .map_err(str::to_owned),
+                ));
+            }
+        };
+        (
+            Self {
+                identity,
+                configuration: FrozenChildConfiguration::default(),
+                state,
+            },
+            settle,
+        )
+    }
 }
 
 pub struct ChildActivationRequest {
     pub public_child_id: String,
+    pub(crate) continuation: Option<ChildActivationIdentity>,
+    pub(crate) inherit_session_route: bool,
+    pub(crate) cancel: CancellationToken,
     pub configuration: FrozenChildConfiguration,
     pub launched: std::sync::Mutex<Option<(SharedSubAgentManager, ChildActivationContext)>>,
 }
@@ -9491,6 +9538,32 @@ impl SubAgentManager {
         Ok(receipt)
     }
 
+    pub(crate) fn activation_running(&self, identity: &ChildActivationIdentity) -> Result<bool> {
+        Ok(self.exact_activation(identity)?.status == SubAgentStatus::Running)
+    }
+
+    pub(crate) fn try_followup_running_activation(
+        &mut self,
+        identity: &ChildActivationIdentity,
+        text: String,
+    ) -> Result<Option<ParentMailReceipt>> {
+        if self.exact_activation(identity)?.status != SubAgentStatus::Running {
+            return Ok(None);
+        }
+        let receipt =
+            self.followup_child_for_session(&identity.owner_session_id, &identity.child_id, text)?;
+        Ok(receipt.woke.then_some(receipt))
+    }
+
+    pub(crate) fn followup_activation(
+        &mut self,
+        identity: &ChildActivationIdentity,
+        text: String,
+    ) -> Result<ParentMailReceipt> {
+        self.exact_activation(identity)?;
+        self.followup_child_for_session(&identity.owner_session_id, &identity.child_id, text)
+    }
+
     pub fn followup_child_for_session(
         &mut self,
         active_session_id: &str,
@@ -10872,6 +10945,33 @@ impl SubAgentManager {
     pub fn prepare_background_with_assignment_options(
         &mut self,
         manager_handle: SharedSubAgentManager,
+        runtime: SubAgentRuntime,
+        agent_type: FleetRole,
+        prompt: String,
+        assignment: SubAgentAssignment,
+        allowed_tools: Option<Vec<String>>,
+        options: SubAgentSpawnOptions,
+        precomputed_delivery_evidence: Option<DeliveryEvidence>,
+        public_child_id: Option<String>,
+    ) -> Result<PreparedChild> {
+        self.prepare_child_run(
+            manager_handle,
+            runtime,
+            agent_type,
+            prompt,
+            assignment,
+            allowed_tools,
+            options,
+            precomputed_delivery_evidence,
+            public_child_id,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_child_run(
+        &mut self,
+        manager_handle: SharedSubAgentManager,
         mut runtime: SubAgentRuntime,
         agent_type: FleetRole,
         mut prompt: String,
@@ -10880,6 +10980,7 @@ impl SubAgentManager {
         options: SubAgentSpawnOptions,
         precomputed_delivery_evidence: Option<DeliveryEvidence>,
         public_child_id: Option<String>,
+        continuation: Option<&ChildActivationIdentity>,
     ) -> Result<PreparedChild> {
         if self.state_path.is_some()
             && !self
@@ -10888,7 +10989,7 @@ impl SubAgentManager {
                 .is_some_and(|authority| authority.is_current_transaction())
         {
             return self.with_store_transaction(|manager| {
-                manager.prepare_background_with_assignment_options(
+                manager.prepare_child_run(
                     manager_handle,
                     runtime,
                     agent_type,
@@ -10898,6 +10999,7 @@ impl SubAgentManager {
                     options,
                     precomputed_delivery_evidence,
                     public_child_id,
+                    continuation,
                 )
             });
         }
@@ -10915,7 +11017,18 @@ impl SubAgentManager {
                     "child activation requires the existing durable worker store"
                 ));
             }
-            if options.resume_from_agent_id.is_some()
+            if let Some(source) = continuation {
+                if source.owner_session_id != runtime.context.state_namespace
+                    || options.resume_from_agent_id.as_ref() != Some(&source.child_id)
+                    || options.checkpoint_continuation
+                    || !options.fork_context
+                    || self.activation_running(source)?
+                {
+                    return Err(anyhow!(
+                        "member continuation requires its exact settled source"
+                    ));
+                }
+            } else if options.resume_from_agent_id.is_some()
                 || options.checkpoint_continuation
                 || options.fork_context
             {
@@ -15548,13 +15661,22 @@ impl SubAgentStoreAuthority {
                 );
             }
             if let (Some(existing), Some(incoming)) = (existing, incoming) {
+                let same_assignment = existing.spec.run_id == incoming.spec.run_id
+                    && existing.spec.session_name == incoming.spec.session_name;
+                let reassigning_terminal_worker = coordination
+                    && terminal.is_none()
+                    && existing.status.is_terminal()
+                    && !incoming.status.is_terminal()
+                    && !same_assignment;
                 let resolving_recovery = existing.recovery_interrupted
                     && !incoming.recovery_interrupted
                     && incoming.status.is_terminal();
-                anyhow::ensure!(
-                    generation(incoming) >= generation(existing),
-                    "delegated worker {id} has a newer durable launch generation"
-                );
+                if !reassigning_terminal_worker {
+                    anyhow::ensure!(
+                        generation(incoming) >= generation(existing),
+                        "delegated worker {id} has a newer durable launch generation"
+                    );
+                }
                 if existing.status.is_terminal()
                     && incoming.status.is_terminal()
                     && generation(incoming) == generation(existing)
@@ -15582,6 +15704,10 @@ impl SubAgentStoreAuthority {
                 && existing.status.is_terminal()
                 && !incoming.status.is_terminal()
                 && generation(incoming) <= generation(existing)
+                && !(coordination
+                    && terminal.is_none()
+                    && (existing.spec.run_id != incoming.spec.run_id
+                        || existing.spec.session_name != incoming.spec.session_name))
             {
                 continue;
             }
@@ -18811,10 +18937,13 @@ async fn spawn_subagent_from_input(
     let reserved_agent_id = member.and_then(|(_, agent_id)| agent_id.map(str::to_string));
     let exact_fleet_binding =
         workflow_identity.and_then(|identity| identity.exact_fleet_binding.as_ref());
-    if exact_fleet_binding.is_none() {
+    let activation = runtime.context.execution.child_activation.take();
+    let inherit_session_route = activation
+        .as_ref()
+        .is_some_and(|request| request.inherit_session_route);
+    if !inherit_session_route && exact_fleet_binding.is_none() {
         refresh_spawn_route_sources(&mut runtime);
     }
-    let activation = runtime.context.execution.child_activation.take();
     let mut spawn_request = parse_spawn_request(&input)?;
     spawn_request.max_steps = None;
     spawn_request.wall_time = None;
@@ -18834,6 +18963,7 @@ async fn spawn_subagent_from_input(
         requested_reasoning: subagent_thinking_label(spawn_request.thinking).to_string(),
     };
     let profile_member = match exact_fleet_binding {
+        None if inherit_session_route => None,
         Some(binding) => {
             let member = binding.spawn_profile();
             apply_spawn_profile(&mut spawn_request, &member)?;
@@ -18889,16 +19019,20 @@ async fn spawn_subagent_from_input(
         None => None,
     };
     let effective_prompt = assemble_spawn_prompt(&spawn_request, resident_context.as_ref());
-    let (model_route, route_source, fallback_note) = bind_spawn_model_route(
-        &mut child_runtime,
-        &spawn_request,
-        profile_member.as_ref(),
-        true,
-        // Exact-bound spawns refuse provider substitution: their route is
-        // preflighted and "will not guess or fall back".
-        exact_fleet_binding.is_none() && member_roster.is_none(),
-    )
-    .await?;
+    let (model_route, route_source, fallback_note) = if inherit_session_route {
+        bind_team_session_route(&mut child_runtime, &spawn_request)?
+    } else {
+        bind_spawn_model_route(
+            &mut child_runtime,
+            &spawn_request,
+            profile_member.as_ref(),
+            true,
+            // Exact-bound spawns refuse provider substitution: their route is
+            // preflighted and "will not guess or fall back".
+            exact_fleet_binding.is_none() && member_roster.is_none(),
+        )
+        .await?
+    };
     // The pause is per provider route, so it is checked against the route
     // the child was just bound to, not the parent's: a 429 on the parent's
     // provider must not refuse a child headed to another provider or a local
@@ -19224,28 +19358,34 @@ async fn spawn_subagent_from_input(
                 spawn_options,
                 precomputed_delivery_evidence,
             ),
-            Some(request) => manager_guard
-                .prepare_background_with_assignment_options(
-                    Arc::clone(&manager),
-                    child_runtime,
-                    spawn_request.agent_type,
-                    effective_prompt,
-                    spawn_request.assignment,
-                    spawn_request.allowed_tools,
-                    spawn_options,
-                    precomputed_delivery_evidence,
-                    Some(request.public_child_id.clone()),
-                )
-                .and_then(|prepared| {
-                    manager_guard.commit_prepared_child(prepared, request.configuration.clone())
-                })
-                .and_then(|(result, context)| {
-                    let context =
-                        context.ok_or_else(|| anyhow!("child activation was not recorded"))?;
-                    *request.launched.lock().expect("child activation lock") =
-                        Some((Arc::clone(&manager), context));
-                    Ok(result)
-                }),
+            Some(request) => {
+                let mut launched = request.launched.lock().expect("child activation lock");
+                if request.cancel.is_cancelled() || launched.is_some() {
+                    return Err(anyhow!("child activation is no longer available"));
+                }
+                manager_guard
+                    .prepare_child_run(
+                        Arc::clone(&manager),
+                        child_runtime,
+                        spawn_request.agent_type,
+                        effective_prompt,
+                        spawn_request.assignment,
+                        spawn_request.allowed_tools,
+                        spawn_options,
+                        precomputed_delivery_evidence,
+                        Some(request.public_child_id.clone()),
+                        request.continuation.as_ref(),
+                    )
+                    .and_then(|prepared| {
+                        manager_guard.commit_prepared_child(prepared, request.configuration.clone())
+                    })
+                    .and_then(|(result, context)| {
+                        let context =
+                            context.ok_or_else(|| anyhow!("child activation was not recorded"))?;
+                        *launched = Some((Arc::clone(&manager), context));
+                        Ok(result)
+                    })
+            }
         };
         match result {
             Ok(result) => {
@@ -23808,6 +23948,34 @@ fn bind_shortlisted_task_model(
     };
     bind_spawn_provider(runtime, &selected.provider)?;
     Ok(Some(selected.model.clone()))
+}
+
+fn bind_team_session_route(
+    runtime: &mut SubAgentRuntime,
+    request: &SpawnRequest,
+) -> Result<(ModelRoute, SpawnRouteSource, Option<String>), ToolError> {
+    if runtime.model.trim().is_empty() || request.model.is_some() || request.model_strength_explicit
+    {
+        return Err(ToolError::permission_denied(
+            "Agent Teams members must use the captain's active session route",
+        ));
+    }
+    runtime.parent_can_prompt = !request.detached
+        && runtime.has_foreground_ownership()
+        && runtime.parent_owner_present
+        && runtime.parent_run_origin == crate::core::authority::auto_review::RunOrigin::Interactive
+        && runtime.event_tx.as_ref().is_some_and(|tx| !tx.is_closed());
+    runtime.route_replacements.clear();
+    runtime.auto_model = false;
+    runtime.reasoning_effort_auto = false;
+    runtime.route_origin = Some(Arc::new(spawn_route_origin(
+        SpawnRouteSource::RunModel,
+        request.agent_type.as_str(),
+        None,
+        runtime_route_label(runtime),
+        None,
+    )));
+    Ok((ModelRoute::Inherit, SpawnRouteSource::RunModel, None))
 }
 
 /// Bind discovery and execution through the same provider/model/effort path.

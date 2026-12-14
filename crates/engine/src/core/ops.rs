@@ -252,6 +252,7 @@ pub enum TurnInputAuthorship {
     #[default]
     NotPerson,
     Person(String),
+    BundledTeamCommand(String),
     ApprovedPlan(String),
 }
 

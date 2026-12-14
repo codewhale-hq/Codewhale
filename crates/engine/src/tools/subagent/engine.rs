@@ -462,7 +462,8 @@ impl ChildAuthority {
                 input,
                 spec.as_ref(),
                 self.execution_envelope(),
-                self.bounded_readonly_bash_evidence(name, input),
+                self.bounded_readonly_bash_evidence(name, input)
+                    || self.member_coordination(spec.as_ref()),
             )
             .map_err(admission_denied)?;
         }
@@ -500,6 +501,7 @@ impl ChildAuthority {
             // The typed read-only boundary above already rejected mutation.
             && !self.write_is_denied()
             && !is_internal_coordination_state_tool(name)
+            && !registry.get(name).is_some_and(|spec| self.member_coordination(spec.as_ref()))
             // Shell runs are governed by the execution envelope, sandbox and
             // approval posture. The write claim coordinates bounded file
             // tools; it no longer denies a child its shell while a peer writes.
@@ -659,6 +661,10 @@ impl ChildAuthority {
         )
     }
 
+    fn member_coordination(&self, spec: &dyn crate::tools::spec::ToolSpec) -> bool {
+        spec.allows_team_member(&self.owner_agent_id, &self.runtime.context.workspace)
+    }
+
     pub fn posture_permits_tool(
         &self,
         registry: &ToolRegistry,
@@ -681,6 +687,7 @@ impl ChildAuthority {
                 && input.is_none_or(|input| grant.permits_arguments(input));
         }
         match registry.get(name) {
+            Some(spec) if self.member_coordination(spec.as_ref()) => true,
             Some(spec) => match input.map_or_else(
                 || spec.approval_requirement(),
                 |input| spec.approval_requirement_for(input),
@@ -820,6 +827,9 @@ impl ChildAuthority {
         if self.grant.surface == codewhale_agent_contract::worker_profile::ToolSurface::Evidence
             && lower != "agent"
             && !evidence_tool
+            && !registry
+                .get(name)
+                .is_some_and(|spec| self.member_coordination(spec.as_ref()))
         {
             return true;
         }
@@ -873,7 +883,8 @@ impl ChildAuthority {
                 input,
                 spec.as_ref(),
                 envelope,
-                self.bounded_readonly_bash_evidence(name, input),
+                self.bounded_readonly_bash_evidence(name, input)
+                    || self.member_coordination(spec.as_ref()),
             )
             .is_ok(),
             None => true,

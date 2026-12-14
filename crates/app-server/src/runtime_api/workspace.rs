@@ -155,6 +155,8 @@ fn collect_workspace_file_suggestions(root: &FsPath, query: &str, limit: usize) 
 #[derive(Debug, Serialize)]
 pub(super) struct WorkspaceStatusResponse {
     pub(super) workspace: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) canonical_workspace: Option<PathBuf>,
     pub(super) git_repo: bool,
     pub(super) branch: Option<String>,
     pub(super) head: Option<String>,
@@ -202,6 +204,8 @@ pub(super) struct WorkspaceTrustRequest {
 #[derive(Debug, Serialize)]
 pub(super) struct WorkspaceTrustResponse {
     workspace: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    canonical_workspace: Option<PathBuf>,
     /// The verdict as it stands *after* the write, read back through the same
     /// gate ([`codewhale_runtime::config::is_workspace_trusted`]) the engine consults.
     /// Echoing the request would report an intention; this reports the fact a
@@ -245,8 +249,10 @@ pub(super) async fn update_workspace_trust(
     .await
     .map_err(|_| ApiError::internal("workspace trust update failed"))?
     .map_err(|error| ApiError::internal(format!("Failed to update workspace trust: {error}")))?;
+    let canonical_workspace = workspace.canonicalize().ok();
     Ok(Json(WorkspaceTrustResponse {
         workspace,
+        canonical_workspace,
         workspace_trusted: recorded,
         config_path,
         message: if recorded {
@@ -264,6 +270,7 @@ pub(super) async fn update_workspace_trust(
 pub(super) fn collect_workspace_status(workspace: &FsPath) -> WorkspaceStatusResponse {
     let mut status = WorkspaceStatusResponse {
         workspace: workspace.to_path_buf(),
+        canonical_workspace: workspace.canonicalize().ok(),
         git_repo: false,
         branch: None,
         head: None,

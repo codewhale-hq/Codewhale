@@ -137,6 +137,10 @@ function requireTask(team, taskId) {
     }
     return task;
 }
+function requireRosterApproval(team, exec) {
+    if (team.phase !== 'staged' && exec.teamRosterApproved !== true)
+        throw new Error('Describe the roster change, then make it only in a turn where the user sends exactly "I approve the changed Agent Teams roster."');
+}
 function requireStagedTeam(team) {
     if (team.phase !== 'staged') {
         throw new Error(`team "${team.name}" is already running; its plan can no longer be edited`);
@@ -1201,6 +1205,7 @@ export function registerAgentTeamsTools(ctx, config) {
             const team = await requireCaptainTeam(ctx, workspace, config, captain);
             const created = await withTeamLock(teamLockKey(stateRoot, team.id), async () => {
                 const fresh = await requireFreshCaptainTeam(ctx, stateRoot, team.id, captain.id);
+                requireRosterApproval(fresh, exec);
                 const memberName = args.name.trim();
                 if (memberName === '')
                     throw new Error('member name must not be empty');
@@ -1291,6 +1296,7 @@ export function registerAgentTeamsTools(ctx, config) {
             const team = await requireCaptainTeam(ctx, workspace, config, captain);
             const revoked = await withTeamLock(teamLockKey(stateRoot, team.id), async () => {
                 const fresh = await requireFreshCaptainTeam(ctx, stateRoot, team.id, captain.id);
+                requireRosterApproval(fresh, exec);
                 const member = fresh.members.find(item => item.name === args.name);
                 if (member === undefined)
                     throw new Error(`no member \"${args.name}\" in team \"${fresh.name}\"`);

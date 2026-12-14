@@ -1498,7 +1498,14 @@ impl CodemodeInvoker {
                 decision,
                 hook_context,
                 ..
-            } if name == "agent" && child_activation_input(&input) => {
+            } if name == "agent"
+                && child_activation_input(&input)
+                && input.get("resume_from").and_then(Value::as_str)
+                    == request
+                        .continuation
+                        .as_ref()
+                        .map(|source| source.child_id.as_str()) =>
+            {
                 (input, decision, hook_context)
             }
             NestedCallVerdict::Run { .. } | NestedCallVerdict::Answered { .. } => {
@@ -1531,11 +1538,21 @@ impl CodemodeInvoker {
 pub fn child_activation_input(input: &Value) -> bool {
     input.as_object().is_some_and(|object| {
         object.get("action").and_then(Value::as_str) == Some("start")
-            && object.get("fork_context").and_then(Value::as_bool) == Some(false)
             && object.get("prompt").and_then(Value::as_str).is_some()
-            && object
-                .keys()
-                .all(|key| matches!(key.as_str(), "action" | "prompt" | "model" | "fork_context"))
+            && match (
+                object.get("fork_context").and_then(Value::as_bool),
+                object.get("resume_from"),
+            ) {
+                (Some(false), None) => true,
+                (Some(true), Some(Value::String(id))) => !id.is_empty(),
+                _ => false,
+            }
+            && object.keys().all(|key| {
+                matches!(
+                    key.as_str(),
+                    "action" | "prompt" | "model" | "fork_context" | "resume_from"
+                )
+            })
     })
 }
 

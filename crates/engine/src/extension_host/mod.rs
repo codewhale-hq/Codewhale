@@ -156,6 +156,8 @@ pub mod protocol;
 pub mod registry;
 pub mod skills;
 pub mod supervisor;
+mod team_approval;
+pub(crate) use team_approval::{TeamApproval, TeamGrant};
 pub mod ticket;
 pub mod tier;
 pub mod tool;

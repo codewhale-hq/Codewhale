@@ -5,6 +5,113 @@
 
 use super::*;
 
+pub(super) fn start_fleet_preview(app: &mut App, engine: &EngineHandle, run_id: String) {
+    launch_fleet_preview(app, engine, Some(run_id));
+}
+
+pub(super) fn start_fleet_review(
+    app: &mut App,
+    engine: &EngineHandle,
+    query: crate::fleet_results::Request,
+) {
+    let permit = match dispatch_completion_permit(app) {
+        Ok(permit) => permit,
+        Err(error) => {
+            app.show_command_result(format!("Fleet · {error}"), StatusToastLevel::Error);
+            return;
+        }
+    };
+    let origin = engine.clone();
+    let workspace = app.workspace.clone();
+    let session = app.current_session_id.clone();
+    let locale = app.ui_locale;
+    use crate::fleet_results::Response;
+    tokio::spawn(async move {
+        let result = tokio::time::timeout(
+            DISPATCH_TASK_BOUND,
+            crate::fleet_results::inspect(workspace.clone(), query, locale),
+        )
+        .await;
+        permit.send(Box::new(move |app, engine, _| {
+            if workspace != app.workspace
+                || session != app.current_session_id
+                || !origin.tx_op.same_channel(&engine.tx_op)
+            {
+                return Ok(());
+            }
+            match result {
+                Ok(Ok(Response::Watch(id))) => {
+                    app.view_stack.push(
+                        crate::tui::views::fleet_missions::FleetMissionsView::with_mission(
+                            app.workspace.clone(),
+                            app.ui_locale,
+                            app.fleet_board.clone(),
+                            app.fleet_coordination_mode,
+                            Some(id),
+                        ),
+                    );
+                }
+                Ok(Ok(Response::Text(text))) => open_text_pager(app, "Fleet".to_owned(), text),
+                Ok(Ok(Response::Preview(preview))) => app.add_message(HistoryCell::System {
+                    content: preview.summary(),
+                }),
+                Ok(Err(error)) => app.show_command_result(
+                    codewhale_lane::control::sanitize_label(&error.to_string(), 220),
+                    StatusToastLevel::Error,
+                ),
+                Err(_) => app.show_command_result(
+                    app.tr(MessageId::BackgroundOutcomeTimedOut).into_owned(),
+                    StatusToastLevel::Error,
+                ),
+            }
+            app.needs_redraw = true;
+            Ok(())
+        }));
+    });
+}
+
+pub(super) fn launch_fleet_preview(app: &mut App, engine: &EngineHandle, run_id: Option<String>) {
+    let permit = match dispatch_completion_permit(app) {
+        Ok(permit) => permit,
+        Err(error) => {
+            app.show_command_result(format!("/fleet build · {error}"), StatusToastLevel::Error);
+            return;
+        }
+    };
+    let locale = app.ui_locale;
+    let origin = engine.clone();
+    let workspace = app.workspace.clone();
+    let session = app.current_session_id.clone();
+    tokio::spawn(async move {
+        let result = tokio::time::timeout(DISPATCH_TASK_BOUND, async {
+            match run_id {
+                Some(id) => crate::prepare_fleet_build(workspace.clone(), id, None, true).await,
+                None => crate::fleet_results::reopen(workspace.clone(), locale).await,
+            }
+        })
+        .await;
+        permit.send(Box::new(move |app, engine, _| {
+            if workspace != app.workspace
+                || session != app.current_session_id
+                || !origin.tx_op.same_channel(&engine.tx_op)
+            {
+                return Ok(());
+            }
+            let content = match result {
+                Ok(Ok(preview)) => preview.summary(),
+                Ok(Err(error)) => format!("/fleet build · {error}"),
+                Err(_) => format!(
+                    "/fleet build · {}",
+                    app.tr(MessageId::BackgroundOutcomeTimedOut)
+                ),
+            };
+            app.add_message(HistoryCell::System { content });
+            app.needs_redraw = true;
+            Ok(())
+        }));
+    });
+}
+
 /// How long the picker's ⇧F receipt stays in the footer: long enough to read
 /// a route and its roles, short enough to leave the chrome still.
 const FLEET_TOGGLE_TOAST_TTL_MS: u64 = 6_000;

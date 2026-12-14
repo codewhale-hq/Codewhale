@@ -912,6 +912,7 @@ async fn real_owner_two_workspace_services_share_scope_caches_and_settle_global_
         "completed"
     );
     assert_eq!(model.call_count(), 1);
+    codewhale_engine::test_support::trust_workspace(&selected_workspace);
     let selected_fleet = FleetManager::open(&selected_workspace)?
         .with_sub_agent_manager(workers.clone())
         .with_session_model(DEFAULT_TEXT_MODEL)

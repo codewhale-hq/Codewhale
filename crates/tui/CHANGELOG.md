@@ -25,6 +25,13 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 
 ### Added
 
+- Desktop can review and enable the bundled Agent Teams service on a fresh profile. Team activity follows the selected local conversation, and disabling or revoking the plugin retires the previous approval for live requests.
+- Approve an Agent Teams plan once. The team can handle follow-up work within its existing permissions, even after a host restart. Changing the running roster or resuming a stopped team requires your approval.
+- Preview a finished local Fleet mission with `codewhale fleet build <run-id>` or `/fleet build <run-id>`. Combine static web files from task folders, check for changes and keep the last working preview open while you edit.
+- Fleet shows the files an assignment changed on its current attempt, with separate completion and check results. Repeated failed file requests now stop with recovery guidance.
+- Unrecognized Fleet roles stay read-only even when the assignment lists a file editor and writable paths.
+- Fleet checks the selected project’s trust before agents can work, including when you resume a mission.
+- Fleet status names each agent’s assignment and file scope and shows whether it is starting, working, waiting or finished. A Fleet agent’s permissions are recovered from the mission record after a restart.
 - Preview an edit or write with `dry_run`. Pass the preview’s `content_hash` as `expected_hash` to reject changes to the file since review. Use `column` to continue reading a long line.
 - OpenRouter’s Muse Ember 1.1 free route now has reviewed tool, reasoning and token limits.
 

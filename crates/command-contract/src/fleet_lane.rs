@@ -68,10 +68,48 @@ pub trait CommandFleetContext {
     fn run_project_board(&mut self, args: Option<&str>) -> ControlReceiptOutcome;
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FleetReviewKind {
+    Status,
+    Watch,
+    Resources,
+    Changes,
+    Checks,
+    Select,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FleetReview {
+    pub kind: FleetReviewKind,
+    pub run_id: Option<String>,
+    pub task: Option<String>,
+    pub details: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FleetHistory {
+    Builds {
+        run_id: Option<String>,
+        json: bool,
+    },
+    Compare {
+        before: String,
+        after: String,
+        json: bool,
+    },
+    Restore {
+        id: String,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FleetAction {
+    Review(FleetReview),
+    History(FleetHistory),
+    Reopen,
     Coordinate(Option<String>),
     EndCoordination,
+    Build(String),
     OpenMissions,
     OpenRoster,
     OpenSetup,

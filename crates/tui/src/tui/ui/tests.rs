@@ -39972,6 +39972,57 @@ async fn fleet_coordination_mode_roundtrips_queue_and_session_and_resets_on_fork
     );
 }
 
+#[tokio::test]
+async fn fleet_build_reports_missing_mission_only_to_the_requesting_session() {
+    let dir = TempDir::new().expect("workspace");
+    let mut app = create_test_app();
+    app.workspace = dir.path().to_path_buf();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    app.dispatch_completion_tx = Some(tx);
+    let engine = mock_engine_handle();
+    let config = Config::default();
+    let untrusted = crate::commands::execute("/fleet build fleet-01234567", &mut app);
+    let Some(AppAction::BuildFleetPreview(id)) = untrusted.action else {
+        panic!("expected a build action");
+    };
+    start_fleet_preview(&mut app, &engine.handle, id);
+    let apply = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+        .await
+        .expect("build timed out")
+        .expect("build completion");
+    apply(&mut app, &engine.handle, &config).expect("apply untrusted build");
+    assert!(matches!(
+        app.history.last(),
+        Some(HistoryCell::System { content }) if content.contains("permission for this project")
+    ));
+    codewhale_engine::test_support::trust_workspace(dir.path());
+    for switch in [false, true] {
+        let result = crate::commands::execute("/fleet build fleet-01234567", &mut app);
+        let Some(AppAction::BuildFleetPreview(id)) = result.action else {
+            panic!("expected a build action");
+        };
+        let before = app.history.len();
+        start_fleet_preview(&mut app, &engine.handle, id);
+        let apply = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("build timed out")
+            .expect("build completion");
+        if switch {
+            app.current_session_id = Some("other-session".into());
+        }
+        apply(&mut app, &engine.handle, &config).expect("apply build");
+        if switch {
+            assert_eq!(app.history.len(), before);
+        } else {
+            assert!(matches!(app.history.last(),
+                Some(HistoryCell::System { content }) if content.contains("No such Fleet mission")
+            ));
+        }
+        assert!(!app.fleet_coordination_mode);
+        assert!(!dir.path().join(".codewhale/fleet.jsonl").exists());
+    }
+}
+
 #[test]
 fn inline_fleet_trigger_matches_standalone_tokens_and_ignores_code_paths_and_off() {
     use super::dispatch::{

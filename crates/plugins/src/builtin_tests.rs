@@ -160,3 +160,71 @@ fn bundled_agent_teams_embedded_client_closure_matches_conversion_hashes() {
         }
     }
 }
+
+#[test]
+fn bundled_agent_teams_requires_a_fresh_native_review_and_honors_revocation() {
+    use crate::host_services::{PersonVia, PluginApprover, ReviewApproval};
+    let _policy = crate::activation::TestPolicyGuard::extension_host(true);
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let workspace = temp.path().join("workspace");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&workspace).unwrap();
+    let cfg = crate::discovery::DiscoveryConfig {
+        workspace: workspace.clone(),
+        user_plugins_dir: home.join("plugins"),
+        workspace_plugins_dir: workspace.join(".codewhale/plugins"),
+        builtin_plugin_dirs: vec![materialize_at_home(&home).unwrap().unwrap()],
+        state_path: home.join("plugins/state.json"),
+    };
+    let name = AGENT_TEAMS_BUNDLE_NAME;
+    let mut registry = crate::discovery::discover_with_config(&cfg);
+    let mut stale = registry.clone();
+    let who = PluginApprover::person(PersonVia::App);
+    let review = registry.host_service_review_for(name, &who).unwrap();
+    let approve = |token| ReviewApproval {
+        approved_by: who.clone(),
+        host_services: Some(token),
+    };
+    assert!(
+        registry
+            .trust_reviewed(name, approve("outdated".into()))
+            .is_err()
+    );
+    registry
+        .trust_reviewed(name, approve(review.token.clone()))
+        .unwrap();
+    assert!(!registry.get(name).unwrap().enabled);
+    assert!(stale.trust_reviewed(name, approve(review.token)).is_err());
+    registry.enable_by(name, who.clone()).unwrap();
+    let mut registry = crate::discovery::discover_with_config(&cfg);
+    let first = registry.authority_for(name).unwrap();
+    assert_eq!(
+        crate::registry::reviewed_record(&first)
+            .unwrap()
+            .approved_by
+            .as_ref(),
+        Some(&who)
+    );
+    registry.disable(name).unwrap();
+    assert!(crate::registry::verify_plugin_authority(&first).is_err());
+    registry.enable_by(name, who.clone()).unwrap();
+    let second = registry.authority_for(name).unwrap();
+    registry.revoke_trust(name).unwrap();
+    assert!(crate::registry::verify_plugin_authority(&second).is_err());
+    assert!(!registry.get(name).unwrap().active());
+    if let Some(revoked) = registry.authority_for(name) {
+        assert!(crate::registry::verify_plugin_authority(&revoked).is_err());
+    }
+    assert!(registry.enable_by(name, who.clone()).is_err());
+    let mut registry = crate::discovery::discover_with_config(&cfg);
+    assert!(!registry.get(name).unwrap().trusted());
+    registry
+        .trust_and_enable_by(
+            name,
+            approve(registry.host_service_review_for(name, &who).unwrap().token),
+            who.clone(),
+        )
+        .unwrap();
+    assert!(registry.get(name).unwrap().active());
+}

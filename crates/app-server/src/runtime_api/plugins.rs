@@ -509,10 +509,18 @@ fn summary_host_services(
         .collect()
 }
 
+fn needs_native_review(plugin: &LoadedPlugin) -> bool {
+    codewhale_plugins::builtin::is_bundled_agent_teams(plugin.scope, plugin.name())
+        && plugin.trusted()
+        && plugin.approved_by.is_none()
+        && plugin.inventory.native > 0
+}
+
 fn plugin_summary(
     plugin: &LoadedPlugin,
     registry: Option<&codewhale_plugins::PluginRegistry>,
 ) -> PluginSummaryEntry {
+    let needs_native_review = needs_native_review(plugin);
     PluginSummaryEntry {
         id: plugin.id.as_str().to_string(),
         name: plugin.name().to_string(),
@@ -531,11 +539,22 @@ fn plugin_summary(
         scope: plugin.scope.as_str(),
         origin: plugin.origin.as_str(),
         path: plugin.canonical_root.display().to_string(),
-        state: plugin.state_label(),
-        enabled: plugin.enabled,
-        trust_status: plugin.trust_status.as_str(),
-        active: plugin.active(),
+        state: if needs_native_review {
+            "disabled"
+        } else {
+            plugin.state_label()
+        },
+        enabled: plugin.enabled && !needs_native_review,
+        trust_status: if needs_native_review {
+            "not-reviewed"
+        } else {
+            plugin.trust_status.as_str()
+        },
+        active: plugin.active() && !needs_native_review,
         native_service_state: (plugin.inventory.native > 0).then(|| {
+            if needs_native_review {
+                return "needs_review";
+            }
             if !plugin.active() || !codewhale_plugins::activation::extension_host_policy_enabled() {
                 return "disabled";
             }
@@ -2234,6 +2253,8 @@ pub(super) async fn get_plugin_service(
         ("not_declared", None)
     } else if !codewhale_plugins::activation::extension_host_policy_enabled() {
         ("disabled", None)
+    } else if needs_native_review(plugin) {
+        ("needs_review", None)
     } else {
         codewhale_engine::extension_host::manager().native_service_status(&grant.authority)
     };
@@ -2283,9 +2304,93 @@ pub(super) async fn plugin_route_bridge(
     let body_bytes = to_bytes(body, max_req).await.map_err(|_| {
         ApiError::payload_too_large("plugin route request body exceeds the 4 MiB limit")
     })?;
+    let path = format!("/{}", ui_relative_display(&relative));
+    let mut session_id = None;
+    let mut model = None;
+    let mut workspace = None;
+    let mut stop_turn = None;
+    if codewhale_plugins::builtin::is_bundled_agent_teams_id(
+        authority.plugin_id.as_str(),
+        &authority.plugin_name,
+    ) {
+        if registry
+            .get(&selector)
+            .is_none_or(|plugin| plugin.approved_by.is_none())
+        {
+            return Err(ApiError::forbidden(
+                "Review and enable Agent Teams before using its native service",
+            )
+            .with_code("plugin_review_required"));
+        }
+        if !(method == axum::http::Method::GET
+            && path.starts_with("/plugins/dsh-agent-teams/assets/"))
+        {
+            let mut stop = false;
+            let requested = match method {
+                axum::http::Method::GET if path == "/plugins/dsh-agent-teams/state" => {
+                    let mut ids = url::form_urlencoded::parse(
+                        raw_query.as_deref().unwrap_or_default().as_bytes(),
+                    )
+                    .filter(|(key, _)| key == "session");
+                    let first = ids.next().map(|(_, value)| value.into_owned());
+                    first.filter(|_| ids.next().is_none())
+                }
+                axum::http::Method::POST
+                    if matches!(
+                        path.as_str(),
+                        "/plugins/dsh-agent-teams/plan" | "/plugins/dsh-agent-teams/halt"
+                    ) =>
+                {
+                    serde_json::from_slice::<Value>(&body_bytes)
+                        .ok()
+                        .and_then(|body| {
+                            stop = path.ends_with("/halt")
+                                || body.get("action")?.as_str()? == "discard";
+                            body.get("sessionId")?.as_str().map(str::to_owned)
+                        })
+                }
+                _ => None,
+            }
+            .filter(|id| !id.is_empty() && id.trim() == id)
+            .ok_or_else(|| ApiError::bad_request("Agent Teams requires one local conversation"))?;
+            let thread = state
+                .runtime_threads
+                .get_thread(&requested)
+                .await
+                .map_err(super::map_thread_err)?;
+            if thread.id != requested || thread.archived || thread.workspace != registry.workspace()
+            {
+                return Err(ApiError::forbidden(
+                    "Agent Teams requires an active conversation in this workspace",
+                ));
+            }
+            if method == axum::http::Method::POST
+                && let Some(turn_id) = state.runtime_threads.active_turn_id(&thread.id).await
+            {
+                if !stop {
+                    return Err(ApiError::bad_request(
+                        "Wait for the current turn to finish before changing the team plan",
+                    ));
+                }
+                stop_turn = Some((thread.id.clone(), turn_id, thread.workspace.clone()));
+            }
+            model = Some(thread.model);
+            session_id = Some(thread.id);
+            workspace = Some(
+                thread
+                    .workspace
+                    .to_str()
+                    .ok_or_else(|| ApiError::bad_request("Agent Teams requires a UTF-8 workspace"))?
+                    .to_owned(),
+            );
+        }
+    }
     let request = codewhale_engine::extension_host::PluginRouteRequest {
+        model,
+        workspace,
+        session_id,
         method: method.as_str().to_string(),
-        path: format!("/{}", ui_relative_display(&relative)),
+        path,
         query: raw_query.filter(|q| !q.is_empty()),
         headers: allowlisted_plugin_route_request_headers(&headers),
         body: body_bytes.to_vec(),
@@ -2330,7 +2435,7 @@ pub(super) async fn plugin_route_bridge(
     if state.plugin_ui_grants.get(&revision).is_none() {
         return Err(ui_stale_revision());
     }
-    let result = codewhale_engine::extension_host::dispatch_plugin_route(&authority, request)
+    let mut result = codewhale_engine::extension_host::dispatch_plugin_route(&authority, request)
         .await
         .map_err(|error| match error {
             codewhale_engine::extension_host::PluginRouteError::NotFound => {
@@ -2366,6 +2471,34 @@ pub(super) async fn plugin_route_bridge(
             }
         })?;
     let status = StatusCode::from_u16(result.status).unwrap_or(StatusCode::BAD_GATEWAY);
+    let team_stop = result.begin_team_stop();
+    let interrupt_failed = if status.is_success()
+        && let Some((thread, turn, root)) = stop_turn
+    {
+        state
+            .runtime_threads
+            .interrupt_turn_in_workspace(&thread, &turn, Some(&root))
+            .await
+            .is_err()
+            && state.runtime_threads.active_turn_id(&thread).await.as_ref() == Some(&turn)
+    } else {
+        false
+    };
+    result
+        .finish_team_stop(team_stop)
+        .await
+        .map_err(|error| ApiError {
+            status: StatusCode::BAD_GATEWAY,
+            message: format!("Team shutdown incomplete: {error}"),
+            code: Some("plugin_team_stop_failed"),
+        })?;
+    if interrupt_failed {
+        return Err(ApiError {
+            status: StatusCode::BAD_GATEWAY,
+            message: "The team stopped but the captain turn could not be interrupted".into(),
+            code: Some("plugin_team_stop_failed"),
+        });
+    }
     let mut response = Response::new(Body::from(result.body));
     *response.status_mut() = status;
     let out_headers = response.headers_mut();

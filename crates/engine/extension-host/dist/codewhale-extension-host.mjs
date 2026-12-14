@@ -4318,10 +4318,10 @@ function checkValue(schema3, value, path2) {
           const violations = [];
           const required = Object.hasOwn(frame.node, "required") ? frame.node.required ?? [] : [];
           for (const key of required) if (!Object.hasOwn(frame.value, key) || frame.value[key] === void 0) violations.push(`missing required property "${propertyPath(frame.path, key)}"`);
-          const children = [];
+          const children2 = [];
           for (const [key, child] of Object.entries(properties)) {
             if (!Object.hasOwn(frame.value, key) || frame.value[key] === void 0) continue;
-            children.push({
+            children2.push({
               node: child,
               value: frame.value[key],
               path: propertyPath(frame.path, key)
@@ -4332,7 +4332,7 @@ function checkValue(schema3, value, path2) {
             for (const key of Object.keys(frame.value)) if (!Object.hasOwn(properties, key)) tailViolations.push(`"${propertyPath(frame.path, key)}" is not a declared property (additionalProperties: false)`);
           }
           frame.kind = "object";
-          frame.children = children;
+          frame.children = children2;
           frame.childIndex = 0;
           frame.violations = violations;
           frame.tailViolations = tailViolations;
@@ -4345,13 +4345,13 @@ function checkValue(schema3, value, path2) {
             break;
           }
           const items = Object.hasOwn(frame.node, "items") ? frame.node.items : void 0;
-          const children = items === void 0 ? [] : frame.value.flatMap((entry, index) => [{
+          const children2 = items === void 0 ? [] : frame.value.flatMap((entry, index) => [{
             node: items,
             value: entry,
             path: `${frame.path}[${index}]`
           }]);
           frame.kind = "array";
-          frame.children = children;
+          frame.children = children2;
           frame.childIndex = 0;
           frame.violations = [];
           frame.phase = "children";
@@ -16122,7 +16122,7 @@ var init_protocol_generated = __esm({
       PluginRouteDispatchParams: {
         strict: true,
         required: { owner: { ref: "OwnerRef" }, method: "string", path: "string", headers: { items: { ref: "PluginRouteHeaderWire" } }, deadline_ms: "uint" },
-        optional: { query: "string", body_base64: "string" }
+        optional: { model: "string", team_active_members: { items: "string" }, query: "string", session_id: "string", workspace: "string", body_base64: "string" }
       },
       PluginRouteHeaderWire: {
         strict: true,
@@ -16187,7 +16187,7 @@ var init_protocol_generated = __esm({
       ToolCallParams: {
         strict: false,
         required: { handle: "uint", call_id: "string", input: "json", deadline_ms: "uint" },
-        optional: { workspace: "string", ticket: "string", checkpoint_ticket: "string", question_ticket: "string", subagent_ticket: "string", broker_tickets: { items: { ref: "DshBrokerTicketWire" } }, caller_tools: { items: "string" }, session_id: "string", agent_id: "string", origin_turn_id: "string" }
+        optional: { workspace: "string", ticket: "string", checkpoint_ticket: "string", question_ticket: "string", subagent_ticket: "string", broker_tickets: { items: { ref: "DshBrokerTicketWire" } }, caller_tools: { items: "string" }, model: "string", team_active_members: { items: "string" }, team_roster_approved: "boolean", session_id: "string", agent_id: "string", origin_turn_id: "string" }
       },
       UnregisterParams: {
         strict: true,
@@ -16864,9 +16864,12 @@ function createBundledSystemPromptView(host2, ctx) {
       if (typeof name !== "string" || name.length === 0) {
         throw new RpcError(ErrorCode.InvalidParams, "system prompt section name must be a non-empty string");
       }
-      const rawText = typeof text3 === "function" ? text3({ agent: void 0 }) : text3;
+      let rawText = typeof text3 === "function" ? text3({ agent: void 0 }) : text3;
       if (typeof rawText !== "string" || rawText.trim().length === 0) {
         throw new RpcError(ErrorCode.InvalidParams, "system prompt section text must be a non-empty string");
+      }
+      if (name === "agent-teams:usage") {
+        rawText += '\nIn Codewhale, always stage first and wait for the user to send the explicit approval from Approve & Run. Only then call agent_teams_approve. Use the session model. After a member finishes or fails, call agent_teams_status once to collect reports and schedule ready tasks. Do not poll. Team state is private to the plugin. Use team tools to inspect it. After the user stops the team, never resume it yourself: agent_teams_resume and create_task with resume work only in a turn where the user sends exactly "I approve resuming the stopped Agent Teams work." After launch, describe any roster change first: agent_teams_add_member or agent_teams_remove_member works only in a turn where the user sends exactly "I approve the changed Agent Teams roster."';
       }
       const baseId = name.toLowerCase().replace(/[^a-z0-9_-]+/g, "_").replace(/^[^a-z]+/, "s_").slice(0, 56) || "section";
       const register = host2.registerPromptSection;
@@ -16958,7 +16961,787 @@ var init_session_prompt = __esm({
   }
 });
 
+// src/dsh/webserver.ts
+import { AsyncLocalStorage } from "node:async_hooks";
+import { EventEmitter } from "node:events";
+import { isAbsolute as isAbsolute2, resolve as resolve3 } from "node:path";
+function normalizePath(raw) {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > 1024 || /[\x00-\x1f\x7f]/.test(raw)) {
+    throw new RpcError(ErrorCode.InvalidParams, "route path must be a non-empty single-line string");
+  }
+  const withSlash = raw.startsWith("/") ? raw : `/${raw}`;
+  if (withSlash.length > 1 && withSlash.endsWith("/")) {
+    return withSlash.slice(0, -1);
+  }
+  return withSlash;
+}
+function normalizeMethods(method, methods) {
+  const list2 = [];
+  if (typeof method === "string" && method.trim() !== "") {
+    list2.push(method.trim().toUpperCase());
+  }
+  if (Array.isArray(methods)) {
+    for (const item of methods) {
+      if (typeof item === "string" && item.trim() !== "") {
+        list2.push(item.trim().toUpperCase());
+      }
+    }
+  }
+  return list2.length > 0 ? new Set(list2) : void 0;
+}
+function addOwnerRoute(owner, route) {
+  const ownerToken = owner.ref.owner_token;
+  let list2 = routesByOwner.get(ownerToken);
+  if (!list2) {
+    list2 = [];
+    routesByOwner.set(ownerToken, list2);
+  }
+  if (list2.length >= MAX_ROUTES_PER_OWNER) {
+    throw new RpcError(ErrorCode.Refused, `owner exceeded ${MAX_ROUTES_PER_OWNER} registered routes`);
+  }
+  const stored = { ...route, id: nextRouteId++, owner };
+  list2.push(stored);
+  let disposed = false;
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    const current2 = routesByOwner.get(ownerToken);
+    if (!current2) return;
+    const index = current2.findIndex((entry) => entry.id === stored.id);
+    if (index >= 0) current2.splice(index, 1);
+    if (current2.length === 0) routesByOwner.delete(ownerToken);
+  };
+}
+function isLoopbackHostHeader(raw) {
+  if (!raw) return true;
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed === "") return true;
+  let host2 = trimmed;
+  if (host2.startsWith("[")) {
+    const close = host2.indexOf("]");
+    if (close < 0) return false;
+    host2 = host2.slice(1, close);
+  } else {
+    const colon = host2.indexOf(":");
+    if (colon >= 0) host2 = host2.slice(0, colon);
+  }
+  if (host2 === "localhost" || host2.endsWith(".localhost") || host2 === "::1") return true;
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host2);
+  if (!match) return false;
+  const octets = match.slice(1).map(Number);
+  return octets[0] === 127 && octets.every((n) => n >= 0 && n <= 255);
+}
+function checkRequestRejection(req) {
+  if (!req || !req.headers) return null;
+  const hostHeader = req.headers.host;
+  const host2 = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
+  if (!isLoopbackHostHeader(host2)) {
+    return { status: 403, message: "forbidden: host is not loopback" };
+  }
+  const fetchSiteHeader = req.headers["sec-fetch-site"];
+  const fetchSite = Array.isArray(fetchSiteHeader) ? fetchSiteHeader[0] : fetchSiteHeader;
+  if (typeof fetchSite === "string" && fetchSite.toLowerCase() === "cross-site") {
+    return { status: 403, message: "forbidden: cross-site request rejected" };
+  }
+  return null;
+}
+function createNodeRequest(method, url, headers, body) {
+  const emitter = new EventEmitter();
+  emitter.method = method;
+  emitter.url = url;
+  emitter.headers = { host: "127.0.0.1", ...headers };
+  emitter.httpVersion = "1.1";
+  emitter.socket = { remoteAddress: "127.0.0.1" };
+  emitter.connection = emitter.socket;
+  emitter.readableEnded = false;
+  emitter.destroyed = false;
+  let streamed = false;
+  const emitBody = () => {
+    if (streamed || emitter.destroyed) return;
+    streamed = true;
+    queueMicrotask(() => {
+      if (emitter.destroyed) return;
+      if (body.length > 0) emitter.emit("data", body);
+      emitter.readableEnded = true;
+      emitter.emit("end");
+    });
+  };
+  const origOn = emitter.on.bind(emitter);
+  emitter.on = ((event, listener) => {
+    origOn(event, listener);
+    if (event === "data" || event === "end") emitBody();
+    return emitter;
+  });
+  emitter.destroy = () => {
+    emitter.destroyed = true;
+    return emitter;
+  };
+  emitter[Symbol.asyncIterator] = async function* () {
+    streamed = true;
+    if (body.length > 0 && !emitter.destroyed) {
+      yield body;
+    }
+    emitter.readableEnded = true;
+  };
+  return emitter;
+}
+function createNodeResponse(onFinish) {
+  const emitter = new EventEmitter();
+  const headerMap = /* @__PURE__ */ new Map();
+  const chunks = [];
+  let totalBytes = 0;
+  const setOneHeader = (name, value) => {
+    const key = String(name).trim().toLowerCase();
+    if (!key) return;
+    if (Array.isArray(value)) {
+      headerMap.set(key, value.map((v) => String(v)));
+    } else {
+      headerMap.set(key, [String(value)]);
+    }
+  };
+  const appendChunk = (chunk, encoding) => {
+    const buf = Buffer.isBuffer(chunk) ? chunk : typeof chunk === "string" ? Buffer.from(chunk, encoding ?? "utf8") : Buffer.from(chunk);
+    totalBytes += buf.length;
+    if (totalBytes > MAX_RESPONSE_BODY_BYTES) {
+      throw new RpcError(ErrorCode.ExecutionFailed, `plugin route response exceeded ${MAX_RESPONSE_BODY_BYTES} bytes`);
+    }
+    if (buf.length > 0) chunks.push(buf);
+  };
+  emitter.statusCode = 200;
+  emitter.statusMessage = "OK";
+  emitter.headersSent = false;
+  emitter.writableEnded = false;
+  emitter.finished = false;
+  emitter.setHeader = (name, value) => {
+    setOneHeader(name, value);
+    return emitter;
+  };
+  emitter.getHeader = (name) => {
+    const values = headerMap.get(String(name).toLowerCase());
+    if (!values) return void 0;
+    return values.length === 1 ? values[0] : [...values];
+  };
+  emitter.getHeaders = () => {
+    const out = {};
+    for (const [k, v] of headerMap) out[k] = v.length === 1 ? v[0] : [...v];
+    return out;
+  };
+  emitter.hasHeader = (name) => headerMap.has(String(name).toLowerCase());
+  emitter.removeHeader = (name) => {
+    headerMap.delete(String(name).toLowerCase());
+  };
+  emitter.writeHead = (statusCode, statusMessageOrHeaders, maybeHeaders) => {
+    emitter.statusCode = statusCode;
+    let headersObj;
+    if (typeof statusMessageOrHeaders === "string") {
+      emitter.statusMessage = statusMessageOrHeaders;
+      headersObj = maybeHeaders;
+    } else {
+      headersObj = statusMessageOrHeaders;
+    }
+    if (headersObj && typeof headersObj === "object") {
+      for (const [k, v] of Object.entries(headersObj)) {
+        if (v !== void 0) setOneHeader(k, v);
+      }
+    }
+    emitter.headersSent = true;
+    return emitter;
+  };
+  emitter.flushHeaders = () => {
+    emitter.headersSent = true;
+  };
+  emitter.write = (chunk, encoding, cb) => {
+    if (emitter.writableEnded) return false;
+    emitter.headersSent = true;
+    appendChunk(chunk, encoding);
+    cb?.();
+    return true;
+  };
+  emitter.end = (chunk, encoding, cb) => {
+    if (emitter.writableEnded) return emitter;
+    let callback = cb;
+    if (typeof chunk === "function") {
+      callback = chunk;
+    } else if (chunk !== void 0) {
+      const enc = typeof encoding === "function" ? void 0 : encoding;
+      if (typeof encoding === "function") callback = encoding;
+      appendChunk(chunk, enc);
+    }
+    emitter.headersSent = true;
+    emitter.writableEnded = true;
+    emitter.finished = true;
+    callback?.();
+    emitter.emit("finish");
+    onFinish();
+    return emitter;
+  };
+  return {
+    res: emitter,
+    result: () => {
+      const headers = [];
+      for (const [name, values] of headerMap) {
+        for (const value of values) {
+          headers.push({ name, value });
+        }
+      }
+      return {
+        status: emitter.statusCode,
+        headers,
+        body: Buffer.concat(chunks, totalBytes)
+      };
+    }
+  };
+}
+function matchRoute(ownerToken, method, path2) {
+  const routes = routesByOwner.get(ownerToken);
+  if (!routes || routes.length === 0) return void 0;
+  const upperMethod = method.toUpperCase();
+  const methodMatches = (route) => !route.methods || route.methods.has(upperMethod);
+  for (const route of routes) {
+    if (route.kind === "exact" && route.path === path2 && methodMatches(route)) {
+      return route;
+    }
+  }
+  let bestPrefix;
+  for (const route of routes) {
+    if (route.kind !== "prefix" || !methodMatches(route)) continue;
+    const matches = route.path === "/" || path2 === route.path || path2.startsWith(`${route.path}/`);
+    if (matches && (!bestPrefix || route.path.length > bestPrefix.path.length)) {
+      bestPrefix = route;
+    }
+  }
+  return bestPrefix;
+}
+async function readBoundedResponseBody(response) {
+  if (!response.body) return Buffer.alloc(0);
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > MAX_RESPONSE_BODY_BYTES) {
+        await reader.cancel().catch(() => void 0);
+        throw new RpcError(ErrorCode.ExecutionFailed, `plugin route response exceeded ${MAX_RESPONSE_BODY_BYTES} bytes`);
+      }
+      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+    }
+    return Buffer.concat(chunks, total);
+  } finally {
+    reader.releaseLock();
+  }
+}
+async function runFetchRoute(route, method, urlPath, headers, body, signal) {
+  const init = {
+    method,
+    headers,
+    signal,
+    ...method !== "GET" && method !== "HEAD" && body.length > 0 ? { body: new Uint8Array(body) } : {}
+  };
+  const request = new Request(`http://127.0.0.1${urlPath}`, init);
+  const response = await route.fetchHandler(request);
+  const bytes = await readBoundedResponseBody(response);
+  const outHeaders = [];
+  response.headers.forEach((value, name) => {
+    outHeaders.push({ name, value });
+  });
+  return {
+    matched: true,
+    status: response.status,
+    headers: outHeaders,
+    ...bytes.length > 0 ? { body_base64: bytes.toString("base64") } : {}
+  };
+}
+async function runRpcRoute(route, path2, body) {
+  let parsed = {};
+  if (body.length > 0) {
+    try {
+      parsed = JSON.parse(body.toString("utf8"));
+    } catch {
+      const errBody = Buffer.from(JSON.stringify({ error: "invalid JSON RPC payload" }), "utf8");
+      return {
+        matched: true,
+        status: 400,
+        headers: [{ name: "content-type", value: "application/json; charset=utf-8" }],
+        body_base64: errBody.toString("base64")
+      };
+    }
+  }
+  const suffix = path2.length > route.path.length ? path2.slice(route.path.length + 1) : "";
+  const endpoint = suffix || (typeof parsed?.endpoint === "string" ? parsed.endpoint : "");
+  const payload = suffix ? parsed : parsed?.payload ?? {};
+  const result = await route.rpcHandler(endpoint, payload);
+  const outBuf = Buffer.from(JSON.stringify(result === void 0 ? null : result), "utf8");
+  if (outBuf.length > MAX_RESPONSE_BODY_BYTES) {
+    throw new RpcError(ErrorCode.ExecutionFailed, `plugin RPC response exceeded ${MAX_RESPONSE_BODY_BYTES} bytes`);
+  }
+  return {
+    matched: true,
+    status: 200,
+    headers: [{ name: "content-type", value: "application/json; charset=utf-8" }],
+    body_base64: outBuf.toString("base64")
+  };
+}
+function teamStateRequest(owner) {
+  const request = stateRequests.getStore();
+  if (!request || owner !== request.owner || owner.state !== "active" || owner.disposing || request.signal.aborted) return void 0;
+  return request;
+}
+function teamControlError(status, error, code) {
+  return {
+    matched: true,
+    status,
+    headers: [{ name: "content-type", value: "application/json; charset=utf-8" }, { name: "cache-control", value: "no-store" }],
+    body_base64: Buffer.from(JSON.stringify({ error, code })).toString("base64")
+  };
+}
+async function dispatchPluginRoute(host2, params, signal, runWithOwner = (_owner, fn) => fn()) {
+  const owner = host2.owners.get(params.owner.owner_token);
+  if (!owner || owner.state !== "active" || owner.disposing || owner.ref.plugin_id !== params.owner.plugin_id || owner.ref.generation !== params.owner.generation) {
+    throw new RpcError(ErrorCode.NotAvailable, `plugin owner ${params.owner.plugin_id} is not active`);
+  }
+  const method = params.method.toUpperCase();
+  if (!ALLOWED_METHODS.has(method)) {
+    throw new RpcError(ErrorCode.InvalidParams, `unsupported HTTP method ${params.method}`);
+  }
+  const normalizedPath = normalizePath(params.path);
+  if (params.body_base64 && params.body_base64.length > Math.ceil(MAX_REQUEST_BODY_BYTES / 3) * 4 + 4) {
+    throw new RpcError(ErrorCode.InvalidParams, `request body exceeds ${MAX_REQUEST_BODY_BYTES} bytes`);
+  }
+  const body = params.body_base64 ? Buffer.from(params.body_base64, "base64") : Buffer.alloc(0);
+  if (body.length > MAX_REQUEST_BODY_BYTES) {
+    throw new RpcError(ErrorCode.InvalidParams, `request body exceeds ${MAX_REQUEST_BODY_BYTES} bytes`);
+  }
+  const route = matchRoute(owner.ref.owner_token, method, normalizedPath);
+  if (!route) {
+    return { matched: false, status: 404, headers: [] };
+  }
+  if (route.owner.state !== "active" || route.owner.disposing || owner !== route.owner && !Array.from(owner.views?.values() ?? []).includes(route.owner)) {
+    throw new RpcError(ErrorCode.NotAvailable, "plugin route was withdrawn");
+  }
+  const stateRead = route.owner.bundledFirstParty && normalizedPath === "/plugins/dsh-agent-teams/state";
+  const urlPath = params.query ? `${normalizedPath}?${params.query}` : normalizedPath;
+  if (stateRead) {
+    const sessions = new URL(urlPath, "http://127.0.0.1").searchParams.getAll("session");
+    if (method !== "GET" || !params.workspace || !isAbsolute2(params.workspace) || !params.session_id || params.session_id.trim() !== params.session_id || sessions.length !== 1 || sessions[0] !== params.session_id) {
+      throw new RpcError(ErrorCode.Refused, "Agent Teams state requires the active conversation and workspace");
+    }
+  }
+  const headers = {};
+  for (const h of params.headers) {
+    const key = h.name.trim().toLowerCase();
+    if (!key) continue;
+    headers[key] = key in headers ? `${headers[key]}, ${h.value}` : h.value;
+  }
+  let control;
+  const halt = normalizedPath === "/plugins/dsh-agent-teams/halt";
+  if (route.owner.bundledFirstParty && (halt || normalizedPath === "/plugins/dsh-agent-teams/plan")) {
+    const refusal = checkRequestRejection({ headers });
+    if (refusal) return teamControlError(refusal.status, refusal.message);
+    if (method !== "POST") return teamControlError(405, "Use POST for team controls");
+    if (body.length > 1e6) return teamControlError(413, "Request body is too large");
+    let payload;
+    try {
+      payload = JSON.parse(body.toString("utf8"));
+    } catch {
+      return teamControlError(400, "Invalid JSON request body");
+    }
+    const { session_id: sessionId, workspace, model } = params;
+    if (!workspace || !isAbsolute2(workspace) || !sessionId || sessionId.trim() !== sessionId || !payload || typeof payload !== "object" || !("sessionId" in payload) || payload.sessionId !== sessionId || !("teamId" in payload) || typeof payload.teamId !== "string" || !payload.teamId.trim()) {
+      return teamControlError(403, "A team control requires the active conversation and workspace");
+    }
+    const action = halt ? "halt" : "action" in payload ? payload.action : void 0;
+    if (action === "approve") return teamControlError(409, "Approve this plan explicitly in the captain chat to start the team.", "team_approval_turn_required");
+    if (action === "continue") return teamControlError(409, "Tell the captain what to change in the chat to continue planning.", "team_feedback_turn_required");
+    if (typeof action !== "string" || !halt && !["discard", "update_member", "update_task", "add_task", "remove_task"].includes(action)) {
+      return teamControlError(400, "Unknown team plan action");
+    }
+    control = { action, sessionId, workspace, model };
+  }
+  const deadlineMs = Math.min(Math.max(params.deadline_ms || MAX_ROUTE_DEADLINE_MS, 100), MAX_ROUTE_DEADLINE_MS);
+  const timeoutController = new AbortController();
+  const timer = setTimeout(() => timeoutController.abort(), deadlineMs);
+  timer.unref?.();
+  const combinedSignal = AbortSignal.any([signal, timeoutController.signal]);
+  let onOuterAbort;
+  try {
+    const run = runWithOwner(route.owner, async () => {
+      if (route.mode === "fetch") {
+        return runFetchRoute(route, method, urlPath, headers, body, combinedSignal);
+      }
+      if (route.mode === "rpc") {
+        return runRpcRoute(route, normalizedPath, body);
+      }
+      let resolveDone;
+      const donePromise = new Promise((resolve8) => {
+        resolveDone = resolve8;
+      });
+      const req = createNodeRequest(method, urlPath, headers, body);
+      const { res, result } = createNodeResponse(resolveDone);
+      const dispatch = () => route.nodeHandler(req, res);
+      if (control) {
+        await host2.runTeamControl(route.owner, control, combinedSignal, async () => {
+          await dispatch();
+          return res.statusCode;
+        });
+      } else if (stateRead && params.workspace && params.session_id) {
+        await stateRequests.run({
+          owner: route.owner,
+          workspace: params.workspace,
+          captain: params.session_id,
+          active: new Set(params.team_active_members),
+          signal: combinedSignal
+        }, dispatch);
+      } else {
+        await dispatch();
+      }
+      if (!res.writableEnded) {
+        let onInnerAbort;
+        try {
+          await Promise.race([
+            donePromise,
+            new Promise((_, reject) => {
+              onInnerAbort = () => reject(new RpcError(ErrorCode.Cancelled, "plugin route timed out or cancelled"));
+              if (combinedSignal.aborted) onInnerAbort();
+              else combinedSignal.addEventListener("abort", onInnerAbort, { once: true });
+            })
+          ]);
+        } finally {
+          if (onInnerAbort) combinedSignal.removeEventListener("abort", onInnerAbort);
+        }
+      }
+      const out = result();
+      return {
+        matched: true,
+        status: out.status,
+        headers: out.headers,
+        ...out.body.length > 0 ? { body_base64: out.body.toString("base64") } : {}
+      };
+    });
+    const aborted = new Promise((_, reject) => {
+      onOuterAbort = () => reject(new RpcError(ErrorCode.Cancelled, "plugin route timed out or cancelled"));
+      if (combinedSignal.aborted) onOuterAbort();
+      else combinedSignal.addEventListener("abort", onOuterAbort, { once: true });
+    });
+    return await Promise.race([run, aborted]);
+  } finally {
+    if (onOuterAbort) combinedSignal.removeEventListener("abort", onOuterAbort);
+    clearTimeout(timer);
+    if (stateRead || control) timeoutController.abort();
+  }
+}
+function extractSessionId(session2) {
+  if (typeof session2 === "string" && session2.trim() !== "") return session2.trim();
+  if (!session2 || typeof session2 !== "object") return void 0;
+  const obj = session2;
+  if (typeof obj.id === "string" && obj.id.trim() !== "") return obj.id.trim();
+  if (typeof obj.sessionId === "string" && obj.sessionId.trim() !== "") return obj.sessionId.trim();
+  const header = obj.header;
+  if (header && typeof header === "object" && typeof header.id === "string") {
+    const id = header.id.trim();
+    if (id !== "") return id;
+  }
+  return void 0;
+}
+var MAX_REQUEST_BODY_BYTES, MAX_RESPONSE_BODY_BYTES, MAX_ROUTE_DEADLINE_MS, MAX_ROUTES_PER_OWNER, MAX_SESSION_TITLES, ALLOWED_METHODS, nextRouteId, routesByOwner, stateRequests, webServerAdapter, connectionAdapter, sessionTitleAdapter, profileContextAdapter, DSH_WEBSERVER_ADAPTERS;
+var init_webserver = __esm({
+  "src/dsh/webserver.ts"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+    init_lib2();
+    init_protocol();
+    init_rpc();
+    MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024;
+    MAX_RESPONSE_BODY_BYTES = 8 * 1024 * 1024;
+    MAX_ROUTE_DEADLINE_MS = 15e3;
+    MAX_ROUTES_PER_OWNER = 256;
+    MAX_SESSION_TITLES = 1024;
+    ALLOWED_METHODS = /* @__PURE__ */ new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
+    nextRouteId = 1;
+    routesByOwner = /* @__PURE__ */ new Map();
+    stateRequests = new AsyncLocalStorage();
+    webServerAdapter = {
+      service: "webServer",
+      define(host2) {
+        class WebServerService extends Service {
+          host = "127.0.0.1";
+          port = 0;
+          basePath = "";
+          constructor(ctx) {
+            super(ctx, "webServer");
+          }
+          getOrigin() {
+            return "http://127.0.0.1";
+          }
+          register(route) {
+            const owner = host2.ownerOf(this.ctx);
+            if (!owner) throw new Error("webServer.register called outside a plugin owner");
+            if (!route || typeof route !== "object" || typeof route.handler !== "function") {
+              throw new RpcError(ErrorCode.InvalidParams, "webServer.register requires { path, handler }");
+            }
+            const kind = route.kind === "prefix" ? "prefix" : "exact";
+            const path2 = normalizePath(route.path);
+            const methods = normalizeMethods(route.method, route.methods);
+            return this.ctx.effect(
+              () => addOwnerRoute(owner, { kind, path: path2, methods, mode: "node", nodeHandler: route.handler }),
+              `webServer.register(${kind}:${path2})`
+            );
+          }
+          registerRoute(route) {
+            return this.register(route);
+          }
+          route(path2, handler) {
+            return this.register({ kind: "exact", path: path2, handler });
+          }
+          get(path2, handler) {
+            return this.register({ kind: "exact", path: path2, method: "GET", handler });
+          }
+          post(path2, handler) {
+            return this.register({ kind: "exact", path: path2, method: "POST", handler });
+          }
+          put(path2, handler) {
+            return this.register({ kind: "exact", path: path2, method: "PUT", handler });
+          }
+          patch(path2, handler) {
+            return this.register({ kind: "exact", path: path2, method: "PATCH", handler });
+          }
+          delete(path2, handler) {
+            return this.register({ kind: "exact", path: path2, method: "DELETE", handler });
+          }
+          use(pathOrHandler, maybeHandler) {
+            if (typeof pathOrHandler === "function") {
+              return this.register({ kind: "prefix", path: "/", handler: pathOrHandler });
+            }
+            if (typeof maybeHandler !== "function") {
+              throw new RpcError(ErrorCode.InvalidParams, "webServer.use requires a handler function");
+            }
+            return this.register({ kind: "prefix", path: pathOrHandler, handler: maybeHandler });
+          }
+          registerUpgrade(_spec) {
+            return () => {
+            };
+          }
+          tapIndex(_fn) {
+            return () => {
+            };
+          }
+        }
+        Object.freeze(WebServerService.prototype);
+        return WebServerService;
+      }
+    };
+    connectionAdapter = {
+      service: "connection",
+      define(host2) {
+        class ConnectionService extends Service {
+          isLoopback = true;
+          connected = true;
+          baseUrl = "http://127.0.0.1";
+          constructor(ctx) {
+            super(ctx, "connection");
+          }
+          requestRejection(req) {
+            const refusal = checkRequestRejection(req);
+            return host2.ownerOf(this.ctx)?.bundledFirstParty ? refusal?.status : refusal;
+          }
+          get fetch() {
+            const ctx = this.ctx;
+            return {
+              register: (route) => {
+                const owner = host2.ownerOf(ctx);
+                if (!owner) throw new Error("connection.fetch.register called outside a plugin owner");
+                if (!route || typeof route !== "object" || typeof route.fetch !== "function") {
+                  throw new RpcError(ErrorCode.InvalidParams, "connection.fetch.register requires { path, fetch }");
+                }
+                const path2 = normalizePath(route.path);
+                const methods = normalizeMethods(void 0, route.methods);
+                return ctx.effect(
+                  () => addOwnerRoute(owner, { kind: "prefix", path: path2, methods, mode: "fetch", fetchHandler: route.fetch }),
+                  `connection.fetch.register(${path2})`
+                );
+              }
+            };
+          }
+          get rpc() {
+            const ctx = this.ctx;
+            return {
+              handle: (channel, handler, _options) => {
+                const owner = host2.ownerOf(ctx);
+                if (!owner) throw new Error("connection.rpc.handle called outside a plugin owner");
+                if (typeof handler !== "function") {
+                  throw new RpcError(ErrorCode.InvalidParams, "connection.rpc.handle requires a handler function");
+                }
+                const path2 = normalizePath(channel);
+                return ctx.effect(
+                  () => addOwnerRoute(owner, { kind: "prefix", path: path2, methods: /* @__PURE__ */ new Set(["POST"]), mode: "rpc", rpcHandler: handler }),
+                  `connection.rpc.handle(${path2})`
+                );
+              }
+            };
+          }
+          onReady(cb) {
+            if (typeof cb === "function") queueMicrotask(cb);
+            return () => {
+            };
+          }
+          onNotification(_cb) {
+            return () => {
+            };
+          }
+        }
+        Object.freeze(ConnectionService.prototype);
+        return ConnectionService;
+      }
+    };
+    sessionTitleAdapter = {
+      service: "sessionTitle",
+      define(host2) {
+        const titlesByOwner = /* @__PURE__ */ new Map();
+        const listenersByOwner = /* @__PURE__ */ new Map();
+        const requireOwnerToken = (ctx) => {
+          const owner = host2.ownerOf(ctx);
+          if (!owner || owner.state === "disposed" || owner.disposing) {
+            throw new RpcError(ErrorCode.NotAvailable, "sessionTitle requires an active plugin owner");
+          }
+          return owner.ref.owner_token;
+        };
+        class SessionTitleService extends Service {
+          constructor(ctx) {
+            super(ctx, "sessionTitle");
+          }
+          get(session2) {
+            const ownerToken = requireOwnerToken(this.ctx);
+            const id = extractSessionId(session2);
+            return id ? titlesByOwner.get(ownerToken)?.get(id) : void 0;
+          }
+          rename(session2, title) {
+            const ownerToken = requireOwnerToken(this.ctx);
+            const id = extractSessionId(session2);
+            if (!id) throw new RpcError(ErrorCode.InvalidParams, "sessionTitle.rename requires a session or session id");
+            if (typeof title !== "string") throw new RpcError(ErrorCode.InvalidParams, "sessionTitle.rename requires a string title");
+            const cleaned = title.replace(/[\r\n\t]+/g, " ").trim().slice(0, 256);
+            if (!cleaned) throw new RpcError(ErrorCode.InvalidParams, "sessionTitle.rename requires a non-empty title");
+            let titles = titlesByOwner.get(ownerToken);
+            if (!titles) {
+              titles = /* @__PURE__ */ new Map();
+              titlesByOwner.set(ownerToken, titles);
+            }
+            if (!titles.has(id) && titles.size >= MAX_SESSION_TITLES) {
+              const oldest = titles.keys().next().value;
+              if (oldest !== void 0) titles.delete(oldest);
+            }
+            titles.set(id, cleaned);
+            const listeners = listenersByOwner.get(ownerToken);
+            if (listeners) {
+              for (const listener of listeners) {
+                try {
+                  listener(id, cleaned);
+                } catch {
+                }
+              }
+            }
+            return cleaned;
+          }
+          register(listener) {
+            const ownerToken = requireOwnerToken(this.ctx);
+            if (typeof listener !== "function") {
+              throw new RpcError(ErrorCode.InvalidParams, "sessionTitle.register requires a function");
+            }
+            return this.ctx.effect(() => {
+              let listeners = listenersByOwner.get(ownerToken);
+              if (!listeners) {
+                listeners = /* @__PURE__ */ new Set();
+                listenersByOwner.set(ownerToken, listeners);
+              }
+              listeners.add(listener);
+              return () => {
+                const current2 = listenersByOwner.get(ownerToken);
+                if (!current2) return;
+                current2.delete(listener);
+                if (current2.size === 0) listenersByOwner.delete(ownerToken);
+              };
+            }, "sessionTitle.register");
+          }
+        }
+        Object.freeze(SessionTitleService.prototype);
+        return SessionTitleService;
+      }
+    };
+    profileContextAdapter = {
+      service: "profileContext",
+      define(host2) {
+        class ProfileContextService extends Service {
+          name = "codewhale";
+          packageManager = "npm";
+          constructor(ctx) {
+            super(ctx, "profileContext");
+          }
+          get dir() {
+            const owner = host2.ownerOf(this.ctx);
+            if (!owner?.dataDir || !isAbsolute2(owner.dataDir)) {
+              throw new RpcError(ErrorCode.NotAvailable, "profileContext requires an active owner with a scoped dataDir");
+            }
+            return resolve3(owner.dataDir);
+          }
+          get installAnchor() {
+            return this.dir;
+          }
+        }
+        Object.freeze(ProfileContextService.prototype);
+        return ProfileContextService;
+      }
+    };
+    DSH_WEBSERVER_ADAPTERS = [
+      webServerAdapter,
+      connectionAdapter,
+      sessionTitleAdapter,
+      profileContextAdapter
+    ];
+  }
+});
+
 // src/dsh/agents.ts
+import { createHash as createHash3, randomUUID as randomUUID2 } from "node:crypto";
+import { mkdirSync, readFileSync as readFileSync2, rmSync, writeFileSync } from "node:fs";
+import { isAbsolute as isAbsolute3, join as join2 } from "node:path";
+function teamStorageWorkspace(owner, workspace) {
+  if (!owner.bundledFirstParty || !owner.dataDir || !isAbsolute3(owner.dataDir) || !isAbsolute3(workspace)) {
+    throw new RpcError(ErrorCode.NotAvailable, "Agent Teams requires a private data directory and an absolute workspace");
+  }
+  return join2(owner.dataDir, "workspaces", createHash3("sha256").update(workspace).digest("hex"));
+}
+function memberRecordPath(owner, id) {
+  if (!owner.bundledFirstParty || !owner.dataDir || !isAbsolute3(owner.dataDir)) return void 0;
+  return join2(owner.dataDir, "members", `${createHash3("sha256").update(id).digest("hex")}.json`);
+}
+function rememberMember(owner, id, session2, label2, denied2) {
+  const path2 = memberRecordPath(owner, id);
+  if (!path2) return;
+  mkdirSync(join2(path2, ".."), { recursive: true });
+  writeFileSync(path2, JSON.stringify({ id, label: label2, denied: [...denied2], parentSession: session2.header.parentSession, cwd: session2.header.cwd }));
+}
+function forgetMember(owner, id) {
+  const path2 = memberRecordPath(owner, id);
+  if (path2) rmSync(path2, { force: true });
+}
+function rememberedMember(owner, id, parent) {
+  const path2 = memberRecordPath(owner, id);
+  if (!path2) return void 0;
+  let record4;
+  try {
+    record4 = JSON.parse(readFileSync2(path2, "utf8"));
+  } catch {
+    return void 0;
+  }
+  if (!record4 || record4.id !== id || typeof record4.label !== "string" || !MEMBER_LABEL.test(record4.label) || record4.parentSession !== parent?.id || record4.cwd !== parent?.session?.header?.cwd) return void 0;
+  if (record4.denied !== void 0 && (!Array.isArray(record4.denied) || record4.denied.some((tool) => typeof tool !== "string" || !tool))) {
+    throw new RpcError(ErrorCode.NotAvailable, "Cannot restore the saved team member permissions");
+  }
+  return { label: record4.label, denied: record4.denied ?? [] };
+}
 function plain(value, allowed, what) {
   if (value === null || typeof value !== "object" || Array.isArray(value) || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) throw new RpcError(ErrorCode.InvalidParams, `expected a plain ${what} object`);
   const result = /* @__PURE__ */ Object.create(null);
@@ -16987,7 +17770,7 @@ function checkChildId(childId) {
   }
   return childId;
 }
-async function deliverSubagentPrompt(host2, ctx, parent, childId, content, mode, signal) {
+async function deliverSubagentPrompt(host2, ctx, parent, childId, content, mode, signal, restart) {
   const owner = host2.ownerOf(ctx);
   const id = checkChildId(childId);
   const prompt = promptText(content);
@@ -17002,8 +17785,26 @@ async function deliverSubagentPrompt(host2, ctx, parent, childId, content, mode,
   if (invocation.delegated || invocation.subagentTicket === void 0) {
     throw new RpcError(ErrorCode.NotAvailable, "child delivery is only available to a root tool invocation");
   }
+  assertChildParent(invocation, id);
+  const child = children.get(invocation.owner)?.get(id);
+  const assignment = child && assignmentId(prompt);
+  if (assignment && child?.openAttempt) {
+    throw new RpcError(ErrorCode.Refused, "Reassign the unfinished task before starting another attempt");
+  }
   const combined = signal === void 0 ? invocation.signal : AbortSignal.any([invocation.signal, signal]);
   combined.throwIfAborted();
+  const saved = !child && restart ? rememberedMember(invocation.owner, id, invocation.agent) : void 0;
+  if (saved && restart) {
+    const activation = await restart({
+      provider: "spawn",
+      label: saved.label,
+      childId: id,
+      delivery: "parent",
+      request: { parent: invocation.agent, prompt: content },
+      ...signal === void 0 ? {} : { signal }
+    }, saved.denied);
+    return activation.messageId;
+  }
   const receipt = await host2.rpc.request("subagent/prompt", {
     owner: invocation.owner.ref,
     ticket: invocation.subagentTicket,
@@ -17014,43 +17815,175 @@ async function deliverSubagentPrompt(host2, ctx, parent, childId, content, mode,
   if (receipt === null || typeof receipt !== "object" || typeof receipt.message_id !== "string") {
     throw new RpcError(ErrorCode.Internal, "invalid subagent prompt receipt");
   }
+  if (child) child.stopped = false;
+  if (child && assignment) child.openAttempt = assignment;
+  if (child) trackTeamMail(child, prompt);
+  activeFor(invocation).add(id);
   return receipt.message_id;
 }
+function assignmentId(prompt) {
+  if (!prompt.startsWith("AgentTeams automatic task assignment from the shared task list.")) return void 0;
+  const id = [...prompt.matchAll(/^Attempt id: (\S+)$/gm)].at(-1)?.[1];
+  if (!id) throw new RpcError(ErrorCode.InvalidParams, "Team task is missing its attempt ID");
+  return id;
+}
+function recordTeamAttempt(owner, id, result) {
+  const child = children.get(owner)?.get(id);
+  if (!child || child.stopped || !result || typeof result !== "object" || !("status" in result) || !("attempt_id" in result) || typeof result.attempt_id !== "string") return;
+  if (result.status === "claimed" || result.status === "in_progress") {
+    child.openAttempt = result.attempt_id;
+  } else if (result.attempt_id === child.openAttempt && (result.status === "completed" || result.status === "failed" || result.status === "cancelled")) {
+    child.openAttempt = void 0;
+  }
+}
+function trackTeamMail(child, prompt) {
+  if (prompt.startsWith("AgentTeams inbox receipt: ")) child.mail.add(prompt);
+}
+function teamMailForStep(owner, id) {
+  const child = children.get(owner)?.get(id);
+  if (!child?.mail.size) return void 0;
+  const mail = [...child.mail];
+  const messages = mail.map((text3) => ({
+    role: "user",
+    source: { kind: "agent-teams" },
+    content: [{ type: "text", text: text3 }]
+  }));
+  return {
+    messages,
+    discard() {
+      for (const prompt of mail) child.mail.delete(prompt);
+    },
+    acknowledgeStatus(value) {
+      if (!value || typeof value !== "object" || !("member_inbox" in value) || !Array.isArray(value.member_inbox)) return;
+      for (const message of value.member_inbox) {
+        if (!message || typeof message.from !== "string" || typeof message.content !== "string") continue;
+        const match = mail.find((prompt) => {
+          if (!child.mail.has(prompt)) return false;
+          const body = prompt.slice(prompt.indexOf("\n\n") + 2);
+          const sender = "AgentTeams message from " + message.from;
+          const split = body.indexOf("\n\n");
+          return (body.startsWith(sender + ":") || body.startsWith(sender + " for task ")) && split >= 0 && body.slice(split + 2) === message.content;
+        });
+        if (match) child.mail.delete(match);
+      }
+    },
+    admitted(decision) {
+      if (decision.length !== mail.length) return false;
+      if (!messages.every((message, i2) => {
+        if (decision[i2] === message) return false;
+        const body = decision[i2]?.content;
+        const prompt = mail[i2];
+        const separator = prompt.indexOf("\n\n");
+        return separator >= 0 && body?.length === 1 && body[0]?.type === "text" && body[0].text === prompt.slice(separator + 2);
+      })) return false;
+      this.discard();
+      return true;
+    }
+  };
+}
+function activeFor(invocation) {
+  let active = activeMembers.get(invocation);
+  if (!active) {
+    active = new Set(invocation.teamActiveMembers);
+    activeMembers.set(invocation, active);
+  }
+  return active;
+}
+function memberSession(parent, id, label2) {
+  const { cwd, version: version2 } = parent.session.header;
+  const config = Object.freeze({ ...parent.options });
+  const data2 = Object.freeze({ mode: "continuable", label: label2, agentProvider: config.provider, agentModel: config.model });
+  const events = Object.freeze([Object.freeze({ type: "subagent/start", data: data2 })]);
+  const header = Object.freeze({ id, parentSession: parent.id, origin: "subagent", delegationDepth: 1, cwd, version: version2 });
+  return Object.freeze({ id, header, events, ownEvents: () => events, requestHeader: () => ({ ...header, config }) });
+}
+function bundledChildSession(owner, id) {
+  return children.get(owner)?.get(id)?.session;
+}
+function assertChildParent(invocation, id) {
+  const session2 = bundledChildSession(invocation.owner, id);
+  const parent = invocation.agent;
+  if (session2 && (session2.header.parentSession !== parent.id || session2.header.cwd !== parent.session.header.cwd)) {
+    throw new RpcError(ErrorCode.NotAvailable, "team member belongs to another captain or workspace");
+  }
+}
+async function runBundledPreStep(owner, payload, next) {
+  const child = children.get(owner)?.get(payload.agent.id);
+  if (!child || child.steps.size === 0) return { kind: "reject" };
+  const steps = child.steps.values();
+  async function advance2() {
+    payload.signal.throwIfAborted();
+    if (children.get(owner)?.get(payload.agent.id) !== child) return { kind: "reject" };
+    const step = steps.next();
+    return step.done ? next() : step.value(payload, advance2);
+  }
+  return advance2();
+}
+function retireChild(owner, id, forget = true) {
+  if (forget) forgetMember(owner, id);
+  const child = children.get(owner)?.get(id);
+  if (!child) return;
+  children.get(owner).delete(id);
+  for (const dispose of child.disposers) dispose();
+}
+function clearCaptainChildrenState(owner, captain, cwd) {
+  const records = children.get(owner);
+  if (!records) return;
+  for (const child of records.values()) {
+    if (child.session.header.parentSession === captain && child.session.header.cwd === cwd) {
+      child.stopped = true;
+      child.openAttempt = void 0;
+      child.mail.clear();
+    }
+  }
+}
+function retireCaptainChildren(owner, captain, cwd) {
+  const records = children.get(owner);
+  if (!records) return;
+  for (const [id, child] of [...records.entries()]) {
+    if (child.session.header.parentSession === captain && child.session.header.cwd === cwd) {
+      retireChild(owner, id);
+    }
+  }
+}
 function createBundledSubagentsView(host2, base, ctx) {
+  const setups = /* @__PURE__ */ new Set();
+  const startActivation = (request, denied2) => base.startActivation.call({ ctx, [BUNDLED_SETUP]: setups }, request, denied2);
+  const provider = Object.freeze({ ...SPAWN_PROVIDER, prepareContinuable: startActivation });
+  const providers = Object.freeze(["spawn"]);
   return {
     getProvider(name) {
-      return base.getProvider(name);
+      return name === "spawn" ? provider : void 0;
     },
     listProviders() {
-      return base.listProviders();
+      return providers;
     },
-    startActivation(request) {
-      return base.startActivation.call({ ctx }, request);
+    list() {
+      return providers;
     },
+    startActivation,
     async followup(parent, childId, content, options) {
-      return deliverSubagentPrompt(host2, ctx, parent, childId, content, "followup", options?.signal);
+      return deliverSubagentPrompt(host2, ctx, parent, childId, content, "followup", options?.signal, startActivation);
     },
     async sendMessage(sender, targetId, content, options) {
-      return deliverSubagentPrompt(host2, ctx, sender, targetId, content, "message", options?.signal);
+      return deliverSubagentPrompt(host2, ctx, sender, targetId, content, "message", options?.signal, startActivation);
     },
     async [HOST_PROMPT_QUEUE](parent, childId, content, _source, signal) {
-      return deliverSubagentPrompt(host2, ctx, parent, childId, content, "queue", signal);
+      return deliverSubagentPrompt(host2, ctx, parent, childId, content, "queue", signal, startActivation);
     },
     async [HOST_PROMPT_DELIVER](parent, childId, content, _source, signal, delivery) {
       const mode = delivery === "steer" ? "steer" : "queue";
-      return deliverSubagentPrompt(host2, ctx, parent, childId, content, mode, signal);
+      return deliverSubagentPrompt(host2, ctx, parent, childId, content, mode, signal, startActivation);
     },
     registerContinuableSetup(setup) {
       const owner = host2.ownerOf(ctx);
-      if (!owner) throw new RpcError(ErrorCode.NotAvailable, "registerContinuableSetup requires an active plugin owner");
-      return ctx.on("agent/created", (payload) => {
-        const agent = payload?.agent;
-        if (!agent?.ctx) return void 0;
-        const childCtx = Object.create(agent.ctx, {
-          agent: { value: agent, enumerable: true }
-        });
-        return setup(childCtx);
-      });
+      if (!owner?.bundledFirstParty) throw new RpcError(ErrorCode.NotAvailable, "registerContinuableSetup requires a bundled plugin owner");
+      if (typeof setup !== "function") throw new RpcError(ErrorCode.InvalidParams, "expected a continuable setup function");
+      setups.add(setup);
+      return () => {
+        setups.delete(setup);
+        for (const id of [...children.get(owner)?.keys() ?? []]) retireChild(owner, id, false);
+      };
     },
     async drainChildren(parent, ids) {
       const owner = host2.ownerOf(ctx);
@@ -17059,17 +17992,38 @@ function createBundledSubagentsView(host2, base, ctx) {
         throw new RpcError(ErrorCode.NotAvailable, "drainChildren requires the exact live calling agent as parent");
       }
       if (invocation.owner !== owner) throw new RpcError(ErrorCode.NotAvailable, "subagents service owner is no longer current");
+      if (invocation.teamControl?.action === "halt" && parent === invocation.agent && Array.isArray(ids)) {
+        const checked = ids.map(checkChildId);
+        invocation.teamControl.drain(checked);
+        for (const childId of checked) {
+          const child = children.get(invocation.owner)?.get(childId);
+          if (child) {
+            child.stopped = true;
+            child.openAttempt = void 0;
+            child.mail.clear();
+          }
+        }
+        return;
+      }
       if (invocation.delegated || invocation.subagentTicket === void 0) {
         throw new RpcError(ErrorCode.NotAvailable, "drainChildren is only available to a root tool invocation");
       }
       if (!Array.isArray(ids)) throw new RpcError(ErrorCode.InvalidParams, "ids must be an array");
       for (const rawId of ids) {
         const childId = checkChildId(rawId);
-        await host2.rpc.request("subagent/dispose", {
+        assertChildParent(invocation, childId);
+        const receipt = await host2.rpc.request("subagent/dispose", {
           owner: invocation.owner.ref,
           ticket: invocation.subagentTicket,
           child_id: childId
         }, invocation.signal);
+        activeFor(invocation).delete(childId);
+        const child = children.get(invocation.owner)?.get(childId);
+        if (!receipt?.retained) retireChild(invocation.owner, childId);
+        else if (child) {
+          child.openAttempt = void 0;
+          child.mail.clear();
+        }
       }
     },
     drainContinuableChildren(parent, ids) {
@@ -17090,16 +18044,17 @@ function defineSubagents(host2) {
     listProviders() {
       return Object.freeze(["spawn", "fork"]);
     }
-    async startActivation(request) {
+    async startActivation(request, savedDenied) {
       const owner = host2.ownerOf(this.ctx);
       const input = plain(request, ["provider", "label", "childId", "request", "signal", "delivery"], "activation");
       if (input.provider !== "spawn" && input.provider !== "fork") throw new RpcError(ErrorCode.NotAvailable, "only the spawn and fork providers are available");
       const spawn = plain(input.request, ["parent", "prompt", "agentOptions"], "spawn request");
-      const options = spawn.agentOptions === void 0 ? {} : plain(spawn.agentOptions, ["model"], "agentOptions");
+      const setups = this[BUNDLED_SETUP];
+      const options = spawn.agentOptions === void 0 ? {} : plain(spawn.agentOptions, setups ? ["model", "provider", "reasoningEffort"] : ["model"], "agentOptions");
       if (options.model !== void 0 && typeof options.model !== "string") throw new RpcError(ErrorCode.InvalidParams, "agentOptions.model must be a string");
       const delivery = input.delivery === void 0 ? "parent" : input.delivery;
       if (delivery !== "caller" && delivery !== "parent") throw new RpcError(ErrorCode.InvalidParams, "delivery must be caller or parent");
-      const childId = checkChildId(input.childId);
+      const childId = checkChildId(setups && input.childId === void 0 ? randomUUID2() : input.childId);
       const prompt = promptText(spawn.prompt);
       if (input.signal !== void 0 && !(input.signal instanceof AbortSignal)) throw new RpcError(ErrorCode.InvalidParams, "signal must be an AbortSignal");
       const invocation = host2.liveInvocation(this.ctx);
@@ -17110,6 +18065,19 @@ function defineSubagents(host2) {
       if (invocation.delegated || invocation.subagentTicket === void 0) throw new RpcError(ErrorCode.NotAvailable, "child agents are only available to a root tool invocation");
       const signal = input.signal === void 0 ? invocation.signal : AbortSignal.any([invocation.signal, input.signal]);
       signal.throwIfAborted();
+      let member;
+      if (setups) {
+        const parent = invocation.agent;
+        if (!owner?.bundledFirstParty || input.provider !== "spawn" || delivery !== "parent" || typeof input.label !== "string" || !MEMBER_LABEL.test(input.label)) {
+          throw new RpcError(ErrorCode.NotAvailable, "expected a bundled Agent Teams spawn with parent delivery");
+        }
+        if (Object.keys(options).some((key) => options[key] !== parent.options?.[key])) {
+          throw new RpcError(ErrorCode.NotAvailable, "team members must use the approved parent model route");
+        }
+        if (children.get(owner)?.has(childId)) throw new RpcError(ErrorCode.InvalidParams, "member already exists");
+        member = { mail: /* @__PURE__ */ new Set(), stopped: false, openAttempt: assignmentId(prompt), session: memberSession(parent, childId, input.label), steps: /* @__PURE__ */ new Set(), disposers: /* @__PURE__ */ new Set() };
+        trackTeamMail(member, prompt);
+      }
       let persona;
       const denied2 = /* @__PURE__ */ new Set();
       let open2 = true;
@@ -17118,7 +18086,19 @@ function defineSubagents(host2) {
       };
       const child = Object.freeze({
         id: childId,
+        ...member && { session: member.session },
         ctx: Object.freeze({
+          ...member && {
+            on(name, callback) {
+              sealed();
+              if (name !== "agent/pre-step") {
+                if (["agent/error", "agent/request-error", "session/event"].includes(name)) return () => void 0;
+                throw new RpcError(ErrorCode.NotAvailable, "unsupported child lifecycle event");
+              }
+              member.steps.add(callback);
+              return () => member.steps.delete(callback);
+            }
+          },
           systemPrompt: Object.freeze({
             getSectionOrder(name) {
               sealed();
@@ -17153,23 +18133,44 @@ function defineSubagents(host2) {
         })
       });
       const listeners = (this.ctx.root?.events?._hooks?.["agent/created"] ?? []).filter((hook) => !hook.global && hook.ctx !== void 0 && host2.ownerOf(hook.ctx) === owner).map((hook) => hook.callback);
+      const call = invocation;
+      const rpc2 = (method, params, abort) => host2.rpc.request(method, { owner: call.owner.ref, ticket: call.subagentTicket, child_id: childId, ...params }, abort);
+      let started;
       try {
+        if (member && setups) {
+          const records = children.get(call.owner) ?? /* @__PURE__ */ new Map();
+          children.set(call.owner, records);
+          records.set(childId, member);
+          const childCtx = Object.create(child.ctx, { agent: { value: child, enumerable: true } });
+          for (const setup of setups) member.disposers.add(setup(childCtx));
+          if (!persona || !denied2.size || !member.steps.size) {
+            throw new RpcError(ErrorCode.NotAvailable, "Agent Teams did not install the required member policy");
+          }
+          for (const tool of savedDenied ?? []) denied2.add(tool);
+          denied2.add("agent");
+        }
         await Promise.all(listeners.map(async (callback) => callback({ agent: child })));
+        open2 = false;
+        signal.throwIfAborted();
+        started = await rpc2("subagent/start", {
+          prompt,
+          ...member || options.model === void 0 ? {} : { model: options.model },
+          ...persona === void 0 ? {} : { persona },
+          denied_tools: [...denied2],
+          delivery
+        }, signal);
+        if (started === null || typeof started !== "object" || started.child_id !== childId || typeof started.message_id !== "string") {
+          throw new RpcError(ErrorCode.Internal, "invalid child activation receipt");
+        }
+      } catch (error) {
+        if (member) retireChild(call.owner, childId, false);
+        throw error;
       } finally {
         open2 = false;
       }
-      signal.throwIfAborted();
-      const call = invocation;
-      const rpc2 = (method, params, abort) => host2.rpc.request(method, { owner: call.owner.ref, ticket: call.subagentTicket, child_id: childId, ...params }, abort);
-      const started = await rpc2("subagent/start", {
-        prompt,
-        ...options.model === void 0 ? {} : { model: options.model },
-        ...persona === void 0 ? {} : { persona },
-        denied_tools: [...denied2],
-        delivery
-      }, signal);
-      if (started === null || typeof started !== "object" || started.child_id !== childId || typeof started.message_id !== "string") {
-        throw new RpcError(ErrorCode.Internal, "invalid child activation receipt");
+      if (member) {
+        rememberMember(call.owner, childId, member.session, input.label, denied2);
+        activeFor(call).add(childId);
       }
       let result;
       let disposed;
@@ -17190,7 +18191,9 @@ function defineSubagents(host2) {
           return result;
         },
         dispose() {
-          disposed ??= rpc2("subagent/dispose", {}, call.signal).then(() => void 0);
+          disposed ??= rpc2("subagent/dispose", {}, call.signal).then(() => {
+            if (member) retireChild(call.owner, childId);
+          });
           return disposed;
         }
       });
@@ -17210,8 +18213,23 @@ function defineAgents(host2) {
     }
     get(id) {
       const invocation = host2.liveInvocation(this.ctx);
-      if (typeof id === "string" && invocation?.agent && invocation.agent.id === id) {
-        return invocation.agent;
+      if (typeof id !== "string") return void 0;
+      if (!invocation?.agent) {
+        const request = teamStateRequest(host2.ownerOf(this.ctx));
+        if (!request?.active.has(id)) return void 0;
+        const member = bundledChildSession(request.owner, id);
+        if (member?.header.parentSession === request.captain && member.header.cwd === teamStorageWorkspace(request.owner, request.workspace)) {
+          return Object.freeze({ id, status: "running" });
+        }
+        return void 0;
+      }
+      const agent = invocation.agent;
+      if (agent.id === id) return invocation.agent;
+      if (!invocation.delegated && invocation.owner.bundledFirstParty && activeFor(invocation).has(id)) {
+        const session2 = bundledChildSession(invocation.owner, id);
+        if (session2?.header.parentSession === agent.id && session2?.header.cwd === agent.session.header.cwd) {
+          return Object.freeze({ id, session: session2, status: "running" });
+        }
       }
       return void 0;
     }
@@ -17219,15 +18237,17 @@ function defineAgents(host2) {
   Object.freeze(AgentsShim.prototype);
   return AgentsShim;
 }
-var HOST_PROMPT_QUEUE, HOST_PROMPT_DELIVER, SPAWN_PROVIDER, FORK_PROVIDER, PERSONA_ORDER, DSH_AGENT_ADAPTERS;
+var MEMBER_LABEL, HOST_PROMPT_QUEUE, HOST_PROMPT_DELIVER, SPAWN_PROVIDER, FORK_PROVIDER, PERSONA_ORDER, children, BUNDLED_SETUP, activeMembers, DSH_AGENT_ADAPTERS;
 var init_agents = __esm({
   "src/dsh/agents.ts"() {
     "use strict";
     init_define_BUILTIN_MODULE_DIGESTS();
+    init_webserver();
     init_lib2();
     init_protocol();
     init_rpc();
     init_dsh_message_compat();
+    MEMBER_LABEL = /^agent-teams:[^:]+:.+$/;
     HOST_PROMPT_QUEUE = /* @__PURE__ */ Symbol.for("dsh.subagent.queuePrompt");
     HOST_PROMPT_DELIVER = /* @__PURE__ */ Symbol.for("dsh.subagent.deliverPrompt");
     SPAWN_PROVIDER = Object.freeze({
@@ -17241,6 +18261,9 @@ var init_agents = __esm({
       capabilities: Object.freeze({ persona: true, toolFilter: true, agentOptions: true, depthLimit: true })
     });
     PERSONA_ORDER = 0;
+    children = /* @__PURE__ */ new WeakMap();
+    BUNDLED_SETUP = /* @__PURE__ */ Symbol("bundledSetup");
+    activeMembers = /* @__PURE__ */ new WeakMap();
     DSH_AGENT_ADAPTERS = Object.freeze([
       { service: "subagents", define: defineSubagents },
       { service: "agents", define: defineAgents }
@@ -17427,7 +18450,7 @@ function usageChunk(usage) {
     }
   };
 }
-var invalid2, notBrokered, llmAdapter;
+var SESSION_PROVIDER, invalid2, notBrokered, llmAdapter;
 var init_llm = __esm({
   "src/dsh/llm.ts"() {
     "use strict";
@@ -17435,6 +18458,7 @@ var init_llm = __esm({
     init_lib2();
     init_protocol();
     init_rpc();
+    SESSION_PROVIDER = "session";
     invalid2 = (message) => new RpcError(ErrorCode.InvalidParams, message);
     notBrokered = (method) => {
       throw new RpcError(ErrorCode.NotAvailable, `llm.${method} is not available: Codewhale brokers model calls on the session's approved route and registers no plugin adapters, providers or keys`);
@@ -17442,6 +18466,10 @@ var init_llm = __esm({
     llmAdapter = {
       service: "llm",
       define(host2) {
+        function captainModel(ctx) {
+          const invocation = host2.liveInvocation(ctx);
+          return invocation?.owner.bundledFirstParty && !invocation.delegated ? invocation.model : void 0;
+        }
         class LlmService extends Service {
           constructor(ctx) {
             super(ctx, "llm");
@@ -17470,8 +18498,10 @@ var init_llm = __esm({
             }));
           }
           async listModels(provider) {
+            const model = captainModel(this.ctx);
+            if (model) return provider === SESSION_PROVIDER ? [{ provider, id: model, name: model }] : [];
             const catalog = await this.catalog();
-            return catalog.models.filter((model) => model.provider === provider).map(modelInfo);
+            return catalog.models.filter((model2) => model2.provider === provider).map(modelInfo);
           }
           async resolveModelInfo(provider, model) {
             const found = (await this.catalog()).models.find((candidate) => candidate.provider === provider && candidate.id === model);
@@ -17524,7 +18554,8 @@ var init_llm = __esm({
             yield { type: "finish", reason: { kind: "stop" } };
           }
           listProviders() {
-            return notBrokered("listProviders");
+            if (!captainModel(this.ctx)) return notBrokered("listProviders");
+            return [{ id: SESSION_PROVIDER, name: "Session" }];
           }
           registerAdapter() {
             return notBrokered("registerAdapter");
@@ -17544,8 +18575,14 @@ var init_llm = __esm({
           prepareCall() {
             return notBrokered("prepareCall");
           }
-          resolveCallConfig() {
-            return notBrokered("resolveCallConfig");
+          resolveCallConfig(input, signal) {
+            const model = captainModel(this.ctx);
+            if (!model) return notBrokered("resolveCallConfig");
+            signal?.throwIfAborted();
+            if (!input || typeof input !== "object" || !("provider" in input) || input.provider !== SESSION_PROVIDER || !("model" in input) || input.model !== model || Object.keys(input).some((key) => key !== "provider" && key !== "model")) {
+              throw invalid2("Agent Teams members must use the approved session provider and model without overrides");
+            }
+            return { provider: SESSION_PROVIDER, model };
           }
         }
         Object.freeze(LlmService.prototype);
@@ -18274,6 +19311,8 @@ var init_host_services = __esm({
     init_protocol();
     init_rpc();
     init_network();
+    init_agents();
+    init_webserver();
     agentPresetsAdapter = {
       service: "agentPresets",
       define(host2) {
@@ -18403,11 +19442,14 @@ var init_host_services = __esm({
       define(host2) {
         function currentWorkspace(ctx) {
           const invocation = host2.liveInvocation(ctx);
-          const cwd = invocation?.session?.header?.cwd;
+          const owner = host2.ownerOf(ctx);
+          const requested = teamStateRequest(owner)?.workspace;
+          const cwd = requested && owner ? teamStorageWorkspace(owner, requested) : invocation?.session?.header?.cwd;
           if (!cwd) return void 0;
           return Object.freeze({
             id: cwd,
             path: cwd,
+            title: requested ?? cwd,
             status: async () => "available"
           });
         }
@@ -18836,681 +19878,6 @@ var init_host_services = __esm({
       invariantsAdapter,
       permissionPresetsAdapter
     ]);
-  }
-});
-
-// src/dsh/webserver.ts
-import { EventEmitter } from "node:events";
-import { isAbsolute as isAbsolute2, resolve as resolve3 } from "node:path";
-function normalizePath(raw) {
-  if (typeof raw !== "string" || raw.length === 0 || raw.length > 1024 || /[\x00-\x1f\x7f]/.test(raw)) {
-    throw new RpcError(ErrorCode.InvalidParams, "route path must be a non-empty single-line string");
-  }
-  const withSlash = raw.startsWith("/") ? raw : `/${raw}`;
-  if (withSlash.length > 1 && withSlash.endsWith("/")) {
-    return withSlash.slice(0, -1);
-  }
-  return withSlash;
-}
-function normalizeMethods(method, methods) {
-  const list2 = [];
-  if (typeof method === "string" && method.trim() !== "") {
-    list2.push(method.trim().toUpperCase());
-  }
-  if (Array.isArray(methods)) {
-    for (const item of methods) {
-      if (typeof item === "string" && item.trim() !== "") {
-        list2.push(item.trim().toUpperCase());
-      }
-    }
-  }
-  return list2.length > 0 ? new Set(list2) : void 0;
-}
-function addOwnerRoute(owner, route) {
-  const ownerToken = owner.ref.owner_token;
-  let list2 = routesByOwner.get(ownerToken);
-  if (!list2) {
-    list2 = [];
-    routesByOwner.set(ownerToken, list2);
-  }
-  if (list2.length >= MAX_ROUTES_PER_OWNER) {
-    throw new RpcError(ErrorCode.Refused, `owner exceeded ${MAX_ROUTES_PER_OWNER} registered routes`);
-  }
-  const stored = { ...route, id: nextRouteId++, ownerToken };
-  list2.push(stored);
-  let disposed = false;
-  return () => {
-    if (disposed) return;
-    disposed = true;
-    const current2 = routesByOwner.get(ownerToken);
-    if (!current2) return;
-    const index = current2.findIndex((entry) => entry.id === stored.id);
-    if (index >= 0) current2.splice(index, 1);
-    if (current2.length === 0) routesByOwner.delete(ownerToken);
-  };
-}
-function isLoopbackHostHeader(raw) {
-  if (!raw) return true;
-  const trimmed = raw.trim().toLowerCase();
-  if (trimmed === "") return true;
-  let host2 = trimmed;
-  if (host2.startsWith("[")) {
-    const close = host2.indexOf("]");
-    if (close < 0) return false;
-    host2 = host2.slice(1, close);
-  } else {
-    const colon = host2.indexOf(":");
-    if (colon >= 0) host2 = host2.slice(0, colon);
-  }
-  if (host2 === "localhost" || host2.endsWith(".localhost") || host2 === "::1") return true;
-  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host2);
-  if (!match) return false;
-  const octets = match.slice(1).map(Number);
-  return octets[0] === 127 && octets.every((n) => n >= 0 && n <= 255);
-}
-function checkRequestRejection(req) {
-  if (!req || !req.headers) return null;
-  const hostHeader = req.headers.host;
-  const host2 = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
-  if (!isLoopbackHostHeader(host2)) {
-    return { status: 403, message: "forbidden: host is not loopback" };
-  }
-  const fetchSiteHeader = req.headers["sec-fetch-site"];
-  const fetchSite = Array.isArray(fetchSiteHeader) ? fetchSiteHeader[0] : fetchSiteHeader;
-  if (typeof fetchSite === "string" && fetchSite.toLowerCase() === "cross-site") {
-    return { status: 403, message: "forbidden: cross-site request rejected" };
-  }
-  return null;
-}
-function createNodeRequest(method, url, headers, body) {
-  const emitter = new EventEmitter();
-  emitter.method = method;
-  emitter.url = url;
-  emitter.headers = { host: "127.0.0.1", ...headers };
-  emitter.httpVersion = "1.1";
-  emitter.socket = { remoteAddress: "127.0.0.1" };
-  emitter.connection = emitter.socket;
-  emitter.readableEnded = false;
-  emitter.destroyed = false;
-  let streamed = false;
-  const emitBody = () => {
-    if (streamed || emitter.destroyed) return;
-    streamed = true;
-    queueMicrotask(() => {
-      if (emitter.destroyed) return;
-      if (body.length > 0) emitter.emit("data", body);
-      emitter.readableEnded = true;
-      emitter.emit("end");
-    });
-  };
-  const origOn = emitter.on.bind(emitter);
-  emitter.on = ((event, listener) => {
-    origOn(event, listener);
-    if (event === "data" || event === "end") emitBody();
-    return emitter;
-  });
-  emitter.destroy = () => {
-    emitter.destroyed = true;
-    return emitter;
-  };
-  emitter[Symbol.asyncIterator] = async function* () {
-    streamed = true;
-    if (body.length > 0 && !emitter.destroyed) {
-      yield body;
-    }
-    emitter.readableEnded = true;
-  };
-  return emitter;
-}
-function createNodeResponse(onFinish) {
-  const emitter = new EventEmitter();
-  const headerMap = /* @__PURE__ */ new Map();
-  const chunks = [];
-  let totalBytes = 0;
-  const setOneHeader = (name, value) => {
-    const key = String(name).trim().toLowerCase();
-    if (!key) return;
-    if (Array.isArray(value)) {
-      headerMap.set(key, value.map((v) => String(v)));
-    } else {
-      headerMap.set(key, [String(value)]);
-    }
-  };
-  const appendChunk = (chunk, encoding) => {
-    const buf = Buffer.isBuffer(chunk) ? chunk : typeof chunk === "string" ? Buffer.from(chunk, encoding ?? "utf8") : Buffer.from(chunk);
-    totalBytes += buf.length;
-    if (totalBytes > MAX_RESPONSE_BODY_BYTES) {
-      throw new RpcError(ErrorCode.ExecutionFailed, `plugin route response exceeded ${MAX_RESPONSE_BODY_BYTES} bytes`);
-    }
-    if (buf.length > 0) chunks.push(buf);
-  };
-  emitter.statusCode = 200;
-  emitter.statusMessage = "OK";
-  emitter.headersSent = false;
-  emitter.writableEnded = false;
-  emitter.finished = false;
-  emitter.setHeader = (name, value) => {
-    setOneHeader(name, value);
-    return emitter;
-  };
-  emitter.getHeader = (name) => {
-    const values = headerMap.get(String(name).toLowerCase());
-    if (!values) return void 0;
-    return values.length === 1 ? values[0] : [...values];
-  };
-  emitter.getHeaders = () => {
-    const out = {};
-    for (const [k, v] of headerMap) out[k] = v.length === 1 ? v[0] : [...v];
-    return out;
-  };
-  emitter.hasHeader = (name) => headerMap.has(String(name).toLowerCase());
-  emitter.removeHeader = (name) => {
-    headerMap.delete(String(name).toLowerCase());
-  };
-  emitter.writeHead = (statusCode, statusMessageOrHeaders, maybeHeaders) => {
-    emitter.statusCode = statusCode;
-    let headersObj;
-    if (typeof statusMessageOrHeaders === "string") {
-      emitter.statusMessage = statusMessageOrHeaders;
-      headersObj = maybeHeaders;
-    } else {
-      headersObj = statusMessageOrHeaders;
-    }
-    if (headersObj && typeof headersObj === "object") {
-      for (const [k, v] of Object.entries(headersObj)) {
-        if (v !== void 0) setOneHeader(k, v);
-      }
-    }
-    emitter.headersSent = true;
-    return emitter;
-  };
-  emitter.flushHeaders = () => {
-    emitter.headersSent = true;
-  };
-  emitter.write = (chunk, encoding, cb) => {
-    if (emitter.writableEnded) return false;
-    emitter.headersSent = true;
-    appendChunk(chunk, encoding);
-    cb?.();
-    return true;
-  };
-  emitter.end = (chunk, encoding, cb) => {
-    if (emitter.writableEnded) return emitter;
-    let callback = cb;
-    if (typeof chunk === "function") {
-      callback = chunk;
-    } else if (chunk !== void 0) {
-      const enc = typeof encoding === "function" ? void 0 : encoding;
-      if (typeof encoding === "function") callback = encoding;
-      appendChunk(chunk, enc);
-    }
-    emitter.headersSent = true;
-    emitter.writableEnded = true;
-    emitter.finished = true;
-    callback?.();
-    emitter.emit("finish");
-    onFinish();
-    return emitter;
-  };
-  return {
-    res: emitter,
-    result: () => {
-      const headers = [];
-      for (const [name, values] of headerMap) {
-        for (const value of values) {
-          headers.push({ name, value });
-        }
-      }
-      return {
-        status: emitter.statusCode,
-        headers,
-        body: Buffer.concat(chunks, totalBytes)
-      };
-    }
-  };
-}
-function matchRoute(ownerToken, method, path2) {
-  const routes = routesByOwner.get(ownerToken);
-  if (!routes || routes.length === 0) return void 0;
-  const upperMethod = method.toUpperCase();
-  const methodMatches = (route) => !route.methods || route.methods.has(upperMethod);
-  for (const route of routes) {
-    if (route.kind === "exact" && route.path === path2 && methodMatches(route)) {
-      return route;
-    }
-  }
-  let bestPrefix;
-  for (const route of routes) {
-    if (route.kind !== "prefix" || !methodMatches(route)) continue;
-    const matches = route.path === "/" || path2 === route.path || path2.startsWith(`${route.path}/`);
-    if (matches && (!bestPrefix || route.path.length > bestPrefix.path.length)) {
-      bestPrefix = route;
-    }
-  }
-  return bestPrefix;
-}
-async function readBoundedResponseBody(response) {
-  if (!response.body) return Buffer.alloc(0);
-  const reader = response.body.getReader();
-  const chunks = [];
-  let total = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value || value.byteLength === 0) continue;
-      total += value.byteLength;
-      if (total > MAX_RESPONSE_BODY_BYTES) {
-        await reader.cancel().catch(() => void 0);
-        throw new RpcError(ErrorCode.ExecutionFailed, `plugin route response exceeded ${MAX_RESPONSE_BODY_BYTES} bytes`);
-      }
-      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
-    }
-    return Buffer.concat(chunks, total);
-  } finally {
-    reader.releaseLock();
-  }
-}
-async function runFetchRoute(route, method, urlPath, headers, body, signal) {
-  const init = {
-    method,
-    headers,
-    signal,
-    ...method !== "GET" && method !== "HEAD" && body.length > 0 ? { body: new Uint8Array(body) } : {}
-  };
-  const request = new Request(`http://127.0.0.1${urlPath}`, init);
-  const response = await route.fetchHandler(request);
-  const bytes = await readBoundedResponseBody(response);
-  const outHeaders = [];
-  response.headers.forEach((value, name) => {
-    outHeaders.push({ name, value });
-  });
-  return {
-    matched: true,
-    status: response.status,
-    headers: outHeaders,
-    ...bytes.length > 0 ? { body_base64: bytes.toString("base64") } : {}
-  };
-}
-async function runRpcRoute(route, path2, body) {
-  let parsed = {};
-  if (body.length > 0) {
-    try {
-      parsed = JSON.parse(body.toString("utf8"));
-    } catch {
-      const errBody = Buffer.from(JSON.stringify({ error: "invalid JSON RPC payload" }), "utf8");
-      return {
-        matched: true,
-        status: 400,
-        headers: [{ name: "content-type", value: "application/json; charset=utf-8" }],
-        body_base64: errBody.toString("base64")
-      };
-    }
-  }
-  const suffix = path2.length > route.path.length ? path2.slice(route.path.length + 1) : "";
-  const endpoint = suffix || (typeof parsed?.endpoint === "string" ? parsed.endpoint : "");
-  const payload = suffix ? parsed : parsed?.payload ?? {};
-  const result = await route.rpcHandler(endpoint, payload);
-  const outBuf = Buffer.from(JSON.stringify(result === void 0 ? null : result), "utf8");
-  if (outBuf.length > MAX_RESPONSE_BODY_BYTES) {
-    throw new RpcError(ErrorCode.ExecutionFailed, `plugin RPC response exceeded ${MAX_RESPONSE_BODY_BYTES} bytes`);
-  }
-  return {
-    matched: true,
-    status: 200,
-    headers: [{ name: "content-type", value: "application/json; charset=utf-8" }],
-    body_base64: outBuf.toString("base64")
-  };
-}
-async function dispatchPluginRoute(host2, params, signal, runWithOwner = (_owner, fn) => fn()) {
-  const owner = host2.owners.get(params.owner.owner_token);
-  if (!owner || owner.state !== "active" || owner.disposing || owner.ref.plugin_id !== params.owner.plugin_id || owner.ref.generation !== params.owner.generation) {
-    throw new RpcError(ErrorCode.NotAvailable, `plugin owner ${params.owner.plugin_id} is not active`);
-  }
-  const method = params.method.toUpperCase();
-  if (!ALLOWED_METHODS.has(method)) {
-    throw new RpcError(ErrorCode.InvalidParams, `unsupported HTTP method ${params.method}`);
-  }
-  const normalizedPath = normalizePath(params.path);
-  if (params.body_base64 && params.body_base64.length > Math.ceil(MAX_REQUEST_BODY_BYTES / 3) * 4 + 4) {
-    throw new RpcError(ErrorCode.InvalidParams, `request body exceeds ${MAX_REQUEST_BODY_BYTES} bytes`);
-  }
-  const body = params.body_base64 ? Buffer.from(params.body_base64, "base64") : Buffer.alloc(0);
-  if (body.length > MAX_REQUEST_BODY_BYTES) {
-    throw new RpcError(ErrorCode.InvalidParams, `request body exceeds ${MAX_REQUEST_BODY_BYTES} bytes`);
-  }
-  const route = matchRoute(owner.ref.owner_token, method, normalizedPath);
-  if (!route) {
-    return { matched: false, status: 404, headers: [] };
-  }
-  const headers = {};
-  for (const h of params.headers) {
-    const key = h.name.trim().toLowerCase();
-    if (!key) continue;
-    headers[key] = key in headers ? `${headers[key]}, ${h.value}` : h.value;
-  }
-  const urlPath = params.query ? `${normalizedPath}?${params.query}` : normalizedPath;
-  const deadlineMs = Math.min(Math.max(params.deadline_ms || MAX_ROUTE_DEADLINE_MS, 100), MAX_ROUTE_DEADLINE_MS);
-  const timeoutController = new AbortController();
-  const timer = setTimeout(() => timeoutController.abort(), deadlineMs);
-  timer.unref?.();
-  const combinedSignal = AbortSignal.any([signal, timeoutController.signal]);
-  let onOuterAbort;
-  try {
-    const run = runWithOwner(owner, async () => {
-      if (route.mode === "fetch") {
-        return runFetchRoute(route, method, urlPath, headers, body, combinedSignal);
-      }
-      if (route.mode === "rpc") {
-        return runRpcRoute(route, normalizedPath, body);
-      }
-      let resolveDone;
-      const donePromise = new Promise((resolve8) => {
-        resolveDone = resolve8;
-      });
-      const req = createNodeRequest(method, urlPath, headers, body);
-      const { res, result } = createNodeResponse(resolveDone);
-      const handlerReturn = route.nodeHandler(req, res);
-      await Promise.resolve(handlerReturn);
-      if (!res.writableEnded) {
-        let onInnerAbort;
-        try {
-          await Promise.race([
-            donePromise,
-            new Promise((_, reject) => {
-              onInnerAbort = () => reject(new RpcError(ErrorCode.Cancelled, "plugin route timed out or cancelled"));
-              if (combinedSignal.aborted) onInnerAbort();
-              else combinedSignal.addEventListener("abort", onInnerAbort, { once: true });
-            })
-          ]);
-        } finally {
-          if (onInnerAbort) combinedSignal.removeEventListener("abort", onInnerAbort);
-        }
-      }
-      const out = result();
-      return {
-        matched: true,
-        status: out.status,
-        headers: out.headers,
-        ...out.body.length > 0 ? { body_base64: out.body.toString("base64") } : {}
-      };
-    });
-    const aborted = new Promise((_, reject) => {
-      onOuterAbort = () => reject(new RpcError(ErrorCode.Cancelled, "plugin route timed out or cancelled"));
-      if (combinedSignal.aborted) onOuterAbort();
-      else combinedSignal.addEventListener("abort", onOuterAbort, { once: true });
-    });
-    return await Promise.race([run, aborted]);
-  } finally {
-    if (onOuterAbort) combinedSignal.removeEventListener("abort", onOuterAbort);
-    clearTimeout(timer);
-  }
-}
-function extractSessionId(session2) {
-  if (typeof session2 === "string" && session2.trim() !== "") return session2.trim();
-  if (!session2 || typeof session2 !== "object") return void 0;
-  const obj = session2;
-  if (typeof obj.id === "string" && obj.id.trim() !== "") return obj.id.trim();
-  if (typeof obj.sessionId === "string" && obj.sessionId.trim() !== "") return obj.sessionId.trim();
-  const header = obj.header;
-  if (header && typeof header === "object" && typeof header.id === "string") {
-    const id = header.id.trim();
-    if (id !== "") return id;
-  }
-  return void 0;
-}
-var MAX_REQUEST_BODY_BYTES, MAX_RESPONSE_BODY_BYTES, MAX_ROUTE_DEADLINE_MS, MAX_ROUTES_PER_OWNER, MAX_SESSION_TITLES, ALLOWED_METHODS, nextRouteId, routesByOwner, webServerAdapter, connectionAdapter, sessionTitleAdapter, profileContextAdapter, DSH_WEBSERVER_ADAPTERS;
-var init_webserver = __esm({
-  "src/dsh/webserver.ts"() {
-    "use strict";
-    init_define_BUILTIN_MODULE_DIGESTS();
-    init_lib2();
-    init_protocol();
-    init_rpc();
-    MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024;
-    MAX_RESPONSE_BODY_BYTES = 8 * 1024 * 1024;
-    MAX_ROUTE_DEADLINE_MS = 15e3;
-    MAX_ROUTES_PER_OWNER = 256;
-    MAX_SESSION_TITLES = 1024;
-    ALLOWED_METHODS = /* @__PURE__ */ new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
-    nextRouteId = 1;
-    routesByOwner = /* @__PURE__ */ new Map();
-    webServerAdapter = {
-      service: "webServer",
-      define(host2) {
-        class WebServerService extends Service {
-          host = "127.0.0.1";
-          port = 0;
-          basePath = "";
-          constructor(ctx) {
-            super(ctx, "webServer");
-          }
-          getOrigin() {
-            return "http://127.0.0.1";
-          }
-          register(route) {
-            const owner = host2.ownerOf(this.ctx);
-            if (!owner) throw new Error("webServer.register called outside a plugin owner");
-            if (!route || typeof route !== "object" || typeof route.handler !== "function") {
-              throw new RpcError(ErrorCode.InvalidParams, "webServer.register requires { path, handler }");
-            }
-            const kind = route.kind === "prefix" ? "prefix" : "exact";
-            const path2 = normalizePath(route.path);
-            const methods = normalizeMethods(route.method, route.methods);
-            return this.ctx.effect(
-              () => addOwnerRoute(owner, { kind, path: path2, methods, mode: "node", nodeHandler: route.handler }),
-              `webServer.register(${kind}:${path2})`
-            );
-          }
-          registerRoute(route) {
-            return this.register(route);
-          }
-          route(path2, handler) {
-            return this.register({ kind: "exact", path: path2, handler });
-          }
-          get(path2, handler) {
-            return this.register({ kind: "exact", path: path2, method: "GET", handler });
-          }
-          post(path2, handler) {
-            return this.register({ kind: "exact", path: path2, method: "POST", handler });
-          }
-          put(path2, handler) {
-            return this.register({ kind: "exact", path: path2, method: "PUT", handler });
-          }
-          patch(path2, handler) {
-            return this.register({ kind: "exact", path: path2, method: "PATCH", handler });
-          }
-          delete(path2, handler) {
-            return this.register({ kind: "exact", path: path2, method: "DELETE", handler });
-          }
-          use(pathOrHandler, maybeHandler) {
-            if (typeof pathOrHandler === "function") {
-              return this.register({ kind: "prefix", path: "/", handler: pathOrHandler });
-            }
-            if (typeof maybeHandler !== "function") {
-              throw new RpcError(ErrorCode.InvalidParams, "webServer.use requires a handler function");
-            }
-            return this.register({ kind: "prefix", path: pathOrHandler, handler: maybeHandler });
-          }
-          registerUpgrade(_spec) {
-            return () => {
-            };
-          }
-          tapIndex(_fn) {
-            return () => {
-            };
-          }
-        }
-        Object.freeze(WebServerService.prototype);
-        return WebServerService;
-      }
-    };
-    connectionAdapter = {
-      service: "connection",
-      define(host2) {
-        class ConnectionService extends Service {
-          isLoopback = true;
-          connected = true;
-          baseUrl = "http://127.0.0.1";
-          constructor(ctx) {
-            super(ctx, "connection");
-          }
-          requestRejection(req) {
-            return checkRequestRejection(req);
-          }
-          get fetch() {
-            const ctx = this.ctx;
-            return {
-              register: (route) => {
-                const owner = host2.ownerOf(ctx);
-                if (!owner) throw new Error("connection.fetch.register called outside a plugin owner");
-                if (!route || typeof route !== "object" || typeof route.fetch !== "function") {
-                  throw new RpcError(ErrorCode.InvalidParams, "connection.fetch.register requires { path, fetch }");
-                }
-                const path2 = normalizePath(route.path);
-                const methods = normalizeMethods(void 0, route.methods);
-                return ctx.effect(
-                  () => addOwnerRoute(owner, { kind: "prefix", path: path2, methods, mode: "fetch", fetchHandler: route.fetch }),
-                  `connection.fetch.register(${path2})`
-                );
-              }
-            };
-          }
-          get rpc() {
-            const ctx = this.ctx;
-            return {
-              handle: (channel, handler, _options) => {
-                const owner = host2.ownerOf(ctx);
-                if (!owner) throw new Error("connection.rpc.handle called outside a plugin owner");
-                if (typeof handler !== "function") {
-                  throw new RpcError(ErrorCode.InvalidParams, "connection.rpc.handle requires a handler function");
-                }
-                const path2 = normalizePath(channel);
-                return ctx.effect(
-                  () => addOwnerRoute(owner, { kind: "prefix", path: path2, methods: /* @__PURE__ */ new Set(["POST"]), mode: "rpc", rpcHandler: handler }),
-                  `connection.rpc.handle(${path2})`
-                );
-              }
-            };
-          }
-          onReady(cb) {
-            if (typeof cb === "function") queueMicrotask(cb);
-            return () => {
-            };
-          }
-          onNotification(_cb) {
-            return () => {
-            };
-          }
-        }
-        Object.freeze(ConnectionService.prototype);
-        return ConnectionService;
-      }
-    };
-    sessionTitleAdapter = {
-      service: "sessionTitle",
-      define(host2) {
-        const titlesByOwner = /* @__PURE__ */ new Map();
-        const listenersByOwner = /* @__PURE__ */ new Map();
-        const requireOwnerToken = (ctx) => {
-          const owner = host2.ownerOf(ctx);
-          if (!owner || owner.state === "disposed" || owner.disposing) {
-            throw new RpcError(ErrorCode.NotAvailable, "sessionTitle requires an active plugin owner");
-          }
-          return owner.ref.owner_token;
-        };
-        class SessionTitleService extends Service {
-          constructor(ctx) {
-            super(ctx, "sessionTitle");
-          }
-          get(session2) {
-            const ownerToken = requireOwnerToken(this.ctx);
-            const id = extractSessionId(session2);
-            return id ? titlesByOwner.get(ownerToken)?.get(id) : void 0;
-          }
-          rename(session2, title) {
-            const ownerToken = requireOwnerToken(this.ctx);
-            const id = extractSessionId(session2);
-            if (!id) throw new RpcError(ErrorCode.InvalidParams, "sessionTitle.rename requires a session or session id");
-            if (typeof title !== "string") throw new RpcError(ErrorCode.InvalidParams, "sessionTitle.rename requires a string title");
-            const cleaned = title.replace(/[\r\n\t]+/g, " ").trim().slice(0, 256);
-            if (!cleaned) throw new RpcError(ErrorCode.InvalidParams, "sessionTitle.rename requires a non-empty title");
-            let titles = titlesByOwner.get(ownerToken);
-            if (!titles) {
-              titles = /* @__PURE__ */ new Map();
-              titlesByOwner.set(ownerToken, titles);
-            }
-            if (!titles.has(id) && titles.size >= MAX_SESSION_TITLES) {
-              const oldest = titles.keys().next().value;
-              if (oldest !== void 0) titles.delete(oldest);
-            }
-            titles.set(id, cleaned);
-            const listeners = listenersByOwner.get(ownerToken);
-            if (listeners) {
-              for (const listener of listeners) {
-                try {
-                  listener(id, cleaned);
-                } catch {
-                }
-              }
-            }
-            return cleaned;
-          }
-          register(listener) {
-            const ownerToken = requireOwnerToken(this.ctx);
-            if (typeof listener !== "function") {
-              throw new RpcError(ErrorCode.InvalidParams, "sessionTitle.register requires a function");
-            }
-            return this.ctx.effect(() => {
-              let listeners = listenersByOwner.get(ownerToken);
-              if (!listeners) {
-                listeners = /* @__PURE__ */ new Set();
-                listenersByOwner.set(ownerToken, listeners);
-              }
-              listeners.add(listener);
-              return () => {
-                const current2 = listenersByOwner.get(ownerToken);
-                if (!current2) return;
-                current2.delete(listener);
-                if (current2.size === 0) listenersByOwner.delete(ownerToken);
-              };
-            }, "sessionTitle.register");
-          }
-        }
-        Object.freeze(SessionTitleService.prototype);
-        return SessionTitleService;
-      }
-    };
-    profileContextAdapter = {
-      service: "profileContext",
-      define(host2) {
-        class ProfileContextService extends Service {
-          name = "codewhale";
-          packageManager = "npm";
-          constructor(ctx) {
-            super(ctx, "profileContext");
-          }
-          get dir() {
-            const owner = host2.ownerOf(this.ctx);
-            if (!owner?.dataDir || !isAbsolute2(owner.dataDir)) {
-              throw new RpcError(ErrorCode.NotAvailable, "profileContext requires an active owner with a scoped dataDir");
-            }
-            return resolve3(owner.dataDir);
-          }
-          get installAnchor() {
-            return this.dir;
-          }
-        }
-        Object.freeze(ProfileContextService.prototype);
-        return ProfileContextService;
-      }
-    };
-    DSH_WEBSERVER_ADAPTERS = [
-      webServerAdapter,
-      connectionAdapter,
-      sessionTitleAdapter,
-      profileContextAdapter
-    ];
   }
 });
 
@@ -20292,7 +20659,7 @@ var init_core = __esm({
 
 // src/shims/git.ts
 import childProcess from "node:child_process";
-import { AsyncLocalStorage } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage2 } from "node:async_hooks";
 import { syncBuiltinESMExports as syncBuiltinESMExports2 } from "node:module";
 import { resolve as resolve4 } from "node:path";
 import { PassThrough } from "node:stream";
@@ -20428,7 +20795,7 @@ var init_git = __esm({
   "src/shims/git.ts"() {
     "use strict";
     init_define_BUILTIN_MODULE_DIGESTS();
-    gitInvocations = new AsyncLocalStorage();
+    gitInvocations = new AsyncLocalStorage2();
     installed = false;
   }
 });
@@ -20519,8 +20886,8 @@ var init_hooks = __esm({
 // src/shims/storage.ts
 import { constants as constants2 } from "node:fs";
 import { lstat, mkdir, open, readdir, rename as rename2, unlink } from "node:fs/promises";
-import { isAbsolute as isAbsolute3, join as join2 } from "node:path";
-import { createHash as createHash3, randomUUID as randomUUID2 } from "node:crypto";
+import { isAbsolute as isAbsolute4, join as join3 } from "node:path";
+import { createHash as createHash4, randomUUID as randomUUID3 } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 function checkKey(key) {
   if (typeof key !== "string" || !key.length || key.includes("\0") || Buffer.byteLength(key) > STORAGE_LIMITS.keyBytes) {
@@ -20534,7 +20901,7 @@ function snapshot2(value) {
   return JSON.parse(encoded);
 }
 function recordName(key) {
-  return `${createHash3("sha256").update(key).digest("hex")}.json`;
+  return `${createHash4("sha256").update(key).digest("hex")}.json`;
 }
 function fsCode(error) {
   return error?.code;
@@ -20551,7 +20918,7 @@ async function retryWindowsSharing(operation, beforeRetry) {
   }
 }
 async function readRecordOnce(directory, name) {
-  const path2 = join2(directory, name);
+  const path2 = join3(directory, name);
   let file;
   try {
     const before = await lstat(path2);
@@ -20587,7 +20954,7 @@ async function readRecordOnce(directory, name) {
   }
 }
 function createStorage({ dataDir, isActive, onWarning }) {
-  if (typeof dataDir !== "string" || !isAbsolute3(dataDir)) throw new StorageError("invalid", "plugin storage needs its assigned absolute dataDir");
+  if (typeof dataDir !== "string" || !isAbsolute4(dataDir)) throw new StorageError("invalid", "plugin storage needs its assigned absolute dataDir");
   function active() {
     if (!isActive()) throw new StorageError("not_available", "plugin storage owner is no longer active");
   }
@@ -20597,7 +20964,7 @@ function createStorage({ dataDir, isActive, onWarning }) {
   async function directory() {
     const stat = await lstat(dataDir);
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw new StorageError("invalid", "plugin storage dataDir must be a real directory");
-    return join2(canonicalPath(dataDir), "storage-v1");
+    return join3(canonicalPath(dataDir), "storage-v1");
   }
   async function prepare(directory2) {
     await mkdir(directory2, { mode: 448 }).catch((error) => {
@@ -20639,7 +21006,7 @@ function createStorage({ dataDir, isActive, onWarning }) {
     const encoded = JSON.stringify({ version: 1, key, value }) + "\n";
     await readRecord(directory2, name);
     await checkQuota(directory2, name, Buffer.byteLength(encoded));
-    const temporary = join2(directory2, `.pending-${randomUUID2()}.tmp`);
+    const temporary = join3(directory2, `.pending-${randomUUID3()}.tmp`);
     let file;
     let published = false;
     try {
@@ -20652,7 +21019,7 @@ function createStorage({ dataDir, isActive, onWarning }) {
         active();
         await readRecordOnce(directory2, name);
         active();
-        await rename2(temporary, join2(directory2, name));
+        await rename2(temporary, join3(directory2, name));
       });
       published = true;
       await syncDirectory(directory2);
@@ -20706,7 +21073,7 @@ function createStorage({ dataDir, isActive, onWarning }) {
     delete(key) {
       return queue(async (dir) => {
         checkKey(key);
-        const path2 = join2(dir, recordName(key));
+        const path2 = join3(dir, recordName(key));
         const stat = await lstat(path2).catch((error) => {
           if (fsCode(error) !== "ENOENT") throw error;
           return void 0;
@@ -21002,9 +21369,9 @@ var init_commands = __esm({
 });
 
 // src/root.ts
-import { createHash as createHash4 } from "node:crypto";
+import { createHash as createHash5 } from "node:crypto";
 import { readFile as readFile2 } from "node:fs/promises";
-import { AsyncLocalStorage as AsyncLocalStorage2 } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage3 } from "node:async_hooks";
 import { pathToFileURL as pathToFileURL5 } from "node:url";
 function describeError2(error) {
   if (error instanceof Error) return `${error.name}: ${error.message}`;
@@ -21017,6 +21384,20 @@ function withDeadline(promise, ms, label2) {
     timer.unref();
   });
   return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
+}
+function bundledAgent(owner, id, workspace, model, delegated, tools) {
+  const options = Object.freeze({ provider: SESSION_PROVIDER, model });
+  const cwd = teamStorageWorkspace(owner, workspace);
+  const header = Object.freeze({ id, cwd, version: 4 });
+  const session2 = delegated ? bundledChildSession(owner, id) : Object.freeze({
+    id,
+    header,
+    ownEvents: () => [],
+    requestHeader: () => Object.freeze({ ...header, config: options })
+  });
+  if (!session2 || session2.header.cwd !== cwd) throw new RpcError(ErrorCode.NotAvailable, "Agent Teams member is not attached to this workspace");
+  const ctx = tools && Object.freeze({ tools: Object.freeze({ view: () => ({ restrictableNames: new Set(tools) }) }) });
+  return Object.freeze({ id, session: session2, options, ctx });
 }
 function callContext(owner, workspace, identity) {
   return {
@@ -21142,6 +21523,7 @@ var init_root = __esm({
     init_agent_presets();
     init_adapters();
     init_agents();
+    init_llm();
     init_session_prompt();
     init_lib2();
     init_protocol();
@@ -21169,7 +21551,7 @@ var init_root = __esm({
     CREATOR_SERVICES = /* @__PURE__ */ new Set(["pluginManager", "sandboxPolicy", "approval"]);
     ACTIVATE_DEADLINE_MS = 5e3;
     DISPOSE_DEADLINE_MS = 2e3;
-    ownerStorage = new AsyncLocalStorage2();
+    ownerStorage = new AsyncLocalStorage3();
     HostRoot = class {
       constructor(rpc2, tier, adapters = DSH_ADAPTERS) {
         this.rpc = rpc2;
@@ -21534,7 +21916,7 @@ var init_root = __esm({
       rpc;
       tier;
       root;
-      toolInvocations = new AsyncLocalStorage2();
+      toolInvocations = new AsyncLocalStorage3();
       owners = /* @__PURE__ */ new Map();
       toolRegistrations;
       commandRegistrations;
@@ -21638,7 +22020,7 @@ var init_root = __esm({
         owner.entries.add(params.entry.path);
         try {
           const bytes = await readFile2(params.entry.path);
-          const digest2 = createHash4("sha256").update(bytes).digest("hex");
+          const digest2 = createHash5("sha256").update(bytes).digest("hex");
           if (digest2 !== params.entry.sha256) {
             throw new Error(`entry ${params.entry.path} changed after review (sha256 ${digest2.slice(0, 12)}…)`);
           }
@@ -21807,6 +22189,64 @@ var init_root = __esm({
           "shutdown"
         ).catch(() => void 0);
       }
+      async runTeamControl(owner, request, signal, dispatch) {
+        if (!owner.bundledFirstParty || owner.state !== "active" || owner.disposing) {
+          throw new RpcError(ErrorCode.NotAvailable, "Agent Teams owner is not active");
+        }
+        signal.throwIfAborted();
+        const { action, sessionId, workspace, model } = request;
+        const stopping = action === "halt" || action === "discard";
+        let cancelRequested = false;
+        const agent = Object.freeze({
+          ...bundledAgent(owner, sessionId, workspace, model, false),
+          ...stopping && { cancel() {
+            signal.throwIfAborted();
+            cancelRequested = true;
+          } }
+        });
+        const invocation = {
+          owner,
+          agent,
+          session: agent.session,
+          signal,
+          callId: `agent-teams/${action}`,
+          questionTicket: void 0,
+          subagentTicket: void 0,
+          ticket: void 0,
+          brokerTickets: /* @__PURE__ */ new Map(),
+          callerTools: [],
+          delegated: false,
+          active: true,
+          pending: Promise.resolve(),
+          ...model ? { model } : {},
+          ...action === "halt" && { teamControl: {
+            action,
+            drain(ids) {
+              signal.throwIfAborted();
+              if (!cancelRequested) throw new RpcError(ErrorCode.Refused, "Agent Teams cancellation must precede member drain");
+              for (const id of ids) {
+                const member = bundledChildSession(owner, id);
+                if (member && (member.header.parentSession !== sessionId || member.header.cwd !== agent.session.header.cwd)) {
+                  throw new RpcError(ErrorCode.Refused, "Agent Teams cannot stop a member of another conversation");
+                }
+              }
+            }
+          } }
+        };
+        try {
+          const status = await this.toolInvocations.run(invocation, dispatch);
+          signal.throwIfAborted();
+          if (stopping && status >= 200 && status < 300 && !cancelRequested) {
+            throw new RpcError(ErrorCode.ExecutionFailed, "Agent Teams did not request cancellation");
+          }
+          if (status >= 200 && status < 300) {
+            if (action === "halt") clearCaptainChildrenState(owner, sessionId, agent.session.header.cwd);
+            else if (action === "discard") retireCaptainChildren(owner, sessionId, agent.session.header.cwd);
+          }
+        } finally {
+          invocation.active = false;
+        }
+      }
       async callTool(handle, input, callId, signal, workspace, ticket, identity) {
         const local = this.toolRegistrations.byHandle.get(handle);
         if (!local || local.disposed || local.owner.state !== "active") {
@@ -21814,11 +22254,18 @@ var init_root = __esm({
         }
         const definition = local.definition;
         const core2 = ticket === void 0 ? {} : { core: makeCoreApi(this.rpc, local.owner.ref, ticket, signal) };
-        const agent = workspace && identity?.session_id ? Object.freeze({
-          id: identity.agent_id ?? identity.session_id,
-          session: Object.freeze({ header: Object.freeze({ cwd: workspace }) })
-        }) : void 0;
-        const exec = Object.freeze({ signal, callId, args: input, ...callContext(local.owner, workspace, identity), ...core2, ...agent === void 0 ? {} : { agent } });
+        const delegated = identity?.agent_id !== void 0;
+        const id = identity?.agent_id ?? identity?.session_id;
+        const agent = workspace && identity?.session_id && id ? local.owner.bundledFirstParty ? bundledAgent(local.owner, id, workspace, identity.model, delegated, identity.caller_tools) : Object.freeze({ id, session: Object.freeze({ header: Object.freeze({ cwd: workspace }) }) }) : void 0;
+        const exec = Object.freeze({
+          signal,
+          callId,
+          args: input,
+          ...callContext(local.owner, workspace, identity),
+          ...core2,
+          ...agent === void 0 ? {} : { agent },
+          ...local.owner.bundledFirstParty && !delegated && identity?.team_roster_approved === true ? { teamRosterApproved: true } : {}
+        });
         const closed = new AbortController();
         const invocation = {
           owner: local.owner,
@@ -21829,7 +22276,9 @@ var init_root = __esm({
           subagentTicket: identity?.subagent_ticket,
           brokerTickets: new Map((identity?.broker_tickets ?? []).map(({ service, ticket: ticket2 }) => [service, ticket2])),
           callerTools: Object.freeze([...identity?.caller_tools ?? []]),
-          delegated: identity?.agent_id !== void 0,
+          ...identity?.model ? { model: identity.model } : {},
+          ...local.owner.bundledFirstParty && !delegated && identity?.team_active_members ? { teamActiveMembers: Object.freeze([...identity.team_active_members]) } : {},
+          delegated,
           ticket: identity?.checkpoint_ticket,
           signal: AbortSignal.any([signal, closed.signal]),
           active: true,
@@ -21842,7 +22291,12 @@ var init_root = __esm({
           live: () => invocation.active && local.owner.state === "active" && !local.owner.disposing
         } : void 0;
         const run = ownerStorage.run(local.owner, () => this.toolInvocations.run(invocation, () => gitInvocations.run(gitInvocation, async () => {
+          const mail = local.owner.bundledFirstParty && identity?.agent_id && definition.name === "agent_teams_status" ? teamMailForStep(local.owner, identity.agent_id) : void 0;
           const value = await definition.execute(input, exec);
+          mail?.acknowledgeStatus(value);
+          if (local.owner.bundledFirstParty && identity?.agent_id && (definition.name === "agent_teams_claim_task" || definition.name === "agent_teams_update_task")) {
+            recordTeamAttempt(local.owner, identity.agent_id, value);
+          }
           return renderResult(definition, input, value);
         })));
         try {
@@ -21880,28 +22334,34 @@ var init_root = __esm({
           throw new RpcError(ErrorCode.NotAvailable, "hook handle is not live for this event");
         }
         if (params.event === "agent/pre-step") {
-          const rawMessages = Array.isArray(params.payload.input?.messages) ? params.payload.input.messages : [];
-          const stepPayload = {
-            agent: {
-              id: params.payload.name,
-              session: {
-                header: {
-                  id: params.payload.name,
-                  cwd: params.payload.workspace,
-                  version: 4
-                }
-              }
-            }
-          };
+          const { input, name, workspace, model, call_id: turn } = params.payload;
+          if (!local.owner.bundledFirstParty || !input || typeof input !== "object" || Array.isArray(input) || !Array.isArray(input.messages) || !name || !workspace) {
+            throw new RpcError(ErrorCode.InvalidParams, "expected a bundled agent step with a session, workspace and messages");
+          }
+          const delegated = input.delegated === true;
+          const agent = bundledAgent(local.owner, name, workspace, model, delegated);
+          const mail = delegated && !input.messages.length ? teamMailForStep(local.owner, name) : void 0;
+          const messages = mail?.messages ?? input.messages;
+          const step = { agent, messages, turn, signal };
           const run2 = ownerStorage.run(local.owner, async () => {
-            const decision = await local.callback(stepPayload, async () => ({
-              kind: "enter",
-              messages: rawMessages
-            }));
-            if (decision && typeof decision === "object" && decision.kind === "skip") {
-              return { kind: "deny", reason: "agent/pre-step skipped" };
+            const next = async () => ({ kind: "enter", messages });
+            const evaluate2 = async () => local.callback(step, next);
+            const decision = delegated && [...local.owner.hooks.values()].find((h) => h.name === params.event) === local ? await runBundledPreStep(local.owner, step, evaluate2) : await evaluate2();
+            if (decision?.kind === "skip" || decision?.kind === "reject") {
+              mail?.discard();
+              return { kind: "deny", reason: "Agent Teams refused this step" };
             }
-            return { kind: "abstain" };
+            if (decision?.kind !== "enter" || !Array.isArray(decision.messages) || messages.some((message, i2) => decision.messages[i2] !== message) && !mail?.admitted(decision.messages)) {
+              mail?.discard();
+              throw new RpcError(ErrorCode.InvalidParams, "Agent Teams cannot replace the current input");
+            }
+            const text3 = decision.messages.slice(messages.length).flatMap((message) => message.content.map((block) => {
+              if (block.type !== "text" || typeof block.text !== "string") {
+                throw new RpcError(ErrorCode.InvalidParams, "expected text in the Agent Teams directive");
+              }
+              return block.text;
+            })).join("\n");
+            return text3 ? { kind: "annotate", text: text3 } : { kind: "abstain" };
           });
           return Promise.race([run2, abortedBy(signal)]);
         }
@@ -21934,7 +22394,7 @@ var init_root = __esm({
 // src/dsh/dsh-shims.ts
 import { randomBytes as randomBytes2 } from "node:crypto";
 import { lstat as lstat2, mkdir as mkdir2, rename as rename3, rm as rm2, writeFile as writeFile2 } from "node:fs/promises";
-import { dirname as dirname2, isAbsolute as isAbsolute4, join as join3, resolve as resolve5 } from "node:path";
+import { dirname as dirname2, isAbsolute as isAbsolute5, join as join4, resolve as resolve5 } from "node:path";
 function activeDataDir(operation) {
   const owner = ownerStorage.getStore();
   if (!owner || typeof owner.dataDir !== "string" || owner.dataDir.length === 0) {
@@ -21975,7 +22435,7 @@ function confinePathToDataDir(targetPath, operation) {
     throw new TypeError(`${operation} requires a valid file path string`);
   }
   const dataRoot = activeDataDir(operation);
-  const resolved = isAbsolute4(targetPath) ? resolve5(targetPath) : resolve5(dataRoot, targetPath);
+  const resolved = isAbsolute5(targetPath) ? resolve5(targetPath) : resolve5(dataRoot, targetPath);
   const rel = insideKey(dataRoot, resolved);
   if (rel === void 0 || rel === "") {
     throw new Error(`${operation} refused path outside plugin dataDir`);
@@ -22016,7 +22476,7 @@ function resolveDshHome(...segments) {
   const dataRoot = activeDataDir("resolveDshHome");
   if (segments.length === 0) return dataRoot;
   for (const seg of segments) {
-    if (typeof seg !== "string" || seg.includes("\0") || isAbsolute4(seg)) {
+    if (typeof seg !== "string" || seg.includes("\0") || isAbsolute5(seg)) {
       throw new Error("resolveDshHome refused absolute or invalid path segment");
     }
   }
@@ -22071,7 +22531,7 @@ async function writeFileAtomic(targetPath, data2, options) {
   if (parentKey === void 0 || (parentKey === "" ? canonicalParent !== dataRoot : !unlinkedKeyMatches(dataRoot, parentKey, canonicalParent))) {
     throw new Error("writeFileAtomic refused symlink escaping plugin dataDir");
   }
-  const tmpPath = join3(canonicalParent, `.cw-atomic-${process.pid}-${randomBytes2(8).toString("hex")}.tmp`);
+  const tmpPath = join4(canonicalParent, `.cw-atomic-${process.pid}-${randomBytes2(8).toString("hex")}.tmp`);
   try {
     await writeFile2(tmpPath, bytes, {
       flag: "wx",
@@ -22131,6 +22591,12 @@ function foldSubagentDescriptor(events) {
   for (const ev of events) {
     if (!ev || typeof ev !== "object") continue;
     if (ev.type === "subagent/start") {
+      if (ev.data?.mode === "continuable" && typeof ev.data.label === "string") {
+        out.mode = ev.data.mode;
+        out.label = ev.data.label;
+        out.agentProvider = ev.data.agentProvider;
+        out.agentModel = ev.data.agentModel;
+      }
       out.status = "running";
       out.count = out.count + 1;
     } else if (ev.type === "subagent/end") {
@@ -22277,10 +22743,10 @@ var init_dsh_shims = __esm({
 
 // src/dsh/resolve-hooks.ts
 import * as nodeModule2 from "node:module";
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash6 } from "node:crypto";
 import { fileURLToPath as fileURLToPath4, pathToFileURL as pathToFileURL6 } from "node:url";
-import { resolve as resolve6, isAbsolute as isAbsolute5, dirname as dirname3 } from "node:path";
-import { readFileSync as readFileSync2 } from "node:fs";
+import { resolve as resolve6, isAbsolute as isAbsolute6, dirname as dirname3 } from "node:path";
+import { readFileSync as readFileSync3 } from "node:fs";
 function packageName(specifier) {
   const parts = specifier.split("/");
   return specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
@@ -22347,13 +22813,13 @@ function installBunResolver(modules) {
         const closure = closureAt(pathToFileURL6(args.path).href);
         if (!closure) {
           const extension = args.path.split(".").at(-1);
-          if (extension === "json") return { contents: `export default JSON.parse(${JSON.stringify(readFileSync2(args.path, "utf8"))});`, loader: "js" };
+          if (extension === "json") return { contents: `export default JSON.parse(${JSON.stringify(readFileSync3(args.path, "utf8"))});`, loader: "js" };
           const loader2 = extension === "tsx" ? "tsx" : extension === "ts" || extension === "mts" || extension === "cts" ? "ts" : extension === "jsx" || extension === "js" ? "jsx" : "js";
-          return { contents: readFileSync2(args.path, "utf8"), loader: loader2 };
+          return { contents: readFileSync3(args.path, "utf8"), loader: loader2 };
         }
         if (!(closure.path in closure.receipt.files) || !unlinkedInside(closure.receipt, closure.path, args.path)) throw new Error("module was absent from reviewed composition closure or contains a symbolic link");
-        const bytes = readFileSync2(args.path);
-        if (bytes.length > 256 * 1024 * 1024 || createHash5("sha256").update(bytes).digest("hex") !== closure.receipt.files[closure.path]) throw new Error("composition module bytes changed after review");
+        const bytes = readFileSync3(args.path);
+        if (bytes.length > 256 * 1024 * 1024 || createHash6("sha256").update(bytes).digest("hex") !== closure.receipt.files[closure.path]) throw new Error("composition module bytes changed after review");
         if (closure.path.endsWith(".json")) return { contents: `export default JSON.parse(${JSON.stringify(bytes.toString("utf8"))});`, loader: "js" };
         let source;
         try {
@@ -22375,7 +22841,7 @@ function checkedBunSpecifier(specifier, closure, caller, require3) {
   }
   if (nodeModule2.isBuiltin(specifier)) return specifier.startsWith("node:") ? specifier : `node:${specifier}`;
   const callerPath = fileURLToPath4(caller);
-  const file = specifier.startsWith("file:") || specifier.startsWith(".") || isAbsolute5(specifier) ? new URL(specifier, caller) : void 0;
+  const file = specifier.startsWith("file:") || specifier.startsWith(".") || isAbsolute6(specifier) ? new URL(specifier, caller) : void 0;
   if (file?.search || file?.hash) throw new Error('Bun does not preserve reviewed module query or fragment identity; select [extension_host] runtime = "node" for this composition');
   let path2;
   if (file) path2 = require3 && !specifier.startsWith("file:") ? resolve6(dirname3(callerPath), specifier) : resolve6(fileURLToPath4(file));
@@ -22420,7 +22886,7 @@ function admitReviewedClosure(baseUrl, files) {
   const keys = Object.keys(files);
   if (keys.length > 16384) throw new Error("reviewed composition closure exceeds its file limit");
   for (const key of keys) {
-    if (!key || key.split("/").some((part) => !part || part === "." || part === "..") || key.includes("\\") || key.includes(":") || isAbsolute5(key) || !/^[a-f0-9]{64}$/.test(files[key])) throw new Error("invalid reviewed composition closure file");
+    if (!key || key.split("/").some((part) => !part || part === "." || part === "..") || key.includes("\\") || key.includes(":") || isAbsolute6(key) || !/^[a-f0-9]{64}$/.test(files[key])) throw new Error("invalid reviewed composition closure file");
     accepted[key] = files[key];
   }
   const existing = reviewedClosures.get(id);
@@ -22538,7 +23004,7 @@ function installResolveHooks(modules) {
         if (!(closure.path in closure.receipt.files) || result.source === void 0 || result.source === null) throw new Error("module was absent from reviewed composition closure");
         if (!unlinkedInside(closure.receipt, closure.path, fileURLToPath4(url))) throw new Error("module was absent from reviewed composition closure or contains a symbolic link");
         const source = typeof result.source === "string" ? Buffer.from(result.source) : Buffer.from(result.source);
-        if (source.length > 256 * 1024 * 1024 || createHash5("sha256").update(source).digest("hex") !== closure.receipt.files[closure.path]) throw new Error("composition module bytes changed after review");
+        if (source.length > 256 * 1024 * 1024 || createHash6("sha256").update(source).digest("hex") !== closure.receipt.files[closure.path]) throw new Error("composition module bytes changed after review");
       }
       return result;
     }
@@ -23073,15 +23539,15 @@ __export(composition_exports, {
   parsePresetComposition: () => parsePresetComposition,
   reviewComposition: () => reviewComposition
 });
-import { createHash as createHash6 } from "node:crypto";
+import { createHash as createHash7 } from "node:crypto";
 import { readFile as readFile3 } from "node:fs/promises";
-import { isAbsolute as isAbsolute6, relative as relative2, resolve as resolve7, sep as sep2 } from "node:path";
+import { isAbsolute as isAbsolute7, relative as relative2, resolve as resolve7, sep as sep2 } from "node:path";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
 function digest(bytes) {
-  return createHash6("sha256").update(bytes).digest("hex");
+  return createHash7("sha256").update(bytes).digest("hex");
 }
 function plainRelative(path2) {
-  return typeof path2 === "string" && path2.length > 0 && path2.length <= 4096 && !isAbsolute6(path2) && !path2.startsWith("/") && !/[\\:\u0000-\u001f\u007f]/u.test(path2) && path2.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+  return typeof path2 === "string" && path2.length > 0 && path2.length <= 4096 && !isAbsolute7(path2) && !path2.startsWith("/") && !/[\\:\u0000-\u001f\u007f]/u.test(path2) && path2.split("/").every((part) => part !== "" && part !== "." && part !== "..");
 }
 function boundData(root) {
   let nodes = 0;
@@ -23398,7 +23864,7 @@ var init_composition = __esm({
         const root = fileURLToPath5(this.base);
         const path2 = resolve7(root, module.path);
         const inside = relative2(root, path2);
-        if (inside.startsWith(`..${sep2}`) || inside === ".." || isAbsolute6(inside)) throw new Error("module escapes reviewed bundle");
+        if (inside.startsWith(`..${sep2}`) || inside === ".." || isAbsolute7(inside)) throw new Error("module escapes reviewed bundle");
         if (this.spec.files[module.path] !== module.sha256 || digest(await readFile3(path2)) !== module.sha256) throw new Error("module changed after review");
         return importReviewedModule(this.base, module.path);
       }
@@ -23482,8 +23948,8 @@ init_rpc();
 init_root();
 init_runtime();
 init_tier();
-import { createHash as createHash7 } from "node:crypto";
-import { readFileSync as readFileSync3 } from "node:fs";
+import { createHash as createHash8 } from "node:crypto";
+import { readFileSync as readFileSync4 } from "node:fs";
 import { createRequire as createRequire4 } from "node:module";
 import { fileURLToPath as fileURLToPath6 } from "node:url";
 
@@ -23673,7 +24139,7 @@ installResolveHooks({
 function bundleDigest() {
   if (typeof CODEWHALE_COMPILED_BUNDLE_SHA256 === "string") return CODEWHALE_COMPILED_BUNDLE_SHA256;
   try {
-    return createHash7("sha256").update(readFileSync3(fileURLToPath6(import.meta.url))).digest("hex");
+    return createHash8("sha256").update(readFileSync4(fileURLToPath6(import.meta.url))).digest("hex");
   } catch {
     return "unknown";
   }

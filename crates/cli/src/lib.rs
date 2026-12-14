@@ -258,7 +258,7 @@ enum Commands {
     /// Manage durable Agent fleet runs.
     #[command(
         name = "fleet",
-        after_help = "\
+        after_help = format!("{}\n\n\
 Examples:
   codewhale fleet init
   codewhale fleet run tasks.json --max-workers 4
@@ -266,7 +266,7 @@ Examples:
 
 The durable ledger `.codewhale/fleet.jsonl`, saved rosters `fleets/<name>.toml`,
 the `[fleet]` and `[fleets.*]` config tables, and `workflow run --fleet` keep
-the Fleet name across versions."
+the Fleet name across versions.", codewhale_tui::fleet_subcommand_help())
     )]
     Fleet(TuiPassthroughArgs),
     #[command(visible_alias = "whales", about = "Manage saved agent profiles")]
@@ -603,7 +603,10 @@ fn user_facing_command() -> clap::Command {
 /// Render the completion script for `shell` from this binary's own clap tree
 /// without its hidden commands, registered for both published command names.
 fn render_completion_script(shell: Shell) -> String {
-    let full = command_with_open_gates();
+    let full = command_with_open_gates().mut_subcommand("fleet", |forwarder| {
+        codewhale_tui::fleet_command_surface()
+            .about(forwarder.get_about().cloned().unwrap_or_default())
+    });
     let mut cmd = clap::Command::new(COMPLETION_BIN_NAME)
         .version(env!("CODEWHALE_BUILD_VERSION"))
         .args(full.get_arguments().cloned())
@@ -11086,6 +11089,23 @@ verbosity = "concise"
         assert!(help.contains("--port"));
         assert!(help.contains("one-time loopback bootstrap"));
         assert!(!help.contains("--auth-token"));
+    }
+
+    #[test]
+    fn fleet_help_and_completion_expose_the_forwarded_commands() {
+        let help = help_for(&["codewhale", "fleet", "--help"]);
+        let bash = render_completion_script(Shell::Bash);
+        for command in codewhale_tui::fleet_command_surface().get_subcommands() {
+            let name = command.get_name();
+            assert!(
+                help.lines()
+                    .any(|line| line.split_whitespace().next() == Some(name)),
+                "{name} missing from Fleet help"
+            );
+            assert!(bash.contains(name), "{name} missing from completions");
+        }
+        assert!(bash.contains("--expect"));
+        assert!(bash.contains("--task"));
     }
 
     #[test]

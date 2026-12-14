@@ -725,6 +725,7 @@ struct WorkerStream {
     terminal: bool,
     confirmed_stopped: bool,
     pending_terminal: Option<PendingFleetTerminal>,
+    changes: super::outcome::ObservedChanges,
     terminal_route: TerminalRouteEvidence,
     /// When this worker process was started, for per-task wall-clock limits (R5).
     started_at: std::time::Instant,
@@ -756,6 +757,7 @@ impl WorkerStream {
             return None;
         };
         let value: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+        self.changes.observe(&value);
         self.terminal_route
             .observe(parse_exec_terminal_route(&value));
         if exec_terminal_meta(&value).is_some() {
@@ -832,6 +834,7 @@ pub struct FleetWorkerReportedRoute {
 
 #[derive(Debug, Clone)]
 pub struct FleetWorkerTerminalEvent {
+    pub changes: super::outcome::ObservedChanges,
     pub payload: FleetWorkerEventPayload,
     pub exit_code: Option<i32>,
     /// Non-terminal payloads discovered by the mandatory post-exit drain.
@@ -992,6 +995,7 @@ impl FleetExecutor {
                 terminal: false,
                 confirmed_stopped: false,
                 pending_terminal: None,
+                changes: Default::default(),
                 terminal_route: TerminalRouteEvidence::default(),
                 started_at: std::time::Instant::now(),
                 final_answer: None,
@@ -1252,6 +1256,7 @@ impl FleetExecutor {
             *summary = Some(answer.excerpt.clone());
         }
         Some(FleetWorkerTerminalEvent {
+            changes: std::mem::take(&mut stream.changes),
             payload: terminal,
             exit_code: status.exit_code,
             tail_payloads,
@@ -1541,6 +1546,7 @@ mod tests {
                 terminal: false,
                 confirmed_stopped: false,
                 pending_terminal: None,
+                changes: Default::default(),
                 terminal_route: TerminalRouteEvidence::default(),
                 started_at: std::time::Instant::now(),
                 final_answer: None,

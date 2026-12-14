@@ -218,6 +218,114 @@ fn assert_consumer_contract(name: &str, minted: &serde_json::Value, seat: &str, 
 }
 
 #[tokio::test]
+async fn bundled_agent_teams_reviews_and_opens_the_current_thread() -> Result<()> {
+    let Some(node) =
+        codewhale_engine::extension_host::test_support::node_for_tests("cold_plugin_route")
+    else {
+        return Ok(());
+    };
+    let _policy = codewhale_plugins::activation::TestPolicyGuard::extension_host(true);
+    let mut fixture =
+        codewhale_engine::extension_host::test_support::FixturePlugins::new(&[]).await;
+    let manager = fixture.manager(node);
+    let _manager_guard =
+        codewhale_engine::extension_host::TestManagerGuard::install(manager.clone());
+    let temp = tempfile::tempdir()?;
+    fixture.config.builtin_plugin_dirs = vec![
+        codewhale_plugins::builtin::materialize_at_home(temp.path())?
+            .context("bundled Agent Teams")?,
+    ];
+    let mut config = Config::default().with_legacy_root(
+        Some("route-fixture".into()),
+        Some("http://127.0.0.1:1/v1".into()),
+    );
+    config.set_feature("extension_host", true)?;
+    let (addr, _, handle) = spawn_test_server_with_root_token_mobile_workspace_and_overrides(
+        temp.path().join("runtime"),
+        temp.path().join("sessions"),
+        None,
+        false,
+        fixture.workspace().to_path_buf(),
+        TestServerOverrides {
+            config: Some(config),
+            plugin_discovery: Some(
+                codewhale_plugins::PluginDiscoveryContext::from_config_and_environment(
+                    &fixture.config,
+                    codewhale_plugins::HostEnvironment::from_entries(Vec::new()),
+                ),
+            ),
+            ..TestServerOverrides::default()
+        },
+    )
+    .await?
+    .context("cold plugin route requires loopback")?;
+    let client = codewhale_release::tls::reqwest_client();
+    let base = format!("http://{addr}/v1/apps/plugins");
+    let plugin = format!("{base}/agent-teams");
+    let query = "slot=workpane.panel&dsh_slot=sidebar.right.pane.tab";
+    let route = format!("{plugin}/routes/plugins/dsh-agent-teams/state");
+    let detail = send_json_ok(client.get(&plugin), "review").await?;
+    assert_eq!(detail["native_service_state"], "needs_review");
+    assert_eq!(detail["trust_status"], "not-reviewed");
+    assert_eq!(detail["active"], false);
+    let (_, preview) = ui(&client, &base, "agent-teams", query).await?;
+    let preview_rev = preview["revision"].as_str().context("preview")?;
+    let denied = client
+        .get(&route)
+        .header("If-Match", preview_rev)
+        .send()
+        .await?;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    send_json_ok(
+        client
+            .post(format!("{plugin}/trust"))
+            .json(&serde_json::json!({
+                "token": detail["review"]["token"],
+                "host_services_token": detail["review"]["host_services"]["token"],
+            })),
+        "trust",
+    )
+    .await?;
+    send_json_ok(client.post(format!("{plugin}/enable")), "enable").await?;
+    let (_, grant) = ui(&client, &base, "agent-teams", query).await?;
+    let rev = grant["revision"].as_str().context("grant")?;
+    let thread = send_json_ok(
+        client
+            .post(format!("http://{addr}/v1/threads"))
+            .json(&serde_json::json!({})),
+        "create local conversation",
+    )
+    .await?;
+    let id = thread["id"].as_str().context("conversation id")?;
+    for suffix in [String::new(), format!("?session={id}&session={id}")] {
+        let response = client
+            .get(format!("{route}{suffix}"))
+            .header("If-Match", rev)
+            .send()
+            .await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+    let state = send_json_ok(
+        client
+            .get(format!("{route}?session={id}&summary=1"))
+            .header("If-Match", rev),
+        "read current team",
+    )
+    .await?;
+    assert_eq!(state, serde_json::json!({"teams":[]}));
+    assert!(manager.spawn_attempts() > 0);
+    send_json_ok(client.post(format!("{plugin}/disable")), "disable").await?;
+    let stale = client
+        .get(format!("{route}?session={id}"))
+        .header("If-Match", rev)
+        .send()
+        .await?;
+    assert_eq!(stale.status(), StatusCode::PRECONDITION_FAILED);
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn cold_plugin_route_activates_only_the_granted_service() -> Result<()> {
     let Some(node) =
         codewhale_engine::extension_host::test_support::node_for_tests("cold_plugin_route")

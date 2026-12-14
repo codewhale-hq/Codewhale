@@ -131,6 +131,11 @@ function usageChunk(usage: BrokeredUsage): Chunk | undefined {
 export const llmAdapter: DshAdapter = {
   service: 'llm',
   define(host: AdapterHost) {
+    function captainModel(ctx: unknown) {
+      const invocation = host.liveInvocation(ctx)
+      return invocation?.owner.bundledFirstParty && !invocation.delegated ? invocation.model : undefined
+    }
+
     class LlmService extends Service {
       constructor(ctx: any) { super(ctx, 'llm') }
 
@@ -160,6 +165,8 @@ export const llmAdapter: DshAdapter = {
       }
 
       async listModels(provider: unknown) {
+        const model = captainModel(this.ctx)
+        if (model) return provider === SESSION_PROVIDER ? [{ provider, id: model, name: model }] : []
         const catalog = await this.catalog()
         return catalog.models.filter((model) => model.provider === provider).map(modelInfo)
       }
@@ -216,14 +223,26 @@ export const llmAdapter: DshAdapter = {
         yield { type: 'finish', reason: { kind: 'stop' } }
       }
 
-      listProviders(): never { return notBrokered('listProviders') }
+      listProviders() {
+        if (!captainModel(this.ctx)) return notBrokered('listProviders')
+        return [{ id: SESSION_PROVIDER, name: 'Session' }]
+      }
       registerAdapter(): never { return notBrokered('registerAdapter') }
       registerConfigurableProviders(): never { return notBrokered('registerConfigurableProviders') }
       listConfigurableProviders(): never { return notBrokered('listConfigurableProviders') }
       registerModelDiscovery(): never { return notBrokered('registerModelDiscovery') }
       discoverModels(): never { return notBrokered('discoverModels') }
       prepareCall(): never { return notBrokered('prepareCall') }
-      resolveCallConfig(): never { return notBrokered('resolveCallConfig') }
+      resolveCallConfig(input: unknown, signal?: AbortSignal) {
+        const model = captainModel(this.ctx)
+        if (!model) return notBrokered('resolveCallConfig')
+        signal?.throwIfAborted()
+        if (!input || typeof input !== 'object' || !('provider' in input) || input.provider !== SESSION_PROVIDER
+          || !('model' in input) || input.model !== model || Object.keys(input).some(key => key !== 'provider' && key !== 'model')) {
+          throw invalid('Agent Teams members must use the approved session provider and model without overrides')
+        }
+        return { provider: SESSION_PROVIDER, model }
+      }
     }
     Object.freeze(LlmService.prototype)
     return LlmService

@@ -8006,13 +8006,17 @@ pub fn is_workspace_trusted(workspace: &Path) -> bool {
             return false;
         }
     };
-    let Ok(raw) = fs::read_to_string(config_path) else {
-        return false;
-    };
-    let Ok(doc) = toml::from_str::<toml::Value>(&raw) else {
-        return false;
-    };
-    workspace_trust_level_from_doc(&doc, workspace).is_some_and(is_trusted_level)
+    let recorded = fs::read_to_string(config_path)
+        .ok()
+        .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok())
+        .and_then(|doc| {
+            workspace_trust_level_from_doc(&doc, workspace).map(|level| is_trusted_level(level))
+        });
+    #[cfg(any(test, all(feature = "test-thread-scoped-state", debug_assertions)))]
+    if recorded.is_none() {
+        return crate::test_support::unsealed_workspace_trust(&workspace_config_key(workspace));
+    }
+    recorded.unwrap_or(false)
 }
 
 pub fn save_workspace_trust(workspace: &Path) -> Result<PathBuf> {
@@ -8033,6 +8037,8 @@ pub fn set_workspace_trust(workspace: &Path, trusted: bool) -> Result<PathBuf> {
         )
     })
     .with_context(|| format!("Failed to write config to {}", config_path.display()))?;
+    #[cfg(any(test, all(feature = "test-thread-scoped-state", debug_assertions)))]
+    crate::test_support::record_unsealed_workspace_trust(&project_key, trusted);
     Ok(config_path)
 }
 

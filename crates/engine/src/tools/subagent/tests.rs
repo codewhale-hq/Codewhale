@@ -9703,6 +9703,137 @@ fn model_tool_names(tools: Vec<Tool>) -> BTreeSet<String> {
 }
 
 #[test]
+fn team_member_coordination_remains_bound_to_the_live_child_and_requires_approval() {
+    struct Coordination {
+        owner: String,
+        workspace: PathBuf,
+    }
+    #[async_trait::async_trait]
+    impl ToolSpec for Coordination {
+        fn name(&self) -> &str {
+            "agent_teams_update_task"
+        }
+        fn description(&self) -> &str {
+            "Update assigned work"
+        }
+        fn input_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+        fn capabilities(&self) -> Vec<ToolCapability> {
+            vec![
+                ToolCapability::ExecutesCode,
+                ToolCapability::RequiresApproval,
+            ]
+        }
+        fn allows_team_member(&self, id: &str, workspace: &Path) -> bool {
+            self.owner == id && self.workspace == workspace
+        }
+        async fn execute(&self, _: Value, _: &ToolContext) -> Result<ToolResult, ToolError> {
+            unreachable!()
+        }
+    }
+    let mut child = small_surface_registry(FleetRole::Scout);
+    let owner = child.owner_agent_id.clone();
+    let workspace = child.runtime.context.workspace.clone();
+    child
+        .registry
+        .register(Arc::new(Coordination { owner, workspace }));
+    let name = "agent_teams_update_task";
+    let input = json!({"task_id":"t1", "status":"in_progress"});
+    assert!(child.write_is_denied());
+    assert!(model_tool_names(child.tools_for_model(&FleetRole::Scout)).contains(name));
+    assert!(
+        child
+            .authority
+            .validate(&child.registry, name, &input)
+            .is_ok()
+    );
+    assert!(child.delegation_refusal(name, &input).is_some());
+    child.disallowed_tools.push(name.to_string());
+    assert!(
+        child
+            .authority
+            .validate(&child.registry, name, &input)
+            .is_err()
+    );
+    child.disallowed_tools.pop();
+    child.grant.scope = Some(vec!["read".to_string()]);
+    assert!(
+        child
+            .authority
+            .validate(&child.registry, name, &input)
+            .is_err()
+    );
+    child.grant.scope = None;
+    child.owner_agent_id = "other-child".into();
+    assert!(
+        child
+            .authority
+            .validate(&child.registry, name, &input)
+            .is_err()
+    );
+    assert!(!model_tool_names(child.tools_for_model(&FleetRole::Scout)).contains(name));
+}
+
+#[test]
+fn team_member_approvals_require_a_live_interactive_parent() {
+    use crate::core::authority::auto_review::RunOrigin;
+    let mut request = parse_spawn_request(&json!({"prompt":"check"})).unwrap();
+    let (tx, rx) = tokio::sync::mpsc::channel(8);
+    let mut runtime = stub_runtime().with_parent_origin(RunOrigin::Interactive, true);
+    let check = |runtime: &mut SubAgentRuntime, request: &SpawnRequest, expected: bool| {
+        runtime.parent_can_prompt = !expected;
+        bind_team_session_route(runtime, request).unwrap();
+        assert_eq!(runtime.parent_can_prompt, expected);
+    };
+    runtime.event_tx = Some(tx.clone());
+    check(&mut runtime, &request, false);
+    runtime = runtime.with_foreground_children(Arc::new(ForegroundChildRegistry::new()));
+    check(&mut runtime, &request, true);
+    request.detached = true;
+    check(&mut runtime, &request, false);
+    request.detached = false;
+    runtime = runtime.with_parent_origin(RunOrigin::Interactive, false);
+    check(&mut runtime, &request, false);
+    runtime = runtime.with_parent_origin(RunOrigin::Background, true);
+    check(&mut runtime, &request, false);
+    runtime = runtime.with_parent_origin(RunOrigin::Interactive, true);
+    runtime.event_tx = None;
+    check(&mut runtime, &request, false);
+    runtime.event_tx = Some(tx);
+    drop(rx);
+    check(&mut runtime, &request, false);
+}
+
+#[test]
+fn team_member_initial_and_continued_routes_ignore_worker_overrides() {
+    for continuation in [false, true] {
+        let mut runtime = stub_runtime();
+        let original = runtime_route_label(&runtime);
+        runtime
+            .role_models
+            .insert("general".into(), "different-model".into());
+        runtime
+            .role_models
+            .insert("worker".into(), "other-model".into());
+        let mut input = json!({"prompt":"check", "fork_context":continuation});
+        if continuation {
+            input["resume_from"] = json!("agent_member");
+        }
+        let request = parse_spawn_request(&input).unwrap();
+        let (route, source, note) = bind_team_session_route(&mut runtime, &request).unwrap();
+        assert_eq!(route, ModelRoute::Inherit);
+        assert_eq!(source, SpawnRouteSource::RunModel);
+        assert_eq!(runtime_route_label(&runtime), original);
+        assert!(note.is_none());
+        assert!(runtime.route_replacements.is_empty());
+        input["model"] = json!("another-model");
+        let reroute = parse_spawn_request(&input).unwrap();
+        assert!(bind_team_session_route(&mut runtime, &reroute).is_err());
+    }
+}
+
+#[test]
 fn small_surface_legacy_rules_cover_lowercase_primitives_with_deny_wins() {
     let file = vec!["File".to_string()];
     for name in ["read", "write", "edit"] {
@@ -18963,6 +19094,26 @@ async fn run_subagent_task_claims_before_delivery_and_then_finalizes() {
     );
     assert!(completion_rx.try_recv().is_err());
     let mut held = manager.write().await;
+    assert!(
+        !held
+            .activation_running(&identity)
+            .expect("exact settled activation")
+    );
+    assert!(
+        held.try_followup_running_activation(&identity, "late prompt".to_string())
+            .expect("a settled member is not an error")
+            .is_none()
+    );
+    assert!(!held.queued_mail.contains_key(&identity.child_id));
+    assert!(held.activation_running(&wrong).is_err());
+    assert!(
+        held.try_followup_running_activation(&wrong, "late prompt".to_string())
+            .is_err()
+    );
+    assert!(
+        held.followup_activation(&wrong, "late prompt".to_string())
+            .is_err()
+    );
     assert!(
         held.terminal_results_excluding_for_session("activation-session", &HashSet::new())
             .is_empty()

@@ -1504,7 +1504,7 @@ struct SkillDetailResponse {
 
 #[derive(Debug, Serialize)]
 struct AgentRunsResponse {
-    runs: Vec<AgentWorkerRecord>,
+    runs: Vec<Value>,
     /// Live launch-governor state for agents this runtime launches (Fleet
     /// runs), so a client can say why a queued run waits (addendum F5).
     governor: AgentRunsGovernor,
@@ -3313,6 +3313,16 @@ pub fn build_router(state: RuntimeApiState) -> Router {
             get(list_fleet_run_workers),
         )
         .route("/v1/fleet/runs/{run_id}/start", post(start_fleet_run))
+        .route("/v1/fleet/runs/{run_id}/build", post(build_fleet_run))
+        .route("/v1/fleet/runs/{run_id}/builds", get(list_fleet_builds))
+        .route(
+            "/v1/fleet/runs/{run_id}/builds/compare",
+            post(compare_fleet_builds),
+        )
+        .route(
+            "/v1/fleet/runs/{run_id}/builds/restore",
+            post(restore_fleet_build),
+        )
         .route("/v1/fleet/runs/{run_id}/events", get(stream_fleet_events))
         .route(
             "/v1/fleet/runs/{run_id}/events/replay",
@@ -4770,7 +4780,7 @@ async fn list_agent_runs(
         .rate_limit_governor()
         .snapshot(std::time::Instant::now());
     Ok(Json(AgentRunsResponse {
-        runs,
+        runs: runs.iter().map(agent_run_json).collect(),
         governor: AgentRunsGovernor {
             launch_slots: snapshot.launch_capacity,
             max_launch_slots: snapshot.max_capacity,
@@ -4781,16 +4791,32 @@ async fn list_agent_runs(
     }))
 }
 
+fn agent_run_json(record: &AgentWorkerRecord) -> Value {
+    let mut value = serde_json::to_value(record).unwrap_or(Value::Null);
+    if let Some(map) = value.as_object_mut() {
+        let kind = if record.result_summary.is_some() {
+            "result"
+        } else if record.latest_message.is_some() {
+            "progress"
+        } else {
+            "brief"
+        };
+        map.insert("report_kind".to_string(), json!(kind));
+        map.insert("objective_kind".to_string(), json!("brief"));
+    }
+    value
+}
+
 async fn get_agent_run(
     State(state): State<RuntimeApiState>,
     Path(run_id): Path<String>,
-) -> Result<Json<AgentWorkerRecord>, ApiError> {
+) -> Result<Json<Value>, ApiError> {
     let runs = workspace_agent_runs(&state).await?;
     let run = runs
         .into_iter()
         .find(|record| agent_run_matches(record, &run_id))
         .ok_or_else(|| ApiError::not_found(format!("agent run '{run_id}' not found")))?;
-    Ok(Json(run))
+    Ok(Json(agent_run_json(&run)))
 }
 
 /// A run is addressed by its run id, or by its worker id for records that
@@ -5285,11 +5311,21 @@ async fn get_fleet_profile_document(
     }).await
 }
 
+async fn require_fleet_trust(state: &RuntimeApiState) -> Result<(), ApiError> {
+    let workspace = state.workspace.clone();
+    codewhale_runtime::runtime_control::owner_work(move || {
+        FleetManager::require_workspace_trust(&workspace)
+    })
+    .await
+    .map_err(|error| ApiError::forbidden(error.to_string()).with_code("workspace_trust_required"))
+}
+
 async fn create_fleet_run(
     State(state): State<RuntimeApiState>,
     headers: HeaderMap,
     Json(request): Json<CreateFleetRunRequest>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    require_fleet_trust(&state).await?;
     let uses_saved_whale = request
         .roles
         .iter()
@@ -5703,10 +5739,95 @@ fn managed_paths_overlap(left: &str, right: &str) -> bool {
             .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FleetBuildRequest {
+    expected_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompareFleetBuilds {
+    before: String,
+    after: String,
+}
+
+async fn list_fleet_builds(
+    State(state): State<RuntimeApiState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(run_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    if !peer.ip().is_loopback() {
+        return Err(ApiError::forbidden("Fleet history is local only"));
+    }
+    require_fleet_trust(&state).await?;
+    let builds = crate::fleet_preview::list_builds(state.workspace, Some(run_id))
+        .await
+        .map_err(|err| ApiError::conflict(format!("{err:#}")))?;
+    Ok(Json(json!({"builds":builds})))
+}
+
+async fn compare_fleet_builds(
+    State(state): State<RuntimeApiState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(run_id): Path<String>,
+    Json(request): Json<CompareFleetBuilds>,
+) -> Result<Json<crate::fleet_preview::BuildComparison>, ApiError> {
+    if !peer.ip().is_loopback() {
+        return Err(ApiError::forbidden("Fleet history is local only"));
+    }
+    require_fleet_trust(&state).await?;
+    let comparison =
+        crate::fleet_preview::compare_builds(state.workspace, request.before, request.after)
+            .await
+            .map_err(|err| ApiError::conflict(format!("{err:#}")))?;
+    if comparison.before.run_id != run_id || comparison.after.run_id != run_id {
+        return Err(ApiError::conflict("Choose two builds from this mission"));
+    }
+    Ok(Json(comparison))
+}
+
+async fn restore_fleet_build(
+    State(state): State<RuntimeApiState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(run_id): Path<String>,
+    Json(request): Json<FleetBuildRequest>,
+) -> Result<Json<crate::fleet_preview::Preview>, ApiError> {
+    if !peer.ip().is_loopback() {
+        return Err(ApiError::forbidden("Fleet history is local only"));
+    }
+    require_fleet_trust(&state).await?;
+    let id = request
+        .expected_id
+        .ok_or_else(|| ApiError::bad_request("Enter a full build ID"))?;
+    crate::fleet_preview::restore_for_run(state.workspace, id, Some(run_id))
+        .await
+        .map(Json)
+        .map_err(|err| ApiError::conflict(format!("{err:#}")))
+}
+
+async fn build_fleet_run(
+    State(state): State<RuntimeApiState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(run_id): Path<String>,
+    Json(request): Json<FleetBuildRequest>,
+) -> Result<Json<crate::fleet_preview::Preview>, ApiError> {
+    if !peer.ip().is_loopback() {
+        return Err(ApiError::forbidden("Fleet preview is local only"));
+    }
+    require_fleet_trust(&state).await?;
+    let serve = request.expected_id.is_some();
+    crate::fleet_preview::prepare(state.workspace, run_id, request.expected_id, serve)
+        .await
+        .map(Json)
+        .map_err(|err| ApiError::conflict(format!("{err:#}")))
+}
+
 async fn start_fleet_run(
     State(state): State<RuntimeApiState>,
     Path(run_id): Path<String>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    require_fleet_trust(&state).await?;
     let open_state = state.clone();
     let (manager, durable) = tokio::task::spawn_blocking(move || {
         let manager = open_fleet_manager(&open_state)?;
@@ -5981,6 +6102,17 @@ fn fleet_sse_event(event: &FleetRuntimeEvent) -> SseEvent {
 
 async fn list_fleet_runs(State(state): State<RuntimeApiState>) -> Result<Json<Value>, ApiError> {
     let response = tokio::task::spawn_blocking(move || {
+        if !codewhale_engine::fleet::ledger::fleet_ledger_path(&state.workspace)
+            .try_exists()
+            .map_err(|error| {
+                ApiError::internal(format!("Failed to inspect Fleet ledger: {error}"))
+            })?
+        {
+            return Ok(json!({
+                "status": fleet_status_json(&FleetStatusSnapshot::default()),
+                "runs": [],
+            }));
+        }
         let manager = open_fleet_manager(&state)?;
         let ledger_state = manager
             .rebuild_state()
@@ -6008,14 +6140,12 @@ async fn get_fleet_run(
     Path(run_id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let detail = tokio::task::spawn_blocking(move || {
-        let manager = open_fleet_manager(&state)?;
-        let ledger_state = manager
-            .rebuild_state()
-            .map_err(|err| ApiError::internal(format!("Failed to rebuild Fleet state: {err}")))?;
+        let ledger_state = inspect_fleet_state(&state)?;
         let run = ledger_state
             .runs
             .get(&run_id)
             .ok_or_else(|| ApiError::not_found(format!("Fleet run '{run_id}' not found")))?;
+        let manager = open_fleet_manager(&state)?;
         fleet_run_detail_json(&manager, run, &ledger_state)
     })
     .await
@@ -6239,6 +6369,7 @@ async fn post_mission_mail(
     Path(run_id): Path<String>,
     Json(request): Json<AgentMailSendRequest>,
 ) -> Result<(StatusCode, Json<AgentMailSendResponse>), ApiError> {
+    require_fleet_trust(&state).await?;
     request
         .validate()
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
@@ -6345,10 +6476,7 @@ fn fleet_worker_receipt<'a>(
     ledger: &'a FleetLedgerState,
     task: &codewhale_protocol::fleet::FleetTaskSpec,
 ) -> Option<&'a codewhale_protocol::fleet::FleetReceipt> {
-    ledger
-        .receipts
-        .get(&format!("{}:{}", run.id.0, task.id))
-        .filter(|receipt| receipt.run_id == run.id && receipt.task_id == task.id)
+    ledger.task_result(&run.id, &task.id)
 }
 
 fn fleet_worker_session<'a>(
@@ -6414,7 +6542,12 @@ fn fleet_run_membership(
     let workers = run.task_specs.iter().map(|task| {
         let key = format!("{}:{}", run.id.0, task.id);
         let receipt = fleet_worker_receipt(run, ledger, task);
-        let worker_id = ledger.tasks.get(&key).filter(|state| state.entry.run_id == run.id)
+        let task_state = ledger
+            .tasks
+            .get(&key)
+            .filter(|state| state.entry.run_id == run.id);
+        let attempt = task_state.map(|state| state.entry.attempts).unwrap_or(0);
+        let worker_id = task_state
             .and_then(|state| state.leased_to.as_deref())
             .or_else(|| receipt.map(|receipt| receipt.worker_id.as_str()));
         let state_workspace_canon = state.workspace.canonicalize().ok();
@@ -6451,8 +6584,25 @@ fn fleet_run_membership(
                 None => (None, None),
             }
         };
+        let live_thread = native_thread.is_some();
+        let view = worker_id
+            .map(|id| codewhale_engine::fleet::manager::present_worker(ledger, id));
+        let scope = task
+            .workspace
+            .as_ref()
+            .map(|workspace| workspace.writable_paths.iter().take(8).map(|path| path.to_string_lossy().into_owned()).collect::<Vec<_>>())
+            .unwrap_or_default();
+        let title = if scope.is_empty() { task.name.clone() } else { format!("{} · {}", task.name, scope.join(", ")) };
+        let lifecycle = match task_state.map(|state| state.status) {
+            Some(FleetTaskLedgerStatus::Leased) => view.as_ref().map_or("starting", |view| view.lifecycle),
+            Some(FleetTaskLedgerStatus::Completed) => "finished",
+            Some(FleetTaskLedgerStatus::Failed) => "failed",
+            Some(FleetTaskLedgerStatus::Cancelled) => "interrupted",
+            Some(FleetTaskLedgerStatus::Enqueued) | None => "waiting",
+        };
+        let display_name = view.as_ref().map(|view| view.display_name.clone());
         let availability = if thread_id.is_some() { "thread" } else if saved_session_id.is_some() { "saved_session" } else { "unavailable" };
-        json!({"task_id": task.id, "name": task.name, "worker_id": worker_id, "thread_id": thread_id, "saved_session_id": saved_session_id, "availability": availability})
+        json!({"task_id": task.id, "name": task.name, "worker_id": worker_id, "thread_id": thread_id, "saved_session_id": saved_session_id, "availability": availability, "attempt": attempt, "live_thread": live_thread, "title": title, "file_scope": scope, "display_name": display_name, "lifecycle": lifecycle})
     }).collect::<Vec<_>>();
     json!({"run_id": run.id.0, "coordinator": coordinator, "workers": workers})
 }
@@ -6462,21 +6612,25 @@ async fn list_fleet_run_workers(
     Path(run_id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let response = tokio::task::spawn_blocking(move || {
-        let manager = open_fleet_manager(&state)?;
-        let ledger_state = manager
-            .rebuild_state()
-            .map_err(|err| ApiError::internal(format!("Failed to rebuild Fleet state: {err}")))?;
+        let ledger_state = inspect_fleet_state(&state)?;
         let run = ledger_state
             .runs
             .get(&run_id)
             .ok_or_else(|| ApiError::not_found(format!("Fleet run '{run_id}' not found")))?;
+        let manager = open_fleet_manager(&state)?;
         let workers = run
             .worker_specs
             .iter()
             .map(|worker| {
                 manager
                     .inspect_worker(&worker.id)
-                    .map(|inspection| fleet_worker_json(&inspection, Some(&ledger_state)))
+                    .map(|inspection| {
+                        let mut value = fleet_worker_json(&inspection, Some(&ledger_state));
+                        if value["run_id"].is_null() {
+                            value["run_id"] = json!(run_id);
+                        }
+                        value
+                    })
                     .map_err(|err| {
                         ApiError::internal(format!(
                             "Failed to inspect Fleet worker {}: {err}",
@@ -6500,6 +6654,16 @@ async fn get_fleet_worker(
     Path(worker_id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let response = tokio::task::spawn_blocking(move || {
+        if !codewhale_engine::fleet::ledger::fleet_ledger_path(&state.workspace)
+            .try_exists()
+            .map_err(|error| {
+                ApiError::internal(format!("Failed to inspect Fleet ledger: {error}"))
+            })?
+        {
+            return Err(ApiError::not_found(format!(
+                "Fleet worker '{worker_id}' not found"
+            )));
+        }
         let manager = open_fleet_manager(&state)?;
         let inspection = manager.inspect_worker(&worker_id).map_err(|err| {
             ApiError::not_found(format!("Fleet worker '{worker_id}' not found: {err}"))
@@ -6626,6 +6790,7 @@ async fn revive_fleet_worker(
     Path(worker_id): Path<String>,
     body: Option<Json<ReviveFleetWorkerRequest>>,
 ) -> Result<Json<Value>, ApiError> {
+    require_fleet_trust(&state).await?;
     let prompt = body
         .and_then(|Json(req)| req.prompt)
         .map(|prompt| prompt.trim().to_string())
@@ -6641,15 +6806,9 @@ async fn revive_fleet_worker(
     )
     .await?;
     let thread_id = thread.id;
-    let turn = state
+    state
         .runtime_threads
-        .continue_thread_from_checkpoint(
-            &thread_id,
-            codewhale_engine::runtime_threads::manager::StartTurnRequest {
-                prompt,
-                ..Default::default()
-            },
-        )
+        .ensure_checkpoint_continuable(&thread_id)
         .await
         .map_err(|err| {
             if err.is::<codewhale_engine::runtime_threads::manager::CheckpointThreadRetiredError>()
@@ -6674,6 +6833,28 @@ async fn revive_fleet_worker(
     })
     .await
     .map_err(|err| ApiError::conflict(err.to_string()).with_code("worker_unprovable"))?;
+    let turn = state
+        .runtime_threads
+        .continue_thread_from_checkpoint(
+            &thread_id,
+            codewhale_engine::runtime_threads::manager::StartTurnRequest {
+                prompt,
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|err| {
+            if err.is::<codewhale_engine::runtime_threads::manager::CheckpointThreadRetiredError>()
+            {
+                ApiError::conflict(err.to_string()).with_code("worker_retired")
+            } else if err
+                .is::<codewhale_engine::runtime_threads::manager::CheckpointWorkerUnprovableError>()
+            {
+                ApiError::conflict(err.to_string()).with_code("worker_unprovable")
+            } else {
+                map_thread_err(err)
+            }
+        })?;
     let worker = fleet_worker_json(&inspection, ledger_state.as_ref());
     Ok(Json(json!({
         "action": "revive",
@@ -6691,6 +6872,7 @@ async fn patch_fleet_worker(
     Path(worker_id): Path<String>,
     Json(req): Json<UpdateFleetWorkerRequest>,
 ) -> Result<Json<Value>, ApiError> {
+    require_fleet_trust(&state).await?;
     if req.model.is_none()
         && req.model_provider.is_none()
         && req.model_provider_id.is_none()
@@ -6743,6 +6925,7 @@ async fn restart_fleet_worker(
     State(state): State<RuntimeApiState>,
     Path(worker_id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
+    require_fleet_trust(&state).await?;
     let open_state = state.clone();
     let manager = tokio::task::spawn_blocking(move || open_fleet_manager(&open_state))
         .await
@@ -6831,20 +7014,17 @@ async fn list_fleet_run_receipts(
     Path(run_id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let response = tokio::task::spawn_blocking(move || {
-        let manager = open_fleet_manager(&state)?;
-        let ledger_state = manager
-            .rebuild_state()
-            .map_err(|err| ApiError::internal(format!("Failed to rebuild Fleet state: {err}")))?;
-        if !ledger_state.runs.contains_key(&run_id) {
+        let ledger_state = inspect_fleet_state(&state)?;
+        let Some(run) = ledger_state.runs.get(&run_id) else {
             return Err(ApiError::not_found(format!(
                 "Fleet run '{run_id}' not found"
             )));
-        }
+        };
         let run_id_parsed = FleetRunId::from(run_id.clone());
-        let receipts: Vec<Value> = ledger_state
-            .receipts
-            .values()
-            .filter(|r| r.run_id == run_id_parsed)
+        let receipts: Vec<Value> = run
+            .task_specs
+            .iter()
+            .filter_map(|task| ledger_state.task_result(&run_id_parsed, &task.id))
             .map(fleet_receipt_json)
             .collect();
         Ok::<_, ApiError>(json!({
@@ -6862,16 +7042,15 @@ async fn get_fleet_run_receipt(
     Path((run_id, task_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, ApiError> {
     let receipt = tokio::task::spawn_blocking(move || {
-        let manager = open_fleet_manager(&state)?;
-        let ledger_state = manager
-            .rebuild_state()
-            .map_err(|err| ApiError::internal(format!("Failed to rebuild Fleet state: {err}")))?;
-        let key = format!("{run_id}:{task_id}");
-        let receipt = ledger_state.receipts.get(&key).ok_or_else(|| {
-            ApiError::not_found(format!(
-                "no receipt found for run '{run_id}' task '{task_id}'"
-            ))
-        })?;
+        let ledger_state = inspect_fleet_state(&state)?;
+        let run_id_parsed = FleetRunId::from(run_id.clone());
+        let receipt = ledger_state
+            .task_result(&run_id_parsed, &task_id)
+            .ok_or_else(|| {
+                ApiError::not_found(format!(
+                    "no receipt found for run '{run_id}' task '{task_id}'"
+                ))
+            })?;
         Ok::<_, ApiError>(fleet_receipt_json(receipt))
     })
     .await
@@ -6884,16 +7063,15 @@ async fn inspect_fleet_run_receipt_evidence(
     Path((run_id, task_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, ApiError> {
     let response = tokio::task::spawn_blocking(move || {
-        let manager = open_fleet_manager(&state)?;
-        let ledger_state = manager
-            .rebuild_state()
-            .map_err(|err| ApiError::internal(format!("Failed to rebuild Fleet state: {err}")))?;
-        let key = format!("{run_id}:{task_id}");
-        let receipt = ledger_state.receipts.get(&key).ok_or_else(|| {
-            ApiError::not_found(format!(
-                "no receipt found for run '{run_id}' task '{task_id}'"
-            ))
-        })?;
+        let ledger_state = inspect_fleet_state(&state)?;
+        let run_id_parsed = FleetRunId::from(run_id.clone());
+        let receipt = ledger_state
+            .task_result(&run_id_parsed, &task_id)
+            .ok_or_else(|| {
+                ApiError::not_found(format!(
+                    "no receipt found for run '{run_id}' task '{task_id}'"
+                ))
+            })?;
         // Locate the most recent Receipt-kind artifact.
         let receipt_artifact = receipt
             .artifacts
@@ -6995,12 +7173,39 @@ fn fleet_run_summary_json(
         .map(|task| {
             json!({
                 "task_id": task.entry.task_id.clone(),
+                "name": run
+                    .task_specs
+                    .iter()
+                    .find(|spec| spec.id == task.entry.task_id)
+                    .map(|spec| spec.name.clone()),
                 "status": fleet_task_status_label(task.status),
                 "leased_to": task.leased_to.clone(),
                 "attempts": task.entry.attempts,
             })
         })
         .collect::<Vec<_>>();
+    let mut agents = std::collections::BTreeMap::new();
+    for worker_id in run
+        .worker_specs
+        .iter()
+        .map(|worker| worker.id.as_str())
+        .chain(
+            ledger_state
+                .tasks
+                .values()
+                .filter(|task| task.entry.run_id == run.id)
+                .filter_map(|task| task.leased_to.as_deref()),
+        )
+    {
+        agents.entry(worker_id).or_insert_with(|| {
+            codewhale_engine::fleet::manager::present_worker(ledger_state, worker_id)
+        });
+    }
+    let active_agents = agents.values().filter(|agent| agent.is_active()).count();
+    let available_agents = agents
+        .values()
+        .filter(|agent| agent.lifecycle == "waiting" && agent.status == FleetWorkerStatus::Online)
+        .count();
     Ok(json!({
         "id": run.id.0.clone(),
         "name": run.name.clone(),
@@ -7015,6 +7220,11 @@ fn fleet_run_summary_json(
         "coordinator_thread_id": run.coordinator_thread_id.as_deref(),
         "task_count": run.task_specs.len(),
         "worker_count": run.worker_specs.len(),
+        "agent_counts": {
+            "total": agents.len(),
+            "active": active_agents,
+            "available": available_agents,
+        },
         "tasks": task_statuses,
         "labels": run.labels.clone(),
         "created_at": run.created_at.clone(),
@@ -7117,6 +7327,12 @@ fn fleet_worker_json(
         "run_id": inspection.current_run_id.as_ref().map(|run_id| run_id.0.clone()),
         "task_id": inspection.current_task_id.clone(),
         "objective": inspection.objective.clone(),
+        "objective_kind": "brief",
+        "display_name": inspection.presentation.display_name.clone(),
+        "assignment_name": inspection.presentation.assignment_name.clone(),
+        "file_scope": inspection.presentation.file_scope.clone(),
+        "title": inspection.presentation.title.clone(),
+        "lifecycle": inspection.presentation.lifecycle,
         "role": inspection.role.clone(),
         "host": inspection.host.clone(),
         "external_agent": external_agent,
@@ -7196,6 +7412,7 @@ fn fleet_receipt_json(receipt: &codewhale_protocol::fleet::FleetReceipt) -> Valu
         "worker_id": receipt.worker_id.clone(),
         "attempt": receipt.attempt,
         "terminal_seq": receipt.terminal_seq,
+        "outcome": receipt.outcome.as_ref(),
         "completed_at": receipt.completed_at.clone(),
         "result": result_label,
         "failure_kind": failure_kind_label,

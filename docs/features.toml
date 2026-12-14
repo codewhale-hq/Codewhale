@@ -411,7 +411,7 @@ owner = "crates/tui/src/commands/traits.rs"
 [[feature]]
 id = "fleet"
 name = "Fleet"
-summary = "The current agent coordinates workers in Fleet mode. Inspect missions, receipts and the team roster separately."
+summary = "Coordinate workers in Fleet mode, review per-attempt changes and checks, watch progress, and preview local web builds."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/FLEET.md"

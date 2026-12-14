@@ -4,6 +4,7 @@ use codewhale_app_server_protocol::runtime::watch_event::WatchEventReceipt;
 pub(crate) mod child_outcome;
 pub(super) mod external_agent;
 pub mod history;
+mod native_fleet;
 mod permission_rules;
 pub use permission_rules::{
     PermissionRuleView, PermissionRulesListing, PermissionRulesUnavailable, StalePermissionToken,
@@ -3341,6 +3342,7 @@ pub(super) struct PendingModelSwitch {
 
 #[derive(Default)]
 pub(super) struct ActiveThreads {
+    fleet_assignments: HashMap<String, Arc<native_fleet::NativeAssignment>>,
     pub(super) engines: HashMap<String, ActiveThreadState>,
     pub(super) lru: VecDeque<String>,
     /// Per-thread shell/job authority shared with the thread's loaded engine.
@@ -7594,11 +7596,7 @@ impl RuntimeThreadManager {
     const AGENT_MAIL_WAKE_SWEEP_INTERVAL: std::time::Duration =
         std::time::Duration::from_millis(150);
 
-    pub async fn continue_thread_from_checkpoint(
-        &self,
-        thread_id: &str,
-        request: StartTurnRequest,
-    ) -> Result<TurnRecord> {
+    pub async fn ensure_checkpoint_continuable(&self, thread_id: &str) -> Result<()> {
         self.ensure_accepting_execution()?;
         let thread = self.get_thread(thread_id).await?;
         if thread.archived {
@@ -7616,6 +7614,15 @@ impl RuntimeThreadManager {
             ))
             .into());
         }
+        Ok(())
+    }
+
+    pub async fn continue_thread_from_checkpoint(
+        &self,
+        thread_id: &str,
+        request: StartTurnRequest,
+    ) -> Result<TurnRecord> {
+        self.ensure_checkpoint_continuable(thread_id).await?;
         self.await_settled_turn_release(thread_id).await;
         let (turn, _) = self
             .start_turn_with_source(
@@ -16664,6 +16671,7 @@ impl RuntimeThreadManager {
             stored_image_bytes,
             crate::core::engine::TurnNarrowing::Inherit,
             owner_composer,
+            None,
         )
         .await
     }
@@ -16703,12 +16711,13 @@ impl RuntimeThreadManager {
             stored_image_bytes,
             narrowing,
             false,
+            None,
         )
         .await
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn start_turn_with_narrowing_for_caller(
+    async fn start_turn_with_narrowing_for_caller(
         &self,
         thread_id: &str,
         req: StartTurnRequest,
@@ -16717,6 +16726,7 @@ impl RuntimeThreadManager {
         stored_image_bytes: bool,
         narrowing: crate::core::engine::TurnNarrowing,
         owner_composer: bool,
+        launch: Option<Arc<native_fleet::NativeAssignment>>,
     ) -> Result<(TurnRecord, bool)> {
         // Heap-allocate the turn-start state machine. Its future holds two full
         // Config clones plus ThreadRecord/EngineHandle/TurnRecord/TurnItemRecord
@@ -16732,7 +16742,22 @@ impl RuntimeThreadManager {
         // This read lease spans route/classifier resolution and the durable
         // engine handoff, so a completed reload is a hard boundary: no later
         // dispatch can carry its predecessor's URL, key, model, or policy.
-        let _config_admission = self.config_admission.read().await;
+        let derived_launch = if launch.is_none() {
+            self.derive_native_worker_for_source(thread_id, &input_source)
+                .await?
+        } else {
+            None
+        };
+        let allow_completed_lease = derived_launch.as_ref().is_some_and(|(_, allow)| *allow);
+        let binding_to_install = launch.or_else(|| derived_launch.map(|(binding, _)| binding));
+        let _config_admission = if let Some(assignment) = binding_to_install {
+            let guard = self.config_admission.write().await;
+            self.bind_native_worker(thread_id, assignment, allow_completed_lease)
+                .await?;
+            tokio::sync::RwLockWriteGuard::downgrade(guard)
+        } else {
+            self.config_admission.read().await
+        };
         self.ensure_accepting_execution()?;
         {
             let pending = self.pending_commands.lock();
@@ -16774,6 +16799,16 @@ impl RuntimeThreadManager {
         crate::tools::registry::validate_dynamic_tool_names(&req.dynamic_tools).map_err(anyhow::Error::msg)?;
 
         let thread = self.get_thread(thread_id).await?;
+        let assignment = self.native_assignment(&thread).await?;
+        if let Some(binding) = assignment.clone() {
+            let workspace = self.workspace.clone();
+            let worker = thread.clone();
+            codewhale_runtime::runtime_control::owner_work(move || {
+                binding.validate_with_mode(&workspace, &worker, allow_completed_lease)
+            })
+            .await?;
+            anyhow::ensure!(req.dynamic_tools.is_empty(), "Fleet workers use the assigned tools only");
+        }
         if let Some(environment) = thread.environment.as_ref() {
             return Err(environment.refusal().into());
         }
@@ -16887,13 +16922,17 @@ impl RuntimeThreadManager {
         let reasoning_preference = turn_reasoning_preference
             .or(thread_reasoning_preference)
             .or(configured_reasoning_preference);
-        let allow_shell = req.allow_shell.unwrap_or(thread.allow_shell);
+        let allow_shell = req.allow_shell.unwrap_or(thread.allow_shell)
+            && assignment.as_ref().is_none_or(|binding| binding.runtime.authority.shell != crate::tools::spec::ToolShellAuthority::None);
         let trust_mode = req.trust_mode.unwrap_or(thread.trust_mode);
         let auto_approve = policy.auto_approve();
         let mut allowed_tools = req
             .allowed_tools
             .clone()
             .or_else(|| thread.allowed_tools.clone());
+        if let Some(granted) = assignment.as_ref().and_then(|binding| binding.allowed_tools()) {
+            allowed_tools = Some(narrow_to_command_tools(granted, allowed_tools));
+        }
         if req.max_output_tokens.is_some() && auto_model {
             bail!("maxOutputTokens requires an exact model; Auto routing is unsupported");
         }
@@ -17348,6 +17387,13 @@ source_usage_records: Default::default(),
             && !cfg_snapshot.runtime_chat_isolated
         {
             crate::core::ops::TurnInputAuthorship::Person(prompt.clone())
+        } else if let RuntimeTurnInputSource::ExtensionCommand { reference, .. } = &input_source
+            && codewhale_plugins::builtin::is_bundled_agent_teams_id(
+                &reference.plugin_id,
+                reference.origin.strip_prefix("extension:").unwrap_or_default(),
+            )
+        {
+            crate::core::ops::TurnInputAuthorship::BundledTeamCommand(prompt.clone())
         } else {
             crate::core::ops::TurnInputAuthorship::NotPerson
         };
@@ -18343,6 +18389,7 @@ source_usage_records: Default::default(),
             let features = cfg.features();
             let plugin_creator_enabled =
                 features.enabled(codewhale_runtime::features::Feature::PluginCreator);
+            let assignment = self.native_assignment(&thread).await?;
             let engine_cfg = EngineConfig {
                 user_input_responder: true,
                 session_checkpoint_backend: Some(
@@ -18391,13 +18438,19 @@ source_usage_records: Default::default(),
                 translation_enabled: false,
                 // R1: runtime/API turns follow the same finite-budget
                 // contract as the ordinary interactive engine.
-                max_steps: cfg.max_model_steps(),
+                max_steps: assignment
+                    .as_ref()
+                    .and_then(|binding| binding.runtime.max_turns)
+                    .map_or(cfg.max_model_steps(), |limit| {
+                        limit.min(cfg.max_model_steps())
+                    }),
                 max_subagents,
                 max_admitted_subagents: cfg
                     .max_admitted_subagents_for_provider(&route_identity)
                     .max(max_subagents),
                 launch_concurrency: cfg.launch_concurrency_for_provider(&route_identity),
-                subagents_enabled: !isolated_chat
+                subagents_enabled: assignment.is_none()
+                    && !isolated_chat
                     && cfg.subagents_enabled_for_provider(&route_identity),
                 features,
                 auto_review_policy:
@@ -18423,6 +18476,7 @@ source_usage_records: Default::default(),
                 record_restore_points: true,
                 lsp_config,
                 runtime_services: crate::tools::spec::RuntimeToolServices {
+                    fleet_authority: assignment.as_ref().map(|binding| binding.authority.clone()),
                     runtime_mcp_servers: (!isolated_chat && !self.host_profile.is_acp()).then(
                         || {
                             (
@@ -18485,7 +18539,7 @@ source_usage_records: Default::default(),
                     },
                     work: None,
                     shell_manager: Some(shell_manager),
-                    persist_services_enabled: true,
+                    persist_services_enabled: assignment.is_none(),
                     hook_executor: Some(Arc::clone(&thread_hooks)),
                     handle_store: crate::tools::handle::new_shared_handle_store(),
                     rlm_sessions: crate::rlm::session::new_shared_rlm_session_store(),
@@ -18547,7 +18601,9 @@ source_usage_records: Default::default(),
                 allowed_tools: isolated_chat.then(Vec::new),
                 disallowed_tools: (!thread.disallowed_tools.is_empty())
                     .then(|| thread.disallowed_tools.clone()),
-                max_tool_calls: None,
+                max_tool_calls: assignment
+                    .as_ref()
+                    .and_then(|binding| binding.runtime.max_tool_calls),
                 hook_executor: Some(Arc::clone(&thread_hooks)),
                 locale_tag: codewhale_localization::resolve_locale(&settings.locale)
                     .tag()
@@ -18566,7 +18622,7 @@ source_usage_records: Default::default(),
                 },
                 user_input_limits: crate::tools::user_input::UserInputLimits::from_config(&cfg),
                 user_input_timeout: cfg.user_input_timeout(),
-                goal_max_steps: Some(cfg.goal_max_steps()),
+                goal_max_steps: assignment.is_none().then(|| cfg.goal_max_steps()),
                 tools: (!isolated_chat).then(|| cfg.tools.clone()).flatten(),
                 verbosity: cfg.verbosity.clone(),
                 workspace_follow_symlinks: settings.workspace_follow_symlinks,
@@ -22658,7 +22714,7 @@ source_usage_records: Default::default(),
         self.active_turn_id(thread_id).await.is_none()
     }
 
-    pub(super) async fn active_turn_id(&self, thread_id: &str) -> Option<String> {
+    pub async fn active_turn_id(&self, thread_id: &str) -> Option<String> {
         let active = self.active.lock().await;
         active
             .engines

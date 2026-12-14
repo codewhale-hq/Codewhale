@@ -1266,6 +1266,12 @@ pub struct ToolCallParams {
     pub broker_tickets: Option<Vec<DshBrokerTicketWire>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller_tools: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub team_active_members: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_roster_approved: Option<bool>,
     /// Per-invocation identity; never cached at activation or by the host root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
@@ -1331,11 +1337,19 @@ pub struct PluginRouteHeaderWire {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PluginRouteDispatchParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub team_active_members: Vec<String>,
     pub owner: OwnerRef,
     pub method: String,
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
     pub headers: Vec<PluginRouteHeaderWire>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_base64: Option<String>,

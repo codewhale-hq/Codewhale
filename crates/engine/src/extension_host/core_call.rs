@@ -71,6 +71,11 @@
 //! * One extension tool call at a time holds the turn's tool lock, so a
 //!   tool's `core/call`s run beside it, not through the lock.
 
+mod team_members;
+pub(in crate::extension_host) use team_members::{
+    TeamStopSnapshot, dispose_team_members, wait_team_members,
+};
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -299,6 +304,7 @@ pub struct Invocation {
     calls: CodemodeInvoker,
     gate: NestedCallGate,
     root_caller: Option<SessionCheckpointCaller>,
+    thread_id: Option<String>,
     broker: Option<BrokerScope>,
     nested_calls: AtomicU32,
     next_broker_token: AtomicU64,
@@ -715,6 +721,7 @@ impl BrokerContext {
             calls,
             gate,
             root_caller: None,
+            thread_id: None,
             broker: None,
             nested_calls: AtomicU32::new(0),
             next_broker_token: AtomicU64::new(1),
@@ -746,6 +753,7 @@ impl BrokerContext {
 pub struct CoreCalls {
     pub(super) tickets: super::ticket::TicketTable,
     invocations: Mutex<HashMap<String, Arc<Invocation>>>,
+    team_members: team_members::TeamMembers,
 }
 
 impl CoreCalls {
@@ -944,6 +952,13 @@ impl CoreCalls {
             calls,
             gate: gate.clone(),
             root_caller,
+            thread_id: context
+                .execution
+                .runtime
+                .active_thread_id
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned),
             broker,
             nested_calls: AtomicU32::new(0),
             next_broker_token: AtomicU64::new(1),
@@ -1039,12 +1054,15 @@ impl CoreCalls {
     pub fn revoke_owner(&self, plugin_id: &str) {
         self.tickets.revoke_owner(plugin_id);
         self.revoke_where(|invocation| invocation.owner.plugin_id == plugin_id);
+        self.team_members.revoke(|key| key.owner() == plugin_id);
     }
 
     pub fn revoke_scope(&self, plugin_id: &str, scope: &codewhale_config::EntryRef) {
         self.revoke_where(|invocation| {
             invocation.owner.plugin_id == plugin_id && invocation.scope.as_ref() == Some(scope)
         });
+        self.team_members
+            .revoke(|key| key.owner() == plugin_id && key.scope() == Some(scope));
     }
 
     pub fn revoke_attachment(&self, id: u64) {
@@ -1060,6 +1078,8 @@ impl CoreCalls {
                     .and_then(|plugins| plugins.caller_selection())
                     .is_some_and(|selection| selection.attachment_id == id)
         });
+        self.team_members
+            .revoke_attachment(id, exempt_invocation_id);
     }
 
     /// One host process exited.
@@ -1069,6 +1089,8 @@ impl CoreCalls {
         self.revoke_where(|invocation| {
             invocation.cohort == cohort && invocation.host_generation == host_generation
         });
+        self.team_members
+            .revoke(|key| key.hosted_by(&cohort, host_generation));
     }
 
     /// How many tickets are live.
@@ -1403,7 +1425,11 @@ impl CoreCalls {
         }
         let withdraw = invocation.cancel.child_token();
         let _withdraw_guard = withdraw.clone().drop_guard();
+        let member = team_members::MemberKey::new(shared, &invocation, &child_id);
         let entry = |child_id: &str| {
+            if let Some(key) = member.as_ref() {
+                return self.team_members.get(key);
+            }
             invocation
                 .activations
                 .lock()
@@ -1411,243 +1437,24 @@ impl CoreCalls {
                 .get(child_id)
                 .cloned()
         };
-        let result = match request {
-            HostRequest::SubagentStart(params) => {
-                if params.child_id.is_empty()
-                    || params.child_id.len() > 128
-                    || !params
-                        .child_id
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:".contains(&byte))
-                {
-                    return Err(refuse(
-                        error_code::INVALID_PARAMS,
-                        "child id must be 1-128 ASCII letters, digits, '-', '_', '.' or ':'".into(),
-                    ));
-                }
-                if params.prompt.trim().is_empty() {
-                    return Err(refuse(
-                        error_code::INVALID_PARAMS,
-                        "child prompt is empty".into(),
-                    ));
-                }
-                let delivery = match params.delivery.as_str() {
-                    "caller" => ChildActivationDelivery::Caller,
-                    "parent" => ChildActivationDelivery::Parent,
-                    _ => {
-                        return Err(refuse(
-                            error_code::INVALID_PARAMS,
-                            "child delivery must be caller or parent".into(),
-                        ));
-                    }
-                };
-                if entry(&params.child_id).is_some() {
-                    return Err(refuse(
-                        error_code::REFUSED,
-                        "child id is already active in this invocation".into(),
-                    ));
-                }
-                let launch = Arc::new(ChildActivationRequest {
-                    public_child_id: params.child_id.clone(),
-                    configuration: FrozenChildConfiguration {
-                        persona: params.persona,
-                        denied_tools: params.denied_tools,
-                        delivery,
-                    },
-                    launched: std::sync::Mutex::new(None),
-                });
-                let mut input = json!({
-                    "action": "start",
-                    "prompt": params.prompt,
-                    "fork_context": false,
-                });
-                if let Some(model) = params.model {
-                    input["model"] = json!(model);
-                }
-                let started = tokio::select! {
-                    biased;
-                    () = cx.cancel.cancelled() => Err(refuse(error_code::CANCELLED, "child start was cancelled by its host".into())),
-                    () = withdraw.cancelled() => Err(refuse(error_code::CANCELLED, "child start invocation ended".into())),
-                    started = invocation.calls.start_child_activation(input, &withdraw, Arc::clone(&launch)) => match started {
-                        Ok(response) if response.ok => Ok(()),
-                        Ok(response) => Err(refuse(error_code::REFUSED, response.result.as_str().map_or_else(|| response.result.to_string(), str::to_string))),
-                        Err(NestedFailure::Rejected { decision, message }) => Err(refuse(
-                            if decision == NestedDecision::Denied { error_code::DENIED } else { error_code::REFUSED },
-                            message,
-                        )),
-                        Err(NestedFailure::Unavailable(message)) => Err(refuse(error_code::NOT_AVAILABLE, message)),
-                    },
-                };
-                let launched = launch
-                    .launched
-                    .lock()
-                    .expect("child activation lock")
-                    .take();
-                match (started, launched) {
-                    (Ok(()), Some((manager, context))) => {
-                        let accepted = tokio::select! {
-                            biased;
-                            () = cx.cancel.cancelled() => None,
-                            () = withdraw.cancelled() => None,
-                            accepted = context.accepted() => Some(accepted),
-                        };
-                        match accepted {
-                            Some(Ok(admission)) => {
-                                invocation
-                                    .activations
-                                    .lock()
-                                    .expect("activations lock")
-                                    .insert(params.child_id.clone(), (manager, context));
-                                let watched = Arc::clone(&invocation);
-                                let watched_id = params.child_id.clone();
-                                tokio::spawn(async move {
-                                    watched.cancel.cancelled().await;
-                                    let entry = watched
-                                        .activations
-                                        .lock()
-                                        .expect("activations lock")
-                                        .remove(&watched_id);
-                                    if let Some((manager, context)) = entry {
-                                        let _ =
-                                            dispose_child_activation(&manager, &context.identity)
-                                                .await;
-                                    }
-                                });
-                                Ok(json!({
-                                    "child_id": params.child_id,
-                                    "message_id": admission.submission_id,
-                                }))
-                            }
-                            other => {
-                                let _ = dispose_child_activation(&manager, &context.identity).await;
-                                Err(match other {
-                                    Some(Err(error)) => refuse(
-                                        error_code::NOT_AVAILABLE,
-                                        format!("child did not accept its first message: {error}"),
-                                    ),
-                                    _ => refuse(
-                                        error_code::CANCELLED,
-                                        "child start was withdrawn".into(),
-                                    ),
-                                })
-                            }
-                        }
-                    }
-                    (Ok(()), None) => Err(refuse(
-                        error_code::NOT_AVAILABLE,
-                        "the agent start did not record a child activation".into(),
-                    )),
-                    (Err(error), launched) => {
-                        if let Some((manager, context)) = launched {
-                            let _ = dispose_child_activation(&manager, &context.identity).await;
-                        }
-                        Err(error)
-                    }
-                }
-            }
-            HostRequest::SubagentResult(_) => {
-                let (manager, context) = entry(&child_id).ok_or_else(|| {
-                    refuse(
-                        error_code::NOT_AVAILABLE,
-                        "no live child activation with that id".into(),
-                    )
-                })?;
-                let settled = tokio::select! {
-                    biased;
-                    () = cx.cancel.cancelled() => return Err(refuse(error_code::CANCELLED, "child result wait was cancelled".into())),
-                    () = withdraw.cancelled() => return Err(refuse(error_code::CANCELLED, "child result invocation ended".into())),
-                    settled = context.settled() => settled,
-                };
-                match settled {
-                    Err(error) => Err(refuse(error_code::NOT_AVAILABLE, error.to_string())),
-                    Ok(_) => {
-                        match resolve_child_activation_output(&manager, &context.identity).await {
-                            Err(error) => Err(refuse(error_code::NOT_AVAILABLE, error.to_string())),
-                            Ok((blocks, stop_reason)) => {
-                                let total = blocks.len();
-                                let output: Vec<Value> = blocks
-                                    .into_iter()
-                                    .filter_map(|block| match block {
-                                        codewhale_models::ContentBlock::Text { text, .. } => {
-                                            Some(json!({"type": "text", "text": text}))
-                                        }
-                                        _ => None,
-                                    })
-                                    .collect();
-                                Ok(json!({
-                                    "stop_reason": stop_reason,
-                                    "output": output,
-                                    "omitted_blocks": total - output.len(),
-                                }))
-                            }
-                        }
-                    }
-                }
-            }
-            HostRequest::SubagentDispose(_) => {
-                invocation
-                    .retired_children
-                    .lock()
-                    .expect("retired children lock")
-                    .insert(child_id.clone());
-                let entry = invocation
-                    .activations
-                    .lock()
-                    .expect("activations lock")
-                    .remove(&child_id);
-                match entry {
-                    None => Ok(json!({})),
-                    Some((manager, context)) => {
-                        dispose_child_activation(&manager, &context.identity)
-                            .await
-                            .map(|_| json!({}))
-                            .map_err(|error| refuse(error_code::NOT_AVAILABLE, error.to_string()))
-                    }
-                }
-            }
-            HostRequest::SubagentPrompt(params) => {
-                if params.child_id.is_empty()
-                    || params.child_id.len() > 128
-                    || !params
-                        .child_id
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:".contains(&byte))
-                {
-                    return Err(refuse(
-                        error_code::INVALID_PARAMS,
-                        "child id must be 1-128 ASCII letters, digits, '-', '_', '.' or ':'".into(),
-                    ));
-                }
-                if params.prompt.trim().is_empty() {
-                    return Err(refuse(
-                        error_code::INVALID_PARAMS,
-                        "child prompt is empty".into(),
-                    ));
-                }
+        let mut continuation = None;
+        let mut prompt_delivered = None;
+        let request = match request {
+            HostRequest::SubagentPrompt(params) if member.is_some() => {
                 if !matches!(
                     params.mode.as_str(),
                     "queue" | "steer" | "followup" | "message"
-                ) {
-                    return Err(refuse(
-                        error_code::INVALID_PARAMS,
-                        "subagent prompt mode must be queue, steer, followup, or message".into(),
-                    ));
-                }
-                if invocation
-                    .retired_children
-                    .lock()
-                    .expect("retired children lock")
-                    .contains(&params.child_id)
+                ) || params.prompt.trim().is_empty()
                 {
                     return Err(refuse(
-                        error_code::REFUSED,
-                        "child has been retired and cannot be resumed".into(),
+                        error_code::INVALID_PARAMS,
+                        "invalid team member prompt".into(),
                     ));
                 }
-                let (manager, context) = entry(&params.child_id).ok_or_else(|| {
+                let (manager, context) = entry(&child_id).ok_or_else(|| {
                     refuse(
                         error_code::NOT_AVAILABLE,
-                        "no live child activation with that id".into(),
+                        "team member is unavailable in this session".into(),
                     )
                 })?;
                 let manager_owned = manager.clone();
@@ -1659,33 +1466,438 @@ impl CoreCalls {
                     () = withdraw.cancelled() => return Err(refuse(error_code::CANCELLED, "child prompt invocation ended".into())),
                     delivery = codewhale_runtime::runtime_control::owner_work(move || {
                         let mut guard = manager_owned.blocking_write();
-                        guard.followup_child(&identity_owned.child_id, prompt_owned)
+                        guard.try_followup_running_activation(&identity_owned, prompt_owned)
                     }) => delivery,
                 };
                 match delivery {
-                    Ok(receipt) => Ok(json!({
-                        "child_id": params.child_id,
-                        "message_id": uuid::Uuid::new_v4().to_string(),
-                        "status": receipt.status,
-                        "queue_depth": receipt.queue_depth,
-                        "woke": receipt.woke,
-                    })),
-                    Err(error) => {
-                        let message = error.to_string();
-                        if message.contains("cannot resume") {
-                            invocation
-                                .retired_children
-                                .lock()
-                                .expect("retired children lock")
-                                .insert(params.child_id);
-                            Err(refuse(error_code::REFUSED, message))
-                        } else {
-                            Err(refuse(error_code::NOT_AVAILABLE, message))
+                    Ok(Some(receipt)) => {
+                        if let Some(key) = member.as_ref() {
+                            self.team_members.watch(key, invocation.id);
                         }
+                        prompt_delivered = Some(json!({
+                            "child_id": params.child_id,
+                            "message_id": uuid::Uuid::new_v4().to_string(),
+                            "status": receipt.status,
+                            "queue_depth": receipt.queue_depth,
+                            "woke": receipt.woke,
+                        }));
+                        HostRequest::SubagentPrompt(params)
+                    }
+                    Ok(None) => {
+                        tokio::select! {
+                            biased;
+                            () = cx.cancel.cancelled() => return Err(refuse(error_code::CANCELLED, "member continuation was cancelled".into())),
+                            () = withdraw.cancelled() => return Err(refuse(error_code::CANCELLED, "member continuation invocation ended".into())),
+                            settled = context.settled() => settled.map_err(|error| refuse(error_code::NOT_AVAILABLE, error.to_string()))?,
+                        };
+                        continuation = Some(context.identity);
+                        HostRequest::SubagentStart(super::protocol::SubagentStartParams {
+                            owner: params.owner,
+                            ticket: params.ticket,
+                            child_id: params.child_id,
+                            prompt: params.prompt,
+                            model: None,
+                            persona: context.configuration.persona,
+                            denied_tools: context.configuration.denied_tools,
+                            delivery: "parent".into(),
+                        })
+                    }
+                    Err(error) => {
+                        return Err(refuse(error_code::NOT_AVAILABLE, error.to_string()));
                     }
                 }
             }
-            _ => unreachable!("subagent request variants are matched above"),
+            other => other,
+        };
+        let result = if let Some(value) = prompt_delivered {
+            Ok(value)
+        } else {
+            match request {
+                HostRequest::SubagentStart(params) => {
+                    if params.child_id.is_empty()
+                        || params.child_id.len() > 128
+                        || !params
+                            .child_id
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:".contains(&byte))
+                    {
+                        return Err(refuse(
+                            error_code::INVALID_PARAMS,
+                            "child id must be 1-128 ASCII letters, digits, '-', '_', '.' or ':'"
+                                .into(),
+                        ));
+                    }
+                    if params.prompt.trim().is_empty() {
+                        return Err(refuse(
+                            error_code::INVALID_PARAMS,
+                            "child prompt is empty".into(),
+                        ));
+                    }
+                    let delivery = match params.delivery.as_str() {
+                        "caller" => ChildActivationDelivery::Caller,
+                        "parent" => ChildActivationDelivery::Parent,
+                        _ => {
+                            return Err(refuse(
+                                error_code::INVALID_PARAMS,
+                                "child delivery must be caller or parent".into(),
+                            ));
+                        }
+                    };
+                    if member.is_some()
+                        && (delivery != ChildActivationDelivery::Parent
+                            || params.model.is_some()
+                            || params
+                                .persona
+                                .as_deref()
+                                .is_none_or(|p| p.trim().is_empty())
+                            || params.denied_tools.is_empty())
+                    {
+                        return Err(refuse(error_code::REFUSED, "team members require parent delivery, inherited routing, a persona and a tool policy".into()));
+                    }
+                    if continuation.is_none() && entry(&params.child_id).is_some() {
+                        return Err(refuse(
+                            error_code::REFUSED,
+                            "child id is already active in this invocation".into(),
+                        ));
+                    }
+                    let launch = Arc::new(ChildActivationRequest {
+                        public_child_id: team_members::activation_public_id(
+                            member.is_some(),
+                            &params.child_id,
+                        ),
+                        continuation,
+                        inherit_session_route: member.is_some(),
+                        cancel: if member.is_some() {
+                            CancellationToken::new()
+                        } else {
+                            invocation.cancel.child_token()
+                        },
+                        configuration: FrozenChildConfiguration {
+                            persona: params.persona,
+                            denied_tools: params.denied_tools,
+                            delivery,
+                        },
+                        launched: std::sync::Mutex::new(None),
+                    });
+                    let reservation = if let Some(key) = member.as_ref() {
+                        Some(
+                            self.team_members
+                                .reserve(key, &invocation, Arc::clone(&launch))
+                                .ok_or_else(|| {
+                                    refuse(
+                                        error_code::REFUSED,
+                                        "member activation changed before dispatch".into(),
+                                    )
+                                })?,
+                        )
+                    } else {
+                        None
+                    };
+                    let mut input = json!({
+                        "action": "start",
+                        "prompt": params.prompt,
+                        "fork_context": false,
+                    });
+                    if let Some(model) = params.model {
+                        input["model"] = json!(model);
+                    }
+                    if let Some(source) = launch.continuation.as_ref() {
+                        input["fork_context"] = json!(true);
+                        input["resume_from"] = json!(source.child_id);
+                    }
+                    let started = tokio::select! {
+                        biased;
+                        () = cx.cancel.cancelled() => Err(refuse(error_code::CANCELLED, "child start was cancelled by its host".into())),
+                        () = withdraw.cancelled() => Err(refuse(error_code::CANCELLED, "child start invocation ended".into())),
+                        started = invocation.calls.start_child_activation(input, &withdraw, Arc::clone(&launch)) => match started {
+                            Ok(response) if response.ok => Ok(()),
+                            Ok(response) => Err(refuse(error_code::REFUSED, response.result.as_str().map_or_else(|| response.result.to_string(), str::to_string))),
+                            Err(NestedFailure::Rejected { decision, message }) => Err(refuse(
+                                if decision == NestedDecision::Denied { error_code::DENIED } else { error_code::REFUSED },
+                                message,
+                            )),
+                            Err(NestedFailure::Unavailable(message)) => Err(refuse(error_code::NOT_AVAILABLE, message)),
+                        },
+                    };
+                    let launched = launch
+                        .launched
+                        .lock()
+                        .expect("child activation lock")
+                        .clone();
+                    match (started, launched) {
+                        (Ok(()), Some((manager, context))) => {
+                            let accepted = tokio::select! {
+                                biased;
+                                () = cx.cancel.cancelled() => None,
+                                () = withdraw.cancelled() => None,
+                                accepted = context.accepted() => Some(accepted),
+                            };
+                            match accepted {
+                                Some(Ok(admission)) => {
+                                    if let Some(reservation) = reservation {
+                                        if !reservation.commit() {
+                                            launch
+                                                .launched
+                                                .lock()
+                                                .expect("child activation lock")
+                                                .take();
+                                            let _ = dispose_child_activation(
+                                                &manager,
+                                                &context.identity,
+                                            )
+                                            .await;
+                                            return Err(refuse(
+                                                error_code::CANCELLED,
+                                                "member activation was revoked".into(),
+                                            ));
+                                        }
+                                    } else {
+                                        invocation
+                                            .activations
+                                            .lock()
+                                            .expect("activations lock")
+                                            .insert(params.child_id.clone(), (manager, context));
+                                        let watched = Arc::clone(&invocation);
+                                        let watched_id = params.child_id.clone();
+                                        tokio::spawn(async move {
+                                            watched.cancel.cancelled().await;
+                                            let entry = watched
+                                                .activations
+                                                .lock()
+                                                .expect("activations lock")
+                                                .remove(&watched_id);
+                                            if let Some((manager, context)) = entry {
+                                                let _ = dispose_child_activation(
+                                                    &manager,
+                                                    &context.identity,
+                                                )
+                                                .await;
+                                            }
+                                        });
+                                    }
+                                    Ok(json!({
+                                        "child_id": params.child_id,
+                                        "message_id": admission.submission_id,
+                                    }))
+                                }
+                                other => {
+                                    if let Some(reservation) = reservation {
+                                        launch
+                                            .launched
+                                            .lock()
+                                            .expect("child activation lock")
+                                            .take();
+                                        drop(reservation);
+                                    }
+                                    let _ =
+                                        dispose_child_activation(&manager, &context.identity).await;
+                                    Err(match other {
+                                        Some(Err(error)) => refuse(
+                                            error_code::NOT_AVAILABLE,
+                                            format!(
+                                                "child did not accept its first message: {error}"
+                                            ),
+                                        ),
+                                        _ => refuse(
+                                            error_code::CANCELLED,
+                                            "child start was withdrawn".into(),
+                                        ),
+                                    })
+                                }
+                            }
+                        }
+                        (Ok(()), None) => Err(refuse(
+                            error_code::NOT_AVAILABLE,
+                            "the agent start did not record a child activation".into(),
+                        )),
+                        (Err(error), launched) => {
+                            if let Some(reservation) = reservation {
+                                launch
+                                    .launched
+                                    .lock()
+                                    .expect("child activation lock")
+                                    .take();
+                                drop(reservation);
+                            }
+                            if let Some((manager, context)) = launched {
+                                let _ = dispose_child_activation(&manager, &context.identity).await;
+                            }
+                            Err(error)
+                        }
+                    }
+                }
+                HostRequest::SubagentResult(_) => {
+                    let (manager, context) = entry(&child_id).ok_or_else(|| {
+                        refuse(
+                            error_code::NOT_AVAILABLE,
+                            "no live child activation with that id".into(),
+                        )
+                    })?;
+                    let settled = tokio::select! {
+                        biased;
+                        () = cx.cancel.cancelled() => return Err(refuse(error_code::CANCELLED, "child result wait was cancelled".into())),
+                        () = withdraw.cancelled() => return Err(refuse(error_code::CANCELLED, "child result invocation ended".into())),
+                        settled = context.settled() => settled,
+                    };
+                    match settled {
+                        Err(error) => Err(refuse(error_code::NOT_AVAILABLE, error.to_string())),
+                        Ok(_) => {
+                            match resolve_child_activation_output(&manager, &context.identity).await
+                            {
+                                Err(error) => {
+                                    Err(refuse(error_code::NOT_AVAILABLE, error.to_string()))
+                                }
+                                Ok((blocks, stop_reason)) => {
+                                    let total = blocks.len();
+                                    let output: Vec<Value> = blocks
+                                        .into_iter()
+                                        .filter_map(|block| match block {
+                                            codewhale_models::ContentBlock::Text {
+                                                text, ..
+                                            } => Some(json!({"type": "text", "text": text})),
+                                            _ => None,
+                                        })
+                                        .collect();
+                                    Ok(json!({
+                                        "stop_reason": stop_reason,
+                                        "output": output,
+                                        "omitted_blocks": total - output.len(),
+                                    }))
+                                }
+                            }
+                        }
+                    }
+                }
+                HostRequest::SubagentDispose(_) if member.is_some() => {
+                    let mut retained = false;
+                    if let Some(key) = member.as_ref()
+                        && let Some((manager, context)) = self.team_members.get(key)
+                    {
+                        dispose_child_activation(&manager, &context.identity)
+                            .await
+                            .map_err(|error| {
+                                refuse(error_code::NOT_AVAILABLE, error.to_string())
+                            })?;
+                        retained = invocation
+                            .gate
+                            .extension()
+                            .is_some_and(|(caller, _)| caller.tool == "agent_teams_reassign_task");
+                        if !retained {
+                            self.team_members.retire(key, &context.identity);
+                        }
+                    }
+                    Ok(json!({ "retained": retained }))
+                }
+                HostRequest::SubagentDispose(_) => {
+                    invocation
+                        .retired_children
+                        .lock()
+                        .expect("retired children lock")
+                        .insert(child_id.clone());
+                    let entry = invocation
+                        .activations
+                        .lock()
+                        .expect("activations lock")
+                        .remove(&child_id);
+                    match entry {
+                        None => Ok(json!({})),
+                        Some((manager, context)) => {
+                            dispose_child_activation(&manager, &context.identity)
+                                .await
+                                .map(|_| json!({}))
+                                .map_err(|error| {
+                                    refuse(error_code::NOT_AVAILABLE, error.to_string())
+                                })
+                        }
+                    }
+                }
+                HostRequest::SubagentPrompt(params) => {
+                    if params.child_id.is_empty()
+                        || params.child_id.len() > 128
+                        || !params
+                            .child_id
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:".contains(&byte))
+                    {
+                        return Err(refuse(
+                            error_code::INVALID_PARAMS,
+                            "child id must be 1-128 ASCII letters, digits, '-', '_', '.' or ':'"
+                                .into(),
+                        ));
+                    }
+                    if params.prompt.trim().is_empty() {
+                        return Err(refuse(
+                            error_code::INVALID_PARAMS,
+                            "child prompt is empty".into(),
+                        ));
+                    }
+                    if !matches!(
+                        params.mode.as_str(),
+                        "queue" | "steer" | "followup" | "message"
+                    ) {
+                        return Err(refuse(
+                            error_code::INVALID_PARAMS,
+                            "subagent prompt mode must be queue, steer, followup, or message"
+                                .into(),
+                        ));
+                    }
+                    if invocation
+                        .retired_children
+                        .lock()
+                        .expect("retired children lock")
+                        .contains(&params.child_id)
+                    {
+                        return Err(refuse(
+                            error_code::REFUSED,
+                            "child has been retired and cannot be resumed".into(),
+                        ));
+                    }
+                    let (manager, context) = entry(&params.child_id).ok_or_else(|| {
+                        refuse(
+                            error_code::NOT_AVAILABLE,
+                            "no live child activation with that id".into(),
+                        )
+                    })?;
+                    let manager_owned = manager.clone();
+                    let identity_owned = context.identity.clone();
+                    let prompt_owned = params.prompt.clone();
+                    let delivery = tokio::select! {
+                        biased;
+                        () = cx.cancel.cancelled() => return Err(refuse(error_code::CANCELLED, "child prompt was cancelled by its host".into())),
+                        () = withdraw.cancelled() => return Err(refuse(error_code::CANCELLED, "child prompt invocation ended".into())),
+                        delivery = codewhale_runtime::runtime_control::owner_work(move || {
+                            let mut guard = manager_owned.blocking_write();
+                            guard.followup_activation(&identity_owned, prompt_owned)
+                        }) => delivery,
+                    };
+                    match delivery {
+                        Ok(receipt) if member.is_some() && !receipt.woke => {
+                            Err(refuse(error_code::NOT_AVAILABLE, receipt.note))
+                        }
+                        Ok(receipt) => Ok(json!({
+                            "child_id": params.child_id,
+                            "message_id": uuid::Uuid::new_v4().to_string(),
+                            "status": receipt.status,
+                            "queue_depth": receipt.queue_depth,
+                            "woke": receipt.woke,
+                        })),
+                        Err(error) => {
+                            let message = error.to_string();
+                            if message.contains("cannot resume") {
+                                invocation
+                                    .retired_children
+                                    .lock()
+                                    .expect("retired children lock")
+                                    .insert(params.child_id);
+                                Err(refuse(error_code::REFUSED, message))
+                            } else {
+                                Err(refuse(error_code::NOT_AVAILABLE, message))
+                            }
+                        }
+                    }
+                }
+                _ => unreachable!("subagent request variants are matched above"),
+            }
         };
         shared
             .check_selection(
@@ -2168,6 +2380,7 @@ impl InvocationGuard {
 impl Drop for InvocationGuard {
     fn drop(&mut self) {
         self.core_calls.end(&self.ticket);
+        self.core_calls.team_members.withdraw(self.invocation.id);
     }
 }
 

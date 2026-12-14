@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fleet · Codewhale</title>
+<link rel="stylesheet" href="brand/tokens.css">
+<link rel="icon" href="brand/mark.svg">
+<style>
+@font-face{font-family:"Geist Sans";src:url("brand/Geist-Variable.woff2") format("woff2");font-weight:100 900;font-display:swap}
+@font-face{font-family:"Geist Mono";src:url("brand/GeistMono-Variable.woff2") format("woff2");font-weight:100 900;font-display:swap}
+*{box-sizing:border-box}
+.actions[hidden]{display:none}
+body{margin:0;height:100dvh;display:grid;grid-template-rows:auto minmax(0,1fr);background:var(--surface-light),var(--water);color:var(--text);font:var(--type-control-size)/var(--type-control-line) var(--font-family),var(--font-fallbacks),sans-serif}
+header{display:flex;align-items:center;gap:var(--spacing-group);padding:var(--spacing-control) var(--spacing-section);background:var(--glass-fill);box-shadow:var(--glass-edge);border-bottom:1px solid var(--glass-border)}
+.brand,.name,.actions{display:flex;align-items:center;gap:var(--spacing-tight)}
+.brand{font-size:var(--type-heading-size);font-weight:var(--type-heading-weight);letter-spacing:-.025em}
+.brand::before{content:"";width:var(--size-control);height:var(--size-control);background:currentColor;mask:url("brand/mark.svg") center/contain no-repeat}
+.build{flex:1;min-width:0;border-inline-start:1px solid var(--glass-border);padding-inline-start:var(--spacing-group)}
+#project{font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+code,#details,#changes{font-size:var(--type-caption-size);line-height:var(--type-caption-line);color:var(--muted);overflow-wrap:anywhere}
+code{font-family:var(--font-mono-family),monospace}
+#state{color:var(--muted);font-size:var(--type-label-size)}
+#state[data-current]{color:var(--live)}
+#state[data-stale]{color:var(--attention)}
+button{min-height:var(--size-control);font:inherit;border:1px solid var(--glass-border);background:var(--glass-fill);color:inherit;box-shadow:var(--glass-edge);border-radius:var(--radius-control);padding:var(--spacing-hairline) var(--spacing-snug);cursor:pointer}
+button#copy{background:none;box-shadow:none;border:0;padding:0;min-height:0}
+button:hover{background:var(--hover)}
+button:active{background:var(--selected)}
+button:disabled{color:var(--disabled);cursor:wait}
+button:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-offset)}
+#previous{color:var(--button-text);background:var(--ombre)}
+#previous:hover{filter:brightness(.96)}
+#previous:active{filter:brightness(.90)}
+iframe{border:0;width:100%;height:100%;background:var(--surface)}
+@media(max-width:820px){
+  header{flex-wrap:wrap;gap:var(--spacing-tight) var(--spacing-control);padding:var(--spacing-control) var(--spacing-group)}
+  #state{margin-inline-end:auto}
+  .build{flex-basis:60%}
+  .actions{flex-wrap:wrap}
+}
+@media(max-width:420px){
+  .brand{font-size:0;gap:0}
+  .build{flex-basis:76%}
+}
+@media(pointer:coarse){button,button#copy{min-height:var(--size-touch-target)}}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">Codewhale</div>
+  <div class="build">
+    <div class="name"><bdi id="project">Fleet preview</bdi><button id="copy" aria-label="Copy full build ID"><code id="version"></code></button></div>
+    <div id="details"></div>
+    <div hidden id="changes"></div>
+  </div>
+  <span id="state" role="status">Checking this build…</span>
+  <div class="actions">
+    <button hidden id="previous">Try older build</button>
+    <button hidden id="latest">Open latest</button>
+    <button id="check">Recheck</button>
+    <button id="stop">Stop preview</button>
+  </div>
+</header>
+<iframe hidden title="Fleet project" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+<script>
+const scheme = matchMedia('(prefers-color-scheme: light)');
+function theme() { document.documentElement.dataset.theme = scheme.matches ? 'light' : 'dark'; }
+theme();
+scheme.addEventListener('change', theme);
+const get = id => document.getElementById(id);
+const frame = document.querySelector('iframe');
+const state = get('state');
+const id = location.pathname.split('/').at(-2);
+get('version').textContent = id.slice(0, 10);
+get('version').title = id;
+let closed = false;
+let latestId = '';
+let leaving = '';
+get('copy').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(id);
+    get('version').textContent = 'Copied';
+    setTimeout(() => { get('version').textContent = id.slice(0, 10); }, 1500);
+  } catch {
+    get('version').textContent = id;
+    const range = document.createRange();
+    range.selectNodeContents(get('version'));
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+  }
+};
+function offerLatest(currentId, files) {
+  latestId = currentId === id ? '' : currentId;
+  if (leaving !== latestId) leaving = '';
+  get('latest').hidden = !latestId;
+  get('latest').textContent = leaving ? 'Leave and open latest' : 'Open latest';
+  get('changes').hidden = !latestId;
+  get('changes').textContent = leaving ? 'Opening another version will reset this view.' :
+    files.length ? 'Changed · ' + files.slice(0, 3).join(', ') + (files.length > 3 ? ' …' : '') : 'Mission or build settings changed';
+  get('changes').title = files.join('\n');
+}
+get('latest').onclick = async () => {
+  if (!latestId || closed) return;
+  if (!frame.hidden && leaving !== latestId) {
+    leaving = latestId;
+    offerLatest(latestId, []);
+    return;
+  }
+  const expected = latestId;
+  get('latest').disabled = true;
+  try {
+    const res = await fetch('latest', {method:'POST', headers:{'X-Codewhale-Expected':expected}, signal:AbortSignal.timeout(10000)});
+    if (!res.ok) throw Error();
+    const next = await res.json();
+    const url = new URL(next.url);
+    if (closed || next.id !== expected || expected !== latestId || url.hostname !== '127.0.0.1' || url.protocol !== 'http:' ||
+        !url.pathname.endsWith('/' + expected + '/')) throw Error();
+    location.assign(url.href);
+  } catch {
+    leaving = '';
+    if (!closed) update('Couldn’t open latest · Recheck the project', false);
+  } finally {
+    get('latest').disabled = false;
+  }
+};
+function show() {
+  if (frame.hidden && !closed) {
+    frame.src = 'site/index.html';
+    frame.hidden = false;
+    get('previous').hidden = true;
+  }
+}
+function update(message, current) {
+  state.toggleAttribute('data-current', current === true);
+  state.toggleAttribute('data-stale', current === false);
+  state.textContent = message;
+}
+async function check() {
+  if (closed || get('check').disabled) return;
+  get('check').disabled = true;
+  try {
+    const res = await fetch('status', { cache: 'no-store', signal: AbortSignal.timeout(10000) });
+    if (!res.ok) throw Error();
+    const data = await res.json();
+    if (closed) return;
+    if (data.id !== id) throw Error();
+    get('project').textContent = data.project;
+    document.title = data.project + ' · ' + id.slice(0, 10) + ' · Codewhale';
+    const source = data.source === 'history' ? 'Saved snapshot' : data.source === 'completion' ? 'Matches mission finish' : data.source === 'edited' ? 'Edited after completion' : 'Current workspace';
+    get('details').textContent = 'Fleet · ' + data.tasks + (data.tasks === 1 ? ' task' : ' tasks') + ' · ' + source +
+      (data.unscored ? ' · ' + data.unscored + ' unchecked' : '') +
+      (data.age_seconds < 60 ? ' · Opened just now' : ' · Opened ' + Math.floor(data.age_seconds / 60) + ' min ago');
+    offerLatest(data.current_id, data.changed_files);
+    get('details').title = data.run_id;
+    update(data.current === null ? 'Workspace unavailable' : data.current ? 'Matches workspace' : 'Older build · Rebuild in Fleet', data.current);
+    if (data.current || data.source === 'history') show();
+    else get('previous').hidden = !frame.hidden;
+  } catch {
+    offerLatest('', []);
+    if (!closed) update('Cannot verify · Reopen from Fleet', false);
+    get('previous').hidden = true;
+  } finally {
+    get('check').disabled = false;
+  }
+}
+get('previous').onclick = show;
+get('check').onclick = check;
+get('stop').onclick = async () => {
+  closed = true;
+  get('stop').disabled = true;
+  get('previous').hidden = true;
+  try {
+    const res = await fetch('stop', { method: 'POST', headers: { 'X-Codewhale-Stop': '1' }, signal: AbortSignal.timeout(5000) });
+    if (!res.ok) throw Error();
+    frame.remove();
+    document.querySelector('.actions').hidden = true;
+    clearInterval(poll);
+    update('Preview stopped');
+  } catch {
+    closed = false;
+    get('stop').disabled = false;
+    update('Couldn’t confirm stop', false);
+  }
+};
+window.addEventListener('focus', check);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
+const poll = setInterval(() => { if (!document.hidden) check(); }, 8000);
+check();
+</script>
+</body>
+</html>

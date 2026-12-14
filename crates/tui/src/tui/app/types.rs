@@ -629,6 +629,10 @@ pub enum AppAction {
     },
     CoordinateFleet(Option<String>),
     EndFleetCoordination,
+    BuildFleetPreview(String),
+    ReviewFleetMission(codewhale_command_contract::fleet_lane::FleetReview),
+    FleetHistory(codewhale_command_contract::fleet_lane::FleetHistory),
+    ReopenFleetPreview,
     OpenFleetMissions,
     OpenFleetList,
     /// Open the `/fleet` roster — the saved-party view of the agent team.

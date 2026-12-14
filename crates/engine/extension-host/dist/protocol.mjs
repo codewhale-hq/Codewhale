@@ -217,7 +217,7 @@ var SHAPES = {
   PluginRouteDispatchParams: {
     strict: true,
     required: { owner: { ref: "OwnerRef" }, method: "string", path: "string", headers: { items: { ref: "PluginRouteHeaderWire" } }, deadline_ms: "uint" },
-    optional: { query: "string", body_base64: "string" }
+    optional: { model: "string", team_active_members: { items: "string" }, query: "string", session_id: "string", workspace: "string", body_base64: "string" }
   },
   PluginRouteHeaderWire: {
     strict: true,
@@ -282,7 +282,7 @@ var SHAPES = {
   ToolCallParams: {
     strict: false,
     required: { handle: "uint", call_id: "string", input: "json", deadline_ms: "uint" },
-    optional: { workspace: "string", ticket: "string", checkpoint_ticket: "string", question_ticket: "string", subagent_ticket: "string", broker_tickets: { items: { ref: "DshBrokerTicketWire" } }, caller_tools: { items: "string" }, session_id: "string", agent_id: "string", origin_turn_id: "string" }
+    optional: { workspace: "string", ticket: "string", checkpoint_ticket: "string", question_ticket: "string", subagent_ticket: "string", broker_tickets: { items: { ref: "DshBrokerTicketWire" } }, caller_tools: { items: "string" }, model: "string", team_active_members: { items: "string" }, team_roster_approved: "boolean", session_id: "string", agent_id: "string", origin_turn_id: "string" }
   },
   UnregisterParams: {
     strict: true,

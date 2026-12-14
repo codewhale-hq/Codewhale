@@ -37,6 +37,7 @@ pub mod docs_manifest;
 /// Guarded installation I/O reusing Engine's confined file primitives.
 mod doctor;
 mod doctor_fix;
+mod fleet_results;
 use codewhale_engine::fleet::executor::exec_stream_final_answer_excerpt;
 mod integrations;
 mod mcp_cli;
@@ -879,10 +880,71 @@ enum FleetCommand {
     Init,
     /// Create a run from a task spec and start the foreground manager loop
     Run(FleetRunArgs),
+    #[command(
+        about = "Preview a Fleet run's combined web files locally for up to 30 minutes. Press Ctrl+C to stop"
+    )]
+    Build {
+        #[arg(value_name = "RUN_ID")]
+        run_id: String,
+        #[arg(long, help = "Print the snapshot manifest without starting a server")]
+        check: bool,
+        #[arg(long, value_name = "FULL_ID", help = "Require this exact snapshot ID")]
+        expect: Option<String>,
+    },
     /// List durable fleet runs from this workspace's ledger
     List,
-    /// Show queued/running/completed/failed/stale fleet counts
-    Status,
+    #[command(about = "Show workspace totals or a mission's assignments, files and checks")]
+    Status(FleetReportArgs),
+    #[command(about = "Follow one mission for up to a minute, stopping when it settles")]
+    Watch {
+        #[arg(value_name = "RUN_ID")]
+        run_id: Option<String>,
+        #[arg(long, help = "Print the current snapshot and exit")]
+        once: bool,
+        #[arg(long, help = "Print one JSON object per changed snapshot")]
+        json: bool,
+    },
+    #[command(about = "Show active assignments, recorded worker load and token usage")]
+    Resources {
+        #[arg(value_name = "RUN_ID")]
+        run_id: Option<String>,
+        #[arg(long, help = "Print one JSON object")]
+        json: bool,
+    },
+    #[command(about = "Inspect recorded changes for a mission or one assignment")]
+    Changes(FleetReportArgs),
+    #[command(about = "Show configured checks and their latest results")]
+    Checks(FleetReportArgs),
+    #[command(about = "Remember a mission for this project")]
+    Select {
+        #[arg(value_name = "RUN_ID")]
+        run_id: String,
+    },
+    #[command(about = "List saved builds for this project or a specific mission")]
+    Builds {
+        #[arg(value_name = "RUN_ID")]
+        run_id: Option<String>,
+        #[arg(long, help = "Print build records as JSON")]
+        json: bool,
+    },
+    #[command(about = "Show files and differences between two saved builds")]
+    Compare {
+        #[arg(value_name = "BEFORE_FULL_ID")]
+        before: String,
+        #[arg(value_name = "AFTER_FULL_ID")]
+        after: String,
+        #[arg(long, help = "Print build comparison as JSON")]
+        json: bool,
+    },
+    #[command(
+        about = "Open a saved build locally without changing project files. Press Ctrl+C to stop"
+    )]
+    Restore {
+        #[arg(value_name = "FULL_ID")]
+        id: String,
+    },
+    #[command(about = "Recheck and open the selected mission's last prepared build")]
+    Reopen,
     /// Inspect one worker's status, heartbeat, latest event, and artifacts
     Inspect {
         /// Worker id printed by `codewhale fleet run`
@@ -924,6 +986,21 @@ enum FleetCommand {
     },
     /// Render a redacted fleet alert payload without sending it
     AlertDryRun(FleetAlertDryRunArgs),
+}
+
+#[derive(Args, Debug, Clone)]
+struct FleetReportArgs {
+    #[arg(long, help = "Print a JSON report for one mission")]
+    json: bool,
+    #[arg(value_name = "RUN_ID")]
+    run_id: Option<String>,
+    #[arg(long, value_name = "TASK_ID", help = "Show a single assignment")]
+    task: Option<String>,
+    #[arg(
+        long,
+        help = "Include assignment settings, attempts and session references"
+    )]
+    details: bool,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -2064,6 +2141,16 @@ enum McpCommand {
 #[must_use]
 pub fn mcp_subcommand_help() -> String {
     subcommand_help(McpCommand::augment_subcommands(clap::Command::new("mcp")))
+}
+
+#[must_use]
+pub fn fleet_command_surface() -> clap::Command {
+    FleetCommand::augment_subcommands(clap::Command::new("fleet"))
+}
+
+#[must_use]
+pub fn fleet_subcommand_help() -> String {
+    subcommand_help(fleet_command_surface())
 }
 
 #[must_use]
@@ -3956,6 +4043,28 @@ fn run_eval(args: EvalArgs) -> Result<()> {
     }
 }
 
+async fn prepare_fleet_build(
+    workspace: PathBuf,
+    run_id: String,
+    expected: Option<String>,
+    serve: bool,
+) -> Result<codewhale_app_server::fleet_preview::Preview> {
+    let preview =
+        codewhale_app_server::fleet_preview::prepare(workspace.clone(), run_id, expected, serve)
+            .await
+            .map_err(|error| {
+                anyhow!(
+                    "{}",
+                    codewhale_lane::control::sanitize_label(
+                        &format!("{error:#}"),
+                        codewhale_lane::control::MAX_DETAIL_LINE_CHARS,
+                    )
+                )
+            })?;
+    fleet_results::remember_build(workspace, &preview).await;
+    Ok(preview)
+}
+
 async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -> Result<()> {
     use codewhale_engine::fleet::alerts::{
         FleetAlertAdapterConfig, FleetAlertConfig, FleetAlertDispatcher, FleetAlertEvent,
@@ -4074,6 +4183,117 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
         }
     }
 
+    use codewhale_command_contract::fleet_lane::{FleetHistory, FleetReview, FleetReviewKind};
+    let history = match &args.command {
+        FleetCommand::Builds { run_id, json } => Some(FleetHistory::Builds {
+            run_id: run_id.clone(),
+            json: *json,
+        }),
+        FleetCommand::Compare {
+            before,
+            after,
+            json,
+        } => Some(FleetHistory::Compare {
+            before: before.clone(),
+            after: after.clone(),
+            json: *json,
+        }),
+        FleetCommand::Restore { id } => Some(FleetHistory::Restore { id: id.clone() }),
+        _ => None,
+    };
+    if let Some(request) = history {
+        return fleet_results::print_history(workspace.to_path_buf(), request).await;
+    }
+    let report = |kind, args: &FleetReportArgs| FleetReview {
+        kind,
+        run_id: args.run_id.clone(),
+        task: args.task.clone(),
+        details: args.details,
+    };
+    let query = match &args.command {
+        FleetCommand::Status(params)
+            if params.run_id.is_some()
+                || params.task.is_some()
+                || params.details
+                || params.json =>
+        {
+            Some(report(FleetReviewKind::Status, params))
+        }
+        FleetCommand::Changes(params) => Some(report(FleetReviewKind::Changes, params)),
+        FleetCommand::Watch { run_id, .. } | FleetCommand::Resources { run_id, .. } => {
+            Some(FleetReview {
+                run_id: run_id.clone(),
+                kind: if matches!(args.command, FleetCommand::Watch { .. }) {
+                    FleetReviewKind::Watch
+                } else {
+                    FleetReviewKind::Resources
+                },
+                task: None,
+                details: false,
+            })
+        }
+        FleetCommand::Checks(params) => Some(report(FleetReviewKind::Checks, params)),
+        FleetCommand::Select { run_id } => Some(FleetReview {
+            run_id: Some(run_id.clone()),
+            kind: FleetReviewKind::Select,
+            task: None,
+            details: false,
+        }),
+        _ => None,
+    };
+    if let Some(request) = query {
+        let json = match &args.command {
+            FleetCommand::Watch { json, .. } | FleetCommand::Resources { json, .. } => *json,
+            FleetCommand::Status(params)
+            | FleetCommand::Changes(params)
+            | FleetCommand::Checks(params) => params.json,
+            _ => false,
+        };
+        let watch = matches!(args.command, FleetCommand::Watch { once: false, .. });
+        return fleet_results::print_reports(workspace, request, json, watch).await;
+    }
+    if matches!(args.command, FleetCommand::Reopen) {
+        let preview =
+            fleet_results::reopen(workspace.to_path_buf(), codewhale_localization::Locale::En)
+                .await?;
+        println!("{}", preview.summary());
+        io::stdout().flush()?;
+        preview.wait_until_closed().await;
+        return Ok(());
+    }
+
+    if let FleetCommand::Build {
+        run_id,
+        check,
+        expect,
+    } = args.command
+    {
+        let preview = prepare_fleet_build(workspace.to_path_buf(), run_id, expect, !check).await?;
+        println!("{}", preview.summary());
+        if check {
+            for task in &preview.tasks {
+                println!("  · {}", codewhale_lane::control::sanitize_label(task, 120));
+            }
+        } else {
+            io::stdout().flush()?;
+            preview.wait_until_closed().await;
+        }
+        return Ok(());
+    }
+
+    if matches!(&args.command, FleetCommand::Run(run) if !run.check)
+        || matches!(
+            &args.command,
+            FleetCommand::Init | FleetCommand::Restart { .. } | FleetCommand::Resume { .. }
+        )
+    {
+        let project = workspace.to_path_buf();
+        codewhale_runtime::runtime_control::owner_work(move || {
+            FleetManager::require_workspace_trust(&project)
+        })
+        .await?;
+    }
+
     let run_document = if let FleetCommand::Run(run_args) = &args.command {
         let path = run_args.task_spec.clone();
         let owned_workspace = workspace.to_path_buf();
@@ -4143,7 +4363,7 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
     // conjures the store it is reporting on (#4022).
     if let Some(operation) = match &args.command {
         FleetCommand::List => Some(ControlOperation::FleetList),
-        FleetCommand::Status => Some(ControlOperation::FleetStatus),
+        FleetCommand::Status(_) => Some(ControlOperation::FleetStatus),
         FleetCommand::Interrupt { .. } => Some(ControlOperation::FleetInterrupt),
         FleetCommand::Resume { .. } => Some(ControlOperation::FleetResume),
         _ => None,
@@ -4186,6 +4406,16 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
     })
     .await?;
     match args.command {
+        FleetCommand::Builds { .. }
+        | FleetCommand::Compare { .. }
+        | FleetCommand::Restore { .. }
+        | FleetCommand::Watch { .. }
+        | FleetCommand::Resources { .. }
+        | FleetCommand::Changes(_)
+        | FleetCommand::Checks(_)
+        | FleetCommand::Select { .. }
+        | FleetCommand::Reopen
+        | FleetCommand::Build { .. } => unreachable!("handled before opening the Fleet manager"),
         FleetCommand::Init => {
             println!("Fleet ledger: {}", manager.ledger_path().display());
             Ok(())
@@ -4244,7 +4474,7 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
             ControlOperation::FleetList,
             None,
         )),
-        FleetCommand::Status => emit_fleet_receipt(&fleet_control::execute_fleet_control_with(
+        FleetCommand::Status(_) => emit_fleet_receipt(&fleet_control::execute_fleet_control_with(
             ControlSurface::Cli,
             workspace,
             fleet_context,
@@ -23614,6 +23844,115 @@ mod private_listing_tests {
         assert!(!url.contains("url-s10-synthetic"));
         assert!(!url.contains("query-s10-synthetic"));
         assert!(url.contains("team=core"));
+    }
+}
+
+#[test]
+fn fleet_report_cli_keeps_task_scope_and_saved_build_identifiers() {
+    let parse = |args: &[&str]| {
+        let cli = Cli::try_parse_from(
+            ["codewhale", "fleet"]
+                .into_iter()
+                .chain(args.iter().copied()),
+        )
+        .unwrap();
+        let Some(Commands::Fleet(FleetArgs { command })) = cli.command else {
+            panic!("expected fleet");
+        };
+        command
+    };
+    assert!(matches!(
+        parse(&["status"]),
+        FleetCommand::Status(FleetReportArgs {
+            run_id: None,
+            task: None,
+            json: false,
+            details: false
+        })
+    ));
+    for verb in ["status", "changes", "checks"] {
+        let args = parse(&[
+            verb,
+            "fleet-0123",
+            "--task",
+            "layout",
+            "--details",
+            "--json",
+        ]);
+        let (FleetCommand::Status(p) | FleetCommand::Changes(p) | FleetCommand::Checks(p)) = args
+        else {
+            panic!("expected mission report")
+        };
+        assert_eq!(p.run_id.as_deref(), Some("fleet-0123"));
+        assert_eq!(p.task.as_deref(), Some("layout"));
+        assert!(p.details && p.json);
+    }
+    let id = "a".repeat(64);
+    assert!(matches!(parse(&["restore",&id]),FleetCommand::Restore{id:actual} if actual==id));
+    assert!(
+        matches!(parse(&["compare",&id,&id,"--json"]),FleetCommand::Compare{before,after,json:true} if before==id && after==id)
+    );
+    assert!(matches!(
+        parse(&["builds", "--json"]),
+        FleetCommand::Builds {
+            run_id: None,
+            json: true
+        }
+    ));
+    assert!(matches!(
+        parse(&["watch", "--once", "--json"]),
+        FleetCommand::Watch {
+            once: true,
+            json: true,
+            ..
+        }
+    ));
+    assert!(matches!(
+        parse(&["resources", "--json"]),
+        FleetCommand::Resources { json: true, .. }
+    ));
+    assert!(matches!(parse(&["reopen"]), FleetCommand::Reopen));
+    for invalid in [
+        &["select"][..],
+        &["changes", "--task"],
+        &["watch", "--details"],
+        &["restore", "--json"],
+    ] {
+        assert!(
+            Cli::try_parse_from(
+                ["codewhale", "fleet"]
+                    .into_iter()
+                    .chain(invalid.iter().copied())
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn fleet_build_cli_requires_a_run_and_keeps_snapshot_options() {
+    assert!(Cli::try_parse_from(["codewhale", "fleet", "build"]).is_err());
+    let expected = "a".repeat(64);
+    for check in [false, true] {
+        let mut args = vec!["codewhale", "fleet", "build", "fleet-01234567"];
+        if check {
+            args.extend(["--check", "--expect", expected.as_str()]);
+        }
+        let cli = Cli::try_parse_from(args).expect("fleet build");
+        let Some(Commands::Fleet(FleetArgs {
+            command:
+                FleetCommand::Build {
+                    run_id,
+                    check: actual,
+                    expect,
+                },
+        })) = cli.command
+        else {
+            panic!("expected fleet build");
+        };
+        assert_eq!(run_id, "fleet-01234567");
+        assert_eq!(actual, check);
+        assert_eq!(expect.as_deref(), check.then_some(expected.as_str()));
     }
 }
 

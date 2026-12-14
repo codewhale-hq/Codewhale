@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "640902d17a5e3afe7185c5ee8ff9b093f2f53795ed9c087b765f4aa6e6029ca0"
+    "sha256": "50cb2f5efe3ff23109197005a2b7e6223a1668cdc560644286f2de1cbceec2dc"
   },
   "features": [
     {
@@ -500,7 +500,7 @@
     {
       "id": "fleet",
       "name": "Fleet",
-      "summary": "The current agent coordinates workers in Fleet mode. Inspect missions, receipts and the team roster separately.",
+      "summary": "Coordinate workers in Fleet mode, review per-attempt changes and checks, watch progress, and preview local web builds.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",

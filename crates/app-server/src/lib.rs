@@ -4,6 +4,7 @@
 pub mod acp_server;
 pub mod eval;
 pub mod exec_agent;
+pub mod fleet_preview;
 pub mod mcp_server;
 pub mod remote_control;
 pub mod remote_setup;

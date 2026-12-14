@@ -1,8 +1,54 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
+import type { OwnerRecord, ToolInvocation } from '../root.ts'
+import { teamStateRequest } from './webserver.ts'
 import { Service } from '@deepseek-ai/cordis'
 import { ErrorCode } from '../protocol.ts'
 import { RpcError } from '../rpc.ts'
 import { PERSONA_PREFIX_SECTION } from './dsh-message-compat.js'
 import type { AdapterHost, DshAdapter } from './adapters.ts'
+
+export function teamStorageWorkspace(owner: OwnerRecord, workspace: string) {
+  if (!owner.bundledFirstParty || !owner.dataDir || !isAbsolute(owner.dataDir) || !isAbsolute(workspace)) {
+    throw new RpcError(ErrorCode.NotAvailable, 'Agent Teams requires a private data directory and an absolute workspace')
+  }
+  return join(owner.dataDir, 'workspaces', createHash('sha256').update(workspace).digest('hex'))
+}
+
+const MEMBER_LABEL = /^agent-teams:[^:]+:.+$/
+
+function memberRecordPath(owner: OwnerRecord, id: string) {
+  if (!owner.bundledFirstParty || !owner.dataDir || !isAbsolute(owner.dataDir)) return undefined
+  return join(owner.dataDir, 'members', `${createHash('sha256').update(id).digest('hex')}.json`)
+}
+
+function rememberMember(owner: OwnerRecord, id: string, session: { header: { parentSession: string, cwd: string } }, label: string, denied: Set<string>) {
+  const path = memberRecordPath(owner, id)
+  if (!path) return
+  mkdirSync(join(path, '..'), { recursive: true })
+  writeFileSync(path, JSON.stringify({ id, label, denied: [...denied], parentSession: session.header.parentSession, cwd: session.header.cwd }))
+}
+
+function forgetMember(owner: OwnerRecord, id: string) {
+  const path = memberRecordPath(owner, id)
+  if (path) rmSync(path, { force: true })
+}
+
+function rememberedMember(owner: OwnerRecord, id: string, parent: any) {
+  const path = memberRecordPath(owner, id)
+  if (!path) return undefined
+  let record: any
+  try { record = JSON.parse(readFileSync(path, 'utf8')) }
+  catch { return undefined }
+  if (!record || record.id !== id || typeof record.label !== 'string' || !MEMBER_LABEL.test(record.label)
+    || record.parentSession !== parent?.id || record.cwd !== parent?.session?.header?.cwd) return undefined
+  if (record.denied !== undefined && (!Array.isArray(record.denied)
+    || record.denied.some((tool: unknown) => typeof tool !== 'string' || !tool))) {
+    throw new RpcError(ErrorCode.NotAvailable, 'Cannot restore the saved team member permissions')
+  }
+  return { label: record.label as string, denied: (record.denied ?? []) as string[] }
+}
 
 export const HOST_PROMPT_QUEUE = Symbol.for('dsh.subagent.queuePrompt')
 export const HOST_PROMPT_DELIVER = Symbol.for('dsh.subagent.deliverPrompt')
@@ -59,6 +105,7 @@ async function deliverSubagentPrompt(
   content: unknown,
   mode: 'queue' | 'steer' | 'followup' | 'message',
   signal?: unknown,
+  restart?: (request: Record<string, unknown>, denied: string[]) => Promise<{ messageId: string }>,
 ): Promise<string> {
   const owner = host.ownerOf(ctx)
   const id = checkChildId(childId)
@@ -74,8 +121,23 @@ async function deliverSubagentPrompt(
   if (invocation.delegated || invocation.subagentTicket === undefined) {
     throw new RpcError(ErrorCode.NotAvailable, 'child delivery is only available to a root tool invocation')
   }
+  assertChildParent(invocation, id)
+  const child = children.get(invocation.owner)?.get(id)
+  const assignment = child && assignmentId(prompt)
+  if (assignment && child?.openAttempt) {
+    throw new RpcError(ErrorCode.Refused, 'Reassign the unfinished task before starting another attempt')
+  }
   const combined = signal === undefined ? invocation.signal : AbortSignal.any([invocation.signal, signal])
   combined.throwIfAborted()
+  const saved = !child && restart ? rememberedMember(invocation.owner, id, invocation.agent) : undefined
+  if (saved && restart) {
+    const activation = await restart({
+      provider: 'spawn', label: saved.label, childId: id, delivery: 'parent',
+      request: { parent: invocation.agent, prompt: content },
+      ...(signal === undefined ? {} : { signal }),
+    }, saved.denied)
+    return activation.messageId
+  }
   const receipt = await host.rpc.request<any>('subagent/prompt', {
     owner: invocation.owner.ref,
     ticket: invocation.subagentTicket,
@@ -86,44 +148,204 @@ async function deliverSubagentPrompt(
   if (receipt === null || typeof receipt !== 'object' || typeof receipt.message_id !== 'string') {
     throw new RpcError(ErrorCode.Internal, 'invalid subagent prompt receipt')
   }
+  if (child) child.stopped = false
+  if (child && assignment) child.openAttempt = assignment
+  if (child) trackTeamMail(child, prompt)
+  activeFor(invocation).add(id)
   return receipt.message_id
 }
 
+type ChildSetup = (childCtx: any) => () => void
+type PreStep = (payload: any, next: () => Promise<any>) => Promise<any>
+function assignmentId(prompt: string) {
+  if (!prompt.startsWith('AgentTeams automatic task assignment from the shared task list.')) return undefined
+  const id = [...prompt.matchAll(/^Attempt id: (\S+)$/gm)].at(-1)?.[1]
+  if (!id) throw new RpcError(ErrorCode.InvalidParams, 'Team task is missing its attempt ID')
+  return id
+}
+
+export function recordTeamAttempt(owner: OwnerRecord, id: string, result: unknown) {
+  const child = children.get(owner)?.get(id)
+  if (!child || child.stopped || !result || typeof result !== 'object' || !('status' in result)
+    || !('attempt_id' in result) || typeof result.attempt_id !== 'string') return
+  if (result.status === 'claimed' || result.status === 'in_progress') {
+    child.openAttempt = result.attempt_id
+  } else if (result.attempt_id === child.openAttempt
+    && (result.status === 'completed' || result.status === 'failed' || result.status === 'cancelled')) {
+    child.openAttempt = undefined
+  }
+}
+
+function trackTeamMail(child: ChildRecord, prompt: string) {
+  if (prompt.startsWith('AgentTeams inbox receipt: ')) child.mail.add(prompt)
+}
+
+export function teamMailForStep(owner: OwnerRecord, id: string) {
+  const child = children.get(owner)?.get(id)
+  if (!child?.mail.size) return undefined
+  const mail = [...child.mail]
+  const messages = mail.map(text => ({
+    role: 'user', source: { kind: 'agent-teams' }, content: [{ type: 'text', text }],
+  }))
+  return {
+    messages,
+    discard() {
+      for (const prompt of mail) child.mail.delete(prompt)
+    },
+    acknowledgeStatus(value: unknown) {
+      if (!value || typeof value !== 'object' || !('member_inbox' in value) || !Array.isArray(value.member_inbox)) return
+      for (const message of value.member_inbox) {
+        if (!message || typeof message.from !== 'string' || typeof message.content !== 'string') continue
+        const match = mail.find(prompt => {
+          if (!child.mail.has(prompt)) return false
+          const body = prompt.slice(prompt.indexOf('\n\n') + 2)
+          const sender = 'AgentTeams message from ' + message.from
+          const split = body.indexOf('\n\n')
+          return (body.startsWith(sender + ':') || body.startsWith(sender + ' for task '))
+            && split >= 0 && body.slice(split + 2) === message.content
+        })
+        if (match) child.mail.delete(match)
+      }
+    },
+    admitted(decision: unknown[]) {
+      if (decision.length !== mail.length) return false
+      if (!messages.every((message, i) => {
+        if (decision[i] === message) return false
+        const body = (decision[i] as typeof message | undefined)?.content
+        const prompt = mail[i]!
+        const separator = prompt.indexOf('\n\n')
+        return separator >= 0 && body?.length === 1 && body[0]?.type === 'text'
+          && body[0].text === prompt.slice(separator + 2)
+      })) return false
+      this.discard()
+      return true
+    },
+  }
+}
+
+type ChildRecord = {
+  mail: Set<string>
+  stopped: boolean
+  openAttempt: string | undefined
+  session: ReturnType<typeof memberSession>
+  steps: Set<PreStep>
+  disposers: Set<() => void>
+}
+const children = new WeakMap<OwnerRecord, Map<string, ChildRecord>>()
+const BUNDLED_SETUP = Symbol('bundledSetup')
+const activeMembers = new WeakMap<ToolInvocation, Set<string>>()
+
+function activeFor(invocation: ToolInvocation) {
+  let active = activeMembers.get(invocation)
+  if (!active) {
+    active = new Set(invocation.teamActiveMembers)
+    activeMembers.set(invocation, active)
+  }
+  return active
+}
+
+function memberSession(parent: any, id: string, label: string) {
+  const { cwd, version } = parent.session.header
+  const config = Object.freeze({ ...parent.options })
+  const data = Object.freeze({ mode: 'continuable', label, agentProvider: config.provider, agentModel: config.model })
+  const events = Object.freeze([Object.freeze({ type: 'subagent/start', data })])
+  const header = Object.freeze({ id, parentSession: parent.id, origin: 'subagent', delegationDepth: 1, cwd, version })
+  return Object.freeze({ id, header, events, ownEvents: () => events, requestHeader: () => ({ ...header, config }) })
+}
+
+export function bundledChildSession(owner: OwnerRecord, id: string) {
+  return children.get(owner)?.get(id)?.session
+}
+
+function assertChildParent(invocation: ToolInvocation, id: string) {
+  const session = bundledChildSession(invocation.owner, id)
+  const parent = invocation.agent as any
+  if (session && (session.header.parentSession !== parent.id || session.header.cwd !== parent.session.header.cwd)) {
+    throw new RpcError(ErrorCode.NotAvailable, 'team member belongs to another captain or workspace')
+  }
+}
+
+export async function runBundledPreStep(
+  owner: OwnerRecord,
+  payload: { agent: { id: string }, messages: unknown[], turn: string, signal: AbortSignal },
+  next: () => Promise<any>,
+): Promise<any> {
+  const child = children.get(owner)?.get(payload.agent.id)
+  if (!child || child.steps.size === 0) return { kind: 'reject' }
+  const steps = child.steps.values()
+  async function advance(): Promise<any> {
+    payload.signal.throwIfAborted()
+    if (children.get(owner)?.get(payload.agent.id) !== child) return { kind: 'reject' }
+    const step = steps.next()
+    return step.done ? next() : step.value(payload, advance)
+  }
+  return advance()
+}
+
+function retireChild(owner: OwnerRecord, id: string, forget = true) {
+  if (forget) forgetMember(owner, id)
+  const child = children.get(owner)?.get(id)
+  if (!child) return
+  children.get(owner)!.delete(id)
+  for (const dispose of child.disposers) dispose()
+}
+
+export function clearCaptainChildrenState(owner: OwnerRecord, captain: string, cwd: string) {
+  const records = children.get(owner)
+  if (!records) return
+  for (const child of records.values()) {
+    if (child.session.header.parentSession === captain && child.session.header.cwd === cwd) {
+      child.stopped = true
+      child.openAttempt = undefined
+      child.mail.clear()
+    }
+  }
+}
+
+export function retireCaptainChildren(owner: OwnerRecord, captain: string, cwd: string) {
+  const records = children.get(owner)
+  if (!records) return
+  for (const [id, child] of [...records.entries()]) {
+    if (child.session.header.parentSession === captain && child.session.header.cwd === cwd) {
+      retireChild(owner, id)
+    }
+  }
+}
+
 export function createBundledSubagentsView(host: AdapterHost, base: any, ctx: any): Record<PropertyKey, unknown> {
+  const setups = new Set<ChildSetup>()
+  const startActivation = (request: any, denied?: string[]) => base.startActivation.call({ ctx, [BUNDLED_SETUP]: setups }, request, denied)
+  const provider = Object.freeze({ ...SPAWN_PROVIDER, prepareContinuable: startActivation })
+  const providers = Object.freeze(['spawn'])
   return {
     getProvider(name: unknown) {
-      return base.getProvider(name)
+      return name === 'spawn' ? provider : undefined
     },
-    listProviders() {
-      return base.listProviders()
-    },
-    startActivation(request: any) {
-      return base.startActivation.call({ ctx }, request)
-    },
+    listProviders() { return providers },
+    list() { return providers },
+    startActivation,
     async followup(parent: unknown, childId: unknown, content: unknown, options?: { signal?: AbortSignal }) {
-      return deliverSubagentPrompt(host, ctx, parent, childId, content, 'followup', options?.signal)
+      return deliverSubagentPrompt(host, ctx, parent, childId, content, 'followup', options?.signal, startActivation)
     },
     async sendMessage(sender: unknown, targetId: unknown, content: unknown, options?: { signal?: AbortSignal }) {
-      return deliverSubagentPrompt(host, ctx, sender, targetId, content, 'message', options?.signal)
+      return deliverSubagentPrompt(host, ctx, sender, targetId, content, 'message', options?.signal, startActivation)
     },
     async [HOST_PROMPT_QUEUE](parent: unknown, childId: unknown, content: unknown, _source: unknown, signal?: AbortSignal) {
-      return deliverSubagentPrompt(host, ctx, parent, childId, content, 'queue', signal)
+      return deliverSubagentPrompt(host, ctx, parent, childId, content, 'queue', signal, startActivation)
     },
     async [HOST_PROMPT_DELIVER](parent: unknown, childId: unknown, content: unknown, _source: unknown, signal?: AbortSignal, delivery?: unknown) {
       const mode = delivery === 'steer' ? 'steer' : 'queue'
-      return deliverSubagentPrompt(host, ctx, parent, childId, content, mode, signal)
+      return deliverSubagentPrompt(host, ctx, parent, childId, content, mode, signal, startActivation)
     },
-    registerContinuableSetup(setup: (childCtx: any) => () => void) {
+    registerContinuableSetup(setup: ChildSetup) {
       const owner = host.ownerOf(ctx)
-      if (!owner) throw new RpcError(ErrorCode.NotAvailable, 'registerContinuableSetup requires an active plugin owner')
-      return ctx.on('agent/created', (payload: any) => {
-        const agent = payload?.agent
-        if (!agent?.ctx) return undefined
-        const childCtx = Object.create(agent.ctx, {
-          agent: { value: agent, enumerable: true },
-        })
-        return setup(childCtx)
-      })
+      if (!owner?.bundledFirstParty) throw new RpcError(ErrorCode.NotAvailable, 'registerContinuableSetup requires a bundled plugin owner')
+      if (typeof setup !== 'function') throw new RpcError(ErrorCode.InvalidParams, 'expected a continuable setup function')
+      setups.add(setup)
+      return () => {
+        setups.delete(setup)
+        for (const id of [...(children.get(owner)?.keys() ?? [])]) retireChild(owner, id, false)
+      }
     },
     async drainChildren(parent: unknown, ids: unknown) {
       const owner = host.ownerOf(ctx)
@@ -132,17 +354,38 @@ export function createBundledSubagentsView(host: AdapterHost, base: any, ctx: an
         throw new RpcError(ErrorCode.NotAvailable, 'drainChildren requires the exact live calling agent as parent')
       }
       if (invocation.owner !== owner) throw new RpcError(ErrorCode.NotAvailable, 'subagents service owner is no longer current')
+      if (invocation.teamControl?.action === 'halt' && parent === invocation.agent && Array.isArray(ids)) {
+        const checked = ids.map(checkChildId)
+        invocation.teamControl.drain(checked)
+        for (const childId of checked) {
+          const child = children.get(invocation.owner)?.get(childId)
+          if (child) {
+            child.stopped = true
+            child.openAttempt = undefined
+            child.mail.clear()
+          }
+        }
+        return
+      }
       if (invocation.delegated || invocation.subagentTicket === undefined) {
         throw new RpcError(ErrorCode.NotAvailable, 'drainChildren is only available to a root tool invocation')
       }
       if (!Array.isArray(ids)) throw new RpcError(ErrorCode.InvalidParams, 'ids must be an array')
       for (const rawId of ids) {
         const childId = checkChildId(rawId)
-        await host.rpc.request('subagent/dispose', {
+        assertChildParent(invocation, childId)
+        const receipt = await host.rpc.request<{ retained?: boolean }>('subagent/dispose', {
           owner: invocation.owner.ref,
           ticket: invocation.subagentTicket,
           child_id: childId,
         }, invocation.signal)
+        activeFor(invocation).delete(childId)
+        const child = children.get(invocation.owner)?.get(childId)
+        if (!receipt?.retained) retireChild(invocation.owner, childId)
+        else if (child) {
+          child.openAttempt = undefined
+          child.mail.clear()
+        }
       }
     },
     drainContinuableChildren(this: any, parent: unknown, ids: unknown) {
@@ -160,16 +403,17 @@ function defineSubagents(host: AdapterHost): new (ctx: any) => Service {
       return undefined
     }
     listProviders() { return Object.freeze(['spawn', 'fork']) }
-    async startActivation(request: any) {
+    async startActivation(request: any, savedDenied?: string[]) {
       const owner = host.ownerOf(this.ctx)
       const input = plain(request, ['provider', 'label', 'childId', 'request', 'signal', 'delivery'], 'activation')
       if (input.provider !== 'spawn' && input.provider !== 'fork') throw new RpcError(ErrorCode.NotAvailable, 'only the spawn and fork providers are available')
       const spawn = plain(input.request, ['parent', 'prompt', 'agentOptions'], 'spawn request')
-      const options = spawn.agentOptions === undefined ? {} : plain(spawn.agentOptions, ['model'], 'agentOptions')
+      const setups: Set<ChildSetup> | undefined = (this as any)[BUNDLED_SETUP]
+      const options = spawn.agentOptions === undefined ? {} : plain(spawn.agentOptions, setups ? ['model', 'provider', 'reasoningEffort'] : ['model'], 'agentOptions')
       if (options.model !== undefined && typeof options.model !== 'string') throw new RpcError(ErrorCode.InvalidParams, 'agentOptions.model must be a string')
       const delivery = input.delivery === undefined ? 'parent' : input.delivery
       if (delivery !== 'caller' && delivery !== 'parent') throw new RpcError(ErrorCode.InvalidParams, 'delivery must be caller or parent')
-      const childId = checkChildId(input.childId)
+      const childId = checkChildId(setups && input.childId === undefined ? randomUUID() : input.childId)
       const prompt = promptText(spawn.prompt)
       if (input.signal !== undefined && !(input.signal instanceof AbortSignal)) throw new RpcError(ErrorCode.InvalidParams, 'signal must be an AbortSignal')
       const invocation = host.liveInvocation(this.ctx)
@@ -180,13 +424,39 @@ function defineSubagents(host: AdapterHost): new (ctx: any) => Service {
       if (invocation.delegated || invocation.subagentTicket === undefined) throw new RpcError(ErrorCode.NotAvailable, 'child agents are only available to a root tool invocation')
       const signal = input.signal === undefined ? invocation.signal : AbortSignal.any([invocation.signal, input.signal as AbortSignal])
       signal.throwIfAborted()
+      let member: ChildRecord | undefined
+      if (setups) {
+        const parent = invocation.agent as any
+        if (!owner?.bundledFirstParty || input.provider !== 'spawn' || delivery !== 'parent'
+          || typeof input.label !== 'string' || !MEMBER_LABEL.test(input.label)) {
+          throw new RpcError(ErrorCode.NotAvailable, 'expected a bundled Agent Teams spawn with parent delivery')
+        }
+        if (Object.keys(options).some(key => options[key] !== parent.options?.[key])) {
+          throw new RpcError(ErrorCode.NotAvailable, 'team members must use the approved parent model route')
+        }
+        if (children.get(owner)?.has(childId)) throw new RpcError(ErrorCode.InvalidParams, 'member already exists')
+        member = { mail: new Set(), stopped: false, openAttempt: assignmentId(prompt), session: memberSession(parent, childId, input.label), steps: new Set(), disposers: new Set() }
+        trackTeamMail(member, prompt)
+      }
       let persona: string | undefined
       const denied = new Set<string>()
       let open = true
       const sealed = () => { if (!open) throw new RpcError(ErrorCode.NotAvailable, 'the child creation window has closed') }
       const child = Object.freeze({
         id: childId,
+        ...(member && { session: member.session }),
         ctx: Object.freeze({
+          ...(member && {
+            on(name: string, callback: PreStep) {
+              sealed()
+              if (name !== 'agent/pre-step') {
+                if (['agent/error', 'agent/request-error', 'session/event'].includes(name)) return () => undefined
+                throw new RpcError(ErrorCode.NotAvailable, 'unsupported child lifecycle event')
+              }
+              member!.steps.add(callback)
+              return () => member!.steps.delete(callback)
+            },
+          }),
           systemPrompt: Object.freeze({
             getSectionOrder(name: unknown) {
               sealed()
@@ -223,24 +493,45 @@ function defineSubagents(host: AdapterHost): new (ctx: any) => Service {
       const listeners = (((this.ctx as any).root?.events?._hooks?.['agent/created']) ?? [])
         .filter((hook: any) => !hook.global && hook.ctx !== undefined && host.ownerOf(hook.ctx) === owner)
         .map((hook: any) => hook.callback)
-      try {
-        await Promise.all(listeners.map(async (callback: Function) => callback({ agent: child })))
-      } finally {
-        open = false
-      }
-      signal.throwIfAborted()
       const call = invocation
       const rpc = (method: string, params: Record<string, unknown>, abort: AbortSignal) =>
         host.rpc.request<any>(method, { owner: call.owner.ref, ticket: call.subagentTicket, child_id: childId, ...params }, abort)
-      const started = await rpc('subagent/start', {
-        prompt,
-        ...(options.model === undefined ? {} : { model: options.model }),
-        ...(persona === undefined ? {} : { persona }),
-        denied_tools: [...denied],
-        delivery,
-      }, signal)
-      if (started === null || typeof started !== 'object' || started.child_id !== childId || typeof started.message_id !== 'string') {
-        throw new RpcError(ErrorCode.Internal, 'invalid child activation receipt')
+      let started
+      try {
+        if (member && setups) {
+          const records = children.get(call.owner) ?? new Map<string, ChildRecord>()
+          children.set(call.owner, records)
+          records.set(childId, member)
+          const childCtx = Object.create(child.ctx, { agent: { value: child, enumerable: true } })
+          for (const setup of setups) member.disposers.add(setup(childCtx))
+          if (!persona || !denied.size || !member.steps.size) {
+            throw new RpcError(ErrorCode.NotAvailable, 'Agent Teams did not install the required member policy')
+          }
+          for (const tool of savedDenied ?? []) denied.add(tool)
+          denied.add('agent')
+        }
+        await Promise.all(listeners.map(async (callback: Function) => callback({ agent: child })))
+        open = false
+        signal.throwIfAborted()
+        started = await rpc('subagent/start', {
+          prompt,
+          ...(member || options.model === undefined ? {} : { model: options.model }),
+          ...(persona === undefined ? {} : { persona }),
+          denied_tools: [...denied],
+          delivery,
+        }, signal)
+        if (started === null || typeof started !== 'object' || started.child_id !== childId || typeof started.message_id !== 'string') {
+          throw new RpcError(ErrorCode.Internal, 'invalid child activation receipt')
+        }
+      } catch (error) {
+        if (member) retireChild(call.owner, childId, false)
+        throw error
+      } finally {
+        open = false
+      }
+      if (member) {
+        rememberMember(call.owner, childId, member.session, input.label as string, denied)
+        activeFor(call).add(childId)
       }
       let result: Promise<unknown> | undefined
       let disposed: Promise<void> | undefined
@@ -261,7 +552,7 @@ function defineSubagents(host: AdapterHost): new (ctx: any) => Service {
           return result
         },
         dispose() {
-          disposed ??= rpc('subagent/dispose', {}, call.signal).then(() => undefined)
+          disposed ??= rpc('subagent/dispose', {}, call.signal).then(() => { if (member) retireChild(call.owner, childId) })
           return disposed
         },
       })
@@ -280,8 +571,24 @@ function defineAgents(host: AdapterHost): new (ctx: any) => Service {
     }
     get(id: unknown) {
       const invocation = host.liveInvocation(this.ctx)
-      if (typeof id === 'string' && invocation?.agent && (invocation.agent as any).id === id) {
-        return invocation.agent
+      if (typeof id !== 'string') return undefined
+      if (!invocation?.agent) {
+        const request = teamStateRequest(host.ownerOf(this.ctx))
+        if (!request?.active.has(id)) return undefined
+        const member = bundledChildSession(request.owner, id)
+        if (member?.header.parentSession === request.captain
+          && member.header.cwd === teamStorageWorkspace(request.owner, request.workspace)) {
+          return Object.freeze({ id, status: 'running' })
+        }
+        return undefined
+      }
+      const agent = invocation.agent as any
+      if (agent.id === id) return invocation.agent
+      if (!invocation.delegated && invocation.owner.bundledFirstParty && activeFor(invocation).has(id)) {
+        const session = bundledChildSession(invocation.owner, id)
+        if (session?.header.parentSession === agent.id && session?.header.cwd === agent.session.header.cwd) {
+          return Object.freeze({ id, session, status: 'running' })
+        }
       }
       return undefined
     }

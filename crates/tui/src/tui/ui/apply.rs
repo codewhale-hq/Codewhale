@@ -3148,6 +3148,26 @@ async fn apply_command_result_inner(
                     StatusToastLevel::Info,
                 );
             }
+            AppAction::FleetHistory(query) => {
+                start_fleet_review(
+                    app,
+                    engine_handle,
+                    crate::fleet_results::Request::History(query),
+                );
+            }
+            AppAction::ReviewFleetMission(query) => {
+                start_fleet_review(
+                    app,
+                    engine_handle,
+                    crate::fleet_results::Request::Mission(query),
+                );
+            }
+            AppAction::ReopenFleetPreview => {
+                launch_fleet_preview(app, engine_handle, None);
+            }
+            AppAction::BuildFleetPreview(run_id) => {
+                start_fleet_preview(app, engine_handle, run_id);
+            }
             AppAction::OpenFleetMissions => {
                 if app.view_stack.top_kind() != Some(ModalKind::FleetMissions) {
                     app.view_stack

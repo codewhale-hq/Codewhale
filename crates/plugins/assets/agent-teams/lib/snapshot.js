@@ -70,6 +70,7 @@ export async function assembleTeamSnapshot(ctx, stateRoot, workspace, state, opt
             model: member.model?.trim() ?? '',
             reasoningEffort: member.reasoningEffort?.trim() ?? '',
             ...includePlanText ? { executionPrompt: member.executionPrompt ?? '' } : {},
+            ...(state.phase === 'staged' ? { toolPolicy: member.toolPolicy, toolFilter: member.toolFilter } : {}),
             status: member.status,
             activity: options.historic === true
                 ? 'idle'

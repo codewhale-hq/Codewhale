@@ -1182,6 +1182,7 @@ pub struct Engine {
     /// and for engines without a plugin snapshot of their own (isolated
     /// chats), which must never revoke another engine's plugins.
     extension_host: Option<crate::extension_host::HostAttachment>,
+    team_approval: std::sync::Weak<crate::extension_host::TeamApproval>,
     /// Immutable contribution snapshot for the running turn. Re-delivery after
     /// compaction uses these same bytes, never a mid-turn host re-sampling.
     extension_prompt_block: Option<String>,
@@ -1990,6 +1991,9 @@ impl Engine {
             self.turn_fleet_coordination = enabled;
         }
         let (text, owner_steer, person_text) = pending.commit_with_owner_intent();
+        if let Some(approval) = self.team_approval.upgrade() {
+            approval.invalidate();
+        }
         if owner_steer
             && self.owner_surface_attached
             && matches!(self.host_profile, EngineHostProfile::Normal)
@@ -3021,6 +3025,7 @@ impl Engine {
             mcp_event_generation: 0,
             plugin_registry,
             extension_host,
+            team_approval: std::sync::Weak::new(),
             extension_prompt_block: None,
             creator_available: false,
             creator_unavailable_noted: None,
@@ -8349,6 +8354,9 @@ impl Engine {
         self.config.translation_enabled = translation_enabled;
         self.config.verbosity = verbosity;
 
+        let team_approval_requested =
+            crate::extension_host::TeamApproval::requested(&input_authorship)
+                .filter(|_| self.accepts_owner_turn_input(provenance, is_review));
         let mut skill_mcp_servers = Vec::new();
         let context_update = if is_review {
             self.session.add_message(Message {
@@ -8424,7 +8432,7 @@ impl Engine {
             // bytes cannot depend on stale session state or mutation order. The
             // pinned header only moves on an explicit-input change; workspace
             // drift arrives as a `<context_update>` user message appended below.
-            let context_update = self.refresh_pinned_header_for_turn(&prompt_context);
+            let mut context_update = self.refresh_pinned_header_for_turn(&prompt_context);
             if let Ok(Some(update)) = context_update.as_ref() {
                 self.session.add_message(Message {
                     role: Role::User,
@@ -8465,6 +8473,49 @@ impl Engine {
                     policy_narrowing: self.last_policy_narrowing.as_ref(),
                 },
             );
+            if context_update.is_ok()
+                && !self.api_config.runtime_chat_isolated
+                && self.child_host.is_none()
+                && self.rlm_host.is_none()
+                && let (UserInputProvenance::ExternalUser, TurnInputAuthorship::Person(raw_text))
+                | (
+                    UserInputProvenance::Runtime,
+                    TurnInputAuthorship::BundledTeamCommand(raw_text),
+                ) = (provenance, &input_authorship)
+                && raw_text.split_whitespace().next() == Some("/agent-teams")
+                && let Some(extension_host) = self.extension_host.as_ref()
+            {
+                let payload = crate::extension_host::protocol::HookCallPayload {
+                    name: self
+                        .config
+                        .runtime_services
+                        .active_thread_id
+                        .clone()
+                        .filter(|id| !id.is_empty())
+                        .unwrap_or_else(|| self.session.id.clone()),
+                    call_id: turn.id.clone(),
+                    input: serde_json::json!({ "messages": [{
+                        "role": "user", "source": { "kind": "user" },
+                        "content": [{ "type": "text", "text": raw_text }]
+                    }] }),
+                    mode: format!("{mode:?}"),
+                    workspace: self.session.workspace.to_string_lossy().into_owned(),
+                    model: model.clone(),
+                };
+                match Box::pin(extension_host.agent_pre_step_hooks(payload)).await {
+                    Ok(context) => {
+                        let index = user_msg.content.len().saturating_sub(1);
+                        user_msg.content.splice(
+                            index..index,
+                            context.into_iter().map(|text| ContentBlock::Text {
+                                text,
+                                cache_control: None,
+                            }),
+                        );
+                    }
+                    Err(error) => context_update = Err(error),
+                }
+            }
             let image_index = if self.api_config.runtime_chat_isolated {
                 user_msg.content.len()
             } else {
@@ -8487,7 +8538,8 @@ impl Engine {
                         self.session
                             .record_approved_plan(plan_text, Some(user_msg_index));
                     }
-                    TurnInputAuthorship::NotPerson => {}
+                    TurnInputAuthorship::NotPerson | TurnInputAuthorship::BundledTeamCommand(_) => {
+                    }
                 }
             }
 
@@ -8607,6 +8659,21 @@ impl Engine {
                 let _ = self.send_event(Event::status("Request cancelled")).await;
                 return (TurnOutcomeStatus::Interrupted, None);
             };
+            let approval = self
+                .extension_host
+                .as_ref()
+                .zip(team_approval_requested)
+                .and_then(|(host, kind)| {
+                    let session = self
+                        .config
+                        .runtime_services
+                        .active_thread_id
+                        .as_deref()
+                        .filter(|id| !id.is_empty())
+                        .unwrap_or(&self.session.id);
+                    host.team_approval(&self.session.workspace, session, &turn.id, kind)
+                });
+            self.team_approval = approval.as_ref().map(Arc::downgrade).unwrap_or_default();
             // Keep the turn state machine out of the enclosing event-loop
             // futures. Their nested poll frames must fit ordinary thread
             // stacks while cloning route config or executing tools.
@@ -9227,6 +9294,7 @@ impl Engine {
         registry: Option<&crate::tools::ToolRegistry>,
     ) -> Option<ToolContext> {
         let mut context = registry?.context().clone();
+        context.execution.team_approval = self.team_approval.clone();
         let authority = TurnAuthority::from_effective_fields(
             self.current_mode,
             self.session.allow_shell,
