@@ -38,6 +38,7 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 - Resuming or branching a session restores answers to the questions you actually saw, even after a hook rewrites a question or the tool output moves to an artifact. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7790](https://github.com/codewhale-hq/Codewhale/issues/7790)).
 - Setting `[features] shell_tool = false` now removes shell tools from Agent, Plan and delegated sessions even when shell access is allowed. Thanks [@Android-Login-Analysis](https://github.com/Android-Login-Analysis) ([#7795](https://github.com/codewhale-hq/Codewhale/issues/7795)).
 - Use `codewhale login` or `/login` to sign in again from the terminal. Desktop shares the session on the same computer and profile. Your selected model and local keys stay in place.
+- ACP sessions now run blocking tool-call hooks before a tool can change files. Review turns and ACP completion/error lifecycle hooks keep their existing restrictions.
 - WeCom reply and timeout checks now run from Windows paths and folders containing spaces or a number sign.
 - The to-do reminder stays in the conversation once, even when a model request also shows the current step and usage.
 - The website's home page now says what the released desktop app does and links it to its downloads, and the account guide, user guide and roadmap no longer describe the app as macOS-only or still in development.
