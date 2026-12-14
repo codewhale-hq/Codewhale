@@ -1106,6 +1106,16 @@ fn missing_tool_error_message_offers_suggestions() {
 }
 
 #[test]
+fn missing_tool_error_message_does_not_suggest_the_requested_tool() {
+    let catalog = vec![api_tool("prune_context"), api_tool("Run")];
+
+    let message = missing_tool_error_message("PruneContext", &catalog);
+
+    assert!(message.contains("Did you mean: Run?"), "{message}");
+    assert!(!message.contains("prune_context"), "{message}");
+}
+
+#[test]
 fn missing_tool_scenario() {
     // Scenario consolidation of: missing_tool_error_message_includes_discovery_guidance_when_no_match, missing_tool_error_message_redirects_checklist_item_miscalls, missing_tool_error_message_names_exec_shell_rename
     // from missing_tool_error_message_includes_discovery_guidance_when_no_match
