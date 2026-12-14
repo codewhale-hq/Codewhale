@@ -1106,6 +1106,11 @@ window.__ModuleLoader__.load({
 				providerName: group.name,
 				model: candidate
 			})));
+			if (state.status === "ready" && state.groups.every(group => group.id === "session")) {
+				return react.createElement("div", { className: "member-route" },
+					react.createElement("span", null, t("plan.member.model")),
+					react.createElement("span", null, model || catalogRoutes[0]?.model.name || t("plan.model.inherited")));
+			}
 			const selectedKey = routeKey(provider, model);
 			const selected = catalogRoutes.find((candidate) => candidate.key === selectedKey);
 			const efforts = selected?.model.reasoning?.efforts ?? [];
@@ -1413,7 +1418,6 @@ window.__ModuleLoader__.load({
 				event.preventDefault();
 				await persist();
 			};
-			const route = `${provider}/${model}`.replace(/^\//u, "");
 			return (0, react_jsx_runtime.jsxs)("article", {
 				className: ActivityPanel_module_css_default.planCard,
 				"data-plan-member": member.name,
@@ -1430,11 +1434,6 @@ window.__ModuleLoader__.load({
 						(0, react_jsx_runtime.jsxs)("span", {
 							className: ActivityPanel_module_css_default.planCardIdentity,
 							children: [(0, react_jsx_runtime.jsx)("strong", { children: member.name }), (0, react_jsx_runtime.jsx)("span", { children: role || t("plan.member.roleFallback") })]
-						}),
-						(0, react_jsx_runtime.jsx)("span", {
-							className: ActivityPanel_module_css_default.planCardMeta,
-							title: route,
-							children: route
 						}),
 						dirty && (0, react_jsx_runtime.jsx)("em", {
 							className: ActivityPanel_module_css_default.planDirty,
@@ -1802,6 +1801,7 @@ window.__ModuleLoader__.load({
 				}
 			};
 			const continueInChat = async () => {
+				if (busy || hasPendingEdits) return;
 				if (waitingForFeedback) {
 					onContinuePlanning();
 					return;
@@ -1929,7 +1929,7 @@ window.__ModuleLoader__.load({
 						children: [
 							(0, react_jsx_runtime.jsxs)("span", {
 								className: ActivityPanel_module_css_default.planApproveCopy,
-								children: [(discardArmed || waitingForFeedback) && (0, react_jsx_runtime.jsx)("strong", { children: discardArmed ? t("plan.discardConfirmTitle") : waitingForFeedback ? t("plan.feedbackTitle") : t("plan.approveTitle") }), (0, react_jsx_runtime.jsx)("small", { children: discardArmed ? t("plan.discardWarning") : waitingForFeedback ? t("plan.feedbackHint") : hasPendingEdits ? t("plan.pendingEdits") : t("plan.approveHint", {
+								children: [(discardArmed || waitingForFeedback) && (0, react_jsx_runtime.jsx)("strong", { children: discardArmed ? t("plan.discardConfirmTitle") : waitingForFeedback ? t("plan.feedbackTitle") : t("plan.approveTitle") }), (0, react_jsx_runtime.jsx)("small", { children: discardArmed ? t("plan.discardWarning") : hasPendingEdits ? t("plan.pendingEdits") : waitingForFeedback ? t("plan.feedbackHint") : t("plan.approveHint", {
 									members: team.members.length,
 									tasks: team.tasks.length
 								}) })]
@@ -1970,7 +1970,7 @@ window.__ModuleLoader__.load({
 									children: [(0, react_jsx_runtime.jsx)("button", {
 										type: "button",
 										"data-plan-continue": true,
-										disabled: busy,
+										disabled: busy || hasPendingEdits,
 										onClick: () => {
 											continueInChat();
 										},
@@ -2474,7 +2474,7 @@ window.__ModuleLoader__.load({
 					team.captainInbox.map((message, index) => h("p", { key: index }, h("strong", null, message.from), " · ", message.content))));
 		}
 		function DependencyMap({ tasks, members, t, discarded = false, workspace = false, onSelectTask }) {
-			const [open, setOpen] = (0, react.useState)(true);
+			const [open, setOpen] = (0, react.useState)(!workspace);
 			const [hoverTaskId, setHoverTaskId] = (0, react.useState)(null);
 			const [keyboardTaskId, setKeyboardTaskId] = (0, react.useState)(null);
 			const [pinnedTaskId, setPinnedTaskId] = (0, react.useState)(null);
@@ -3641,6 +3641,11 @@ html[data-motion] .eDfHrq_root *,html[data-motion] .eDfHrq_root button:active{an
 
 .team-assignments .member-activity{color:var(--water);font-weight:500}
 [data-staging-editor] .aYQbCq_planCardBody fieldset{min-inline-size:0}
+[data-staging-editor] .member-route{display:grid;gap:3px;color:var(--muted)}
+[data-staging-editor] .member-route span:last-child{font-size:13px;color:var(--ink);overflow-wrap:anywhere}
+[data-staging-editor] :is(.aYQbCq_planCardBody,.new-assignment) :is(label,button,small,legend,span,div),[data-staging-editor] :is(.aYQbCq_planDirty,.aYQbCq_planFeedback,.aYQbCq_planApproveActions button){font-size:12px;line-height:1.45;letter-spacing:normal}
+[data-staging-editor] .new-assignment :is(input,textarea){font-size:13px;min-height:32px}
+[data-staging-editor] .aYQbCq_planCardBody button,[data-staging-editor] .new-assignment button{min-height:30px}
 `;
 			document.head.appendChild(tag);
 		}
@@ -4231,7 +4236,8 @@ html[data-motion] .eDfHrq_root *,html[data-motion] .eDfHrq_root button:active{an
 			"plan.flow.review": "审查计划",
 			"plan.flow.spawn": "创建成员",
 			"plan.flow.run": "开始执行",
-			"plan.members.title": "成员与模型",
+			"plan.members.title": "成员",
+			"plan.model.inherited": "对话模型",
 			"plan.members.count": "{count} 名成员",
 			"plan.members.empty": "尚未规划成员",
 			"plan.tasks.title": "任务分工",
@@ -4255,7 +4261,7 @@ html[data-motion] .eDfHrq_root *,html[data-motion] .eDfHrq_root button:active{an
 			"plan.discardWarning": "该计划会结束并归档；尚未创建任何成员，也不会执行任务。",
 			"plan.discardConfirm": "确认放弃",
 			"plan.discarding": "正在放弃…",
-			"plan.pendingEdits": "请先保存当前修改，再启动团队。",
+			"plan.pendingEdits": "请先保存或撤销修改，再继续。",
 			"plan.saved": "计划已保存",
 			"plan.failed": "操作失败：{message}",
 			"team.stats.members": "{count} 名成员",
@@ -4453,7 +4459,8 @@ html[data-motion] .eDfHrq_root *,html[data-motion] .eDfHrq_root button:active{an
 			"plan.flow.review": "Review plan",
 			"plan.flow.spawn": "Create members",
 			"plan.flow.run": "Start work",
-			"plan.members.title": "Team and models",
+			"plan.members.title": "Team",
+			"plan.model.inherited": "Conversation model",
 			"plan.members.count": "{count} members",
 			"plan.members.empty": "No members planned yet",
 			"plan.tasks.title": "Assignments",
@@ -4477,7 +4484,7 @@ html[data-motion] .eDfHrq_root *,html[data-motion] .eDfHrq_root button:active{an
 			"plan.discardWarning": "The plan will end and be archived. No members have been spawned and no tasks will run.",
 			"plan.discardConfirm": "Discard plan",
 			"plan.discarding": "Discarding…",
-			"plan.pendingEdits": "Save the current edits before launching the team.",
+			"plan.pendingEdits": "Save or undo your changes to continue.",
 			"plan.saved": "Plan saved",
 			"plan.failed": "Operation failed: {message}",
 			"team.stats.members": "{count} members",

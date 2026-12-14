@@ -18,6 +18,7 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 - Web dialogs accept plugin questions with free text, choices and explicit skips. Tool search recognizes requests for definitions and yesterday’s sessions.
 - When a delegated session ends, its Whale home shows a single report with the result and any recorded pull request. You can open the session from the report.
 
+- Agent Teams shows each teammate’s model and asks you to save pending edits before returning to chat.
 - Review assignments and see each teammate’s progress in one place. Chat identifies teammates by name as they work.
 - Desktop can review and enable the bundled Agent Teams service on a fresh profile. Team activity follows the selected local conversation, and disabling or revoking the plugin retires the previous approval for live requests.
 - Approve an Agent Teams plan once. The team can handle follow-up work within its existing permissions, even after a host restart. Changing the running roster or resuming a stopped team requires your approval.
