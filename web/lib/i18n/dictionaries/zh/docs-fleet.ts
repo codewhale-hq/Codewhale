@@ -19,7 +19,7 @@ export const docsFleet: DocsFleetDict = {
         },
         { code: "/fleet setup\n/fleet\n/fleet saved", lang: "Codewhale" },
         {
-          p: "`/fleet setup` 每次保存一个角色配置。选择模型或沿用会话路由，再选择当前项目或个人配置。保存前先审阅完整文件。`/fleet` 显示当前团队；`/fleet saved` 用于切换已有的具名团队。接着用自然语言交代任务，并用 `/fleet workers` 查看该会话的智能体。",
+          p: "`/fleet setup` 每次保存一个角色配置。选择模型或沿用会话路由，再选择当前项目或个人配置。保存前先审阅完整文件。`/fleet` 显示当前团队；`/fleet saved` 用于在已命名的现有团队之间切换。接着用自然语言交代任务，并用 `/fleet workers` 查看该会话的智能体。",
         },
         {
           p: "Fleet 只决定由谁来做。一个智能体能读、能写、能运行什么，仍然取决于你的工作区信任、[审批设置](/docs/modes)和沙箱。",
@@ -65,7 +65,7 @@ export const docsFleet: DocsFleetDict = {
           lang: "终端",
         },
         {
-          p: "该命令找到 `workflows/docs_readiness.workflow.py`，验证后启动需要模型的运行，因此请先连接提供商。`--runtime inline` 在当前终端等待完成。默认后端要求主机已安装 `tmux`，并在独立会话中运行。启动时加上 `--verify`，可在成功完成后执行已配置的验证门禁；`--fleet <name>` 选择已有的具名 Fleet。",
+          p: "该命令找到 `workflows/docs_readiness.workflow.py`，验证后启动需要模型的运行，因此请先连接提供商。`--runtime inline` 在当前终端等待完成。默认后端要求主机已安装 `tmux`，并在独立会话中运行。启动时加上 `--verify`，可在成功完成后执行已配置的验证门禁；`--fleet <name>` 选择已命名的现有 Fleet。",
         },
         {
           p: "如果不想动到当前的工作副本，加上 `--worktree-repo . --branch <name>`：这次运行会拥有自己的 git 工作树和分支。",

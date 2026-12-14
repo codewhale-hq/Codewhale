@@ -5,7 +5,7 @@
 
 `codewhale serve --acp` 将 Codewhale 作为智能体运行，供支持 [Agent Client Protocol](https://agentclientprotocol.com)（ACP）的编辑器（例如 Zed）调用。编辑器会启动该命令，并通过标准输入和输出与其通信，不会打开网络端口。你在编辑器中发起的对话就是普通的 Codewhale 对话：它们保存在同一个存储中，你也可以在终端中恢复这些对话。
 
-如果使用 VS Code，请改用 [Codewhale 扩展](../../extensions/vscode/README.md)。它通过 HTTP 连接到本地 Runtime API，而不是使用 ACP。
+如果使用 VS Code，请改用 [Codewhale 扩展](../../extensions/vscode/README.md)。它通过 HTTP 连接到本地运行时 API，而不是使用 ACP。
 
 ## 配置步骤
 
@@ -72,4 +72,4 @@
 
 ## 参考
 
-关于协议层的行为（方法、帧大小限制、错误码、重放与取消），请参阅 [Runtime API：ACP stdio 适配器](./RUNTIME_API.md#acp-stdio-适配器codewhale-serve---acp)。
+关于协议层的行为（方法、帧大小限制、错误码、重放与取消），请参阅 [运行时 API：ACP stdio 适配器](./RUNTIME_API.md#acp-stdio-适配器codewhale-serve---acp)。

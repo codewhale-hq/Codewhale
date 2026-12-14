@@ -38,13 +38,13 @@
 
 1. [CONFIGURATION.md](./CONFIGURATION.md) —— 完整配置参考（最大的文档，可分章节阅读）
 2. [Fleet](./FLEET.md) —— Fleet：已保存的模型与角色名册，用于多智能体运行的成员选择
-3. [FLEET_WORKFLOW_TUTORIAL.md](./FLEET_WORKFLOW_TUTORIAL.md) —— 从零跑通一次 Fleet 加 Workflow 编排
+3. [FLEET_WORKFLOW_TUTORIAL.md](./FLEET_WORKFLOW_TUTORIAL.md) —— 从零跑通一次 Fleet 加工作流编排
 4. [MCP.md](./MCP.md) —— MCP（模型上下文协议）服务器接入
 5. [SKILLS.md](./SKILLS.md) —— 技能（skill）的安装、管理与使用
 6. [PLUGINS.md](./PLUGINS.md) —— 安装插件：来源、审查与启用策略
 7. [PLUGIN_BUNDLES.md](./PLUGIN_BUNDLES.md) —— 插件包（bundle）格式、校验与信任边界
 8. [SUBAGENTS.md](./SUBAGENTS.md) —— Fleet 与子智能体机制
-9. [WORKFLOW_AUTHORING.md](./WORKFLOW_AUTHORING.md) —— 自己动手写一个 Workflow
+9. [WORKFLOW_AUTHORING.md](./WORKFLOW_AUTHORING.md) —— 自己动手写一个工作流
 10. [HOOKS.md](./HOOKS.md) —— 钩子机制与自动化
 11. [TOOL_SURFACE.md](./TOOL_SURFACE.md) —— 工具面：AI 当前可用的工具契约
 12. [AGENT_RUNTIME.md](./AGENT_RUNTIME.md) —— 智能体运行时：子智能体、`exec` 与 Fleet 的关系
@@ -66,7 +66,7 @@
 1. [ARCHITECTURE.md](./ARCHITECTURE.md) —— 架构总览
 2. [CONTRIBUTING.md](../../CONTRIBUTING.md) —— 贡献指南：如何提交 Issue 与贡献、代码约定与验证门禁
 3. [CODE_OF_CONDUCT.md](../../.github/CODE_OF_CONDUCT.md) —— 社区行为准则
-4. [RUNTIME_API.md](./RUNTIME_API.md) —— Runtime API 与集成契约（供集成与二次开发）
+4. [RUNTIME_API.md](./RUNTIME_API.md) —— 运行时 API 与集成契约（供集成与二次开发）
 5. [PLUGIN_AUTHORING.md](./PLUGIN_AUTHORING.md) —— 从最小的 Skills 示例开始编写、审查并启用插件
 6. [BUILD_PERFORMANCE.md](./BUILD_PERFORMANCE.md) —— 构建性能：本仓库的编译缓存与目录拓扑
 7. [LOCALIZATION.md](./LOCALIZATION.md) —— 本地化：网站、界面与文档三层表面的现状

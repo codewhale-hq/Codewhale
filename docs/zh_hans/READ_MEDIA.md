@@ -33,7 +33,7 @@ codewhale sessions prune-images --apply         # delete what the report lists
 codewhale sessions prune-images --older-than-days 30
 ```
 
-该命令只会列出在 Codewhale 状态目录、会话目录和 Runtime 任务存储下已不再被任何文件引用（包括已保存会话、检查点、归档、Runtime 线程、输入框暂存与历史记录）且超过宽限期（默认 7 天）的图像，从而确保草稿或正在运行的回合仍能保留其图片。如果上述目录中有任何文件无法读取，该命令只会报告发现的情况而不执行删除。若某个文件仍被其他进程占用（在 Windows 上较常见），会报告并跳过。执行 `--apply` 前请先关闭打开中的 Codewhale 会话。
+该命令只会列出在 Codewhale 状态目录、会话目录和运行时任务存储下已不再被任何文件引用（包括已保存会话、检查点、归档、运行时线程、输入框暂存与历史记录）且超过宽限期（默认 7 天）的图像，从而确保草稿或正在运行的回合仍能保留其图片。如果上述目录中有任何文件无法读取，该命令只会报告发现的情况而不执行删除。若某个文件仍被其他进程占用（在 Windows 上较常见），会报告并跳过。执行 `--apply` 前请先关闭打开中的 Codewhale 会话。
 
 ### `Ctrl+V` 如何传给 Codewhale
 

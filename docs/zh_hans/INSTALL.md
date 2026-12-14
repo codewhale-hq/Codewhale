@@ -498,7 +498,7 @@ nix run github:codewhale-hq/CodeWhale -- --version
 Nix 2.35 安装正常；单用户模式需要先由 root 创建一次 `/nix`。flakes 解析成功。我在停止之前了解到：
 
 * **没有二进制缓存**，所以这是对 **main 分支**的完整源码构建，而不是 v0.10.0 发布版。该二进制报告 `codewhale 0.10.0 (dev)`。
-* 构建步骤在 4 核上用了 30 分钟。之后这个包会运行它的**测试套件**（`doCheck`），以测试模式重新编译 workspace。这花了超过 70 分钟，单个 rustc 进程占用超过 8 GB 内存，我在 105 分钟时停止了。因此 `nix run` 跑完、`nix build` 以及 `nix profile install/remove` 都**（该虚拟机上未测试：构建没能在时间预算内完成；该虚拟机的代理还需要 `--override-input fenix …` 这个变通办法）**。
+* 构建步骤在 4 核上用了 30 分钟。之后这个包会运行它的**测试套件**（`doCheck`），以测试模式重新编译 workspace。这花了超过 70 分钟，单个 rustc 进程占用超过 8 GB 内存，我在 105 分钟时停止了。因此 `nix run` 跑完、`nix build` 以及 `nix profile install/remove` 都**（该虚拟机上未测试：构建没能在时间预算内完成；该虚拟机的代理服务器还需要 `--override-input fenix …` 这个变通办法）**。
 * Nix 只提供 `codewhale`，没有 `codew`（它只构建 `codewhale-cli` 包）。
 
 除非你本来就用 Nix，否则请改用 §2。
@@ -900,23 +900,23 @@ codewhale auth clear --provider deepseek
 密钥错误或已被吊销。运行 `codewhale auth status --provider deepseek` 查看*究竟*用的是哪个来源。请记住，配置文件和密钥存储优先于环境变量。用 `codewhale auth set --provider deepseek` 修复，或者用 `codewhale auth clear --provider deepseek` 回退到环境变量。在 TUI 里，无效的密钥会把你带到"Choose your model provider"界面，并把 DeepSeek 标为 `last check failed (authentication)`。
 
 **`error: Network error: SSE stream request failed after HTTP/1.1 fallback: Responses API request failed. … on Windows or proxy networks, try CODEWHALE_FORCE_HTTP1=1 …`。**
-尽管措辞如此，在 Linux 上这通常只意味着**无法连接到 `api.deepseek.com`**。用 `curl -sI https://api.deepseek.com` 检查（返回 `401` 是正常的，说明主机可达）。如果你在代理后面，请确认已导出 `HTTPS_PROXY`。`codewhale doctor --probe-api` 对错误的密钥和网络问题都只会说 `✗ API connection failed`。
+尽管措辞如此，在 Linux 上这通常只意味着**无法连接到 `api.deepseek.com`**。用 `curl -sI https://api.deepseek.com` 检查（返回 `401` 是正常的，说明主机可达）。如果你在代理服务器后面，请确认已导出 `HTTPS_PROXY`。`codewhale doctor --probe-api` 对错误的密钥和网络问题都只会说 `✗ API connection failed`。
 
-### 会话开始后本地代理关闭
+### 会话开始后本地代理服务器关闭
 
-reqwest 在创建客户端时读取 `HTTP_PROXY`、`HTTPS_PROXY` 和 `ALL_PROXY`，而一个会话只创建一次客户端。如果没有回退机制，Codewhale 启动后本地代理（Clash、v2rayN、sing-box）一旦停止，每个请求都会继续连接一个不再响应的端口，包括发往根本不需要代理的提供商的请求。
+reqwest 在创建客户端时读取 `HTTP_PROXY`、`HTTPS_PROXY` 和 `ALL_PROXY`，而一个会话只创建一次客户端。如果没有回退机制，Codewhale 启动后本地代理服务器（Clash、v2rayN、sing-box）一旦停止，每个请求都会继续连接一个不再响应的端口，包括发往根本不需要代理服务器的提供商的请求。
 
-现在，Codewhale 会在下面列出的路径上监视该端口。端口拒绝连接时，这些路径上的请求改为直连；端口恢复响应后，重新通过代理。检测在后台运行，在端口开始拒绝连接后的几秒内生效，因此在这段间隔内发出的请求仍可能失败一次。丢弃数据包而不是拒绝连接的端口不会被视为已关闭。
+现在，Codewhale 会在下面列出的路径上监视该端口。端口拒绝连接时，这些路径上的请求改为直连；端口恢复响应后，重新通过代理服务器。检测在后台运行，在端口开始拒绝连接后的几秒内生效，因此在这段间隔内发出的请求仍可能失败一次。丢弃数据包而不是拒绝连接的端口不会被视为已关闭。
 
 启用监视的路径：模型客户端和 API 密钥验证探测、模型列表和目录客户端、HTTP/1.1 回退、网页搜索、web run、视觉、MCP 注册表、`models.dev`、配置档宪章检查、TUI 余额轮询，以及远程控制中继。`doctor --probe-api` 和 `doctor --probe-local` 通过模型客户端发出请求，因此也包括在内。
 
-其他探测保持原有行为，本地代理关闭时仍可能失败：`doctor` 的搜索探测和 Runtime API 的 runtime-info 探测会自行读取代理环境变量，`cloud-facts` 的刷新方式相同，沙箱客户端也不在范围内。开发服务器就绪探测始终直连，因此完全不受影响。
+其他探测保持原有行为，本地代理服务器关闭时仍可能失败：`doctor` 的搜索探测和运行时 API 的 runtime-info 探测会自行读取代理服务器环境变量，`cloud-facts` 的刷新方式相同，沙箱客户端也不在范围内。开发服务器就绪探测始终直连，因此完全不受影响。
 
-只监视回环地址上的代理，并且按端口分别监视：可用的 `HTTP_PROXY` 不会让已关闭的 `HTTPS_PROXY` 继续留在路径中；同一配置中的远程代理仍完全按原来的方式使用，绝不会被绕过。端口有响应时，`NO_PROXY`、代理凭据以及 `ALL_PROXY` / `HTTP_PROXY` / `HTTPS_PROXY` 的优先级都不变。检测方式是 TCP 探测而不是代理握手，因此占用端口但不转发流量的进程仍会被视为可用。
+只监视回环地址上的代理服务器，并且按端口分别监视：可用的 `HTTP_PROXY` 不会让已关闭的 `HTTPS_PROXY` 继续留在路径中；同一配置中的远程代理服务器仍完全按原来的方式使用，绝不会被绕过。端口有响应时，`NO_PROXY`、代理服务器凭据以及 `ALL_PROXY` / `HTTP_PROXY` / `HTTPS_PROXY` 的优先级都不变。检测方式是 TCP 探测而不是代理服务器握手，因此占用端口但不转发流量的进程仍会被视为可用。
 
-代理环境变量只在创建第一个客户端时读取一次。在会话中途导出不同的 `HTTPS_PROXY` 需要重启才能生效。
+代理服务器环境变量只在创建第一个客户端时读取一次。在会话中途导出不同的 `HTTPS_PROXY` 需要重启才能生效。
 
-直连意味着连接从你自己的地址发出。如果你依靠代理隐藏地址，请设置下面的变量，不要使用回退；无论哪种设置，匹配 `NO_PROXY` 的请求都会直连。
+直连意味着连接从你自己的地址发出。如果你依靠代理服务器隐藏地址，请设置下面的变量，不要使用回退；无论哪种设置，匹配 `NO_PROXY` 的请求都会直连。
 
 设置 `CODEWHALE_LOCAL_PROXY_FALLBACK=0` 可保持原有行为。
 
@@ -1436,7 +1436,7 @@ target/debug/build/libsqlite3-sys-*/build-script-build
 
 请使用以下路径之一：
 
-1. 设置代理并重试：
+1. 设置代理服务器并重试：
 
    ```bash
    export HTTPS_PROXY=http://your-proxy:port
