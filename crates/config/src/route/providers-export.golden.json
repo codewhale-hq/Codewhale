@@ -217,16 +217,16 @@
       "models": [
         {
           "id": "deepseek-flash",
-          "canonical": "deepseek/deepseek-v4.1-flash-1017",
+          "canonical": "deepseek/deepseek-v4.1-flash-1214",
           "default": true
         },
         {
           "id": "deepseek-v4-flash",
-          "canonical": "deepseek/deepseek-v4.1-flash-1017"
+          "canonical": "deepseek/deepseek-v4.1-flash-1214"
         },
         {
           "id": "deepseek-v4-flash-vision-exp",
-          "canonical": "deepseek/deepseek-v4.1-flash-1017"
+          "canonical": "deepseek/deepseek-v4.1-flash-1214"
         },
         {
           "id": "deepseek-v4-pro",
@@ -1058,6 +1058,14 @@
           "id": "deepseek/deepseek-v4-pro",
           "canonical": "deepseek/deepseek-v4-pro",
           "default": true
+        },
+        {
+          "id": "deepseek/deepseek-v4.1-flash-1214",
+          "canonical": "deepseek/deepseek-v4.1-flash-1214"
+        },
+        {
+          "id": "meta/muse-ember-1.1:free",
+          "canonical": "meta/muse-ember-1.1"
         },
         {
           "id": "minimax/minimax-m3",

@@ -102,7 +102,7 @@ ID `deepseek-cn`、配置叶子 `deepseek_cn`。固有 kind 与默认官方 API 
 
 ### DeepSeek V4.1 Flash
 
-`deepseek-flash` 是 DeepSeek 最新 Flash 模型的 ID。2026-10-17 起，DeepSeek 把它指向 DeepSeek-V4.1-Flash-1017，调用方式和价格不变。Codewhale 0.10.1 及以后的版本默认就用 `deepseek-flash`，所以无需升级即可使用新模型：
+`deepseek-flash` 是 DeepSeek 最新 Flash 模型的 ID。[2026-12-14](https://api-docs.deepseek.com/updates/) 起，DeepSeek 把它指向 DeepSeek-V4.1-Flash-1214，调用方式和价格不变。在 DeepSeek 官方接口和 Anthropic 兼容接口上，`DeepSeek-V4.1-Flash-1214` 是 `deepseek-flash` 的别名，会随官方更新。使用第三方网关时，请单独确认网关列出的模型 ID 和版本。要在 OpenRouter 上指定此版本，请运行 `codewhale --provider openrouter --model deepseek/deepseek-v4.1-flash-1214`。Codewhale 0.10.1 及以后的版本默认就用 `deepseek-flash`，所以无需升级即可使用新模型：
 
 1. 在 <https://platform.deepseek.com/api_keys> 创建 API 密钥。
 2. 运行 `codewhale`，打开 `/provider`（或按 `F3`），选择 DeepSeek 并粘贴密钥。也可以设置 `DEEPSEEK_API_KEY`。

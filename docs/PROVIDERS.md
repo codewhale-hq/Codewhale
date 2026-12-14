@@ -290,8 +290,17 @@ overridden by whichever model the shipped catalog lists first.
 
 ### DeepSeek V4.1 Flash
 
-`deepseek-flash` is DeepSeek's id for its newest Flash model. On 2026-10-17
-DeepSeek moved it to DeepSeek-V4.1-Flash-1017 with the same API and price.
+`deepseek-flash` is DeepSeek's id for its newest Flash model. On [December 14](https://api-docs.deepseek.com/updates/),
+DeepSeek updated it to DeepSeek-V4.1-Flash-1214 with the same API and pricing.
+The direct DeepSeek and DeepSeek Anthropic providers accept
+`DeepSeek-V4.1-Flash-1214` as a shortcut for the rolling `deepseek-flash` ID.
+This shortcut follows future updates. For gateways, use the exact ID listed
+by the gateway and check the revision separately.
+
+To request this specific build on OpenRouter, run
+`codewhale --provider openrouter --model deepseek/deepseek-v4.1-flash-1214`.
+[OpenRouter lists this route](https://openrouter.ai/deepseek/deepseek-v4.1-flash-1214)
+separately from the October version.
 Codewhale uses `deepseek-flash` by default, so it runs the
 new model without an update:
 

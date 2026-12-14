@@ -280,6 +280,8 @@ models = [
   "z-ai/glm-5.3",
   "z-ai/glm-5.3-flash",
   "tencent/hy4",
+  "meta/muse-ember-1.1:free",
+  { id = "deepseek/deepseek-v4.1-flash-1214", base_model = "deepseek/deepseek-v4.1-flash-1214", curated = true },
 ]
 
 [[providers]]
@@ -435,6 +437,20 @@ models = [
   "tencent/hy3",
   "orcarouter/free",
 ]
+
+[[curated]]
+provider = "openrouter"
+id = "deepseek/deepseek-v4.1-flash-1214"
+reason = "Listed by OpenRouter on 2026-12-14 ahead of Models.dev. The DeepSeek endpoint supports images, tools and reasoning. Its time-dependent rates cannot be represented by one price."
+
+[curated.row]
+name = "DeepSeek V4.1 Flash 1214"
+family = "deepseek-flash"
+reasoning = true
+attachment = true
+tool_call = true
+modalities = { input = ["text", "image"], output = ["text"] }
+limit = { context = 1048576, output = 393216 }
 
 [[curated]]
 provider = "together"

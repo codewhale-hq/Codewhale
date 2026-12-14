@@ -42,7 +42,7 @@ export interface RepoFacts {
 }
 
 export const FACTS: RepoFacts = {
-  "generatedAt": "2026-12-14T03:02:02.830Z",
+  "generatedAt": "2026-12-14T11:05:02.056Z",
   "sourceRevision": null,
   "sourceCommittedAt": null,
   "version": "0.10.6",
@@ -350,6 +350,14 @@ export const FACTS: RepoFacts = {
     }
   ],
   "models": [
+    {
+      "id": "meta/muse-ember-1.1:free",
+      "provider": "OpenRouter",
+      "contextWindow": 1048576,
+      "maxOutput": 524288,
+      "reasoning": true,
+      "addedAt": "2026-12-14"
+    },
     {
       "id": "gpt-6.3-astra",
       "provider": "OpenAI",

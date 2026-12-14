@@ -2452,3 +2452,54 @@ fn literal_auto_sends_the_provider_auto_verbatim() {
         .expect("literal auto resolves");
     assert_eq!(literal.wire_model_id().as_str(), "Auto");
 }
+
+#[test]
+fn deepseek_flash_1214_uses_official_rolling_id_only() {
+    for (provider, protocol) in [
+        (ProviderKind::Deepseek, RequestProtocol::Responses),
+        (
+            ProviderKind::DeepseekAnthropic,
+            RequestProtocol::AnthropicMessages,
+        ),
+    ] {
+        for selector in [
+            "DeepSeek-V4.1-Flash-1214",
+            "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+            "deepseek/deepseek-v4.1-flash-1214",
+        ] {
+            let resolved = RouteResolver::new()
+                .resolve(&req(Some(provider), Some(selector)))
+                .unwrap();
+            assert_eq!(resolved.wire_model_id().as_str(), "deepseek-flash");
+            assert_eq!(resolved.protocol(), protocol);
+            assert_eq!(
+                resolved.capabilities().image_input,
+                CapabilityState::Supported
+            );
+        }
+    }
+    for provider in [ProviderKind::Openrouter, ProviderKind::OpencodeGo] {
+        assert_eq!(
+            crate::descriptors::provider_model_alias(provider, "deepseek-v4.1-flash-1214"),
+            None
+        );
+    }
+}
+
+#[test]
+fn deepseek_flash_1214_openrouter_keeps_exact_version_and_gateway_limits() {
+    let id = "deepseek/deepseek-v4.1-flash-1214";
+    let route = RouteResolver::new()
+        .resolve(&req(Some(ProviderKind::Openrouter), Some(id)))
+        .expect("OpenRouter lists Flash 1214");
+    assert_eq!(route.provider_kind(), ProviderKind::Openrouter);
+    assert_eq!(route.wire_model_id().as_str(), id);
+    assert_eq!(route.protocol(), RequestProtocol::ChatCompletions);
+    assert_eq!(
+        route.capabilities().native_tool_calls,
+        CapabilityState::Supported
+    );
+    assert_eq!(route.capabilities().image_input, CapabilityState::Supported);
+    assert_eq!(route.limits().context_tokens, Some(1_048_576));
+    assert_eq!(route.limits().output_tokens, Some(393_216));
+}

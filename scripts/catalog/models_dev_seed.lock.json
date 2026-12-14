@@ -1,8 +1,8 @@
 {
   "source": {
     "url": "https://models.dev/catalog.json",
-    "fetched_at": "2026-12-14T00:53:20Z",
-    "sha256": "10b033bc40a1a30714893300dc86935ca4f2ad21cbac000d873dfee044ffc8a4"
+    "fetched_at": "2026-12-14T11:02:20Z",
+    "sha256": "9ef84198269428434ce6d966440cefe92f5a04d1f3ad6d5e17aeff866ef60e91"
   },
   "models": {
     "deepseek/deepseek-v4-pro-0813": {
@@ -883,8 +883,8 @@
         "name": "GLM-5.2",
         "description": "Open flagship GLM for long-horizon coding agents and million-token context work",
         "family": "glm",
-        "release_date": "2026-06-13",
-        "last_updated": "2026-06-13",
+        "release_date": "2026-06-16",
+        "last_updated": "2026-06-16",
         "attachment": false,
         "reasoning": true,
         "reasoning_options": [
@@ -5098,9 +5098,57 @@
           "output": 393216
         },
         "cost": {
-          "input": 0.73698,
-          "output": 1.5087,
-          "cache_read": 0.21
+          "input": 0.888188,
+          "output": 1.5069,
+          "cache_read": 0.2
+        }
+      },
+      "meta/muse-ember-1.1:free": {
+        "id": "meta/muse-ember-1.1:free",
+        "canonical_model_id": "meta/muse-ember-1.1",
+        "name": "Muse Ember 1.1 (free)",
+        "description": "Open Llama multimodal model for image understanding and text reasoning",
+        "family": "muse-ember",
+        "release_date": "2026-12-08",
+        "last_updated": "2026-12-08",
+        "attachment": true,
+        "reasoning": true,
+        "reasoning_options": [
+          {
+            "type": "effort",
+            "values": [
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ]
+          }
+        ],
+        "tool_call": true,
+        "structured_output": true,
+        "temperature": true,
+        "open_weights": false,
+        "modalities": {
+          "input": [
+            "text",
+            "image",
+            "video",
+            "pdf",
+            "audio"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "limit": {
+          "context": 1048576,
+          "output": 524288
+        },
+        "cost": {
+          "input": 0,
+          "output": 0
         }
       },
       "minimax/minimax-m3": {
@@ -5176,9 +5224,9 @@
           "output": 65536
         },
         "cost": {
-          "input": 0.115,
-          "output": 0.864,
-          "cache_read": 0.104
+          "input": 0.12,
+          "output": 0.9,
+          "cache_read": 0.108
         }
       },
       "qwen/qwen3.6-flash": {
@@ -5385,10 +5433,10 @@
           "output": 131072
         },
         "cost": {
-          "input": 0.113,
-          "output": 0.382,
-          "cache_read": 0.014,
-          "cache_write": 0.177
+          "input": 0.15,
+          "output": 0.47,
+          "cache_read": 0.016,
+          "cache_write": 0.2
         }
       },
       "tencent/hy4": {
@@ -5430,9 +5478,9 @@
           "output": 65536
         },
         "cost": {
-          "input": 0.834,
-          "output": 2.501,
-          "cache_read": 0.042
+          "input": 0.417,
+          "output": 1.2505,
+          "cache_read": 0.021
         }
       },
       "z-ai/glm-5.2": {
@@ -5441,8 +5489,8 @@
         "name": "GLM-5.2",
         "description": "Open flagship GLM for long-horizon coding agents and million-token context work",
         "family": "glm",
-        "release_date": "2026-06-13",
-        "last_updated": "2026-06-13",
+        "release_date": "2026-06-16",
+        "last_updated": "2026-06-16",
         "attachment": false,
         "reasoning": true,
         "reasoning_options": [
@@ -5475,9 +5523,9 @@
           "output": 131072
         },
         "cost": {
-          "input": 0.007,
-          "output": 5.8,
-          "cache_read": 0.006
+          "input": 0.62,
+          "output": 2.42,
+          "cache_read": 0.14
         }
       },
       "z-ai/glm-5.3": {
@@ -5561,8 +5609,8 @@
           "output": 131072
         },
         "cost": {
-          "input": 0.105,
-          "output": 0.34,
+          "input": 0.074,
+          "output": 0.24,
           "cache_read": 0.02
         }
       }
@@ -6436,7 +6484,7 @@
         "id": "step-3.5-flash",
         "canonical_model_id": "stepfun/step-3.5-flash",
         "name": "Step 3.5 Flash",
-        "description": "StepFun flash lane for quick multimodal reasoning and coding assistance",
+        "description": "StepFun flash lane for quick reasoning and coding assistance",
         "family": "step-flash",
         "knowledge": "2025-01",
         "release_date": "2026-01-29",
@@ -6482,7 +6530,7 @@
         "id": "step-3.5-flash-2603",
         "canonical_model_id": "stepfun/step-3.5-flash-2603",
         "name": "Step 3.5 Flash 2603",
-        "description": "StepFun flash model for efficient multimodal reasoning, coding, and tool use",
+        "description": "StepFun flash model for efficient reasoning, coding, and tool use",
         "family": "step-flash",
         "knowledge": "2025-01",
         "release_date": "2026-04-02",
@@ -6504,7 +6552,7 @@
         "tool_call": true,
         "structured_output": true,
         "temperature": true,
-        "open_weights": true,
+        "open_weights": false,
         "modalities": {
           "input": [
             "text"
@@ -7015,8 +7063,8 @@
         "name": "GLM-5-Turbo",
         "description": "Faster GLM-5 lane for coding agents that need lower latency",
         "family": "glm-turbo",
-        "release_date": "2026-03-16",
-        "last_updated": "2026-03-16",
+        "release_date": "2026-03-15",
+        "last_updated": "2026-03-15",
         "attachment": false,
         "reasoning": true,
         "reasoning_options": [
@@ -7097,8 +7145,8 @@
         "name": "GLM-5.2",
         "description": "Open flagship GLM for long-horizon coding agents and million-token context work",
         "family": "glm",
-        "release_date": "2026-06-13",
-        "last_updated": "2026-06-13",
+        "release_date": "2026-06-16",
+        "last_updated": "2026-06-16",
         "attachment": false,
         "reasoning": true,
         "reasoning_options": [

@@ -575,6 +575,20 @@
         "source": "preserved reviewed bundled model facts; see source_receipts",
         "family": "DeepSeek"
       },
+      "deepseek/deepseek-v4.1-flash-1214": {
+        "context_window": 1000000,
+        "max_output": 384000,
+        "modalities": [
+          "text",
+          "image"
+        ],
+        "supported_parameters": [
+          "reasoning"
+        ],
+        "reasoning": true,
+        "source": "DeepSeek Models and Pricing, verified 2026-12-14. The direct Flash model retains its context and output limits.",
+        "family": "DeepSeek"
+      },
       "deepseek-v4.1-flash": {
         "context_window": 1000000,
         "max_output": 384000,
@@ -2097,6 +2111,14 @@
         "max_output": 128000,
         "reasoning": true,
         "family": "OpenAi"
+      },
+      "meta/muse-ember-1.1:free": {
+        "source": "https://openrouter.ai/api/v1/models, verified 2026-12-14",
+        "context_window": 1048576,
+        "max_output": 524288,
+        "reasoning": true,
+        "family": "Meta",
+        "display_name": "Muse Ember 1.1 (free)"
       }
     },
     "openai_reasoning_ids": {
@@ -2128,6 +2150,12 @@
       "gpt-5.5-pro-": "gpt-5.5-pro"
     },
     "selections": [
+      {
+        "id": "deepseek/deepseek-v4.1-flash-1214",
+        "supports_tools": true,
+        "supports_reasoning": true,
+        "provider": "openrouter"
+      },
       {
         "id": "deepseek-v4-pro",
         "supports_tools": true,
@@ -3279,6 +3307,12 @@
         "supports_tools": true,
         "supports_reasoning": true,
         "provider": "google"
+      },
+      {
+        "id": "meta/muse-ember-1.1:free",
+        "supports_tools": true,
+        "supports_reasoning": true,
+        "provider": "openrouter"
       }
     ],
     "public_models": [
@@ -4133,6 +4167,14 @@
         "aliases": [
           "gemini-4-neon"
         ]
+      },
+      {
+        "id": "meta/muse-ember-1.1:free",
+        "label": "OpenRouter",
+        "added_at": "2026-12-14",
+        "aliases": [
+          "meta/muse-ember-1.1:free"
+        ]
       }
     ],
     "constants": {
@@ -4269,6 +4311,8 @@
       ]
     },
     "source_receipts": {
+      "https://openrouter.ai/api/v1/models/deepseek/deepseek-v4.1-flash-1214/endpoints": "Verified 2026-12-14. The DeepSeek endpoint supports text and image input, tools and reasoning, 1048576 context and 393216 completion tokens.",
+      "https://api-docs.deepseek.com/quick_start/pricing": "2026-12-14: deepseek-flash and both retired Flash aliases serve DeepSeek-V4.1-Flash-1214. Vision, tool calls, 1M context and 384K output.",
       "https://openrouter.ai/api/v1/models": "verified 2026-11-05: tencent/hy4 is the stable 2026-11-04 release, distinct from tencent/hy4-preview; 1048576 context, 65536 output, text/image input, tools, structured output and none/low/high reasoning efforts. Live provider rates remain the pricing authority.",
       "https://www.tencentcloud.com/document/product/1300/80695": "verified 2026-11-05: direct TokenHub wire id hy4, text/image input, tools and reasoning, 1M context, 960K input and 64K output; compatible Chat Completions supports stream_options.include_usage. Direct account access and prices were not exercised.",
       "crates/models/src/lib.rs": "f25ecfb95e4af9d03b62a4b84586e0db3c924e2c2aa6d02ff4015919648adfe5",
@@ -4315,7 +4359,8 @@
       "https://qwencloud.com/pricing/token-plan": "verified 2026-11-11: the Supported Models table lists qwen4-max-preview marked New with Text Generation, Reasoning Model and Visual Understanding, so image input is recorded; the page gives no context window, maximum output, tool calling or thinking control, so none is recorded and Codewhale sends no thinking switch",
       "https://aistudio.google.com/docs/models/gemini-4-hydrogen": "verified 2026-11-17: stable model code gemini-4-hydrogen, 1,048,576 context, 65,536 output by default for synchronous requests (1,048,576 with long decode), function calling, thinking levels low/medium/high/xhigh, implicit caching only",
       "https://aistudio.google.com/docs/models": "verified 2026-11-17: gemini-3-pro-preview is shut down; gemini-2.5-pro and gemini-2.5-flash are deprecated and route to gemini-3.8-flash and gemini-3.5-flash-lite from 2026-12-01; Google recommends gemini-4-hydrogen for new projects",
-      "https://aistudio.google.com/docs/models/gemini-4-neon": "verified 2026-11-19: model code gemini-4-neon, 1,048,576 context, 65,536 output by default; thinking levels low, medium, high (default), xhigh; paid tier $3 input, $15 output, $0.15 cache-read per 1M tokens; text, image, audio, video and PDF input; text output"
+      "https://aistudio.google.com/docs/models/gemini-4-neon": "verified 2026-11-19: model code gemini-4-neon, 1,048,576 context, 65,536 output by default; thinking levels low, medium, high (default), xhigh; paid tier $3 input, $15 output, $0.15 cache-read per 1M tokens; text, image, audio, video and PDF input; text output",
+      "https://openrouter.ai/meta/muse-ember-1.1:free": "Verified against OpenRouter API on 2026-12-14. The free route supports tools and reasoning, 1048576 context and 524288 maximum completion tokens."
     },
     "transports": [
       {

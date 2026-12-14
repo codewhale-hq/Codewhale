@@ -13,6 +13,8 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 
 ### Added
 
+- OpenRouter’s Muse Ember 1.1 free route now has reviewed tool, reasoning and token limits.
+
 - Added GPT-6.3 Astra (`gpt-6.3-astra`) to the OpenAI API catalog and ChatGPT/Codex fallback roster, with low/medium/high/xhigh/max reasoning. The API supports 1.05M context and 128K output. ChatGPT uses a 272K context fallback when account limits are unavailable.
 - Embedded hosts can inspect a model route’s output token ceiling and cancel a specific turn by ID without stopping a later turn. Thanks [@asto18089](https://github.com/asto18089) ([#7783](https://github.com/codewhale-hq/Codewhale/pull/7783), [#7784](https://github.com/codewhale-hq/Codewhale/pull/7784)).
 - `prune_context inspect` suggests up to four older tool-result groups to offload durably and estimates the context space each could free.
@@ -20,6 +22,8 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 - Added automated Simplified Chinese documentation and locale review routing (`zh-hans-review` check, PR/issue auto-labeling with `lang:zh` and `area:localization`, automatic `@SparkofSpike` review requests, and `zh-review:bypass` maintainer escape hatch).
 
 ### Changed
+
+- DeepSeek’s default `deepseek-flash` now serves V4.1 Flash 1214. The direct DeepSeek providers also accept the release name as a shortcut for that rolling model. OpenRouter lists the exact release as `deepseek/deepseek-v4.1-flash-1214`. Existing selections stay unchanged.
 
 - Local benchmark snapshots stay out of Git. The source and checksum for the optional notification sound now live beside the bundled WAV file.
 

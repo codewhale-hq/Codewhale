@@ -1865,3 +1865,48 @@ fn reasoning_controls_correction_holds_on_a_live_row() {
         "a reasoning correction needs a reason"
     );
 }
+
+#[test]
+fn deepseek_flash_1214_replaces_only_stale_direct_metadata() {
+    let old = "deepseek/deepseek-v4.1-flash-1017";
+    let current = "deepseek/deepseek-v4.1-flash-1214";
+    let row = serde_json::json!({"canonical_model_id":old});
+    let data = serde_json::json!({"providers":{
+        "deepseek":{"models":{"deepseek-flash":row,"deepseek-v4-flash":{"base_model":old},"deepseek-v4-flash-vision-exp":row,"other":row}},
+        "openrouter":{"models":{"deepseek-flash":row}}
+    }});
+    let parsed = ModelsDevCatalog::parse_json(&data.to_string()).unwrap();
+    let live = live_offerings_from_models_dev(&parsed, 10);
+    for id in [
+        "deepseek-flash",
+        "deepseek-v4-flash",
+        "deepseek-v4-flash-vision-exp",
+    ] {
+        assert_eq!(
+            parsed
+                .provider_model("deepseek", id)
+                .unwrap()
+                .canonical_id(),
+            Some(old)
+        );
+        for rows in [live.as_slice(), seed_catalog_offerings()] {
+            let flash = rows
+                .iter()
+                .find(|r| r.provider == "deepseek" && r.wire_model_id == id)
+                .unwrap();
+            assert_eq!(flash.canonical_model.as_deref(), Some(current));
+        }
+    }
+    for row in live
+        .iter()
+        .filter(|r| r.provider == "openrouter" || r.wire_model_id == "other")
+    {
+        assert_eq!(row.canonical_model.as_deref(), Some(old));
+    }
+    let next = ModelsDevCatalog::parse_json(&data.to_string().replace(old, "future")).unwrap();
+    assert!(
+        live_offerings_from_models_dev(&next, 11)
+            .iter()
+            .all(|r| r.canonical_model.as_deref() == Some("future"))
+    );
+}
