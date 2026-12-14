@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:4703743b3c8c -->
+<!-- source: README.md sha256:b8cec4430b6b -->
 <div align="center">
 
 <picture>
@@ -6,7 +6,9 @@
   <img src="../../brand/wordmark.svg" alt="Codewhale" width="320">
 </picture>
 
-**وكيل برمجة مفتوح المصدر بلغة Rust لطرفيتك. أي نموذج، أساطيل متعددة الوكلاء، عزل على مستوى نظام التشغيل، وإيصالات قابلة للتحقق.**
+**Codewhale وكيل برمجة مفتوح المصدر، مكتوب بلغة Rust، يمكنك استخدامه في تطبيق سطح مكتب أو في طرفيتك. يعمل مع أي نموذج، ويستطيع تقسيم مهمة واحدة على عدة وكلاء، وكل سطر من الوكيل متاح لك لتقرأه.**
+
+نزّل [تطبيق سطح المكتب](https://codewhale.net/install#desktop) لنظام macOS (Apple silicon أو Intel) أو Linux x64، أو ثبّت تطبيق الطرفية على macOS أو Linux بهذا الأمر (على Windows استخدم winget؛ راجع [التثبيت](#التثبيت)):
 
 ```bash
 curl -fsSL https://codewhale.net/install.sh | sh
@@ -32,6 +34,12 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 ## التثبيت
 
+### تطبيق سطح المكتب
+
+يأتي Codewhale Desktop بصورة قرص موقّعة وموثّقة (notarized) لنظام macOS (Apple silicon أو Intel)، وبحزمة apt أو AppImage لنظام Linux x64. نزّله من [codewhale.net/install](https://codewhale.net/install#desktop). يتضمن محركه الخاص، فلا يحتاج إلى تطبيق الطرفية، ولا يضيف الأمر `codewhale` إلى طرفيتك. لا يتوفر تنزيل من Codewhale Desktop لنظام Windows. على Windows، ثبّت تطبيق الطرفية.
+
+### تطبيق الطرفية
+
 يضع سكربت التثبيت أعلاه الملف التنفيذي `codewhale` المتحقق من بصمته والاختصار `codew` في `~/.local/bin` على macOS وLinux. إذا أبلغت الصدفة عن `command not found`، فأضف `~/.local/bin` إلى `PATH` ([التفاصيل](../INSTALL.md#put-it-on-your-path)). وللترقية في المكان نفسه شغّل `codewhale update`.
 
 ```bash
@@ -43,6 +51,10 @@ cargo install codewhale-cli --locked                              # builds from 
 تتوفر ملفات تنفيذية جاهزة لأنظمة Linux وmacOS وWindows (معماريتي x64 وarm64). تجد طرق Scoop وNix وHomebrew على Linux وAndroid/Termux (معاينة) والتنزيل اليدوي في [docs/INSTALL.md](../INSTALL.md)، وصور الحاويات في [docs/DOCKER.md](../DOCKER.md). استخدم طريقة تثبيت واحدة لكل جهاز حتى لا يحجب ملفان تنفيذيان بعضهما في `PATH`.
 
 ## البدء السريع
+
+في تطبيق سطح المكتب، اختر المجلد الذي تريد العمل فيه، واختر Trust folder عندما يسألك Codewhale هل يمكنه العمل مع الملفات في ذلك المجلد، ثم اربط مزوّد نماذج بمفتاح API الخاص به أو اختر Ollama أثناء تشغيله على حاسوبك، ثم اكتب مهمة في مربع الرسالة ([كل خطوة](../INSTALL.md#desktop-app-first-run)).
+
+في الطرفية:
 
 1. احفظ عملك عبر commit أو stash، ثم شغّل `codewhale` من جذر مستودع git.
 2. شغّل `/provider` (أو اضغط `F3`) لاختيار مزوّد، ولصق مفتاح API، واختيار نموذج. DeepSeek هو الافتراضي؛ وإذا لم يكن هناك مفتاح مُعَدّ وكان خادم Ollama محلي يستجيب، فسيعرض Codewhale نماذجه عند أول رسالة لك.

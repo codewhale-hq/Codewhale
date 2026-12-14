@@ -10,9 +10,9 @@ walkthrough, then follow the "Next" links when you need every option.
 
 ## 1. Welcome to Codewhale
 
-Codewhale is a terminal coding agent. You run it from a workspace, give it a
-task, and it can use structured tools to inspect files, run commands, edit
-code, and report back with evidence.
+Codewhale is a coding agent you use from the desktop app or the terminal. You
+run it in a workspace, give it a task, and it can use structured tools to
+inspect files, run commands, edit code, and report back with evidence.
 
 The important difference from a normal chat model is that Codewhale is built
 around a harness:
@@ -44,6 +44,9 @@ Next: [ARCHITECTURE.md](ARCHITECTURE.md) explains the internal harness and
 runtime model.
 
 ## 2. First Launch
+
+To use the desktop app, follow the [desktop app section](INSTALL.md#desktop-app)
+of the installation guide; the rest of this guide covers the terminal app.
 
 For a new macOS or Linux installation, use the official GitHub release.
 The installer verifies the release checksums and provides the same runtime

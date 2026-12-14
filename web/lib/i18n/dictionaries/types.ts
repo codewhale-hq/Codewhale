@@ -165,8 +165,17 @@ export interface HomeDict {
    * instead of concatenating fragments around it.
    */
   heroIntro: string;
+  heroIntroTerminal: string;
+  metaDescriptionTerminal: string;
   readTheCode: string;
   installNote: string;
+  desktopNoteMac: string;
+  desktopNoteLinux: string;
+  heroWindowsNote: string;
+  heroDesktopLink: string;
+  installTerminalTitle: string;
+  heroPreferTerminal: string;
+  heroSurfacesAria: string;
   captionReleased: string;
   captureFrameNoPosture: string;
   frameLabelPrompt: string;
@@ -222,6 +231,7 @@ export interface HomeDict {
   sectionOpenBody: string;
   sectionStartHeading: string;
   sectionStartBody: string;
+  terminalStartBody: string;
 
   mapHeading: string;
   mapStateReleased: string;

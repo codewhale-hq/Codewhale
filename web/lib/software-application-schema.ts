@@ -1,7 +1,7 @@
 import type { PublishedReleaseFact } from "./facts";
 import { releasedFeatureNames } from "./capabilities";
 import { REPO_URL } from "./i18n/links";
-import { desktopDownload } from "./desktop-release";
+import { DESKTOP_RELEASE, desktopDownload, type DesktopReleaseFact } from "./desktop-release";
 import { getHome } from "./i18n/dictionaries";
 import { SITE_NAME, SITE_URL } from "./page-meta";
 import { ORGANIZATION_ID } from "./site-schema";
@@ -16,15 +16,18 @@ import { ORGANIZATION_ID } from "./site-schema";
 export function buildSoftwareApplicationJsonLd(
   publishedRelease: (Pick<PublishedReleaseFact, "version"> & Partial<Pick<PublishedReleaseFact, "publishedAt" | "url">>) | null,
   locale = "en",
+  desktopRelease: DesktopReleaseFact | null = DESKTOP_RELEASE,
 ) {
   const installUrl = `${SITE_URL}/${locale}/install`;
+  const desktop = desktopDownload(desktopRelease);
+  const home = getHome(locale);
   return {
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     "@id": `${SITE_URL}/#software`,
     name: SITE_NAME,
     url: SITE_URL,
-    description: getHome(locale).metaDescription,
+    description: desktop ? home.metaDescription : home.metaDescriptionTerminal,
     applicationCategory: "DeveloperApplication",
     operatingSystem: "macOS, Linux, Windows",
     ...(publishedRelease?.version ? { softwareVersion: publishedRelease.version } : {}),
@@ -35,7 +38,7 @@ export function buildSoftwareApplicationJsonLd(
     sameAs: [REPO_URL, "https://www.npmjs.com/package/codewhale", "https://crates.io/crates/codewhale-cli"],
     license: `${REPO_URL}/blob/main/LICENSE`,
     codeRepository: REPO_URL,
-    downloadUrl: desktopDownload()?.url ?? installUrl,
+    downloadUrl: desktop?.url ?? installUrl,
     author: { "@id": ORGANIZATION_ID },
   };
 }

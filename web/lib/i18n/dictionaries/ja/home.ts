@@ -4,12 +4,21 @@ import type { HomeDict } from "../types";
 
 export const home: HomeDict = {
   metaTitle: "Codewhale · モデルは誰のものでもかまいません。エージェントはあなたのものであるべきです。",
-  metaDescription: "Codewhale は、ターミナルで使うオープンソースのコーディングエージェントで、Rust で書かれています。どんなモデルでも動き、1 つのタスクを複数のエージェントに分担させられます。そのコードは 1 行残らず読めます。",
+  metaDescription: "Codewhale は、デスクトップとターミナルで使うオープンソースのコーディングエージェントで、Rust で書かれています。どんなモデルでも動き、1 つのタスクを複数のエージェントに分担させられます。エージェントのコードは 1 行残らず読めます。",
   heroTitle: "モデルは誰のものでもかまいません。エージェントはあなたのものであるべきです。",
   heroTitleLead: "モデルは誰のものでもかまいません。",
-  heroIntro: "{brand} は、ターミナルで使うオープンソースのコーディングエージェントで、Rust で書かれています。どんなモデルでも動き、1 つのタスクを複数のエージェントに分担させられます。そのコードは 1 行残らず読めます。",
+  heroIntro: "{brand} は、デスクトップとターミナルで使うオープンソースのコーディングエージェントで、Rust で書かれています。どんなモデルでも動き、1 つのタスクを複数のエージェントに分担させられます。エージェントのコードは 1 行残らず読めます。",
+  heroIntroTerminal: "{brand} は、ターミナルで使うオープンソースのコーディングエージェントで、Rust で書かれています。どんなモデルでも動き、1 つのタスクを複数のエージェントに分担させられます。そのコードは 1 行残らず読めます。",
+  metaDescriptionTerminal: "Codewhale は、ターミナルで使うオープンソースのコーディングエージェントで、Rust で書かれています。どんなモデルでも動き、1 つのタスクを複数のエージェントに分担させられます。そのコードは 1 行残らず読めます。",
   readTheCode: "コードを読む",
   installNote: "バージョン {version} はリリース済みで、アカウントは不要です。",
+  desktopNoteMac: "デスクトップアプリ {version} は署名と公証を済ませており、アカウントは不要です。",
+  desktopNoteLinux: "Linux 版デスクトップアプリ {version} はアカウント不要で、apt パッケージはほかのパッケージと一緒に更新されます。",
+  heroWindowsNote: "Codewhale Desktop には Windows 版のダウンロードがありません。Windows では、ターミナルアプリをインストールしてください。",
+  heroDesktopLink: "デスクトップアプリをダウンロード",
+  installTerminalTitle: "ターミナルアプリをインストール",
+  heroPreferTerminal: "ターミナルのほうがお好みですか？ターミナルアプリはコマンド 1 つでインストールできます。",
+  heroSurfacesAria: "デスクトップアプリとターミナルで動く Codewhale",
   captionReleased: "ライブのモデル、StepFun の API 経由の step-5 を使った実際のセッションです。編集はモデルが書き、編集とテストの実行は表示どおりに行われました。公開済みの 0.10.5 リリースで記録しています。",
   captureFrameNoPosture: "「プロンプト」と「結果」のフレームには、モデル名と承認モードが表示されます。",
   frameLabelPrompt: "プロンプト",
@@ -47,7 +56,8 @@ export const home: HomeDict = {
   sectionOpenHeading: "Codewhale は、使う人たちによってオープンに作られています。",
   sectionOpenBody: "1 つのモデル向けのオープンソースのターミナルツールとして始まり、多くの言語を話す数百人がいっしょに作るプロジェクトになりました。コードを読み、変更し、自分自身を説明させることができます。",
   sectionStartHeading: "今日、あなたのエージェントをあなたのものにしましょう。",
-  sectionStartBody: "Codewhale をインストールし、すでにお持ちのモデルキーか、あなたのコンピューター上のモデルでリポジトリ内で実行してください。アカウントは不要で、`codewhale update` で最新に保てます。",
+  sectionStartBody: "デスクトップアプリをダウンロードするか、ターミナルアプリをインストールして、すでにお持ちのモデルキーか、あなたのコンピューター上のモデルでプロジェクトを開いてください。どちらもアカウントは不要です。",
+  terminalStartBody: "Codewhale をインストールし、すでにお持ちのモデルキーか、あなたのコンピューター上のモデルでリポジトリ内で実行してください。アカウントは不要で、`codewhale update` で最新に保てます。",
 
   contributorsCount: {
     other: "コントリビューター {n} 人",

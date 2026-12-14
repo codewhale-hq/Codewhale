@@ -43,7 +43,7 @@ export default async function OpengraphImage() {
         <img src={markDataUrl} width={240} height={240} alt="" />
         {/* The family wordmark is 1024x160 (6.4:1). */}
         <img src={wordmarkDataUrl} width={532} height={83} alt="Codewhale" />
-        <div style={{ display: "flex", fontSize: 30, color: "#e6eef7", marginTop: 14 }}>
+        <div style={{ display: "flex", justifyContent: "center", maxWidth: 1000, textAlign: "center", fontSize: 30, color: "#e6eef7", marginTop: 14 }}>
           {IDENTITY_PHRASE}
         </div>
       </div>

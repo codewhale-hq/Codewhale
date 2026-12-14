@@ -4,12 +4,21 @@ import type { HomeDict } from "../types";
 
 export const home: HomeDict = {
   metaTitle: "Codewhale · O modelo pode ser de qualquer pessoa. O agente deve ser seu.",
-  metaDescription: "Codewhale é um agente de programação de código aberto para o seu terminal, escrito em Rust. Ele funciona com qualquer modelo, pode dividir uma tarefa entre vários agentes, e você pode ler cada linha do código.",
+  metaDescription: "Codewhale é um agente de programação de código aberto para o seu desktop e o seu terminal, escrito em Rust. Ele funciona com qualquer modelo, pode dividir uma tarefa entre vários agentes, e você pode ler cada linha do agente.",
   heroTitle: "O modelo pode ser de qualquer pessoa. O agente deve ser seu.",
   heroTitleLead: "O modelo pode ser de qualquer pessoa.",
-  heroIntro: "{brand} é um agente de programação de código aberto para o seu terminal, escrito em Rust. Ele funciona com qualquer modelo, pode dividir uma tarefa entre vários agentes, e você pode ler cada linha do código.",
+  heroIntro: "{brand} é um agente de programação de código aberto para o seu desktop e o seu terminal, escrito em Rust. Ele funciona com qualquer modelo, pode dividir uma tarefa entre vários agentes, e você pode ler cada linha do agente.",
+  heroIntroTerminal: "{brand} é um agente de programação de código aberto para o seu terminal, escrito em Rust. Ele funciona com qualquer modelo, pode dividir uma tarefa entre vários agentes, e você pode ler cada linha do código.",
+  metaDescriptionTerminal: "Codewhale é um agente de programação de código aberto para o seu terminal, escrito em Rust. Ele funciona com qualquer modelo, pode dividir uma tarefa entre vários agentes, e você pode ler cada linha do código.",
   readTheCode: "Leia o código",
   installNote: "A versão {version} está publicada e não exige conta.",
+  desktopNoteMac: "O aplicativo de desktop {version} é assinado e notarizado, e não exige conta.",
+  desktopNoteLinux: "O aplicativo de desktop {version} para Linux não exige conta, e o pacote apt é atualizado junto com seus outros pacotes.",
+  heroWindowsNote: "O Codewhale Desktop não tem download para Windows. No Windows, instale o aplicativo de terminal.",
+  heroDesktopLink: "Baixar o aplicativo de desktop",
+  installTerminalTitle: "Instalar o aplicativo de terminal",
+  heroPreferTerminal: "Prefere o terminal? Instale o aplicativo de terminal com um único comando.",
+  heroSurfacesAria: "Codewhale no aplicativo de desktop e no terminal",
   captionReleased: "Uma sessão real com um modelo ao vivo, step-5 pela API da StepFun: o modelo escreveu a edição, e a edição e a execução dos testes aconteceram como mostrado. Gravado na versão publicada 0.10.5.",
   captureFrameNoPosture: "Os quadros Pedido e Resultado mostram o nome do modelo e o modo de aprovação.",
   frameLabelPrompt: "Instrução",
@@ -47,7 +56,8 @@ export const home: HomeDict = {
   sectionOpenHeading: "O Codewhale é construído abertamente por quem o usa.",
   sectionOpenBody: "Ele começou como uma ferramenta de terminal de código aberto para um só modelo e virou um projeto que centenas de pessoas, em muitos idiomas, constroem juntas. Você pode ler o código, alterá-lo ou pedir que ele se explique.",
   sectionStartHeading: "Faça seu agente ser seu hoje.",
-  sectionStartBody: "Instale o Codewhale e execute-o em um repositório com uma chave de modelo que você já tem ou um modelo no seu próprio computador. Você não precisa de conta, e `codewhale update` o mantém atualizado.",
+  sectionStartBody: "Baixe o aplicativo de desktop ou instale o aplicativo de terminal e depois abra um projeto com uma chave de modelo que você já tem ou um modelo no seu próprio computador. Nenhum dos dois exige conta.",
+  terminalStartBody: "Instale o Codewhale e execute-o em um repositório com uma chave de modelo que você já tem ou um modelo no seu próprio computador. Você não precisa de conta, e `codewhale update` o mantém atualizado.",
 
   contributorsCount: {
     one: "{n} colaborador",

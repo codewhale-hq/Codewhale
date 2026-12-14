@@ -9,10 +9,10 @@ import { middleware } from "../middleware";
 import { footerDocsLinks, footerLegalLinks, footerProductLinks, footerProjectLinks, navLinks, signInLink } from "./i18n/links";
 import { PERMANENT_ROUTE_REDIRECTS, REDIRECTED_ROUTES } from "./route-redirects";
 import { AVAILABILITY_ROWS, describeRow } from "./content/availability";
-import { desktopDownload, desktopDownloads, linuxDownloads, parseDesktopRelease, type DesktopReleaseFact } from "./desktop-release";
+import { aptInstallLines, desktopDownload, desktopDownloads, linuxDownloads, parseDesktopRelease, type DesktopReleaseFact } from "./desktop-release";
 import { FOUNDER_SWITCHES, FOUNDER_SWITCH_VALUES } from "./founder-switches";
 import { STATE_CHROME_KEY, SURFACE_IDS, SURFACE_STATES, stateLabel, surfaceCapabilities, surfaceState } from "./surface-states";
-import { DesktopDownloadBlock, LinuxDownloadBlock, aptInstallLines } from "../components/desktop-download";
+import { DesktopDownloadBlock, LinuxDownloadBlock } from "../components/desktop-download";
 import HomePage from "../app/[locale]/page";
 import ContributePage from "../app/[locale]/contribute/page";
 import { extractHtmlText } from "./test-html-text";
@@ -260,6 +260,14 @@ describe("the desktop download", () => {
       expect(html).toContain(getChrome(locale).downloadMacos);
       expect(html).toContain("1.2.3");
     }
+  });
+
+  it("links the desktop app in the footer only while a desktop download is published", () => {
+    const chrome = getChrome("en");
+    holder.release = null;
+    expect(footerProductLinks("en", chrome).map((link) => link.href)).not.toContain("/en/app");
+    holder.release = fixture;
+    expect(footerProductLinks("en", chrome)[0]).toEqual({ href: "/en/app", label: chrome.navDesktop });
   });
 });
 

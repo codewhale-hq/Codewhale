@@ -6,6 +6,7 @@ import FeaturesPage, { generateMetadata as featuresMetadata } from "../app/[loca
 import { generateMetadata as installMetadata } from "../app/[locale]/install/page";
 import { HeroSurfacePreview } from "./hero-surface-preview";
 import { SITE_URL } from "../lib/page-meta";
+import { DESKTOP_RELEASE, desktopDownloads } from "../lib/desktop-release";
 import { stateLabel, surfaceState } from "../lib/surface-states";
 
 vi.mock("next/navigation", () => ({
@@ -38,6 +39,64 @@ describe("HeroSurfacePreview and homepage surface presentation", () => {
     expect(html).toContain("Desktop app");
     expect(html).toContain("terminal-content");
     expect(html).not.toContain("desktop-content");
+  });
+
+  it("opens on the desktop panel and lists its tab first when asked to", () => {
+    const html = renderToStaticMarkup(
+      createElement(HeroSurfacePreview, {
+        label: "Preview surface",
+        terminalLabel: "Terminal app",
+        desktopLabel: "Desktop app",
+        first: "desktop",
+        terminal: createElement("div", null, "terminal-content"),
+        desktop: createElement("div", null, "desktop-content"),
+      }),
+    );
+
+    expect(html).toContain("desktop-content");
+    expect(html).not.toContain("terminal-content");
+    expect(html.indexOf("Desktop app")).toBeLessThan(html.indexOf("Terminal app"));
+    expect(html).toMatch(/aria-selected="true"[^>]*>Desktop app</);
+  });
+
+  it("leads the home page with the desktop downloads when the record has them", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      throw new Error("offline");
+    }));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const downloads = desktopDownloads(DESKTOP_RELEASE);
+    expect(downloads.length).toBeGreaterThan(0);
+
+    const html = renderToStaticMarkup(await HomePage({ params: Promise.resolve({ locale: "en" }) }));
+    for (const download of downloads) expect(html).toContain(`href="${download.url}"`);
+    expect(html.match(/id="home-hero-get-started"/g)).toHaveLength(1);
+    expect(html.match(/id="home-start-get-started"/g)).toHaveLength(1);
+    expect(html.indexOf(downloads[0].url)).toBeLessThan(html.indexOf("hero-install"));
+  });
+
+  it("falls back to the terminal-first home page without a desktop record", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      throw new Error("offline");
+    }));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.resetModules();
+    vi.doMock("../lib/desktop-release", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../lib/desktop-release")>()),
+      DESKTOP_RELEASE: null,
+    }));
+    try {
+      const { default: FallbackHome } = await import("../app/[locale]/page");
+      const { getHome } = await import("../lib/i18n/dictionaries");
+      const html = renderToStaticMarkup(await FallbackHome({ params: Promise.resolve({ locale: "en" }) }));
+      expect(html).not.toMatch(/\.(dmg|deb|AppImage)"/);
+      expect(html).not.toContain("/en/install#desktop");
+      expect(html).not.toContain("get-started");
+      expect(html).toContain("hero-install");
+      expect(html).toContain(getHome("en").heroIntroTerminal.split("{brand}")[1].replaceAll("'", "&#x27;"));
+    } finally {
+      vi.doUnmock("../lib/desktop-release");
+      vi.resetModules();
+    }
   });
 
   it.each(["en", "zh"])("renders hero surface availability line and switcher in %s", async (locale) => {

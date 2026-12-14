@@ -6,7 +6,8 @@ is the source. Translations live in [`id/`](id) and [`zh_hans/`](zh_hans).
 
 ## Get started
 
-- [Installing Codewhale](INSTALL.md), including PATH help and shell completions
+- [Installing Codewhale](INSTALL.md): the desktop app and the terminal app,
+  including PATH help and shell completions
 - [User guide](GUIDE.md): first run, sessions, commands, everyday workflows
 - [Sign in to a Codewhale account](ACCOUNT.md) (new sign-ins are closed until accounts open)
 - [Keybindings](KEYBINDINGS.md)

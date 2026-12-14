@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Lowercase `read` accepts `max_bytes` for a smaller numbered text window and provides the next line offset when more lines remain.
 - Added automated Simplified Chinese documentation and locale review routing (`zh-hans-review` check, PR/issue auto-labeling with `lang:zh` and `area:localization`, automatic `@SparkofSpike` review requests, and `zh-review:bypass` maintainer escape hatch).
 
+### Changed
+
+- The website and the docs now start you with the Codewhale desktop app on macOS and Linux x64, and with the terminal app on Windows. The install page has a section for each app, and the README, the install guide and the first-time guide give the desktop app’s first steps.
+
 ### Fixed
 
 - The Desktop page now offers 0.10.5 for Apple silicon and Intel Macs and Linux x64. Each platform shows the version available for download.

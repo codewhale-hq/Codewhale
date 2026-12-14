@@ -4,12 +4,21 @@ import type { HomeDict } from "../types";
 
 export const home: HomeDict = {
   metaTitle: "Codewhale · El model pot ser de qualsevol. L’agent hauria de ser teu.",
-  metaDescription: "Codewhale és un agent de programació de codi obert per al teu terminal, escrit en Rust. Funciona amb qualsevol model, pot repartir una tasca entre diversos agents i en pots llegir cada línia.",
+  metaDescription: "Codewhale és un agent de programació de codi obert per al teu escriptori i el teu terminal, escrit en Rust. Funciona amb qualsevol model, pot repartir una tasca entre diversos agents i pots llegir cada línia de l’agent.",
   heroTitle: "El model pot ser de qualsevol. L’agent hauria de ser teu.",
   heroTitleLead: "El model pot ser de qualsevol.",
-  heroIntro: "{brand} és un agent de programació de codi obert per al teu terminal, escrit en Rust. Funciona amb qualsevol model, pot repartir una tasca entre diversos agents i en pots llegir cada línia.",
+  heroIntro: "{brand} és un agent de programació de codi obert per al teu escriptori i el teu terminal, escrit en Rust. Funciona amb qualsevol model, pot repartir una tasca entre diversos agents i pots llegir cada línia de l’agent.",
+  heroIntroTerminal: "{brand} és un agent de programació de codi obert per al teu terminal, escrit en Rust. Funciona amb qualsevol model, pot repartir una tasca entre diversos agents i en pots llegir cada línia.",
+  metaDescriptionTerminal: "Codewhale és un agent de programació de codi obert per al teu terminal, escrit en Rust. Funciona amb qualsevol model, pot repartir una tasca entre diversos agents i en pots llegir cada línia.",
   readTheCode: "Llegeix el codi",
   installNote: "La versió {version} està publicada i no necessita cap compte.",
+  desktopNoteMac: "L’aplicació d’escriptori {version} està signada i notaritzada, i no necessita cap compte.",
+  desktopNoteLinux: "L’aplicació d’escriptori {version} per a Linux no necessita cap compte, i el paquet apt s’actualitza amb els teus altres paquets.",
+  heroWindowsNote: "Codewhale Desktop no té cap descàrrega per a Windows. A Windows, instal·la l’aplicació de terminal.",
+  heroDesktopLink: "Descarrega l’aplicació d’escriptori",
+  installTerminalTitle: "Instal·la l’aplicació de terminal",
+  heroPreferTerminal: "Prefereixes el terminal? Instal·la l’aplicació de terminal amb una sola ordre.",
+  heroSurfacesAria: "Codewhale a l’aplicació d’escriptori i al terminal",
   captionReleased: "Una sessió real amb un model en directe, step-5 a través de l’API de StepFun: el model va escriure l’edició, i l’edició i l’execució de les proves van passar tal com es veu. Enregistrat amb la versió publicada 0.10.5.",
   captureFrameNoPosture: "Els fotogrames Sol·licitud i Resultat mostren el nom del model i el mode d’aprovació.",
   frameLabelPrompt: "Instrucció",
@@ -47,7 +56,8 @@ export const home: HomeDict = {
   sectionOpenHeading: "Codewhale es construeix en obert per les persones que l’utilitzen.",
   sectionOpenBody: "Va començar com una eina de terminal de codi obert per a un sol model i es va convertir en un projecte que centenars de persones, en molts idiomes, construeixen juntes. Pots llegir-ne el codi, canviar-lo o demanar-li que s’expliqui.",
   sectionStartHeading: "Fes teu el teu agent avui.",
-  sectionStartBody: "Instal·la Codewhale i executa’l en un repositori amb una clau de model que ja tinguis o un model al teu propi ordinador. No necessites cap compte, i `codewhale update` el manté al dia.",
+  sectionStartBody: "Descarrega l’aplicació d’escriptori o instal·la l’aplicació de terminal i després obre un projecte amb una clau de model que ja tinguis o un model al teu propi ordinador. Cap de les dues no necessita compte.",
+  terminalStartBody: "Instal·la Codewhale i executa’l en un repositori amb una clau de model que ja tinguis o un model al teu propi ordinador. No necessites cap compte, i `codewhale update` el manté al dia.",
 
   contributorsCount: {
     one: "{n} col·laborador",

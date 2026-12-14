@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { DESKTOP_RELEASE, desktopDownloads, type DesktopReleaseFact } from "./desktop-release";
 import { canonicalLocaleForPath, contentLocalesForPath } from "./i18n/content-locales";
 
 /** Canonical origin for the production site (no trailing slash). */
@@ -13,8 +14,14 @@ export const SITE_NAME = "Codewhale";
 export const SITE_CONTACT_EMAIL = "help@codewhale.net";
 export const SITE_SECURITY_EMAIL = "hunter@codewhale.net";
 
+export function identityPhrase(release: DesktopReleaseFact | null = DESKTOP_RELEASE): string {
+  return desktopDownloads(release).length > 0
+    ? "Codewhale is an open-source coding agent for your desktop and your terminal, with the models you choose."
+    : "Codewhale is an open-source coding agent for your terminal and the models you choose.";
+}
+
 /** The one-line product identity, used as the default OG image alt text. */
-export const IDENTITY_PHRASE = "Codewhale is an open-source coding agent for your terminal and the models you choose.";
+export const IDENTITY_PHRASE = identityPhrase();
 
 /** Accessible text for the shared Open Graph card. */
 export const OG_ALT = IDENTITY_PHRASE;

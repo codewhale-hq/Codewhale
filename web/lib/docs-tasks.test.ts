@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DOC_TOPICS, docTopicHref } from "./docs-map";
+import { desktopDownloads } from "./desktop-release";
 import { DOC_TASKS, docTaskHaystack, taskTopic } from "./docs-tasks";
 import { getDocsShell, EN_DOCS_SHELL } from "./i18n/dictionaries";
 
@@ -70,5 +71,38 @@ describe("task-based docs index", () => {
       expect(t.releaseDescribes).toContain("{tag}");
     }
     expect(getDocsShell("zh").tasksHeading).not.toBe(EN_DOCS_SHELL.tasksHeading);
+  });
+
+  describe("desktop task", () => {
+    afterEach(() => {
+      vi.doUnmock("./desktop-release");
+      vi.resetModules();
+    });
+
+    async function tasksWith(downloads: unknown[]) {
+      vi.resetModules();
+      vi.doMock("./desktop-release", async (importOriginal) => ({
+        ...(await importOriginal<typeof import("./desktop-release")>()),
+        desktopDownloads: () => downloads,
+      }));
+      return (await import("./docs-tasks")).DOC_TASKS;
+    }
+
+    it("leads with the desktop download only while a desktop download is published", () => {
+      expect(DOC_TASKS[0].id === "desktop").toBe(desktopDownloads().length > 0);
+    });
+
+    it("puts the desktop download first, before the terminal install, when one is published", async () => {
+      const tasks = await tasksWith(desktopDownloads().length > 0 ? desktopDownloads() : [{}]);
+      expect(tasks.map((t) => t.id).slice(0, 2)).toEqual(["desktop", "install"]);
+      expect(tasks[0].href).toBe("/install");
+    });
+
+    it("drops the desktop task and starts with the terminal install when no download is published", async () => {
+      const tasks = await tasksWith([]);
+      expect(tasks.some((t) => t.id === "desktop")).toBe(false);
+      expect(tasks[0].id).toBe("install");
+      expect(tasks[0].label).toEqual({ en: "Install Codewhale", zh: "安装 Codewhale" });
+    });
   });
 });

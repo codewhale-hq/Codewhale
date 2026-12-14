@@ -320,12 +320,21 @@
   },
   "home": {
     "metaTitle": "Codewhale · The model can be anyone's. The agent should be yours.",
-    "metaDescription": "Codewhale is an open-source coding agent for your terminal, written in Rust. It works with any model, can split one task across several agents, and every line of it is yours to read.",
+    "metaDescription": "Codewhale is an open-source coding agent, written in Rust, for your desktop and your terminal. It works with any model, can split one task across several agents, and every line of the agent is yours to read.",
     "heroTitle": "The model can be anyone's. The agent should be yours.",
     "heroTitleLead": "The model can be anyone's.",
-    "heroIntro": "{brand} is an open-source coding agent for your terminal, written in Rust. It works with any model, can split one task across several agents, and every line of it is yours to read.",
+    "heroIntro": "{brand} is an open-source coding agent, written in Rust, for your desktop and your terminal. It works with any model, can split one task across several agents, and every line of the agent is yours to read.",
+    "heroIntroTerminal": "{brand} is an open-source coding agent for your terminal, written in Rust. It works with any model, can split one task across several agents, and every line of it is yours to read.",
+    "metaDescriptionTerminal": "Codewhale is an open-source coding agent for your terminal, written in Rust. It works with any model, can split one task across several agents, and every line of it is yours to read.",
     "readTheCode": "Read the code",
     "installNote": "Version {version} is released, and it needs no account.",
+    "desktopNoteMac": "Desktop {version} is signed and notarized, and it needs no account.",
+    "desktopNoteLinux": "Desktop {version} for Linux needs no account, and the apt package updates with your other packages.",
+    "heroWindowsNote": "Codewhale Desktop has no Windows download. On Windows, install the terminal app.",
+    "heroDesktopLink": "Download the desktop app",
+    "installTerminalTitle": "Install the terminal app",
+    "heroPreferTerminal": "Prefer the terminal? Install the terminal app with one command.",
+    "heroSurfacesAria": "Codewhale in the desktop app and in the terminal",
     "captionReleased": "A real session with a live model, step-5 through StepFun’s API: the model wrote the edit, and the edit and the test run happened as shown. Recorded on the published 0.10.5 release.",
     "captureFrameNoPosture": "The Prompt and Result frames show the model name and the approval mode.",
     "frameLabelPrompt": "Prompt",
@@ -360,7 +369,8 @@
     "sectionOpenHeading": "Codewhale is built in the open by the people who use it.",
     "sectionOpenBody": "It began as an open-source terminal tool for one model and became a project that hundreds of people in many languages build together. You can read its code, change it, or ask it to explain itself.",
     "sectionStartHeading": "Make your agent yours today.",
-    "sectionStartBody": "Install Codewhale and run it in a repository with a model key you already have or a model on your own computer. You need no account, and `codewhale update` keeps it current.",
+    "sectionStartBody": "Download the desktop app or install the terminal app, then open a project with a model key you already have or a model on your own computer. Neither needs an account.",
+    "terminalStartBody": "Install Codewhale and run it in a repository with a model key you already have or a model on your own computer. You need no account, and `codewhale update` keeps it current.",
     "contributorsCount": {
       "one": "{n} contributor",
       "other": "{n} contributors"
@@ -398,10 +408,10 @@
   },
   "docs-guide": {
     "metaTitle": "Start your first task · Codewhale Docs",
-    "metaDescription": "Install Codewhale, connect a model, and give it a task in your project. Add a Fleet later if you want several models and roles.",
+    "metaDescription": "You need the desktop app or the terminal app. Get one, connect a model, and give Codewhale a task in your project. Add a Fleet later if you want several models and roles.",
     "bodyClassName": "text-ink-soft leading-relaxed",
     "overviewTitle": "Start your first task",
-    "overviewLead": "You need a terminal, an existing project folder, and a provider key or a running local model; replace /path/to/your/project with your folder. Install Codewhale, connect a model, and check its explanation of a real file before the optional Fleet setup.",
+    "overviewLead": "You need the desktop app or the terminal app, an existing project folder, and a provider key or a running local model; in the terminal, replace /path/to/your/project with your folder. Install Codewhale, connect a model, and check its explanation of a real file before the optional Fleet setup.",
     "sessionTitle": "Watch a real session",
     "sessionLead": "Follow a task from the first request to the finished result.",
     "nextTitle": "Next",
@@ -2354,20 +2364,59 @@
   },
   "docs-first-time": {
     "metaTitle": "Use Codewhale for the first time · Codewhale Docs",
-    "metaDescription": "Open a terminal, install Codewhale, pick the folder it works in, connect a model and finish a first task, with no terminal experience needed.",
+    "metaDescription": "Download the desktop app or install the terminal app, choose the folder Codewhale works in, connect a model and finish a first task, with no terminal experience needed.",
     "bodyClassName": "text-ink-soft leading-relaxed",
     "title": "Use Codewhale for the first time",
-    "lede": "This page takes you from opening a terminal for the first time to finishing a small task with Codewhale. It also explains which folder to start in, because that folder decides what Codewhale can change.",
+    "lede": "This page takes you from downloading the desktop app, or opening a terminal for the first time, to finishing a small task with Codewhale. It also explains which folder to start in, because that folder decides what Codewhale can change.",
     "sections": [
       {
         "id": "what-you-need",
         "title": "Check what you need",
         "blocks": [
           {
-            "p": "You need a Mac, a Windows x64 PC or a Linux computer, and an internet connection for the install. To get answers you also need a model: an API key from a hosted provider such as DeepSeek, or a model running on your own computer with Ollama."
+            "p": "The desktop app needs a Mac with macOS 13 or later, or a Linux x64 computer. The terminal app runs on a Mac, a Windows x64 PC or a Linux computer. Either way you need a project folder, and to get answers you need a model: an API key from a model provider, or Ollama running on your computer."
           },
           {
-            "p": "Codewhale is free and needs no account. A hosted provider bills you directly for what you use, and a model you run yourself needs no key."
+            "p": "Neither the desktop app nor the terminal app needs an account. A hosted provider bills you directly for what you use, and a model you run yourself needs no key."
+          },
+          {
+            "note": "Codewhale Desktop has no Windows download. On Windows, install the terminal app."
+          }
+        ]
+      },
+      {
+        "id": "desktop-app",
+        "title": "Start in the desktop app",
+        "blocks": [
+          {
+            "p": "Download the desktop app for macOS or Linux from [the install page](/install#desktop). It brings its own copy of the agent, so it does not need the terminal app."
+          },
+          {
+            "steps": [
+              "Open Codewhale and choose the folder you want to work in.",
+              "When Codewhale asks whether it can work with the files in that folder, choose Trust folder for a folder you know.",
+              "Choose a model provider and connect it with its API key, or choose Ollama while it is running on your computer.",
+              "Type a task in the message box. Permissions, next to the model name, sets what the agent may do without asking: Ask, Accept Edits, Plan, Auto-Review or Full Access.",
+              "When Codewhale asks to run a command, choose Allow or Deny."
+            ]
+          },
+          {
+            "p": "When Codewhale has changed files, open the change in the Review panel to stage it, discard it or commit it."
+          },
+          {
+            "note": "The desktop app does not add a `codewhale` command to your terminal. For that, install the terminal app below."
+          }
+        ]
+      },
+      {
+        "id": "terminal-app",
+        "title": "Start in the terminal app",
+        "blocks": [
+          {
+            "p": "Use the terminal app on Windows, or whenever you would rather type commands. It runs on a Mac, a Windows x64 PC or a Linux computer, and the install needs an internet connection."
+          },
+          {
+            "p": "The terminal app is free. The sections below take you from opening a terminal to stopping, undoing and quitting."
           }
         ]
       },
@@ -2529,7 +2578,7 @@
       },
       {
         "id": "connect",
-        "title": "Start Codewhale and connect a model",
+        "title": "Start Codewhale in the terminal and connect a model",
         "blocks": [
           {
             "code": "codewhale",
@@ -2548,7 +2597,7 @@
       },
       {
         "id": "first-task",
-        "title": "Give it a first task",
+        "title": "Give it a first task in the terminal",
         "blocks": [
           {
             "p": "Type what you want in plain words and press Return. A safe first task changes nothing, for example: `Explain what is in this folder and what each file is for. Do not change anything.`"
@@ -2563,7 +2612,7 @@
       },
       {
         "id": "stop-undo-quit",
-        "title": "Stop, undo and quit",
+        "title": "Stop, undo and quit in the terminal",
         "blocks": [
           {
             "codeTerms": true,
@@ -2601,7 +2650,7 @@
         "title": "Get help",
         "blocks": [
           {
-            "p": "Type `/help` in Codewhale to list its commands. [Ask in the Codewhale Discord](https://discord.gg/37gfS3ksug), or read [what to do when something goes wrong](/docs/troubleshooting)."
+            "p": "Type `/help` in the terminal app to list its commands. [Ask in the Codewhale Discord](https://discord.gg/37gfS3ksug), or read [what to do when something goes wrong](/docs/troubleshooting)."
           }
         ]
       }

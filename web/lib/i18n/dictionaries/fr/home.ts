@@ -4,12 +4,21 @@ import type { HomeDict } from "../types";
 
 export const home: HomeDict = {
   metaTitle: "Codewhale · Le modèle peut être à n’importe qui. L’agent devrait être à vous.",
-  metaDescription: "Codewhale est un agent de code open source pour votre terminal, écrit en Rust. Il fonctionne avec n’importe quel modèle, peut répartir une tâche entre plusieurs agents, et chaque ligne de son code est à lire par vous.",
+  metaDescription: "Codewhale est un agent de code open source pour votre ordinateur de bureau et votre terminal, écrit en Rust. Il fonctionne avec n’importe quel modèle, peut répartir une tâche entre plusieurs agents, et chaque ligne de l’agent est à lire par vous.",
   heroTitle: "Le modèle peut être à n’importe qui. L’agent devrait être à vous.",
   heroTitleLead: "Le modèle peut être à n’importe qui.",
-  heroIntro: "{brand} est un agent de code open source pour votre terminal, écrit en Rust. Il fonctionne avec n’importe quel modèle, peut répartir une tâche entre plusieurs agents, et chaque ligne de son code est à lire par vous.",
+  heroIntro: "{brand} est un agent de code open source pour votre ordinateur de bureau et votre terminal, écrit en Rust. Il fonctionne avec n’importe quel modèle, peut répartir une tâche entre plusieurs agents, et chaque ligne de l’agent est à lire par vous.",
+  heroIntroTerminal: "{brand} est un agent de code open source pour votre terminal, écrit en Rust. Il fonctionne avec n’importe quel modèle, peut répartir une tâche entre plusieurs agents, et chaque ligne de son code est à lire par vous.",
+  metaDescriptionTerminal: "Codewhale est un agent de code open source pour votre terminal, écrit en Rust. Il fonctionne avec n’importe quel modèle, peut répartir une tâche entre plusieurs agents, et chaque ligne de son code est à lire par vous.",
   readTheCode: "Lire le code",
   installNote: "La version {version} est publiée et ne demande aucun compte.",
+  desktopNoteMac: "L’application de bureau {version} est signée et notarisée, et ne demande aucun compte.",
+  desktopNoteLinux: "L’application de bureau {version} pour Linux ne demande aucun compte, et le paquet apt se met à jour avec vos autres paquets.",
+  heroWindowsNote: "Codewhale Desktop n’a pas de téléchargement pour Windows. Sous Windows, installez l’application de terminal.",
+  heroDesktopLink: "Télécharger l’application de bureau",
+  installTerminalTitle: "Installer l’application de terminal",
+  heroPreferTerminal: "Vous préférez le terminal ? Installez l’application de terminal en une seule commande.",
+  heroSurfacesAria: "Codewhale dans l’application de bureau et dans le terminal",
   captionReleased: "Une vraie session avec un modèle en direct, step-5 via l’API de StepFun : le modèle a écrit la modification, et la modification comme l’exécution des tests se sont déroulées comme montré. Enregistré avec la version publiée 0.10.5.",
   captureFrameNoPosture: "Les images Demande et Résultat montrent le nom du modèle et le mode d’approbation.",
   frameLabelPrompt: "Requête",
@@ -47,7 +56,8 @@ export const home: HomeDict = {
   sectionOpenHeading: "Codewhale est construit au grand jour par les personnes qui l’utilisent.",
   sectionOpenBody: "Il a commencé comme un outil de terminal open source pour un seul modèle et il est devenu un projet que des centaines de personnes, dans de nombreuses langues, construisent ensemble. Vous pouvez lire son code, le modifier ou lui demander de s’expliquer.",
   sectionStartHeading: "Faites de votre agent le vôtre dès aujourd’hui.",
-  sectionStartBody: "Installez Codewhale et lancez-le dans un dépôt avec une clé de modèle que vous avez déjà ou un modèle sur votre propre ordinateur. Vous n’avez besoin d’aucun compte, et `codewhale update` le tient à jour.",
+  sectionStartBody: "Téléchargez l’application de bureau ou installez l’application de terminal, puis ouvrez un projet avec une clé de modèle que vous avez déjà ou un modèle sur votre propre ordinateur. Aucune des deux ne demande de compte.",
+  terminalStartBody: "Installez Codewhale et lancez-le dans un dépôt avec une clé de modèle que vous avez déjà ou un modèle sur votre propre ordinateur. Vous n’avez besoin d’aucun compte, et `codewhale update` le tient à jour.",
 
   contributorsCount: {
     one: "{n} contributeur",

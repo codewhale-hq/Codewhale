@@ -1,6 +1,6 @@
 import { defaultLocale } from "./config";
 import { contentLocalesForPath } from "./content-locales";
-import { EN_CHROME, EN_DOCS_GUIDE, EN_DOCS_SHELL, getChrome, getDocsGuide, getDocsShell } from "./dictionaries";
+import { EN_CHROME, EN_DOCS_SHELL, getChrome, getDocsShell, hasOwnDocsGuide } from "./dictionaries";
 
 export interface FallbackAttrs {
   lang: "en";
@@ -64,7 +64,7 @@ export function docsChromeFallsBackToEnglish(locale: string): boolean {
 export function docsEnglishTopics(locale: string): string[] {
   if (locale === defaultLocale) return [];
   return ["", ...DOCS_TOPICS].filter((topic) => {
-    if (topic === "guide" && getDocsGuide(locale) !== EN_DOCS_GUIDE) return false;
+    if (topic === "guide" && hasOwnDocsGuide(locale)) return false;
     return bodyFallsBackToEnglish(topic ? `/docs/${topic}` : "/docs", locale);
   });
 }

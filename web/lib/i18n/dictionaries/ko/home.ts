@@ -4,12 +4,21 @@ import type { HomeDict } from "../types";
 
 export const home: HomeDict = {
   metaTitle: "Codewhale · 모델은 누구의 것이어도 됩니다. 에이전트는 당신의 것이어야 합니다.",
-  metaDescription: "Codewhale는 터미널에서 쓰는 오픈 소스 코딩 에이전트이며 Rust로 작성되었습니다. 어떤 모델과도 함께 작동하고, 하나의 작업을 여러 에이전트에게 나눌 수 있으며, 코드 한 줄 한 줄을 직접 읽을 수 있습니다.",
+  metaDescription: "Codewhale는 데스크톱과 터미널에서 쓰는 오픈 소스 코딩 에이전트이며 Rust로 작성되었습니다. 어떤 모델과도 함께 작동하고, 하나의 작업을 여러 에이전트에게 나눌 수 있으며, 에이전트 코드 한 줄 한 줄을 직접 읽을 수 있습니다.",
   heroTitle: "모델은 누구의 것이어도 됩니다. 에이전트는 당신의 것이어야 합니다.",
   heroTitleLead: "모델은 누구의 것이어도 됩니다.",
-  heroIntro: "{brand}는 터미널에서 쓰는 오픈 소스 코딩 에이전트이며 Rust로 작성되었습니다. 어떤 모델과도 함께 작동하고, 하나의 작업을 여러 에이전트에게 나눌 수 있으며, 코드 한 줄 한 줄을 직접 읽을 수 있습니다.",
+  heroIntro: "{brand}는 데스크톱과 터미널에서 쓰는 오픈 소스 코딩 에이전트이며 Rust로 작성되었습니다. 어떤 모델과도 함께 작동하고, 하나의 작업을 여러 에이전트에게 나눌 수 있으며, 에이전트 코드 한 줄 한 줄을 직접 읽을 수 있습니다.",
+  heroIntroTerminal: "{brand}는 터미널에서 쓰는 오픈 소스 코딩 에이전트이며 Rust로 작성되었습니다. 어떤 모델과도 함께 작동하고, 하나의 작업을 여러 에이전트에게 나눌 수 있으며, 코드 한 줄 한 줄을 직접 읽을 수 있습니다.",
+  metaDescriptionTerminal: "Codewhale는 터미널에서 쓰는 오픈 소스 코딩 에이전트이며 Rust로 작성되었습니다. 어떤 모델과도 함께 작동하고, 하나의 작업을 여러 에이전트에게 나눌 수 있으며, 코드 한 줄 한 줄을 직접 읽을 수 있습니다.",
   readTheCode: "코드 읽기",
   installNote: "버전 {version}은(는) 릴리스되었으며 계정이 필요 없습니다.",
+  desktopNoteMac: "데스크톱 앱 {version}은(는) 서명과 공증을 마쳤으며 계정이 필요 없습니다.",
+  desktopNoteLinux: "Linux용 데스크톱 앱 {version}은(는) 계정이 필요 없으며, apt 패키지는 다른 패키지와 함께 업데이트됩니다.",
+  heroWindowsNote: "Codewhale Desktop은 Windows용 다운로드가 없습니다. Windows에서는 터미널 앱을 설치하세요.",
+  heroDesktopLink: "데스크톱 앱 다운로드",
+  installTerminalTitle: "터미널 앱 설치",
+  heroPreferTerminal: "터미널이 더 편하신가요? 명령 하나로 터미널 앱을 설치하세요.",
+  heroSurfacesAria: "데스크톱 앱과 터미널의 Codewhale",
   captionReleased: "실시간 모델, StepFun API를 통한 step-5와 함께한 실제 세션입니다. 수정은 모델이 작성했고, 수정과 테스트 실행은 보이는 그대로 일어났습니다. 공개된 0.10.5 릴리스로 녹화했습니다.",
   captureFrameNoPosture: "프롬프트와 결과 프레임에는 모델 이름과 승인 모드가 표시됩니다.",
   frameLabelPrompt: "프롬프트",
@@ -47,7 +56,8 @@ export const home: HomeDict = {
   sectionOpenHeading: "Codewhale은 쓰는 사람들이 공개적으로 만듭니다.",
   sectionOpenBody: "하나의 모델을 위한 오픈 소스 터미널 도구로 시작해, 여러 언어를 쓰는 수백 명이 함께 만드는 프로젝트가 되었습니다. 코드를 읽고, 바꾸고, 스스로 설명해 달라고 할 수 있습니다.",
   sectionStartHeading: "오늘 당신의 에이전트를 당신의 것으로 만드세요.",
-  sectionStartBody: "Codewhale을 설치하고, 이미 가진 모델 키나 내 컴퓨터의 모델로 저장소에서 실행하세요. 계정은 필요 없고, `codewhale update`로 최신 상태를 유지합니다.",
+  sectionStartBody: "데스크톱 앱을 다운로드하거나 터미널 앱을 설치한 다음, 이미 가진 모델 키나 내 컴퓨터의 모델로 프로젝트를 여세요. 둘 다 계정이 필요 없습니다.",
+  terminalStartBody: "Codewhale을 설치하고, 이미 가진 모델 키나 내 컴퓨터의 모델로 저장소에서 실행하세요. 계정은 필요 없고, `codewhale update`로 최신 상태를 유지합니다.",
 
   contributorsCount: {
     other: "기여자 {n}명",

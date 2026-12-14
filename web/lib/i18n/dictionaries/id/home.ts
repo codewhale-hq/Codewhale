@@ -4,12 +4,21 @@ import type { HomeDict } from "../types";
 
 export const home: HomeDict = {
   metaTitle: "Codewhale · Model boleh milik siapa saja. Agen seharusnya milik Anda.",
-  metaDescription: "Codewhale adalah agen pemrograman bersumber terbuka untuk terminal Anda, ditulis dalam Rust. Ia bekerja dengan model apa pun, dapat membagi satu tugas ke beberapa agen, dan setiap barisnya bisa Anda baca.",
+  metaDescription: "Codewhale adalah agen pemrograman bersumber terbuka yang ditulis dalam Rust, untuk desktop dan terminal Anda. Ia bekerja dengan model apa pun, dapat membagi satu tugas ke beberapa agen, dan setiap baris agennya bisa Anda baca.",
   heroTitle: "Model boleh milik siapa saja. Agen seharusnya milik Anda.",
   heroTitleLead: "Model boleh milik siapa saja.",
-  heroIntro: "{brand} adalah agen pemrograman bersumber terbuka untuk terminal Anda, ditulis dalam Rust. Ia bekerja dengan model apa pun, dapat membagi satu tugas ke beberapa agen, dan setiap barisnya bisa Anda baca.",
+  heroIntro: "{brand} adalah agen pemrograman bersumber terbuka yang ditulis dalam Rust, untuk desktop dan terminal Anda. Ia bekerja dengan model apa pun, dapat membagi satu tugas ke beberapa agen, dan setiap baris agennya bisa Anda baca.",
+  heroIntroTerminal: "{brand} adalah agen pemrograman bersumber terbuka untuk terminal Anda, ditulis dalam Rust. Ia bekerja dengan model apa pun, dapat membagi satu tugas ke beberapa agen, dan setiap barisnya bisa Anda baca.",
+  metaDescriptionTerminal: "Codewhale adalah agen pemrograman bersumber terbuka untuk terminal Anda, ditulis dalam Rust. Ia bekerja dengan model apa pun, dapat membagi satu tugas ke beberapa agen, dan setiap barisnya bisa Anda baca.",
   readTheCode: "Baca kodenya",
   installNote: "Versi {version} sudah dirilis dan tidak memerlukan akun.",
+  desktopNoteMac: "Aplikasi desktop {version} sudah ditandatangani dan dinotarisasi, dan tidak memerlukan akun.",
+  desktopNoteLinux: "Aplikasi desktop {version} untuk Linux tidak memerlukan akun, dan paket apt-nya diperbarui bersama paket Anda yang lain.",
+  heroWindowsNote: "Codewhale Desktop tidak memiliki unduhan untuk Windows. Di Windows, instal aplikasi terminal.",
+  heroDesktopLink: "Unduh aplikasi desktop",
+  installTerminalTitle: "Instal aplikasi terminal",
+  heroPreferTerminal: "Lebih suka terminal? Instal aplikasi terminal dengan satu perintah.",
+  heroSurfacesAria: "Codewhale di aplikasi desktop dan di terminal",
   captionReleased: "Sesi nyata dengan model langsung, step-5 melalui API StepFun: model yang menulis perubahan, dan perubahan serta uji coba terjadi seperti yang terlihat. Direkam dengan rilis 0.10.5 yang sudah diterbitkan.",
   captureFrameNoPosture: "Bingkai Permintaan dan Hasil menampilkan nama model dan mode persetujuan.",
   frameLabelPrompt: "Perintah",
@@ -47,7 +56,8 @@ export const home: HomeDict = {
   sectionOpenHeading: "Codewhale dibangun secara terbuka oleh orang-orang yang memakainya.",
   sectionOpenBody: "Ia bermula sebagai alat terminal sumber terbuka untuk satu model dan menjadi proyek yang dibangun bersama oleh ratusan orang dalam banyak bahasa. Anda dapat membaca kodenya, mengubahnya, atau memintanya menjelaskan dirinya sendiri.",
   sectionStartHeading: "Jadikan agen Anda milik Anda hari ini.",
-  sectionStartBody: "Instal Codewhale dan jalankan di repositori dengan kunci model yang sudah Anda miliki atau model di komputer Anda sendiri. Anda tidak memerlukan akun, dan `codewhale update` menjaganya tetap mutakhir.",
+  sectionStartBody: "Unduh aplikasi desktop atau instal aplikasi terminal, lalu buka proyek dengan kunci model yang sudah Anda miliki atau model di komputer Anda sendiri. Keduanya tidak memerlukan akun.",
+  terminalStartBody: "Instal Codewhale dan jalankan di repositori dengan kunci model yang sudah Anda miliki atau model di komputer Anda sendiri. Anda tidak memerlukan akun, dan `codewhale update` menjaganya tetap mutakhir.",
 
   contributorsCount: {
     other: "{n} kontributor",

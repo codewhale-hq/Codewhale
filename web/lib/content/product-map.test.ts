@@ -38,7 +38,7 @@ const states = (rows: ReturnType<typeof productMap>) => Object.fromEntries(rows.
 describe("the labelled product map", () => {
   it("lists the six parts in order with today's states, and every sentence holds for its state", () => {
     const rows = productMap({ capabilities: released, features: FEATURES });
-    expect(rows.map((row) => row.id)).toEqual([...PRODUCT_MAP_IDS]);
+    expect(rows.map((row) => row.id)).toEqual(["desktop", "terminal", "localBrowser", "manyAgents", "cloud", "oneSession"]);
     expect(states(rows)).toEqual({
       terminal: "released",
       localBrowser: "released",
@@ -57,6 +57,15 @@ describe("the labelled product map", () => {
     expect(states(after)).toEqual({ ...states(before), desktop: "released" });
     expect(before.find((row) => row.id === "desktop")!.sentenceHolds).toBe(false);
     expect(after.find((row) => row.id === "desktop")!.sentenceHolds).toBe(true);
+  });
+
+  it("leads with the desktop app only while a desktop release is valid, and otherwise keeps the terminal-first order", () => {
+    const order = (release: DesktopReleaseFact | null) =>
+      productMap({ capabilities: released, features: FEATURES, surface: { desktopRelease: release } }).map((row) => row.id);
+    expect(order(desktopRelease)).toEqual(["desktop", "terminal", "localBrowser", "manyAgents", "cloud", "oneSession"]);
+    const terminalFirst = ["terminal", "localBrowser", "manyAgents", "desktop", "cloud", "oneSession"];
+    expect(order(null)).toEqual(terminalFirst);
+    expect(order({ ...desktopRelease, assets: [] })).toEqual(terminalFirst);
   });
 
   it("keeps the desktop row in development for an invalid release object, without the download sentence", () => {

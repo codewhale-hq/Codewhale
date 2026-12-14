@@ -4,12 +4,21 @@ import type { HomeDict } from "../types";
 
 export const home: HomeDict = {
   metaTitle: "Codewhale · Mô hình có thể là của bất kỳ ai. Agent nên là của bạn.",
-  metaDescription: "Codewhale là một agent lập trình mã nguồn mở cho terminal của bạn, được viết bằng Rust. Nó làm việc với bất kỳ mô hình nào, có thể chia một nhiệm vụ cho nhiều agent, và bạn có thể đọc từng dòng mã của nó.",
+  metaDescription: "Codewhale là một agent lập trình mã nguồn mở, được viết bằng Rust, dành cho máy tính và terminal của bạn. Nó làm việc với bất kỳ mô hình nào, có thể chia một nhiệm vụ cho nhiều agent, và bạn có thể đọc từng dòng mã của agent.",
   heroTitle: "Mô hình có thể là của bất kỳ ai. Agent nên là của bạn.",
   heroTitleLead: "Mô hình có thể là của bất kỳ ai.",
-  heroIntro: "{brand} là một agent lập trình mã nguồn mở cho terminal của bạn, được viết bằng Rust. Nó làm việc với bất kỳ mô hình nào, có thể chia một nhiệm vụ cho nhiều agent, và bạn có thể đọc từng dòng mã của nó.",
+  heroIntro: "{brand} là một agent lập trình mã nguồn mở, được viết bằng Rust, dành cho máy tính và terminal của bạn. Nó làm việc với bất kỳ mô hình nào, có thể chia một nhiệm vụ cho nhiều agent, và bạn có thể đọc từng dòng mã của agent.",
+  heroIntroTerminal: "{brand} là một agent lập trình mã nguồn mở cho terminal của bạn, được viết bằng Rust. Nó làm việc với bất kỳ mô hình nào, có thể chia một nhiệm vụ cho nhiều agent, và bạn có thể đọc từng dòng mã của nó.",
+  metaDescriptionTerminal: "Codewhale là một agent lập trình mã nguồn mở cho terminal của bạn, được viết bằng Rust. Nó làm việc với bất kỳ mô hình nào, có thể chia một nhiệm vụ cho nhiều agent, và bạn có thể đọc từng dòng mã của nó.",
   readTheCode: "Đọc mã",
   installNote: "Phiên bản {version} đã phát hành và không cần tài khoản.",
+  desktopNoteMac: "Ứng dụng máy tính phiên bản {version} đã được ký số và notarize, và không cần tài khoản.",
+  desktopNoteLinux: "Ứng dụng máy tính phiên bản {version} cho Linux không cần tài khoản, và gói apt được cập nhật cùng các gói khác của bạn.",
+  heroWindowsNote: "Codewhale Desktop không có bản tải về cho Windows. Trên Windows, hãy cài ứng dụng terminal.",
+  heroDesktopLink: "Tải ứng dụng máy tính",
+  installTerminalTitle: "Cài ứng dụng terminal",
+  heroPreferTerminal: "Bạn thích terminal hơn? Hãy cài ứng dụng terminal bằng một lệnh.",
+  heroSurfacesAria: "Codewhale trong ứng dụng máy tính và trong terminal",
   captionReleased: "Một phiên thật với mô hình trực tiếp, step-5 qua API của StepFun: mô hình viết phần sửa, và phần sửa cùng lần chạy kiểm thử diễn ra đúng như hiển thị. Ghi lại trên bản phát hành 0.10.5 đã công bố.",
   captureFrameNoPosture: "Khung Yêu cầu và Kết quả hiển thị tên mô hình và chế độ phê duyệt.",
   frameLabelPrompt: "Yêu cầu",
@@ -47,7 +56,8 @@ export const home: HomeDict = {
   sectionOpenHeading: "Codewhale được xây dựng công khai bởi những người dùng nó.",
   sectionOpenBody: "Nó bắt đầu là một công cụ terminal mã nguồn mở cho một mô hình và trở thành dự án mà hàng trăm người bằng nhiều ngôn ngữ cùng xây dựng. Bạn có thể đọc mã của nó, thay đổi nó, hoặc nhờ nó tự giải thích.",
   sectionStartHeading: "Hãy biến agent thành của bạn ngay hôm nay.",
-  sectionStartBody: "Cài Codewhale và chạy nó trong một kho mã với khóa mô hình bạn đã có hoặc một mô hình trên máy tính của bạn. Bạn không cần tài khoản, và `codewhale update` giữ nó luôn mới.",
+  sectionStartBody: "Tải ứng dụng máy tính về hoặc cài ứng dụng terminal, rồi mở một dự án với khóa mô hình bạn đã có hoặc một mô hình trên máy tính của bạn. Cả hai đều không cần tài khoản.",
+  terminalStartBody: "Cài Codewhale và chạy nó trong một kho mã với khóa mô hình bạn đã có hoặc một mô hình trên máy tính của bạn. Bạn không cần tài khoản, và `codewhale update` giữ nó luôn mới.",
 
   contributorsCount: {
     other: "{n} người đóng góp",

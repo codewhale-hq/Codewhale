@@ -214,3 +214,23 @@ export function linuxDownloads(release: DesktopReleaseFact | null = DESKTOP_RELE
   }
   return version ? { version, apt, appImage } : null;
 }
+
+export const DESKTOP_ARCH_NAME: Record<DesktopArch, string> = { arm64: "Apple silicon", x64: "Intel" };
+
+const KEYRING_DIR = "/etc/apt/keyrings";
+
+export function aptInstallLines(apt: NonNullable<LinuxDownloads["apt"]>): string {
+  const keyFile = aptKeyFileName(apt.keyUrl);
+  if (!keyFile) throw new Error("apt key URL has no safe file name");
+  const keyPath = `${KEYRING_DIR}/${keyFile}`;
+  return [
+    `sudo install -d -m 0755 ${KEYRING_DIR}`,
+    `curl -fsSL ${apt.keyUrl} | sudo tee ${keyPath} >/dev/null`,
+    `echo "deb [arch=${apt.architecture} signed-by=${keyPath}] ${apt.repository} ${apt.suite} ${apt.component}" | sudo tee /etc/apt/sources.list.d/codewhale.list >/dev/null`,
+    `sudo apt update && sudo apt install ${apt.package}`,
+  ].join("\n");
+}
+
+export function groupFingerprint(fingerprint: string): string {
+  return fingerprint.match(/.{1,4}/g)?.join(" ") ?? fingerprint;
+}

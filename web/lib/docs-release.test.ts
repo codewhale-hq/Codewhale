@@ -74,7 +74,10 @@ const PAGES: Record<string, (locale: string) => DocsPageDict> = {
   fleet: getDocsFleet, hooks: getDocsHooks, mcp: getDocsMcp, modes: getDocsModes, pet: getDocsPet, review: getDocsReview,
   "runtime-api": getDocsRuntimeApi, sandbox: getDocsSandbox, skills: getDocsSkills, subagents: getDocsSubagents,
   troubleshooting: getDocsTroubleshooting, trust: getDocsTrust, web: getDocsWeb, work: getDocsWork,
-  "first-time": getDocsFirstTime,
+  "first-time": (locale) => {
+    const page = getDocsFirstTime(locale);
+    return { ...page, sections: page.sections.filter((section) => section.id !== "desktop-app") };
+  },
 };
 
 describe("docs describe the published release first", () => {

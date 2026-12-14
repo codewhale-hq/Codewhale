@@ -3,21 +3,60 @@ import type { DocsFirstTimeDict } from "../types";
 export const docsFirstTime: DocsFirstTimeDict = {
   metaTitle: "Use Codewhale for the first time · Codewhale Docs",
   metaDescription:
-    "Open a terminal, install Codewhale, pick the folder it works in, connect a model and finish a first task, with no terminal experience needed.",
+    "Download the desktop app or install the terminal app, choose the folder Codewhale works in, connect a model and finish a first task, with no terminal experience needed.",
   bodyClassName: "text-ink-soft leading-relaxed",
   title: "Use Codewhale for the first time",
   lede:
-    "This page takes you from opening a terminal for the first time to finishing a small task with Codewhale. It also explains which folder to start in, because that folder decides what Codewhale can change.",
+    "This page takes you from downloading the desktop app, or opening a terminal for the first time, to finishing a small task with Codewhale. It also explains which folder to start in, because that folder decides what Codewhale can change.",
   sections: [
     {
       id: "what-you-need",
       title: "Check what you need",
       blocks: [
         {
-          p: "You need a Mac, a Windows x64 PC or a Linux computer, and an internet connection for the install. To get answers you also need a model: an API key from a hosted provider such as DeepSeek, or a model running on your own computer with Ollama.",
+          p: "The desktop app needs a Mac with macOS 13 or later, or a Linux x64 computer. The terminal app runs on a Mac, a Windows x64 PC or a Linux computer. Either way you need a project folder, and to get answers you need a model: an API key from a model provider, or Ollama running on your computer.",
         },
         {
-          p: "Codewhale is free and needs no account. A hosted provider bills you directly for what you use, and a model you run yourself needs no key.",
+          p: "Neither the desktop app nor the terminal app needs an account. A hosted provider bills you directly for what you use, and a model you run yourself needs no key.",
+        },
+        {
+          note: "Codewhale Desktop has no Windows download. On Windows, install the terminal app.",
+        },
+      ],
+    },
+    {
+      id: "desktop-app",
+      title: "Start in the desktop app",
+      blocks: [
+        {
+          p: "Download the desktop app for macOS or Linux from [the install page](/install#desktop). It brings its own copy of the agent, so it does not need the terminal app.",
+        },
+        {
+          steps: [
+            "Open Codewhale and choose the folder you want to work in.",
+            "When Codewhale asks whether it can work with the files in that folder, choose Trust folder for a folder you know.",
+            "Choose a model provider and connect it with its API key, or choose Ollama while it is running on your computer.",
+            "Type a task in the message box. Permissions, next to the model name, sets what the agent may do without asking: Ask, Accept Edits, Plan, Auto-Review or Full Access.",
+            "When Codewhale asks to run a command, choose Allow or Deny.",
+          ],
+        },
+        {
+          p: "When Codewhale has changed files, open the change in the Review panel to stage it, discard it or commit it.",
+        },
+        {
+          note: "The desktop app does not add a `codewhale` command to your terminal. For that, install the terminal app below.",
+        },
+      ],
+    },
+    {
+      id: "terminal-app",
+      title: "Start in the terminal app",
+      blocks: [
+        {
+          p: "Use the terminal app on Windows, or whenever you would rather type commands. It runs on a Mac, a Windows x64 PC or a Linux computer, and the install needs an internet connection.",
+        },
+        {
+          p: "The terminal app is free. The sections below take you from opening a terminal to stopping, undoing and quitting.",
         },
       ],
     },
@@ -118,7 +157,7 @@ export const docsFirstTime: DocsFirstTimeDict = {
     },
     {
       id: "connect",
-      title: "Start Codewhale and connect a model",
+      title: "Start Codewhale in the terminal and connect a model",
       blocks: [
         { code: "codewhale", lang: "Terminal" },
         {
@@ -134,7 +173,7 @@ export const docsFirstTime: DocsFirstTimeDict = {
     },
     {
       id: "first-task",
-      title: "Give it a first task",
+      title: "Give it a first task in the terminal",
       blocks: [
         {
           p: "Type what you want in plain words and press Return. A safe first task changes nothing, for example: `Explain what is in this folder and what each file is for. Do not change anything.`",
@@ -149,7 +188,7 @@ export const docsFirstTime: DocsFirstTimeDict = {
     },
     {
       id: "stop-undo-quit",
-      title: "Stop, undo and quit",
+      title: "Stop, undo and quit in the terminal",
       blocks: [
         {
           codeTerms: true,
@@ -169,7 +208,7 @@ export const docsFirstTime: DocsFirstTimeDict = {
       title: "Get help",
       blocks: [
         {
-          p: "Type `/help` in Codewhale to list its commands. [Ask in the Codewhale Discord](https://discord.gg/37gfS3ksug), or read [what to do when something goes wrong](/docs/troubleshooting).",
+          p: "Type `/help` in the terminal app to list its commands. [Ask in the Codewhale Discord](https://discord.gg/37gfS3ksug), or read [what to do when something goes wrong](/docs/troubleshooting).",
         },
       ],
     },
@@ -193,4 +232,39 @@ export const docsFirstTime: DocsFirstTimeDict = {
   ],
   sourceNote:
     "Source documents: docs/GUIDE.md, docs/INSTALL.md, docs/MODES.md, docs/SANDBOX.md, docs/KEYBINDINGS.md · Update docs-map.ts when changing.",
+};
+
+const TERMINAL_ONLY_TITLES: Record<string, string> = {
+  connect: "Start Codewhale and connect a model",
+  "first-task": "Give it a first task",
+  "stop-undo-quit": "Stop, undo and quit",
+};
+
+export const docsFirstTimeTerminal: DocsFirstTimeDict = {
+  ...docsFirstTime,
+  metaDescription:
+    "Open a terminal, install Codewhale, pick the folder it works in, connect a model and finish a first task, with no terminal experience needed.",
+  lede:
+    "This page takes you from opening a terminal for the first time to finishing a small task with Codewhale. It also explains which folder to start in, because that folder decides what Codewhale can change.",
+  sections: [
+    {
+      id: "what-you-need",
+      title: "Check what you need",
+      blocks: [
+        {
+          p: "You need a Mac, a Windows x64 PC or a Linux computer, and an internet connection for the install. To get answers you also need a model: an API key from a hosted provider such as DeepSeek, or a model running on your own computer with Ollama.",
+        },
+        {
+          p: "Codewhale is free and needs no account. A hosted provider bills you directly for what you use, and a model you run yourself needs no key.",
+        },
+      ],
+    },
+    ...docsFirstTime.sections
+      .filter((section) => !["what-you-need", "desktop-app", "terminal-app"].includes(section.id))
+      .map((section) =>
+        section.id === "help"
+          ? { ...section, blocks: [{ p: "Type `/help` in Codewhale to list its commands. [Ask in the Codewhale Discord](https://discord.gg/37gfS3ksug), or read [what to do when something goes wrong](/docs/troubleshooting)." }] }
+          : { ...section, title: TERMINAL_ONLY_TITLES[section.id] ?? section.title },
+      ),
+  ],
 };

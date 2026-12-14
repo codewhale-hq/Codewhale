@@ -3,7 +3,7 @@
   "product": {
     "name": "Codewhale",
     "description": "Terminal coding agent for supported hosted and local models. One runtime on your machine. Rust, MIT.",
-    "positioning": "Terminal-native, model/provider-neutral, local-first coding agent",
+    "positioning": "Desktop and terminal, model/provider-neutral, local-first coding agent",
     "license": "MIT",
     "terminology": {
       "Fleet": "the user's model inventory: who is in the roster and which member is selected",

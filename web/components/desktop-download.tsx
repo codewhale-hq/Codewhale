@@ -1,8 +1,6 @@
 import { InstallCodeBlock } from "@/components/install-code-block";
-import { aptKeyFileName, type DesktopArch, type DesktopDownload, type LinuxDownloads } from "@/lib/desktop-release";
+import { DESKTOP_ARCH_NAME, aptInstallLines, groupFingerprint, type DesktopDownload, type LinuxDownloads } from "@/lib/desktop-release";
 import { fill, getChrome, getHome } from "@/lib/i18n/dictionaries";
-
-const ARCH_NAME: Record<DesktopArch, string> = { arm64: "Apple silicon", x64: "Intel" };
 
 export function DesktopDownloadBlock({ downloads, locale }: { downloads: DesktopDownload[]; locale: string }) {
   const chrome = getChrome(locale);
@@ -12,7 +10,7 @@ export function DesktopDownloadBlock({ downloads, locale }: { downloads: Desktop
     <>
       {downloads.map((download) => {
         const size = `${megabytes.format(download.size / 1_000_000)} MB`;
-        const arch = named && download.arch ? ARCH_NAME[download.arch] : null;
+        const arch = named && download.arch ? DESKTOP_ARCH_NAME[download.arch] : null;
         return (
           <div className="desktop-download" key={download.url}>
             <p>
@@ -32,24 +30,6 @@ export function DesktopDownloadBlock({ downloads, locale }: { downloads: Desktop
       })}
     </>
   );
-}
-
-const KEYRING_DIR = "/etc/apt/keyrings";
-
-export function aptInstallLines(apt: NonNullable<LinuxDownloads["apt"]>): string {
-  const keyFile = aptKeyFileName(apt.keyUrl);
-  if (!keyFile) throw new Error("apt key URL has no safe file name");
-  const keyPath = `${KEYRING_DIR}/${keyFile}`;
-  return [
-    `sudo install -d -m 0755 ${KEYRING_DIR}`,
-    `curl -fsSL ${apt.keyUrl} | sudo tee ${keyPath} >/dev/null`,
-    `echo "deb [arch=${apt.architecture} signed-by=${keyPath}] ${apt.repository} ${apt.suite} ${apt.component}" | sudo tee /etc/apt/sources.list.d/codewhale.list >/dev/null`,
-    `sudo apt update && sudo apt install ${apt.package}`,
-  ].join("\n");
-}
-
-export function groupFingerprint(fingerprint: string): string {
-  return fingerprint.match(/.{1,4}/g)?.join(" ") ?? fingerprint;
 }
 
 export function LinuxDownloadBlock({ linux, locale }: { linux: LinuxDownloads; locale: string }) {

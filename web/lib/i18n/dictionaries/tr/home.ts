@@ -4,12 +4,21 @@ import type { HomeDict } from "../types";
 
 export const home: HomeDict = {
   metaTitle: "Codewhale · Model herkesin olabilir. Ajan sizin olmalı.",
-  metaDescription: "Codewhale, terminaliniz için Rust ile yazılmış açık kaynaklı bir kodlama ajanıdır. Her modelle çalışır, bir görevi birkaç ajana bölebilir ve her satırını okuyabilirsiniz.",
+  metaDescription: "Codewhale, Rust ile yazılmış, masaüstünüz ve terminaliniz için açık kaynaklı bir kodlama ajanıdır. Her modelle çalışır, bir görevi birkaç ajana bölebilir ve ajanın her satırını okuyabilirsiniz.",
   heroTitle: "Model herkesin olabilir. Ajan sizin olmalı.",
   heroTitleLead: "Model herkesin olabilir.",
-  heroIntro: "{brand}, terminaliniz için Rust ile yazılmış açık kaynaklı bir kodlama ajanıdır. Her modelle çalışır, bir görevi birkaç ajana bölebilir ve her satırını okuyabilirsiniz.",
+  heroIntro: "{brand}, Rust ile yazılmış, masaüstünüz ve terminaliniz için açık kaynaklı bir kodlama ajanıdır. Her modelle çalışır, bir görevi birkaç ajana bölebilir ve ajanın her satırını okuyabilirsiniz.",
+  heroIntroTerminal: "{brand}, terminaliniz için Rust ile yazılmış açık kaynaklı bir kodlama ajanıdır. Her modelle çalışır, bir görevi birkaç ajana bölebilir ve her satırını okuyabilirsiniz.",
+  metaDescriptionTerminal: "Codewhale, terminaliniz için Rust ile yazılmış açık kaynaklı bir kodlama ajanıdır. Her modelle çalışır, bir görevi birkaç ajana bölebilir ve her satırını okuyabilirsiniz.",
   readTheCode: "Kodu okuyun",
   installNote: "{version} sürümü yayımlandı ve hesap gerektirmez.",
+  desktopNoteMac: "Masaüstü uygulamasının {version} sürümü imzalı ve notarize edilmiştir; hesap gerektirmez.",
+  desktopNoteLinux: "Masaüstü uygulamasının Linux için {version} sürümü hesap gerektirmez ve apt paketi diğer paketlerinizle birlikte güncellenir.",
+  heroWindowsNote: "Codewhale Desktop'ın Windows için indirilebilir bir sürümü yoktur. Windows'ta terminal uygulamasını kurun.",
+  heroDesktopLink: "Masaüstü uygulamasını indirin",
+  installTerminalTitle: "Terminal uygulamasını kurun",
+  heroPreferTerminal: "Terminali mi tercih ediyorsunuz? Terminal uygulamasını tek bir komutla kurun.",
+  heroSurfacesAria: "Masaüstü uygulamasında ve terminalde Codewhale",
   captionReleased: "Canlı bir modelle, StepFun API’si üzerinden step-5 ile gerçek bir oturum: düzenlemeyi model yazdı, düzenleme ve test çalıştırması gösterildiği gibi gerçekleşti. Yayımlanan 0.10.5 sürümüyle kaydedildi.",
   captureFrameNoPosture: "İstem ve Sonuç kareleri model adını ve onay modunu gösterir.",
   frameLabelPrompt: "İstem",
@@ -47,7 +56,8 @@ export const home: HomeDict = {
   sectionOpenHeading: "Codewhale, onu kullanan insanlar tarafından açıkta geliştirilir.",
   sectionOpenBody: "Tek bir model için açık kaynaklı bir terminal aracı olarak başladı ve birçok dilden yüzlerce insanın birlikte geliştirdiği bir projeye dönüştü. Kodunu okuyabilir, değiştirebilir ya da kendini açıklamasını isteyebilirsiniz.",
   sectionStartHeading: "Ajanınızı bugün kendinizin yapın.",
-  sectionStartBody: "Codewhale'i kurun ve zaten sahip olduğunuz bir model anahtarıyla ya da kendi bilgisayarınızdaki bir modelle bir depoda çalıştırın. Hesaba ihtiyacınız yok ve `codewhale update` onu güncel tutar.",
+  sectionStartBody: "Masaüstü uygulamasını indirin veya terminal uygulamasını kurun, ardından zaten sahip olduğunuz bir model anahtarıyla ya da kendi bilgisayarınızdaki bir modelle bir proje açın. İkisi de hesap gerektirmez.",
+  terminalStartBody: "Codewhale'i kurun ve zaten sahip olduğunuz bir model anahtarıyla ya da kendi bilgisayarınızdaki bir modelle bir depoda çalıştırın. Hesaba ihtiyacınız yok ve `codewhale update` onu güncel tutar.",
 
   contributorsCount: {
     one: "{n} katkıda bulunan",

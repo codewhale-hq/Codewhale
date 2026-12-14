@@ -3,13 +3,22 @@ import type { HomeDict } from "../types";
 /** English reference home copy: useful work with chosen models and connected tools. */
 export const home: HomeDict = {
   metaTitle: "Codewhale · The model can be anyone's. The agent should be yours.",
-  metaDescription: "Codewhale is an open-source coding agent for your terminal, written in Rust. It works with any model, can split one task across several agents, and every line of it is yours to read.",
+  metaDescription: "Codewhale is an open-source coding agent, written in Rust, for your desktop and your terminal. It works with any model, can split one task across several agents, and every line of the agent is yours to read.",
 
   heroTitle: "The model can be anyone's. The agent should be yours.",
   heroTitleLead: "The model can be anyone's.",
-  heroIntro: "{brand} is an open-source coding agent for your terminal, written in Rust. It works with any model, can split one task across several agents, and every line of it is yours to read.",
+  heroIntro: "{brand} is an open-source coding agent, written in Rust, for your desktop and your terminal. It works with any model, can split one task across several agents, and every line of the agent is yours to read.",
+  heroIntroTerminal: "{brand} is an open-source coding agent for your terminal, written in Rust. It works with any model, can split one task across several agents, and every line of it is yours to read.",
+  metaDescriptionTerminal: "Codewhale is an open-source coding agent for your terminal, written in Rust. It works with any model, can split one task across several agents, and every line of it is yours to read.",
   readTheCode: "Read the code",
   installNote: "Version {version} is released, and it needs no account.",
+  desktopNoteMac: "Desktop {version} is signed and notarized, and it needs no account.",
+  desktopNoteLinux: "Desktop {version} for Linux needs no account, and the apt package updates with your other packages.",
+  heroWindowsNote: "Codewhale Desktop has no Windows download. On Windows, install the terminal app.",
+  heroDesktopLink: "Download the desktop app",
+  installTerminalTitle: "Install the terminal app",
+  heroPreferTerminal: "Prefer the terminal? Install the terminal app with one command.",
+  heroSurfacesAria: "Codewhale in the desktop app and in the terminal",
   captionReleased: "A real session with a live model, step-5 through StepFun’s API: the model wrote the edit, and the edit and the test run happened as shown. Recorded on the published 0.10.5 release.",
   captureFrameNoPosture: "The Prompt and Result frames show the model name and the approval mode.",
   frameLabelPrompt: "Prompt",
@@ -45,7 +54,8 @@ export const home: HomeDict = {
   sectionOpenHeading: "Codewhale is built in the open by the people who use it.",
   sectionOpenBody: "It began as an open-source terminal tool for one model and became a project that hundreds of people in many languages build together. You can read its code, change it, or ask it to explain itself.",
   sectionStartHeading: "Make your agent yours today.",
-  sectionStartBody: "Install Codewhale and run it in a repository with a model key you already have or a model on your own computer. You need no account, and `codewhale update` keeps it current.",
+  sectionStartBody: "Download the desktop app or install the terminal app, then open a project with a model key you already have or a model on your own computer. Neither needs an account.",
+  terminalStartBody: "Install Codewhale and run it in a repository with a model key you already have or a model on your own computer. You need no account, and `codewhale update` keeps it current.",
 
   contributorsCount: {
     one: "{n} contributor",

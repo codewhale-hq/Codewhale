@@ -9,7 +9,8 @@ import {
 } from "./i18n/dictionaries";
 import type { DocsBlock, DocsPageDict } from "./i18n/dictionaries/types";
 import { GETTING_STARTED_STEPS } from "./content/getting-started";
-import { INSTALL_COPY, INSTALL_COMMANDS, INSTALL_PAGE_COMMANDS } from "./content/install";
+import { DESKTOP_FIRST_STEPS, INSTALL_COPY, INSTALL_COMMANDS, INSTALL_PAGE_COMMANDS } from "./content/install";
+import { DESKTOP_RELEASE, desktopDownloads } from "./desktop-release";
 import { FACTS } from "./facts.generated";
 import { MODELS_COPY, formatModelTokens, formatModelDate } from "./content/models";
 import { PLUGINS_COPY, PLUGINS_COMING, pluginsComingApplies, PLUGIN_KINDS, CATALOG_FEATURED, PLUGIN_SOURCES, PLUGIN_COMMANDS, PLUGIN_COMPATIBILITY } from "./content/plugins";
@@ -86,15 +87,24 @@ function getCustomDocSearchSections(locale: string): DocSearchSection[] {
   const section = (path: string, id: string, pageTitle: string, title: string, text: string[]): DocSearchSection => ({
     href: `${path}#${id}`, pageTitle, title, text: text.join(" "),
   });
-  const installTitle = getHome(locale).sectionStartHeading;
+  const home = getHome(locale);
+  const installTitle = home.sectionStartHeading;
+  const terminalInstall = [
+    home.terminalStartBody, ...Object.values(INSTALL_COMMANDS), t(INSTALL_COPY.windowsNote),
+    t(INSTALL_COPY.cargoNote), t(INSTALL_COPY.scriptLink),
+  ];
   const modelTitle = t(MODELS_COPY.modelsTitle);
   const pluginTitle = t(PLUGINS_COPY.title);
   const constitution = getConstitution(locale);
   const sections = [
-    section("/install", "install-overview", installTitle, installTitle, [
-      getHome(locale).sectionStartBody, ...Object.values(INSTALL_COMMANDS), t(INSTALL_COPY.windowsNote),
-      t(INSTALL_COPY.cargoNote), t(INSTALL_COPY.scriptLink),
-    ]),
+    ...(desktopDownloads(DESKTOP_RELEASE).length > 0
+      ? [
+          section("/install", "desktop", installTitle, home.heroDesktopLink, [
+            home.sectionStartBody, t(INSTALL_COPY.desktopNeed), t(INSTALL_COPY.desktopWindows), ...DESKTOP_FIRST_STEPS.map(t),
+          ]),
+          section("/install", "terminal", installTitle, home.installTerminalTitle, terminalInstall),
+        ]
+      : [section("/install", "install-overview", installTitle, installTitle, terminalInstall)]),
     section("/install", "install-path", installTitle, t(INSTALL_COPY.pathTitle), [
       t(INSTALL_COPY.pathPlaces), t(INSTALL_COPY.pathBlockAfter), t(INSTALL_COPY.pathOptOut), t(INSTALL_COPY.pathManualIntro),
       INSTALL_PAGE_COMMANDS.pathBlock, INSTALL_PAGE_COMMANDS.pathNow, INSTALL_PAGE_COMMANDS.noModifyPath,

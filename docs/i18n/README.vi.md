@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:4703743b3c8c -->
+<!-- source: README.md sha256:b8cec4430b6b -->
 <div align="center">
 
 <picture>
@@ -6,7 +6,9 @@
   <img src="../../brand/wordmark.svg" alt="Codewhale" width="320">
 </picture>
 
-**Agent lập trình Rust mã nguồn mở cho terminal. Hỗ trợ mọi mô hình, đội hình đa agent, sandbox hệ điều hành và biên nhận có thể kiểm chứng.**
+**Codewhale là agent lập trình mã nguồn mở viết bằng Rust, dùng được trong ứng dụng desktop hoặc trong terminal. Nó hoạt động với mọi mô hình, có thể chia một tác vụ cho nhiều agent, và bạn có thể đọc từng dòng mã của agent.**
+
+Tải [ứng dụng desktop](https://codewhale.net/install#desktop) cho macOS (Apple silicon hoặc Intel) hoặc Linux x64, hoặc cài ứng dụng terminal trên macOS hay Linux bằng lệnh sau (trên Windows, dùng winget; xem [Cài đặt](#cài-đặt)):
 
 ```bash
 curl -fsSL https://codewhale.net/install.sh | sh
@@ -34,6 +36,12 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 ## Cài đặt
 
+### Ứng dụng desktop
+
+Codewhale Desktop được phát hành dưới dạng ảnh đĩa đã ký và notarize cho macOS (Apple silicon hoặc Intel), và dưới dạng gói apt hoặc AppImage cho Linux x64. Tải về từ [codewhale.net/install](https://codewhale.net/install#desktop). Ứng dụng có engine riêng nên không cần ứng dụng terminal, và không thêm lệnh `codewhale` vào terminal của bạn. Codewhale Desktop không có bản tải cho Windows. Trên Windows, hãy cài ứng dụng terminal.
+
+### Ứng dụng terminal
+
 Tập lệnh cài đặt ở trên đặt `codewhale` đã xác minh checksum cùng bí danh ngắn `codew` vào `~/.local/bin` trên macOS và Linux. Nếu shell báo `command not found`, hãy thêm `~/.local/bin` vào `PATH` ([chi tiết](../INSTALL.md#put-it-on-your-path)). Nâng cấp tại chỗ bằng `codewhale update`.
 
 ```bash
@@ -45,6 +53,10 @@ cargo install codewhale-cli --locked                              # builds from 
 Tệp nhị phân dựng sẵn hỗ trợ Linux, macOS và Windows (x64 và arm64). Scoop, Nix, Homebrew trên Linux, Android/Termux (bản xem trước) và tải thủ công có trong [docs/INSTALL.md](../INSTALL.md); ảnh container có trong [docs/DOCKER.md](../DOCKER.md). Chỉ dùng một phương thức cài đặt trên mỗi máy để hai tệp nhị phân không che khuất nhau trên `PATH`.
 
 ## Bắt đầu nhanh
+
+Trong ứng dụng desktop, chọn thư mục bạn muốn làm việc, chọn Trust folder khi Codewhale hỏi liệu nó có được làm việc với các tệp trong thư mục đó, kết nối một nhà cung cấp mô hình bằng khóa API hoặc chọn Ollama khi Ollama đang chạy trên máy của bạn, rồi nhập tác vụ vào ô tin nhắn ([từng bước](../INSTALL.md#desktop-app-first-run)).
+
+Trong terminal:
 
 1. Commit hoặc stash công việc hiện tại, sau đó chạy `codewhale` từ thư mục gốc của kho git.
 2. Chạy `/provider` (hoặc nhấn `F3`) để chọn nhà cung cấp, dán khóa API và chọn mô hình. Mặc định là DeepSeek; nếu chưa cấu hình khóa và máy chủ Ollama cục bộ đang chạy, Codewhale sẽ đề xuất mô hình cục bộ ở tin nhắn đầu tiên.

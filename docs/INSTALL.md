@@ -2,18 +2,21 @@
 
 > 阅读简体中文版：[zh_hans/INSTALL.md](zh_hans/INSTALL.md)
 
-Codewhale is an open-source coding agent that runs in your terminal. You give
-it a task ("fix the failing test", "add a CLI flag"). It reads your repository,
-edits files and runs commands. In the default **Accept Edits** posture it
-applies file edits inside the repository immediately and shows you the diff,
-and asks before each shell command, so commit or stash anything you care about
-first. **Ask** (`Shift+Tab` round the dial, or `/config`) asks before every
-edit as well. It works with many model
-providers. **DeepSeek** is the default.
+Codewhale is an open-source coding agent that you use from a desktop app or
+from your terminal. You give it a task ("fix the failing test", "add a CLI
+flag"). It reads your repository, edits files and runs commands. In the
+**Accept Edits** posture, the terminal app's default, it applies file edits
+inside the repository immediately and shows you the diff, and asks before each
+shell command, so commit or stash anything you care about first. **Ask** (the
+Permissions control in the desktop app, or `Shift+Tab` round the dial or
+`/config` in the terminal) asks before every edit as well. It works with many
+model providers. In the terminal app, **DeepSeek** is the default; the desktop
+app asks you to choose a provider.
 
-The command is `codewhale`. `codew` is a shorter alias for the same program.
+In the terminal the command is `codewhale`. `codew` is a shorter alias for
+the same program.
 
-The installation paths were first checked with **v0.10.0** (released 2026-09-22) on a
+The terminal installation paths were first checked with **v0.10.0** (released 2026-09-22) on a
 fresh **Ubuntu 24.04 x86_64** machine. The dated
 [install receipts](https://github.com/codewhale-hq/Codewhale/blob/37ecdfcc49bc68a9b0d058b97c3946e62c34bd31/docs/install-report/v0.10.0-2026-09-23/RECEIPTS.md) record the commands and output checked at that time. Steps that
 could not be run on that machine are marked **(untested on this VM: reason)**.
@@ -35,6 +38,53 @@ Codewhale needs no account. Keys you save with `/provider` or
 `codewhale auth set` stay on your machine; see
 [API keys and providers](#8-api-keys-and-providers). New Codewhale accounts
 are not open, so this guide does not cover account key storage.
+
+## Desktop app
+
+The desktop app is built on the same agent as the terminal app. It includes
+its own engine, so it does not need the terminal app, and installing it does
+not add a `codewhale` command to your terminal. `codewhale update` updates
+the terminal app only and does not change the desktop app. The sections after
+this one cover the terminal app.
+
+### Desktop app on macOS
+
+Download the disk image for your Mac, Apple silicon or Intel, from
+[codewhale.net/install](https://codewhale.net/install#desktop). Both disk
+images are signed with a Developer ID and notarized by Apple. The app needs
+macOS 13 or later.
+
+### Desktop app on Linux (x64)
+
+The Linux x64 desktop app comes as an apt package and as an AppImage.
+[codewhale.net/install](https://codewhale.net/install#desktop) shows the lines
+that add the apt repository and its signing key, and links the AppImage. Copy
+them from that page, not from this guide, so they match the current release.
+The apt package updates with your other packages.
+
+### Desktop app on Windows
+
+Codewhale Desktop has no Windows download. On Windows, install the terminal
+app; see [Windows](#windows).
+
+### Desktop app first run
+
+To start, you need a Mac with macOS 13 or later, or a Linux x64 computer, a
+project folder, and an API key from a model provider or Ollama running on your
+computer.
+
+1. Open Codewhale and choose the folder you want to work in.
+2. When Codewhale asks whether it can work with the files in that folder,
+   choose Trust folder for a folder you know.
+3. Choose a model provider and connect it with its API key, or choose Ollama
+   while it is running on your computer.
+4. Type a task in the message box. Permissions, next to the model name, sets
+   what the agent may do without asking: Ask, Accept Edits, Plan, Auto-Review
+   or Full Access.
+5. When Codewhale asks to run a command, choose Allow or Deny.
+
+To check a finished change, open it in the Review panel, where you can stage
+or discard it before you commit.
 
 ## Test and contribute to current source
 
@@ -106,6 +156,9 @@ box) to quit. It prints the command to resume the session later.
 ---
 
 ## Contents
+
+These sections cover the terminal app. The desktop app is covered in
+[Desktop app](#desktop-app) above.
 
 1. [Before you start](#1-before-you-start)
 2. [Install: recommended installer](#2-recommended-installer-curl--sh)

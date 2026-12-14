@@ -39,3 +39,17 @@
 .install-guide :is(th, td) { padding: var(--space-3); min-width: 8rem; text-align: start; vertical-align: top; border-bottom: 1px solid var(--line); }
 .install-guide th { background: var(--panel); font-weight: 600; }
 .install-guide tr:last-child td { border-bottom: 0; }
+.install-lane { padding-top: var(--space-6); scroll-margin-top: 6rem; }
+.install-lane-head {
+  width: var(--container);
+  max-width: var(--measure-prose);
+  margin-inline: auto;
+  display: grid;
+  gap: var(--space-3);
+  padding-bottom: var(--space-5);
+  overflow-wrap: anywhere;
+}
+.install-lane-head h3 { color: var(--text); font-size: var(--text-heading); margin-top: var(--space-4); }
+.install-lane-head .desktop-download { display: grid; gap: var(--space-2); }
+.install-lane-head .desktop-download > p:not(:has(.btn)) { color: var(--muted); font-size: var(--text-ui); }
+.install-lane-head .desktop-download code { font-family: var(--font-mono); font-size: 0.875em; overflow-wrap: anywhere; }

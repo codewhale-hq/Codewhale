@@ -2,11 +2,14 @@ import Link from "next/link";
 import { AUTO_ROUTING_COPY } from "./faq-routing";
 import { GETTING_STARTED_STEPS } from "./getting-started";
 import { releaseView } from "../capabilities";
+import { desktopDownloads, linuxDownloads } from "../desktop-release";
 import { FACTS } from "../facts.generated";
 
 const RELEASED = releaseView(FACTS);
 const ROUTES = RELEASED.counts?.providerRoutes ?? null;
 const RELEASE_TAG = FACTS.latestPublishedRelease?.tag ?? "";
+const DESKTOP = desktopDownloads().length > 0;
+const DESKTOP_LINUX = linuxDownloads() !== null;
 import { pickText } from "../i18n/dictionaries";
 
 interface FaqItem {
@@ -23,7 +26,9 @@ export const faqEn = (p: SitePath): FaqItem[] => [
     q: "What is Codewhale?",
     a: (
       <>
-        Codewhale is an open-source agent for building apps and tools, automating workflows, and working across files, terminal commands and connected apps. Add tools through plugins and MCP servers, or use APIs from your own scripts. Each service needs its own setup and authentication. Use the model APIs you already have or local and self-hosted inference. Start it with <code className="inline">codewhale</code> and choose the access and approvals for its work. DeepSeek is the bundled default route; the model and provider are yours to choose.
+        Codewhale is an open-source agent for building apps and tools, automating workflows, and working across files, terminal commands and connected apps. Add tools through plugins and MCP servers, or use APIs from your own scripts. Each service needs its own setup and authentication. Use the model APIs you already have or local and self-hosted inference. {DESKTOP
+          ? <>Start it by opening the desktop app or by running <code className="inline">codewhale</code> in a terminal, and choose the access and approvals for its work.</>
+          : <>Start it with <code className="inline">codewhale</code> and choose the access and approvals for its work.</>} DeepSeek is the bundled default route; the model and provider are yours to choose.
       </>
     ),
     sources: ["README.md", "docs/GUIDE.md", "docs/PLUGINS.md", "docs/MCP.md", "docs/PROVIDERS.md"],
@@ -32,7 +37,12 @@ export const faqEn = (p: SitePath): FaqItem[] => [
     q: "How do I install Codewhale?",
     a: (
       <>
-        <p className="mb-2">Published channels differ in timing and platform support:</p>
+        {DESKTOP && (
+          <p className="mb-2">
+            On a Mac{DESKTOP_LINUX ? " or a Linux x64 computer" : ""}, download the desktop app from the <Link href={p("/install#desktop")} className="body-link">install page</Link>, or install the terminal app if you prefer it. Codewhale Desktop has no Windows download. On Windows, install the terminal app.
+          </p>
+        )}
+        <p className="mb-2">{DESKTOP ? "The terminal app's published channels differ in timing and platform support:" : "Published channels differ in timing and platform support:"}</p>
         <pre tabIndex={0} className="code-block mb-2">
 {`# GitHub release binaries (recommended on macOS / Linux)
 ${GETTING_STARTED_STEPS[0].commands[0]}
@@ -63,7 +73,9 @@ brew install Hmbown/deepseek-tui/codewhale
     q: "Is Codewhale free? Do I need an account?",
     a: (
       <>
-        Codewhale is free and MIT licensed, and the terminal app needs no account. With your own API key you pay the provider directly; a model you run yourself needs no key.
+        {DESKTOP
+          ? "The agent and the terminal app are free and MIT licensed. Neither the desktop app nor the terminal app needs an account."
+          : "Codewhale is free and MIT licensed, and the terminal app needs no account."} With your own API key you pay the provider directly; a model you run yourself needs no key.
         Keys you add with <code className="inline">/provider</code> stay on your machine. The footer and <code className="inline">/cost</code> show what a session has cost when the price is known, and an unknown price is shown as unknown, never as free.
       </>
     ),
@@ -84,7 +96,8 @@ brew install Hmbown/deepseek-tui/codewhale
     q: "Which operating systems does Codewhale run on?",
     a: (
       <>
-        Release binaries cover Linux, macOS and Windows on x64 and arm64; the Linux binaries are static (musl). Android arm64 / Termux is preview support.
+        {DESKTOP && `The desktop app is available for macOS 13 or later on Apple silicon and Intel${DESKTOP_LINUX ? ", and for Linux x64" : ""}. Codewhale Desktop has no Windows download. On Windows, install the terminal app. `}
+        {DESKTOP ? "The terminal app's release binaries" : "Release binaries"} cover Linux, macOS and Windows on x64 and arm64; the Linux binaries are static (musl). Android arm64 / Termux is preview support.
         The OS command sandbox is Seatbelt on macOS and bubblewrap on Linux when it is installed. Windows has no OS sandbox yet, and Full Access turns the sandbox off on every platform.
         See the <Link href={p("/install")} className="body-link">install guide</Link> for each platform.
       </>
@@ -409,7 +422,9 @@ export const faqZh = (p: SitePath): FaqItem[] => [
     q: "Codewhale 是什么？",
     a: (
       <>
-        Codewhale 是一个开源智能体，用于构建应用和工具、自动化工作流，并在文件、终端命令和已连接的应用之间完成任务。通过插件和 MCP 服务添加工具，或在自己的脚本中使用 API。每项服务都需要单独配置并完成身份验证。使用你已有的模型 API，或连接本地、自托管推理服务。运行 <code className="inline">codewhale</code> 启动，并设定访问范围和审批方式。DeepSeek 是内置默认路由，模型与提供商仍由你选择。
+        Codewhale 是一个开源智能体，用于构建应用和工具、自动化工作流，并在文件、终端命令和已连接的应用之间完成任务。通过插件和 MCP 服务添加工具，或在自己的脚本中使用 API。每项服务都需要单独配置并完成身份验证。使用你已有的模型 API，或连接本地、自托管推理服务。{DESKTOP
+          ? <>打开桌面应用，或在终端中运行 <code className="inline">codewhale</code> 启动，并设定访问范围和审批方式。</>
+          : <>运行 <code className="inline">codewhale</code> 启动，并设定访问范围和审批方式。</>}DeepSeek 是内置默认路由，模型与提供商仍由你选择。
       </>
     ),
     sources: ["README.md", "docs/GUIDE.md", "docs/PLUGINS.md", "docs/MCP.md", "docs/PROVIDERS.md"],
@@ -418,7 +433,12 @@ export const faqZh = (p: SitePath): FaqItem[] => [
     q: "如何安装 Codewhale？",
     a: (
       <>
-        <p className="mb-2">已发布渠道的更新时间与平台覆盖各不相同：</p>
+        {DESKTOP && (
+          <p className="mb-2">
+            在 Mac{DESKTOP_LINUX ? " 或 Linux x64 电脑" : " "}上，可以从<Link href={p("/install#desktop")} className="body-link">安装页面</Link>下载桌面应用；如果你更喜欢终端，也可以安装终端应用。Codewhale Desktop 没有 Windows 版下载。在 Windows 上，请安装终端应用。
+          </p>
+        )}
+        <p className="mb-2">{DESKTOP ? "终端应用各发布渠道的更新时间与平台覆盖各不相同：" : "已发布渠道的更新时间与平台覆盖各不相同："}</p>
         <pre tabIndex={0} className="code-block mb-2">
 {`# GitHub Releases 二进制（macOS / Linux 推荐方式）
 ${GETTING_STARTED_STEPS[0].commands[0]}
@@ -448,7 +468,9 @@ brew install Hmbown/deepseek-tui/codewhale
     q: "Codewhale 免费吗？需要注册账号吗？",
     a: (
       <>
-        Codewhale 免费，采用 MIT 许可证，终端应用无需账号。使用你自己的 API 密钥时，费用直接付给提供商；你自己运行的模型无需密钥。
+        {DESKTOP
+          ? "智能体和终端应用免费，采用 MIT 许可证。桌面应用和终端应用都无需账号。"
+          : "Codewhale 免费，采用 MIT 许可证，终端应用无需账号。"}使用你自己的 API 密钥时，费用直接付给提供商；你自己运行的模型无需密钥。
         通过 <code className="inline">/provider</code> 添加的密钥只保存在你的机器上。价格已知时，页脚和 <code className="inline">/cost</code> 会显示本次会话的花费；价格未知时显示为未知，绝不显示为免费。
       </>
     ),
@@ -469,7 +491,8 @@ brew install Hmbown/deepseek-tui/codewhale
     q: "Codewhale 支持哪些操作系统？",
     a: (
       <>
-        发布的二进制文件覆盖 x64 和 arm64 上的 Linux、macOS 和 Windows；Linux 二进制为静态链接（musl）。Android arm64 / Termux 为预览支持。
+        {DESKTOP && `桌面应用支持 macOS 13 或更高版本（Apple 芯片和 Intel）${DESKTOP_LINUX ? "，以及 Linux x64" : ""}。Codewhale Desktop 没有 Windows 版下载。在 Windows 上，请安装终端应用。`}
+        {DESKTOP ? "终端应用发布的二进制文件" : "发布的二进制文件"}覆盖 x64 和 arm64 上的 Linux、macOS 和 Windows；Linux 二进制为静态链接（musl）。Android arm64 / Termux 为预览支持。
         命令的系统沙箱在 macOS 上使用 Seatbelt，在 Linux 上安装了 bubblewrap 时使用 bubblewrap。Windows 目前没有系统沙箱，Full Access 在所有平台上都会关闭沙箱。
         各平台的安装方式见<Link href={p("/install")} className="body-link">安装指南</Link>。
       </>

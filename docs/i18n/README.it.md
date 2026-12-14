@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:4703743b3c8c -->
+<!-- source: README.md sha256:b8cec4430b6b -->
 <div align="center">
 
 <picture>
@@ -6,7 +6,9 @@
   <img src="../../brand/wordmark.svg" alt="Codewhale" width="320">
 </picture>
 
-**Agente di programmazione open source in Rust per il tuo terminale. Qualsiasi modello, flotte multi-agente, sandboxing a livello di sistema operativo e ricevute verificabili.**
+**Codewhale è un agente di programmazione open source, scritto in Rust, che puoi usare in un’app desktop o nel tuo terminale. Funziona con qualsiasi modello, può suddividere un’attività tra più agenti e puoi leggere ogni riga dell’agente.**
+
+Scarica l’[app desktop](https://codewhale.net/install#desktop) per macOS (Apple silicon o Intel) o Linux x64, oppure installa l’app da terminale su macOS o Linux con questo comando (su Windows usa winget; vedi [Installazione](#installazione)):
 
 ```bash
 curl -fsSL https://codewhale.net/install.sh | sh
@@ -32,6 +34,12 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 ## Installazione
 
+### App desktop
+
+Codewhale Desktop è disponibile come immagine disco firmata e notarizzata per macOS (Apple silicon o Intel) e come pacchetto apt o AppImage per Linux x64. Scaricala da [codewhale.net/install](https://codewhale.net/install#desktop). Include il proprio motore, quindi non richiede l’app da terminale, e non aggiunge un comando `codewhale` al tuo terminale. Codewhale Desktop non ha un download per Windows. Su Windows, installa l’app da terminale.
+
+### App da terminale
+
 Lo script di installazione qui sopra installa il binario verificato tramite checksum `codewhale` e il suo alias breve `codew` in `~/.local/bin` su macOS e Linux. Se la shell segnala `command not found`, aggiungi `~/.local/bin` al tuo `PATH` ([dettagli](../INSTALL.md#put-it-on-your-path)). Aggiorna sul posto con `codewhale update`.
 
 ```bash
@@ -43,6 +51,10 @@ cargo install codewhale-cli --locked                              # builds from 
 I binari precompilati sono distribuiti per Linux, macOS e Windows (x64 e arm64). Scoop, Nix, Homebrew su Linux, Android/Termux (anteprima) e i download manuali si trovano in [docs/INSTALL.md](../INSTALL.md); le immagini container sono in [docs/DOCKER.md](../DOCKER.md). Usa un solo metodo di installazione per macchina così che due binari non si oscurino a vicenda nel `PATH`.
 
 ## Avvio rapido
+
+Nell’app desktop, scegli la cartella in cui vuoi lavorare, scegli Trust folder quando Codewhale chiede se può lavorare con i file di quella cartella, collega un provider di modelli con la sua chiave API oppure scegli Ollama mentre è in esecuzione sul tuo computer, quindi scrivi un’attività nella casella dei messaggi ([ogni passaggio](../INSTALL.md#desktop-app-first-run)).
+
+Nel terminale:
 
 1. Esegui commit o `git stash` del tuo lavoro, quindi avvia `codewhale` dalla radice di un repository git.
 2. Esegui `/provider` (oppure premi `F3`) per scegliere un provider, incollare una chiave API e selezionare un modello. DeepSeek è l’impostazione predefinita; se non è configurata alcuna chiave e risponde un server Ollama locale, Codewhale propone i suoi modelli al primo messaggio.

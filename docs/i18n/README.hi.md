@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:4703743b3c8c -->
+<!-- source: README.md sha256:b8cec4430b6b -->
 <div align="center">
 
 <picture>
@@ -6,7 +6,9 @@
   <img src="../../brand/wordmark.svg" alt="Codewhale" width="320">
 </picture>
 
-**आपके टर्मिनल के लिए Rust में लिखा ओपन-सोर्स कोडिंग एजेंट। कोई भी मॉडल, मल्टी-एजेंट फ्लीट, OS सैंडबॉक्सिंग और सत्यापन योग्य रसीदें।**
+**Codewhale, Rust में लिखा एक ओपन-सोर्स कोडिंग एजेंट है, जिसे आप डेस्कटॉप ऐप में या अपने टर्मिनल में इस्तेमाल कर सकते हैं। यह किसी भी मॉडल के साथ काम करता है, एक काम को कई एजेंटों में बाँट सकता है, और एजेंट की हर पंक्ति आप पढ़ सकते हैं।**
+
+macOS (Apple silicon या Intel) या Linux x64 के लिए [डेस्कटॉप ऐप](https://codewhale.net/install#desktop) डाउनलोड करें, या इस कमांड से macOS या Linux पर टर्मिनल ऐप इंस्टॉल करें (Windows पर winget का उपयोग करें; देखें [इंस्टॉल करें](#इंस्टॉल-करें)):
 
 ```bash
 curl -fsSL https://codewhale.net/install.sh | sh
@@ -32,6 +34,12 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 ## इंस्टॉल करें
 
+### डेस्कटॉप ऐप
+
+Codewhale Desktop, macOS (Apple silicon या Intel) के लिए साइन और नोटराइज़ की गई डिस्क इमेज के रूप में, और Linux x64 के लिए apt पैकेज या AppImage के रूप में आता है। इसे [codewhale.net/install](https://codewhale.net/install#desktop) से डाउनलोड करें। इसमें इसका अपना इंजन शामिल है, इसलिए इसे टर्मिनल ऐप की ज़रूरत नहीं है, और यह आपके टर्मिनल में `codewhale` कमांड नहीं जोड़ता। Codewhale Desktop का कोई Windows डाउनलोड नहीं है। Windows पर टर्मिनल ऐप इंस्टॉल करें।
+
+### टर्मिनल ऐप
+
 ऊपर दी गई इंस्टॉल स्क्रिप्ट macOS और Linux पर चेकसम-सत्यापित `codewhale` और इसके छोटे उपनाम `codew` को `~/.local/bin` में रखती है। यदि आपका शेल `command not found` बताता है, तो `~/.local/bin` को अपने `PATH` में जोड़ें ([विवरण](../INSTALL.md#put-it-on-your-path))। सीधे अपग्रेड करने के लिए `codewhale update` चलाएँ।
 
 ```bash
@@ -43,6 +51,10 @@ cargo install codewhale-cli --locked                              # builds from 
 Linux, macOS और Windows (x64 और arm64) के लिए पूर्व-निर्मित बाइनरी उपलब्ध हैं। Scoop, Nix, Linux पर Homebrew, Android/Termux (प्रीव्यू) और मैनुअल डाउनलोड [docs/INSTALL.md](../INSTALL.md) में हैं; कंटेनर इमेज [docs/DOCKER.md](../DOCKER.md) में हैं। प्रति मशीन एक ही इंस्टॉल तरीका इस्तेमाल करें ताकि `PATH` पर दो बाइनरी एक-दूसरे को ओवरशैडो न करें।
 
 ## त्वरित शुरुआत
+
+डेस्कटॉप ऐप में, वह फ़ोल्डर चुनें जिसमें आप काम करना चाहते हैं; जब Codewhale पूछे कि क्या वह उस फ़ोल्डर की फ़ाइलों के साथ काम कर सकता है, तो Trust folder चुनें; किसी मॉडल प्रदाता को उसकी API कुंजी से कनेक्ट करें, या आपके कंप्यूटर पर Ollama चल रहा हो तो Ollama चुनें; फिर संदेश बॉक्स में कोई कार्य लिखें ([हर चरण](../INSTALL.md#desktop-app-first-run))।
+
+टर्मिनल में:
 
 1. अपने काम को commit या stash करें, फिर किसी git रिपॉजिटरी के रूट से `codewhale` चलाएँ।
 2. प्रदाता चुनने, API कुंजी पेस्ट करने और मॉडल चुनने के लिए `/provider` चलाएँ (या `F3` दबाएँ)। DeepSeek डिफ़ॉल्ट है; यदि कोई कुंजी कॉन्फ़िगर नहीं है और लोकल Ollama सर्वर जवाब देता है, तो Codewhale आपके पहले संदेश पर उसके मॉडल सुझाता है।

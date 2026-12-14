@@ -4,12 +4,21 @@ import type { HomeDict } from "../types";
 
 export const home: HomeDict = {
   metaTitle: "Codewhale · Das Modell kann jedem gehören. Der Agent sollte dir gehören.",
-  metaDescription: "Codewhale ist ein quelloffener Coding-Agent für dein Terminal, geschrieben in Rust. Er arbeitet mit jedem Modell, kann eine Aufgabe auf mehrere Agenten verteilen, und du kannst jede Zeile davon lesen.",
+  metaDescription: "Codewhale ist ein quelloffener Coding-Agent für deinen Desktop und dein Terminal, geschrieben in Rust. Er arbeitet mit jedem Modell, kann eine Aufgabe auf mehrere Agenten verteilen, und du kannst jede Zeile des Agenten lesen.",
   heroTitle: "Das Modell kann jedem gehören. Der Agent sollte dir gehören.",
   heroTitleLead: "Das Modell kann jedem gehören.",
-  heroIntro: "{brand} ist ein quelloffener Coding-Agent für dein Terminal, geschrieben in Rust. Er arbeitet mit jedem Modell, kann eine Aufgabe auf mehrere Agenten verteilen, und du kannst jede Zeile davon lesen.",
+  heroIntro: "{brand} ist ein quelloffener Coding-Agent für deinen Desktop und dein Terminal, geschrieben in Rust. Er arbeitet mit jedem Modell, kann eine Aufgabe auf mehrere Agenten verteilen, und du kannst jede Zeile des Agenten lesen.",
+  heroIntroTerminal: "{brand} ist ein quelloffener Coding-Agent für dein Terminal, geschrieben in Rust. Er arbeitet mit jedem Modell, kann eine Aufgabe auf mehrere Agenten verteilen, und du kannst jede Zeile davon lesen.",
+  metaDescriptionTerminal: "Codewhale ist ein quelloffener Coding-Agent für dein Terminal, geschrieben in Rust. Er arbeitet mit jedem Modell, kann eine Aufgabe auf mehrere Agenten verteilen, und du kannst jede Zeile davon lesen.",
   readTheCode: "Code lesen",
   installNote: "Version {version} ist veröffentlicht und braucht kein Konto.",
+  desktopNoteMac: "Die Desktop-App {version} ist signiert und notarisiert und braucht kein Konto.",
+  desktopNoteLinux: "Die Desktop-App {version} für Linux braucht kein Konto, und das apt-Paket wird zusammen mit deinen anderen Paketen aktualisiert.",
+  heroWindowsNote: "Für Codewhale Desktop gibt es keinen Download für Windows. Installiere unter Windows die Terminal-App.",
+  heroDesktopLink: "Desktop-App herunterladen",
+  installTerminalTitle: "Terminal-App installieren",
+  heroPreferTerminal: "Lieber im Terminal? Installiere die Terminal-App mit einem einzigen Befehl.",
+  heroSurfacesAria: "Codewhale in der Desktop-App und im Terminal",
   captionReleased: "Eine echte Sitzung mit einem Live-Modell, step-5 über die StepFun-API: Das Modell hat die Änderung geschrieben, und Änderung und Testlauf liefen so ab wie gezeigt. Aufgenommen mit der veröffentlichten Version 0.10.5.",
   captureFrameNoPosture: "Die Bilder „Eingabe“ und „Ergebnis“ zeigen den Modellnamen und den Freigabemodus.",
   frameLabelPrompt: "Eingabe",
@@ -47,7 +56,8 @@ export const home: HomeDict = {
   sectionOpenHeading: "Codewhale wird offen von den Menschen gebaut, die es nutzen.",
   sectionOpenBody: "Es begann als quelloffenes Terminal-Werkzeug für ein Modell und wurde zu einem Projekt, das Hunderte Menschen in vielen Sprachen gemeinsam bauen. Du kannst den Code lesen, ändern oder Codewhale bitten, sich selbst zu erklären.",
   sectionStartHeading: "Mach deinen Agenten heute zu deinem.",
-  sectionStartBody: "Installiere Codewhale und führe es in einem Repository mit einem Modellschlüssel aus, den du schon hast, oder mit einem Modell auf deinem eigenen Computer. Du brauchst kein Konto, und `codewhale update` hält es aktuell.",
+  sectionStartBody: "Lade die Desktop-App herunter oder installiere die Terminal-App und öffne dann ein Projekt mit einem Modellschlüssel, den du schon hast, oder mit einem Modell auf deinem eigenen Computer. Keine der beiden braucht ein Konto.",
+  terminalStartBody: "Installiere Codewhale und führe es in einem Repository mit einem Modellschlüssel aus, den du schon hast, oder mit einem Modell auf deinem eigenen Computer. Du brauchst kein Konto, und `codewhale update` hält es aktuell.",
 
   contributorsCount: {
     one: "{n} mitwirkende Person",

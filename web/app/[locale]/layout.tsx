@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { Nav } from "@/components/nav";
 import { Footer } from "@/components/footer";
 import { UsageCounting } from "@/components/usage-counting";
+import { desktopDownloads } from "@/lib/desktop-release";
 import { BUILD_FACTS } from "@/lib/facts";
 import { isValidLocale, localeDirection, locales } from "@/lib/i18n/config";
 import { getChrome, getHome } from "@/lib/i18n/dictionaries";
@@ -45,7 +46,7 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
     path: "/",
     locale,
     title: home.metaTitle,
-    description: home.metaDescription,
+    description: desktopDownloads().length > 0 ? home.metaDescription : home.metaDescriptionTerminal,
   });
 }
 

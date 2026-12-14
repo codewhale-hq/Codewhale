@@ -4,12 +4,21 @@ import type { HomeDict } from "../types";
 
 export const home: HomeDict = {
   metaTitle: "Codewhale · 模型可以是任何人的。智能体应当属于你。",
-  metaDescription: "Codewhale 是一个运行在终端里的开源编程智能体，用 Rust 编写。它支持任意模型，可以把一项任务分给多个智能体，而且它的每一行代码都任你阅读。",
+  metaDescription: "Codewhale 是一个用 Rust 编写的开源编程智能体，可以在你的桌面和终端中使用。它支持任意模型，可以把一项任务分给多个智能体，而且智能体的每一行代码都任你阅读。",
   heroTitle: "模型可以是任何人的。智能体应当属于你。",
   heroTitleLead: "模型可以是任何人的。",
-  heroIntro: "{brand} 是一个运行在终端里的开源编程智能体，用 Rust 编写。它支持任意模型，可以把一项任务分给多个智能体，而且它的每一行代码都任你阅读。",
+  heroIntro: "{brand} 是一个用 Rust 编写的开源编程智能体，可以在你的桌面和终端中使用。它支持任意模型，可以把一项任务分给多个智能体，而且智能体的每一行代码都任你阅读。",
+  heroIntroTerminal: "{brand} 是一个运行在终端里的开源编程智能体，用 Rust 编写。它支持任意模型，可以把一项任务分给多个智能体，而且它的每一行代码都任你阅读。",
+  metaDescriptionTerminal: "Codewhale 是一个运行在终端里的开源编程智能体，用 Rust 编写。它支持任意模型，可以把一项任务分给多个智能体，而且它的每一行代码都任你阅读。",
   readTheCode: "阅读代码",
   installNote: "版本 {version} 已发布，无需账号。",
+  desktopNoteMac: "桌面应用 {version} 已签名并经过公证，无需账号。",
+  desktopNoteLinux: "Linux 版桌面应用 {version} 无需账号，apt 软件包会随你的其他软件包一起更新。",
+  heroWindowsNote: "Codewhale Desktop 没有 Windows 版下载。在 Windows 上，请安装终端应用。",
+  heroDesktopLink: "下载桌面应用",
+  installTerminalTitle: "安装终端应用",
+  heroPreferTerminal: "更喜欢终端？用一条命令就能安装。",
+  heroSurfacesAria: "桌面应用和终端中的 Codewhale",
   captionReleased: "与实时模型的真实会话：通过 StepFun API 调用 step-5。修改由模型写出，修改和测试运行都如画面所示真实发生。录制于已发布的 0.10.5 版本。",
   captureFrameNoPosture: "“提示”和“结果”两帧显示了模型名称和审批模式。",
   frameLabelPrompt: "提示",
@@ -47,7 +56,8 @@ export const home: HomeDict = {
   sectionOpenHeading: "Codewhale 由使用它的人公开构建。",
   sectionOpenBody: "它起初是一个只支持一种模型的开源终端工具，后来成为数以百计、使用多种语言的人共同构建的项目。你可以阅读它的代码、修改它，或让它自己解释自己。",
   sectionStartHeading: "今天就让你的智能体属于你。",
-  sectionStartBody: "安装 Codewhale，并在一个仓库中使用你已有的模型密钥，或你自己电脑上的模型来运行它。你无需账号，`codewhale update` 会让它保持最新。",
+  sectionStartBody: "下载桌面应用或安装终端应用，然后用你已有的模型密钥，或你自己电脑上的模型，打开一个项目。两者都无需账号。",
+  terminalStartBody: "安装 Codewhale，并在一个仓库中使用你已有的模型密钥，或你自己电脑上的模型来运行它。你无需账号，`codewhale update` 会让它保持最新。",
 
   contributorsCount: {
     other: "{n} 位贡献者",

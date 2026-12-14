@@ -6,6 +6,7 @@ import { checkReleaseDocs, refreshReleaseDocs, releaseDocsIndex } from "../scrip
 import { AGENT_DOCS } from "./agent-docs";
 import { RELEASE_DOCS, buildTopicMarkdown } from "./release-docs";
 import { DOC_TOPICS } from "./docs-map";
+import { buildInstallMarkdown } from "./llms-txt";
 import { FACTS } from "./facts.generated";
 import { REPO_URL } from "./i18n/links";
 
@@ -13,8 +14,9 @@ const release = FACTS.latestPublishedRelease!;
 const SNAPSHOT: typeof RELEASE_DOCS = JSON.parse(readFileSync(new URL("../data/agent-docs.release.json", import.meta.url), "utf8"));
 const SERVED = SNAPSHOT.topics.filter((topic) => topic.slug !== "install");
 const releasedText = SNAPSHOT.topics.flatMap((topic) => topic.sources.map((source) => source.content)).join("\n");
+const siteInstallGuide = buildInstallMarkdown();
 const mainOnly = [...new Set(AGENT_DOCS.filter((topic) => topic.slug !== "install").flatMap((topic) => topic.sources.flatMap((source) => source.content.split("\n"))))]
-  .filter((line) => line.trim().length >= 40 && !releasedText.includes(line));
+  .filter((line) => line.trim().length >= 40 && !releasedText.includes(line) && !siteInstallGuide.includes(line));
 
 async function topicBody(slug: string): Promise<string> {
   const topic = `${slug}.md`;
