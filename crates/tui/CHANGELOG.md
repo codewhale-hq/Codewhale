@@ -91,7 +91,6 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 - On Windows, browser sign-in with ChatGPT can still fail during identity verification (#7203). The reported Paseo approval behavior remains under investigation (#6992). Check the startup permission summary before starting work.
 - Android support remains a [Termux preview](https://github.com/codewhale-hq/Codewhale/blob/main/docs/TERMUX.md). Windows 10 version 1607 and native Windows ARM64 still need runtime checks for this build (#7756).
 - The stream deadline fix addresses a pending read. Other causes of long session stalls remain under investigation (#6184). The skill catalog changes retain the existing discovery limits (#7432).
-- Connect with Gemini for Google AI Ultra is unavailable in this build (#7747, #7748, #7749, #7750). An API key uses separate billing.
 
 ### Contributors
 
