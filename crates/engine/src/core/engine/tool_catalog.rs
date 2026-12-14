@@ -1693,9 +1693,29 @@ pub(crate) fn suggest_tools_for_codemode(
 }
 
 fn suggest_tool_names(catalog: &[Tool], requested: &str, limit: usize) -> Vec<String> {
-    let requested = requested.trim().to_ascii_lowercase();
-    if requested.is_empty() || limit == 0 {
+    let requested = requested.trim();
+    if requested.is_empty() || limit == 0 || catalog.iter().any(|tool| tool.name == requested) {
         return Vec::new();
+    }
+    fn spelling(name: &str) -> impl Iterator<Item = u8> + '_ {
+        name.bytes()
+            .filter(|byte| !matches!(*byte, b'_' | b'-' | b' '))
+            .map(|byte| byte.to_ascii_lowercase())
+    }
+    if spelling(requested).next().is_none() {
+        return Vec::new();
+    }
+    let requested = requested.to_ascii_lowercase();
+    let mut variants = catalog
+        .iter()
+        .filter(|tool| spelling(&tool.name).eq(spelling(&requested)))
+        .map(|tool| tool.name.clone())
+        .collect::<Vec<_>>();
+    if !variants.is_empty() {
+        variants.sort_unstable();
+        variants.dedup();
+        variants.truncate(limit);
+        return variants;
     }
 
     let mut candidates: Vec<(u8, usize, String)> = Vec::new();

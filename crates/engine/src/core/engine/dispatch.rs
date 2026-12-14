@@ -586,6 +586,10 @@ pub(super) fn format_tool_error_with_schema(
                 .unwrap_or_default(),
             "guidance": format!("Full field types are in the advertised input schema for '{tool_name}'")
         }),
+        None if matches!(err, ToolError::NotAvailable { .. }) => serde_json::json!({
+            "type": "object",
+            "guidance": "Check which tools are available and use an advertised name."
+        }),
         None => serde_json::json!({
             "type": "object",
             "guidance": format!("Use the advertised input schema for '{tool_name}'")

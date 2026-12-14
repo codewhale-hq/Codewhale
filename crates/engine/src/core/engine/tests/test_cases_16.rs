@@ -1106,6 +1106,33 @@ fn missing_tool_error_message_offers_suggestions() {
 }
 
 #[test]
+fn missing_tool_error_message_distinguishes_spelling_from_unavailability() {
+    let catalog = vec![
+        api_tool("prune_context"),
+        api_tool("Run"),
+        api_tool(TOOL_SEARCH_NAME),
+    ];
+    let blocked = missing_tool_error_message("prune_context", &catalog);
+    assert!(!blocked.contains("Did you mean:"), "{blocked}");
+    assert!(blocked.contains(TOOL_SEARCH_NAME), "{blocked}");
+    for requested in [
+        "PruneContext",
+        "prune-context",
+        "PRUNE_CONTEXT",
+        "prune context",
+    ] {
+        let message = missing_tool_error_message(requested, &catalog);
+        assert!(
+            message.contains("Did you mean: prune_context?"),
+            "{message}"
+        );
+        let feedback = format_tool_error(&ToolError::not_available(message), requested);
+        assert!(!feedback.contains("advertised input schema"), "{feedback}");
+        assert!(feedback.contains("tool_not_available"), "{feedback}");
+    }
+}
+
+#[test]
 fn missing_tool_scenario() {
     // Scenario consolidation of: missing_tool_error_message_includes_discovery_guidance_when_no_match, missing_tool_error_message_redirects_checklist_item_miscalls, missing_tool_error_message_names_exec_shell_rename
     // from missing_tool_error_message_includes_discovery_guidance_when_no_match
