@@ -48,7 +48,7 @@ export const home: HomeDict = {
   agentRoleImplement: "Вносит одно конкретное изменение минимальной правкой.",
   agentRoleReviewer: "Читает изменение и оценивает найденное по серьёзности, не меняя файлы.",
   agentsLink: "Как работают субагенты",
-  directionShotAlt: "Настольное приложение Codewhale. Слева список сессий; в центре задача по исправлению падающего теста ждёт разрешения запустить python3 -m unittest, с кнопками Allow и Deny.",
+  directionShotAlt: "Настольное приложение Codewhale ждёт разрешения запустить python3 -m unittest, с пометкой, что вам нужно одобрить команду.",
   directionShotCaption: "Настольное приложение работает на том же движке. Здесь, с step-5 в режиме Accept Edits, оно спрашивает перед запуском тестовой команды.",
   directionShotLink: "Посмотреть настольное приложение",
   sectionDirectionHeading: "Вот куда движется ваш агент.",

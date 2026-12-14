@@ -48,7 +48,7 @@ export const home: HomeDict = {
   agentRoleImplement: "يُجري تغييرًا محددًا واحدًا بأصغر تعديل ممكن.",
   agentRoleReviewer: "يقرأ تغييرًا ويقيّم ما يجده حسب الخطورة، من دون تغيير الملفات.",
   agentsLink: "اقرأ كيف يعمل الوكلاء الفرعيون",
-  directionShotAlt: "تطبيق Codewhale لسطح المكتب. على اليسار قائمة الجلسات؛ وفي الوسط مهمة لإصلاح اختبار فاشل تنتظر الإذن بتشغيل python3 -m unittest، مع زرّي Allow وDeny.",
+  directionShotAlt: "تطبيق Codewhale لسطح المكتب ينتظر الإذن بتشغيل python3 -m unittest، مع ملاحظة أنه يحتاج إلى موافقتك على أمر.",
   directionShotCaption: "يعمل تطبيق سطح المكتب على المحرك نفسه. هنا، أثناء تشغيل step-5 في وضع Accept Edits، يسأل قبل تشغيل أمر الاختبار.",
   directionShotLink: "شاهد تطبيق سطح المكتب",
   sectionDirectionHeading: "إلى هنا يتجه وكيلك.",

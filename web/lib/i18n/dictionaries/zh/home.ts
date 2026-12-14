@@ -48,7 +48,7 @@ export const home: HomeDict = {
   agentRoleImplement: "用最小的改动完成一项具体修改。",
   agentRoleReviewer: "阅读一处修改，并按严重程度评定发现的问题，不修改文件。",
   agentsLink: "了解子智能体如何工作",
-  directionShotAlt: "Codewhale 桌面应用。左侧是会话列表；中间一项修复失败测试的任务正在等待运行 python3 -m unittest 的许可，提供 Allow 和 Deny。",
+  directionShotAlt: "Codewhale 桌面应用正在等待运行 python3 -m unittest 的许可，并提示需要你批准这条命令。",
   directionShotCaption: "桌面应用运行在同一个引擎上。这里它在 Accept Edits 模式下使用 step-5，并在运行测试命令前先询问你的意见。",
   directionShotLink: "查看桌面应用",
   sectionDirectionHeading: "这是你的智能体将要去的地方。",

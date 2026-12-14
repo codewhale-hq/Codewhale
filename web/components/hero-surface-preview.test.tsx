@@ -7,6 +7,8 @@ import { generateMetadata as installMetadata } from "../app/[locale]/install/pag
 import { HeroSurfacePreview } from "./hero-surface-preview";
 import { SITE_URL } from "../lib/page-meta";
 import { DESKTOP_RELEASE, desktopDownloads } from "../lib/desktop-release";
+import { locales } from "../lib/i18n/config";
+import { getHome } from "../lib/i18n/dictionaries";
 import { stateLabel, surfaceState } from "../lib/surface-states";
 
 vi.mock("next/navigation", () => ({
@@ -72,6 +74,20 @@ describe("HeroSurfacePreview and homepage surface presentation", () => {
     expect(html.match(/id="home-hero-get-started"/g)).toHaveLength(1);
     expect(html.match(/id="home-start-get-started"/g)).toHaveLength(1);
     expect(html.indexOf(downloads[0].url)).toBeLessThan(html.indexOf("hero-install"));
+  });
+
+  it("gives phones a close-up of the desktop capture, with alt text that fits both images", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      throw new Error("offline");
+    }));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const html = renderToStaticMarkup(await HomePage({ params: Promise.resolve({ locale: "en" }) }));
+    const pictures = [...html.matchAll(/<picture[\s\S]*?<\/picture>/g)].map((match) => match[0]).filter((picture) => picture.includes("/app/shots/approval-"));
+    expect(pictures.length).toBeGreaterThan(0);
+    if (desktopDownloads(DESKTOP_RELEASE).length > 0) expect(pictures).toHaveLength(4);
+    for (const picture of pictures) expect(picture).toMatch(/<source media="\(max-width: 40rem\)"[^>]*approval-steps-/);
+    for (const locale of locales) expect(getHome(locale).directionShotAlt, locale).not.toMatch(/Allow|Deny/);
   });
 
   it("falls back to the terminal-first home page without a desktop record", async () => {

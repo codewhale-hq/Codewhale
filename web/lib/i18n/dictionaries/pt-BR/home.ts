@@ -48,7 +48,7 @@ export const home: HomeDict = {
   agentRoleImplement: "Faz uma alteração específica com a menor edição possível.",
   agentRoleReviewer: "Lê uma alteração e classifica o que encontra por gravidade, sem alterar arquivos.",
   agentsLink: "Leia como os subagentes funcionam",
-  directionShotAlt: "O app de desktop do Codewhale. À esquerda fica a lista de sessões; no centro, uma tarefa para corrigir um teste que falha aguarda permissão para executar python3 -m unittest, com Allow e Deny.",
+  directionShotAlt: "O app de desktop do Codewhale aguarda permissão para executar python3 -m unittest, com o aviso de que precisa que você aprove um comando.",
   directionShotCaption: "O app de desktop usa o mesmo motor. Aqui, com o step-5 em Accept Edits, ele pergunta antes de executar o comando de teste.",
   directionShotLink: "Ver o aplicativo de desktop",
   sectionDirectionHeading: "É para cá que seu agente está indo.",

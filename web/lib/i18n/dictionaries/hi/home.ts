@@ -48,7 +48,7 @@ export const home: HomeDict = {
   agentRoleImplement: "एक तय बदलाव सबसे छोटे संपादन से करता है।",
   agentRoleReviewer: "किसी बदलाव को पढ़ता है और मिली समस्याओं को गंभीरता के हिसाब से आँकता है, फ़ाइलें बदले बिना।",
   agentsLink: "पढ़ें कि उप-एजेंट कैसे काम करते हैं",
-  directionShotAlt: "Codewhale डेस्कटॉप ऐप। बाईं ओर सत्रों की सूची है; बीच में एक विफल टेस्ट ठीक करने का काम python3 -m unittest चलाने की अनुमति का इंतज़ार कर रहा है, Allow और Deny के साथ।",
+  directionShotAlt: "Codewhale डेस्कटॉप ऐप python3 -m unittest चलाने की अनुमति का इंतज़ार कर रहा है, इस सूचना के साथ कि आपको एक कमांड मंज़ूर करनी है।",
   directionShotCaption: "डेस्कटॉप ऐप उसी इंजन पर चलता है। यहाँ Accept Edits में step-5 चलाते हुए, यह टेस्ट कमांड चलाने से पहले अनुमति पूछता है।",
   directionShotLink: "डेस्कटॉप ऐप देखें",
   sectionDirectionHeading: "आपका एजेंट यहाँ जा रहा है।",

@@ -48,7 +48,7 @@ export const home: HomeDict = {
   agentRoleImplement: "一つの具体的な変更を、最小限の編集で行います。",
   agentRoleReviewer: "変更を読み、見つけた問題を重大度で評価します。ファイルは変更しません。",
   agentsLink: "サブエージェントの仕組みを読む",
-  directionShotAlt: "Codewhale デスクトップアプリ。左にセッション一覧、中央では失敗するテストを直すタスクが python3 -m unittest の実行許可を待っており、Allow と Deny が表示されています。",
+  directionShotAlt: "Codewhale デスクトップアプリが python3 -m unittest の実行許可を待っており、コマンドの承認が必要だという案内が表示されています。",
   directionShotCaption: "デスクトップアプリは同じエンジンで動きます。ここでは step-5 を Accept Edits で使い、テストコマンドの実行前に確認を求めています。",
   directionShotLink: "デスクトップアプリを見る",
   sectionDirectionHeading: "あなたのエージェントが向かう先は、ここです。",

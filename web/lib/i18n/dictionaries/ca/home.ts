@@ -48,7 +48,7 @@ export const home: HomeDict = {
   agentRoleImplement: "Fa un canvi concret amb l’edició més petita.",
   agentRoleReviewer: "Llegeix un canvi i en qualifica les troballes per gravetat, sense canviar fitxers.",
   agentsLink: "Llegeix com funcionen els subagents",
-  directionShotAlt: "L'app d'escriptori de Codewhale. A l'esquerra hi ha la llista de sessions; al mig, una tasca per arreglar una prova que falla espera permís per executar python3 -m unittest, amb Allow i Deny.",
+  directionShotAlt: "L'app d'escriptori de Codewhale espera permís per executar python3 -m unittest, amb l'avís que necessita que aprovis una ordre.",
   directionShotCaption: "L'app d'escriptori funciona amb el mateix motor. Aquí, amb step-5 en mode Accept Edits, pregunta abans d'executar l'ordre de prova.",
   directionShotLink: "Mira l’aplicació d’escriptori",
   sectionDirectionHeading: "Cap aquí va el teu agent.",

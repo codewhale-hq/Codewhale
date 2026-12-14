@@ -48,7 +48,7 @@ export const home: HomeDict = {
   agentRoleImplement: "하나의 구체적인 변경을 가장 작은 수정으로 해냅니다.",
   agentRoleReviewer: "변경을 읽고 발견한 문제를 심각도별로 평가합니다. 파일은 바꾸지 않습니다.",
   agentsLink: "서브에이전트 작동 방식 읽기",
-  directionShotAlt: "Codewhale 데스크톱 앱. 왼쪽은 세션 목록이고, 가운데에서는 실패하는 테스트를 고치는 작업이 python3 -m unittest 실행 허락을 기다리며 Allow와 Deny 버튼을 보여 줍니다.",
+  directionShotAlt: "Codewhale 데스크톱 앱이 python3 -m unittest 실행 허락을 기다리며, 명령을 승인해야 한다는 안내를 보여 줍니다.",
   directionShotCaption: "데스크톱 앱은 같은 엔진에서 실행됩니다. 여기서는 Accept Edits에서 step-5를 사용하며 테스트 명령을 실행하기 전에 허락을 구합니다.",
   directionShotLink: "데스크톱 앱 보기",
   sectionDirectionHeading: "당신의 에이전트가 가는 곳은 여기입니다.",

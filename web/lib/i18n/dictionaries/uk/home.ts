@@ -48,7 +48,7 @@ export const home: HomeDict = {
   agentRoleImplement: "Вносить одну конкретну зміну найменшою правкою.",
   agentRoleReviewer: "Читає зміну й оцінює знайдене за серйозністю, не змінюючи файли.",
   agentsLink: "Як працюють субагенти",
-  directionShotAlt: "Настільний застосунок Codewhale. Ліворуч список сесій; посередині завдання з виправлення тесту, що падає, чекає дозволу запустити python3 -m unittest, з кнопками Allow і Deny.",
+  directionShotAlt: "Настільний застосунок Codewhale чекає дозволу запустити python3 -m unittest, з приміткою, що вам потрібно схвалити команду.",
   directionShotCaption: "Настільний застосунок працює на тому самому рушії. Тут, з step-5 у режимі Accept Edits, він питає перед запуском тестової команди.",
   directionShotLink: "Переглянути настільний застосунок",
   sectionDirectionHeading: "Ось куди рухається ваш агент.",

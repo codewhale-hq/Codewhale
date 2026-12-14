@@ -27,6 +27,7 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 
 ### Fixed
 
+- On a phone, the website’s home page now shows a close-up of the desktop app asking to run a command, where it used to show the whole window too small to read.
 - The Android archive now installs both commands in Termux when Android blocks hard links. The installer keeps existing files intact if another process creates them during installation ([#7756](https://github.com/codewhale-hq/Codewhale/issues/7756)).
 - The Desktop page now offers 0.10.5 for Apple silicon and Intel Macs and Linux x64. Each platform shows the version available for download.
 - The website’s terminal frames and desktop screenshots now come from the released 0.10.5 terminal and desktop app, and their captions name the build and model they were recorded on. A terminal frame no longer shows a folder path from the recording machine, and frames keep emoji and other double-width characters on the character grid. A frame with a colour gradient is drawn in runs of near-identical colour, so the pages that show these frames stay about as light as before.

@@ -48,7 +48,7 @@ export const home: HomeDict = {
   agentRoleImplement: "Membuat satu perubahan spesifik dengan suntingan terkecil.",
   agentRoleReviewer: "Membaca perubahan dan menilai temuannya menurut tingkat keparahan, tanpa mengubah file.",
   agentsLink: "Baca cara kerja sub-agen",
-  directionShotAlt: "Aplikasi desktop Codewhale. Di kiri ada daftar sesi; di tengah, tugas untuk memperbaiki tes yang gagal menunggu izin menjalankan python3 -m unittest, dengan Allow dan Deny.",
+  directionShotAlt: "Aplikasi desktop Codewhale menunggu izin menjalankan python3 -m unittest, dengan catatan bahwa Anda perlu menyetujui sebuah perintah.",
   directionShotCaption: "Aplikasi desktop berjalan di mesin yang sama. Di sini, dengan step-5 dalam mode Accept Edits, aplikasi bertanya sebelum menjalankan perintah pengujian.",
   directionShotLink: "Lihat aplikasi desktop",
   sectionDirectionHeading: "Ke sinilah agen Anda menuju.",

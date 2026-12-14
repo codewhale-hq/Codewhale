@@ -48,7 +48,7 @@ export const home: HomeDict = {
   agentRoleImplement: "Belirli bir değişikliği en küçük düzenlemeyle yapar.",
   agentRoleReviewer: "Bir değişikliği okur ve bulduklarını önem derecesine göre puanlar, dosyaları değiştirmez.",
   agentsLink: "Alt ajanların nasıl çalıştığını okuyun",
-  directionShotAlt: "Codewhale masaüstü uygulaması. Solda oturum listesi var; ortada başarısız bir testi düzeltme görevi python3 -m unittest çalıştırma izni bekliyor, Allow ve Deny düğmeleriyle.",
+  directionShotAlt: "Codewhale masaüstü uygulaması python3 -m unittest çalıştırma izni bekliyor ve bir komutu onaylamanız gerektiğini belirtiyor.",
   directionShotCaption: "Masaüstü uygulaması aynı motorla çalışır. Burada step-5 ile Accept Edits modunda, test komutunu çalıştırmadan önce soruyor.",
   directionShotLink: "Masaüstü uygulamasını görün",
   sectionDirectionHeading: "Ajanınız buraya gidiyor.",
