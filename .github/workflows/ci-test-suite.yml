@@ -85,7 +85,7 @@ jobs:
             echo "TMPDIR=${job_tmp}"
             echo "CW_JOB_TMP=${job_tmp}"
           } >> "${GITHUB_ENV}"
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - name: Test Windows installer PATH helper
         if: inputs.os == 'windows-latest'
         shell: pwsh
@@ -323,7 +323,7 @@ jobs:
             echo "CW_JOB_TMP=${job_tmp}"
             echo "NEXTEST_TEST_THREADS=8"
           } >> "${GITHUB_ENV}"
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - name: Point terminal failure diagnostics at the runner temp directory
         shell: bash
         run: echo "QA_PTY_DIAGNOSTICS_DIR=${RUNNER_TEMP}/pty-failures" >> "${GITHUB_ENV}"
@@ -488,7 +488,7 @@ jobs:
     timeout-minutes: 10
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           sparse-checkout: scripts/ci
       - name: Every build and shard succeeded
