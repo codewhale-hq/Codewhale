@@ -161,6 +161,7 @@ scripts/**/__pycache__/
 issues/
 logs/
 notes/
+benchmark_results/
 
 # Agent-local roadmap and scratch (never commit — may hold unreleased plans)
 .agents/

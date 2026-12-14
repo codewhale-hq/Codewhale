@@ -21,6 +21,8 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 
 ### Changed
 
+- Local benchmark snapshots stay out of Git. The source and checksum for the optional notification sound now live beside the bundled WAV file.
+
 - The default terminal footer shows mode, model, context and cost. Use `/status` for diagnostics or `/statusline` to customize it. Running shell jobs preview the last nonempty line of standard output, falling back to standard error.
 - `/whale` and the completion cue use a compact Codewhale logo. The logo stops animating when work ends.
 - Page through long questions and revisit earlier answers with Shift+Tab. Switching workers restores your scroll position. The rewind preview shows which requests stay and where editing resumes.
