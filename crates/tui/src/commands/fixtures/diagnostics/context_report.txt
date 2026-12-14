@@ -23,7 +23,8 @@ Sources:
 - UserMemory: User memory [<memory>] - 0 tokens (High, tier 6) - disabled, missing, or empty
 - SessionGoal: Session goal - 0 tokens (High, tier 6) - no active /goal objective
 - ToolSchemas: Tool schemas - 0 tokens (High, tier 3) - no tool catalog has been sent yet
+- SkillsBlock: Skills context history - 0 tokens (High) - no active parent skills_context history event is present in the live session
 - ConversationHistory: Conversation history - 0 tokens (High) - no API messages yet
 
-Diagnostic source map. The headline is the pressure estimate the context meter and auto-compaction gate use; per-source counts are conservative estimates. All counts may differ from provider billing.
+Diagnostic source map. The headline is the pressure estimate the context meter and auto-compaction gate use; per-source counts are conservative estimates. The Available skills catalog is a zero-static-token preview, not static prompt content. All counts may differ from provider billing.
 action: <none>

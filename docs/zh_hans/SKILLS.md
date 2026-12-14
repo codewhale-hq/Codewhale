@@ -281,6 +281,12 @@ ASCII 名称保留现有命令拼写。包含非 ASCII 字符的名称会获得�
 
 预览优先保留触发条件（`Use when:` 以及本地化标记，如 `Триггеры:`、`触发条件：`），先缩短描述，再退到仅显示名称。如果描述被缩短，上下文报告会在预览详情中显示条目数量。描述超过配置上限且没有可识别的触发条件时会产生加载警告。`/skills inspect` 会显示包含实际上限的本地化提示。
 
+### 阅读 skills 上下文诊断
+
+`/context` 将 **Available skills** 列为省略的预览，静态提示词 token 数为零；该预览不属于静态系统提示词。当前父会话存在 `<codewhale:runtime_event kind="skills_context">` 历史消息时，`/context` 会将其有效贡献单独列为 **Skills context history**，并估算其历史 token 数。该贡献可以包含预加载的技能正文和目录；没有此类事件时，报告会明确说明。
+
+`codewhale doctor --context-json` 使用相同的发现设置预览 **Available skills**，静态提示词 token 数仍为零，但 doctor 没有实时会话历史。它不会检查父会话中有效的 `skills_context` 事件；**Skills context history** 条目会说明该贡献不可用。预览描述的是当前文件与配置，而不是正在运行的会话实际发送的内容。
+
 `load_skill name="list"` 显示项目技能和 Codewhale 技能的简短描述，并按来源统计全局兼容技能。使用 `name="list-all"` 或 `include_external=true` 逐项列出这些技能。多词 `query` 会搜索两组技能的名称、别名和完整描述。按确切名称加载可获取完整的技能正文。`listing_max_description_chars` 同样限制此列表中的描述长度，缩短时保留可识别的触发条件。对于文件系统中的技能，配套文件列表包含与 `SKILL.md` 同级的常规文件以及最多 4 层子目录中的文件，总数最多 128 个（每个目录最多 32 个），列表被截断时优先保留较浅层的文件；跳过隐藏条目、符号链接、`__pycache__` 和 `node_modules`，列表被截断时会说明还有多少文件未列出；插件技能不列出配套文件。位于工作区之外的全局技能，其配套文件需通过 shell 读取，因为 `read` 仅限工作区范围。
 
 ```toml

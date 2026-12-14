@@ -25,7 +25,6 @@ use codewhale_engine::compaction::{
     estimate_text_tokens_conservative,
 };
 use codewhale_engine::prompts::CORE_EXECUTION_PROFILE_PROMPT;
-use codewhale_localization::{MessageId, resolve_locale, tr};
 use codewhale_models::{CacheControl, ContentBlock, Message, SystemPrompt, Tool};
 use codewhale_runtime::config::Config;
 #[cfg(test)]
@@ -287,7 +286,7 @@ pub fn build_context_report(app: &App) -> PromptSourceMap {
             &app.api_messages,
             app.system_prompt.as_ref(),
         )),
-        "Diagnostic source map. The headline is the pressure estimate the context meter and auto-compaction gate use; per-source counts are conservative estimates. All counts may differ from provider billing.",
+        "Diagnostic source map. The headline is the pressure estimate the context meter and auto-compaction gate use; per-source counts are conservative estimates. The Available skills catalog is a zero-static-token preview, not static prompt content. All counts may differ from provider billing.",
     )
 }
 
@@ -436,6 +435,13 @@ pub fn build_headless_context_report(config: &Config, workspace: &Path) -> Promp
     );
     let memory_path = config.memory_path();
     let memory_enabled = config.memory_enabled();
+    builder.push(SourceEntry::omitted(
+        SourceKind::SkillsBlock,
+        "Skills context history",
+        None,
+        None,
+        "doctor has no live session history; no active parent skills_context contribution was inspected",
+    ));
 
     if let Some(memory_block) = codewhale_runtime::native_memory::native_prompt_block(
         memory_enabled,
@@ -486,7 +492,7 @@ pub fn build_headless_context_report(config: &Config, workspace: &Path) -> Promp
         context_window,
         active_context_estimated_tokens,
         None,
-        "Headless diagnostic source map. Conversation, tool results, and live TUI state are unavailable in doctor mode.",
+        "Headless diagnostic source map. Conversation, tool results, and live TUI state are unavailable in doctor mode; doctor has no live session history and does not inspect an active skills_context history event. The Available skills catalog is a zero-static-token preview, not static prompt content.",
     )
 }
 
@@ -690,13 +696,13 @@ fn base_source_entries(
     let skills_detail = skills_block.map_or_else(
         || "no skills discovered".to_string(),
         |block| {
-            let label = tr(resolve_locale(locale_tag), MessageId::ConfigPreviewLabel);
             let tokens = known_tokens(Some(estimate_text_tokens_conservative(&block)));
-            let mut detail = format!("{label}≈ {tokens} · load_skill");
+            let mut detail = format!("Preview: ≈ {tokens}");
             if let Some(note) = codewhale_skills::shortened_skills_note(&block) {
                 detail.push_str(". ");
                 detail.push_str(&note);
             }
+            detail.push_str(" · zero static-prompt tokens; not included in the static system prompt; the active parent contribution is separate skills_context history when available; load_skill");
             detail
         },
     );
@@ -871,6 +877,56 @@ fn add_handoff_entry(builder: &mut ReportBuilder, workspace: &Path) {
 }
 
 fn add_message_entries(builder: &mut ReportBuilder, messages: &[Message]) {
+    let active_skills_context = messages
+        .iter()
+        .rposition(|message| {
+            codewhale_engine::runtime_handoff::skills_context_display(message).is_some()
+        })
+        .map(|index| (index, &messages[index]));
+    let Some((active_skills_context_index, active_skills_context)) = active_skills_context else {
+        builder.push(SourceEntry::omitted(
+            SourceKind::SkillsBlock,
+            "Skills context history",
+            None,
+            None,
+            "no active parent skills_context history event is present in the live session",
+        ));
+        add_conversation_message_entries(builder, messages, None);
+        return;
+    };
+    let tokens = estimate_text_tokens_conservative(
+        codewhale_engine::runtime_handoff::skills_context_display(active_skills_context)
+            .expect("active skills history"),
+    );
+    let detail = if active_skills_context_index == messages.len().saturating_sub(1)
+        && messages[active_skills_context_index]
+            .content
+            .iter()
+            .any(|block| {
+                matches!(block, ContentBlock::Text { text, .. } if text.contains("The skills context recorded earlier no longer applies."))
+            })
+    {
+        "latest parent skills_context history event withdraws the active contribution"
+    } else {
+        "latest parent skills_context history event is the active contribution"
+    };
+    builder.push(SourceEntry::diagnostic(
+        SourceKind::SkillsBlock,
+        "Skills context history",
+        None,
+        ActivationReason::RuntimeState,
+        detail,
+        tokens,
+        None,
+    ));
+    add_conversation_message_entries(builder, messages, Some(active_skills_context_index));
+}
+
+fn add_conversation_message_entries(
+    builder: &mut ReportBuilder,
+    messages: &[Message],
+    active_skills_context_index: Option<usize>,
+) {
     if messages.is_empty() {
         builder.push(SourceEntry::omitted(
             SourceKind::ConversationHistory,
@@ -889,6 +945,9 @@ fn add_message_entries(builder: &mut ReportBuilder, messages: &[Message]) {
     let mut tool_result_count = 0usize;
 
     for (index, message) in messages.iter().enumerate() {
+        if Some(index) == active_skills_context_index {
+            continue;
+        }
         for block in &message.content {
             let tokens = estimate_text_tokens_conservative(&content_block_text(block));
             match block {
@@ -1018,6 +1077,167 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn headless_skill_catalog_preview_is_not_static_prompt_content() {
+        let workspace = tempdir().expect("workspace");
+        let skills = tempdir().expect("skills");
+        let skill_dir = skills.path().join("fixture-skill-preview");
+        fs::create_dir(&skill_dir).expect("create skill directory");
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: fixture-skill-preview\ndescription: A long fixture description used to verify that catalog shortening stays visible.\n---\nInstructions.\n",
+        )
+        .expect("write skill");
+
+        let config: Config = toml::from_str(&format!(
+            "skills_dir = {}\n[skills]\nlisting_max_description_chars = 8",
+            toml::Value::String(skills.path().to_string_lossy().into_owned())
+        ))
+        .expect("read config");
+        let report = build_headless_context_report(&config, workspace.path());
+        let json: serde_json::Value =
+            serde_json::from_str(&context_report_json(&report)).expect("read context report JSON");
+        let skills_entry = json["entries"]
+            .as_array()
+            .expect("source entries")
+            .iter()
+            .find(|entry| {
+                entry["source_kind"] == "skills_block" && entry["label"] == "Available skills"
+            })
+            .expect("skills source");
+
+        assert_eq!(skills_entry["activation_reason"], "omitted");
+        assert_eq!(skills_entry["estimated_tokens"], 0);
+        let detail = skills_entry["truncation_reason"]
+            .as_str()
+            .expect("catalog preview detail");
+        assert!(detail.starts_with("Preview: ≈ "), "{detail}");
+        assert!(detail.contains("descriptions shortened"), "{detail}");
+        assert!(detail.contains("zero static-prompt tokens"), "{detail}");
+        assert!(
+            detail.contains("not included in the static system prompt"),
+            "{detail}"
+        );
+        assert!(detail.contains("skills_context history"), "{detail}");
+        assert!(report.note.contains("doctor has no live session history"));
+        assert!(report.note.contains("zero-static-token preview"));
+        assert!(report.note.contains("not static prompt content"));
+        assert_eq!(report.overflow_guard_estimated_tokens, None);
+
+        let history = json["entries"]
+            .as_array()
+            .expect("source entries")
+            .iter()
+            .find(|entry| entry["label"] == "Skills context history")
+            .expect("history source");
+        assert_eq!(history["activation_reason"], "omitted");
+        assert_eq!(history["estimated_tokens"], 0);
+        assert_eq!(
+            history["truncation_reason"],
+            "doctor has no live session history; no active parent skills_context contribution was inspected"
+        );
+    }
+
+    #[test]
+    fn app_context_report_identifies_active_parent_skills_history_without_double_counting() {
+        let first = codewhale_engine::runtime_handoff::skills_context_runtime_message(Some(
+            "old skills snapshot",
+        ));
+        let active = codewhale_engine::runtime_handoff::skills_context_runtime_message(Some(
+            "current skills snapshot with preloaded instructions",
+        ));
+        let user_request = Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text {
+                text: "Please review the current work.".to_string(),
+                cache_control: None,
+            }],
+        };
+        let mut messages = vec![first, active, user_request];
+        let active_history_tokens = estimate_text_tokens_conservative(
+            codewhale_engine::runtime_handoff::skills_context_display(&messages[1])
+                .expect("active skills history"),
+        );
+        let expected_old_history_tokens = messages[0]
+            .content
+            .iter()
+            .map(content_block_text)
+            .map(|text| estimate_text_tokens_conservative(&text))
+            .sum::<usize>();
+        let expected_user_tokens =
+            estimate_text_tokens_conservative("Please review the current work.");
+        let mut builder = ReportBuilder::new();
+        add_message_entries(&mut builder, &messages);
+        let history = builder
+            .entries
+            .iter()
+            .find(|entry| entry.label == "Skills context history")
+            .expect("active skills history entry");
+        assert_eq!(history.source_kind, SourceKind::SkillsBlock);
+        assert_eq!(history.activation_reason, ActivationReason::RuntimeState);
+        assert_eq!(history.estimated_tokens, active_history_tokens);
+        assert_eq!(
+            history.truncation_reason.as_deref(),
+            Some("latest parent skills_context history event is the active contribution")
+        );
+        let user = builder
+            .entries
+            .iter()
+            .find(|entry| entry.source_kind == SourceKind::UserRequest)
+            .expect("user request entry");
+        assert_eq!(user.estimated_tokens, expected_user_tokens);
+        let conversation = builder
+            .entries
+            .iter()
+            .find(|entry| entry.source_kind == SourceKind::ConversationHistory)
+            .expect("conversation history entry");
+        assert_eq!(history.estimated_tokens, active_history_tokens);
+        assert_eq!(conversation.estimated_tokens, expected_old_history_tokens);
+        assert_eq!(
+            builder
+                .entries
+                .iter()
+                .map(|entry| entry.estimated_tokens)
+                .sum::<usize>(),
+            active_history_tokens
+                .saturating_add(expected_old_history_tokens)
+                .saturating_add(expected_user_tokens)
+        );
+
+        let withdrawal = codewhale_engine::runtime_handoff::skills_context_runtime_message(None);
+        messages.truncate(2);
+        messages[1] = withdrawal;
+        let mut builder = ReportBuilder::new();
+        add_message_entries(&mut builder, &messages);
+        let withdrawn = builder
+            .entries
+            .iter()
+            .find(|entry| entry.label == "Skills context history")
+            .expect("withdrawn skills history entry");
+        assert_eq!(
+            withdrawn.truncation_reason.as_deref(),
+            Some("latest parent skills_context history event withdraws the active contribution")
+        );
+    }
+
+    #[test]
+    fn app_context_report_omits_skills_history_when_no_event_is_present() {
+        let mut builder = ReportBuilder::new();
+        add_message_entries(&mut builder, &[]);
+
+        let history = builder
+            .entries
+            .iter()
+            .find(|entry| entry.label == "Skills context history")
+            .expect("skills history entry");
+        assert_eq!(history.activation_reason, ActivationReason::Omitted);
+        assert_eq!(history.estimated_tokens, 0);
+        assert_eq!(
+            history.truncation_reason.as_deref(),
+            Some("no active parent skills_context history event is present in the live session")
+        );
+    }
+
+    #[test]
     fn context_report_json_contains_sources_and_tool_results() {
         let messages = vec![
             Message {
@@ -1099,7 +1319,8 @@ mod tests {
             .as_str()
             .expect("catalog preview detail");
         assert!(detail.starts_with("Preview: ≈ "), "{detail}");
-        assert!(detail.contains("tokens · load_skill"), "{detail}");
+        assert!(detail.contains("zero static-prompt tokens"), "{detail}");
+        assert!(detail.contains("load_skill"), "{detail}");
         assert!(detail.contains("descriptions shortened"), "{detail}");
     }
 
