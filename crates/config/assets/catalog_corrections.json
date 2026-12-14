@@ -33,6 +33,11 @@
   ],
   "models": [
     {
+      "provider": "openrouter",
+      "id": "deepseek/deepseek-v4.1-flash-1214",
+      "pricing_withheld": "OpenRouter lists UTC pricing windows for Flash 1214. The single rate from Models.dev would understate the cost during peak hours."
+    },
+    {
       "provider": "deepseek",
       "id": "deepseek-flash",
       "max_output": 384000,

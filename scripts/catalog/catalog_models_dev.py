@@ -373,9 +373,6 @@ SEED_ASSET = Path("crates/config/assets/models_dev.bundled.json")
 CORRECTIONS_ASSET = Path("crates/config/assets/catalog_corrections.json")
 DESCRIPTORS_ASSET = Path("crates/config/assets/provider_descriptors.json")
 SEED_RENDER_COMMAND = "python3 scripts/catalog/catalog_models_dev.py seed render"
-# Seeded providers whose fallback pin legitimately differs from the descriptor.
-# Identification from the provider's own model list is the authority; this map
-# is only for a pin that is not that identified id and must stay that way.
 SEED_DEFAULT_EXCEPTIONS: dict[str, str] = {
     "zai": "GLM-5.3 stays the Z.ai default while GLM-5.4 is Coding-Plan-only and has no fast sibling.",
 }
@@ -712,15 +709,19 @@ def identify_listed_default(rows: list[dict[str, Any]], pinned: str) -> str:
     return best_id or pinned
 
 
+def seed_provider_default(provider: dict[str, Any], rows: list[dict[str, Any]]) -> str:
+    if provider["id"] in SEED_DEFAULT_EXCEPTIONS:
+        return provider["default"]
+    return identify_listed_default(rows, provider["default"])
+
+
 def seed_descriptor_default_errors(spec: dict[str, Any], path: Path) -> list[str]:
     """Descriptor defaults that disagree with the provider model list."""
     defaults = descriptor_defaults(path)
     errors: list[str] = []
     for provider in spec["providers"]:
         pid = provider["id"]
-        if pid in SEED_DEFAULT_EXCEPTIONS:
-            continue
-        identified = identify_listed_default(provider["models"], provider["default"])
+        identified = seed_provider_default(provider, provider["models"])
         declared = defaults.get(pid)
         if declared is None:
             errors.append(f"{pid}: seeded provider has no default_model in {path}")
@@ -997,11 +998,7 @@ def render_seed(spec: dict[str, Any], lock: dict[str, Any], reviewed_source: dic
             row.pop("default", None)
             models_out[model["id"]] = project_fields(row, PROVIDER_MODEL_FIELDS)
             row_count += 1
-        identified = (
-            provider["default"]
-            if provider["id"] in SEED_DEFAULT_EXCEPTIONS
-            else identify_listed_default(listed_facts, provider["default"])
-        )
+        identified = seed_provider_default(provider, listed_facts)
         if identified in models_out:
             stamped = dict(models_out[identified])
             stamped["default"] = True
@@ -1068,7 +1065,7 @@ def cmd_defaults_audit(args: argparse.Namespace) -> None:
     defaults = descriptor_defaults(Path(args.descriptors))
     print(
         "rule: a provider default is the same-line successor in that provider's "
-        "own model list, or the pin when the list has none. A newer row on a "
+        "own model list, or the pin for an explicit exception or when there is no successor. A newer row on a "
         "different line is not a successor. The descriptor must match."
     )
     stale: list[str] = []
@@ -1081,7 +1078,7 @@ def cmd_defaults_audit(args: argparse.Namespace) -> None:
             row = dict(locked[1]) if locked is not None else {"id": model["id"]}
             row["id"] = model["id"]
             rows.append(row)
-        identified = identify_listed_default(rows, provider["default"])
+        identified = seed_provider_default(provider, rows)
         declared = defaults.get(provider["id"])
         if declared != identified:
             stale.append(

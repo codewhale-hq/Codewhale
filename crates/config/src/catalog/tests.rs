@@ -1586,6 +1586,15 @@ const LIVE_CORRECTION_FIXTURE: &str = r#"{
         }
       }
     },
+    "openrouter": {
+      "id": "openrouter",
+      "models": {
+        "deepseek/deepseek-v4.1-flash-1214": {
+          "id": "deepseek/deepseek-v4.1-flash-1214",
+          "cost": { "input": 0.15, "output": 0.6 }
+        }
+      }
+    },
     "anthropic": {
       "id": "anthropic",
       "models": {
@@ -1635,6 +1644,7 @@ fn live_refresh_cannot_undo_a_withheld_price() {
         ("xiaomi-mimo", "mimo-v2.6-pro"),
         ("modelstudio-token-plan", "qwen3.8-max"),
         ("deepseek", "deepseek-v4-pro"),
+        ("openrouter", "deepseek/deepseek-v4.1-flash-1214"),
     ] {
         let row = find(&rows, provider, model);
         assert_eq!(row.cost, None, "{provider}/{model} keeps no flat price");

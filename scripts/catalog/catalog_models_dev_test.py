@@ -418,6 +418,31 @@ class SeedDiscoverTests(unittest.TestCase):
 
 
 class CommittedSeedTests(unittest.TestCase):
+    def test_audit_and_render_agree_on_pinned_zai_default(self) -> None:
+        sys.path.insert(0, str(ROOT / "scripts" / "catalog"))
+        import catalog_models_dev as mod
+
+        spec = mod.load_seed_spec(ROOT / mod.SEED_SPEC)
+        zai = next(p for p in spec["providers"] if p["id"] == "zai")
+        self.assertEqual(mod.identify_listed_default(zai["models"], "GLM-5.3"), "GLM-5.4")
+        self.assertEqual(mod.seed_provider_default(zai, zai["models"]), "GLM-5.3")
+        data = json.loads((ROOT / mod.DESCRIPTORS_ASSET).read_text())
+        entry = next(p for p in data["providers"] if p["id"] == "zai")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "providers.json"
+            for model, expected in [("GLM-5.3", 0), ("GLM-5.4", 1)]:
+                entry["default_model"] = model
+                path.write_text(json.dumps(data))
+                errors = mod.seed_descriptor_default_errors(spec, path)
+                self.assertEqual(len(errors), expected, errors)
+                result = subprocess.run(
+                    [sys.executable, str(SCRIPT), "defaults", "audit", "--descriptors", str(path)],
+                    cwd=ROOT, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(result.returncode, expected, result.stderr)
+                if expected:
+                    self.assertIn("STALE     zai", result.stdout)
+
     def test_committed_selection_accepts_upstream_curation_transitions(self) -> None:
         sys.path.insert(0, str(ROOT / "scripts" / "catalog"))
         import catalog_models_dev as mod
@@ -489,6 +514,18 @@ class CommittedSeedTests(unittest.TestCase):
         for pid, default in defaults.items():
             models = seed["providers"][pid]["models"]
             self.assertEqual([mid for mid, row in models.items() if row.get("default")], [default])
+
+    def test_flash_1214_seed_projects_the_current_direct_and_gateway_rows(self) -> None:
+        current = "deepseek/deepseek-v4.1-flash-1214"
+        providers = json.loads(SEED.read_text())["providers"]
+        direct = providers["deepseek"]["models"]
+        for wire in ("deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp"):
+            self.assertEqual(direct[wire]["canonical_model_id"], current)
+            self.assertEqual(direct[wire]["base_model"], current)
+        self.assertTrue(direct["deepseek-flash"]["default"])
+        gateway = providers["openrouter"]["models"][current]
+        self.assertEqual(gateway["id"], current)
+        self.assertEqual(gateway["limit"], {"context": 1048576, "output": 393216})
 
     def test_committed_seed_is_the_rendered_seed(self) -> None:
         proc = run_script("seed", "render", "--check")
