@@ -265,7 +265,7 @@ var SHAPES = {
   SubagentStartParams: {
     strict: true,
     required: { owner: { ref: "OwnerRef" }, ticket: "string", child_id: "string", prompt: "string", delivery: "string" },
-    optional: { model: "string", persona: "string", denied_tools: { items: "string" } }
+    optional: { model: "string", member_name: "string", persona: "string", denied_tools: { items: "string" } }
   },
   ToolCallParams: {
     strict: false,

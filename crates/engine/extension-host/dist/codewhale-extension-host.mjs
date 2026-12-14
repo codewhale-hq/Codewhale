@@ -16182,7 +16182,7 @@ var init_protocol_generated = __esm({
       SubagentStartParams: {
         strict: true,
         required: { owner: { ref: "OwnerRef" }, ticket: "string", child_id: "string", prompt: "string", delivery: "string" },
-        optional: { model: "string", persona: "string", denied_tools: { items: "string" } }
+        optional: { model: "string", member_name: "string", persona: "string", denied_tools: { items: "string" } }
       },
       ToolCallParams: {
         strict: false,
@@ -18152,8 +18152,10 @@ function defineSubagents(host2) {
         await Promise.all(listeners.map(async (callback) => callback({ agent: child })));
         open2 = false;
         signal.throwIfAborted();
+        const memberName = member ? input.label.replace(/^agent-teams:[^:]+:/, "").trim() : "";
         started = await rpc2("subagent/start", {
           prompt,
+          ...memberName && Buffer.byteLength(memberName) <= 256 && !new RegExp("\\p{Cc}", "u").test(memberName) && { member_name: memberName },
           ...member || options.model === void 0 ? {} : { model: options.model },
           ...persona === void 0 ? {} : { persona },
           denied_tools: [...denied2],

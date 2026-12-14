@@ -124,7 +124,7 @@ window.__ModuleLoader__.load({
 			const navigation = layout?.beginNavigation?.();
 			if (sessions.openSubagent === void 0 || sessions.refreshSubagents === void 0) {
 				if (sessions.open === void 0) throw new Error("Harness does not expose session navigation");
-				sessions.open(childSessionId);
+				await sessions.open(childSessionId);
 				layout?.selectPanel?.(null);
 				return "session";
 			}
@@ -1610,21 +1610,11 @@ window.__ModuleLoader__.load({
 						setOpen((current) => !current);
 					},
 					children: [
-						(0, react_jsx_runtime.jsx)("span", {
-							className: ActivityPanel_module_css_default.planTaskId,
-							children: task.id
-						}),
-						(0, react_jsx_runtime.jsx)("span", {
-							className: ActivityPanel_module_css_default.planTaskSummary,
-							title: subject,
-							children: subject
-						}),
 						(0, react_jsx_runtime.jsxs)("span", {
-							className: ActivityPanel_module_css_default.planCardMeta,
+							className: ActivityPanel_module_css_default.planCardIdentity,
 							children: [
-								assignee || t("plan.task.unassigned"),
-								" · ",
-								dependencySummary
+								(0, react_jsx_runtime.jsx)("strong", { children: subject }),
+								(0, react_jsx_runtime.jsx)("span", { children: [assignee || t("plan.task.unassigned"), task.dependencies.length ? dependencySummary : ""].filter(Boolean).join(" · ") })
 							]
 						}),
 						dirty && (0, react_jsx_runtime.jsx)("em", {
@@ -1643,7 +1633,7 @@ window.__ModuleLoader__.load({
 						(0, react_jsx_runtime.jsxs)("fieldset", {
 							disabled: busy,
 							children: [
-								(0, react_jsx_runtime.jsxs)("label", { children: [t("plan.task.subject"), (0, react_jsx_runtime.jsx)("input", {
+								(0, react_jsx_runtime.jsxs)("label", { children: [t("plan.task.subject"), " · ", task.id, (0, react_jsx_runtime.jsx)("input", {
 									name: "subject",
 									required: true,
 									value: subject,
@@ -1687,7 +1677,7 @@ window.__ModuleLoader__.load({
 												markEdited();
 											}
 										}),
-										(0, react_jsx_runtime.jsx)("small", { children: t("plan.task.dependenciesHint") })
+										(0, react_jsx_runtime.jsx)("small", { children: team.tasks.filter(item => item.id !== task.id).map(item => item.id + " · " + item.subject).join(" / ") || t("plan.dependencies.none") })
 									] })]
 								})
 							]
@@ -1751,7 +1741,7 @@ window.__ModuleLoader__.load({
 			const [pendingEditors, setPendingEditors] = (0, react.useState)(/* @__PURE__ */ new Set());
 			const [feedback, setFeedback] = (0, react.useState)();
 			useDismissSuccess(feedback, setFeedback);
-			const dependencyLinks = team.tasks.reduce((total, task) => total + task.dependencies.length, 0);
+
 			const runnable = team.members.length > 0 && team.tasks.length > 0;
 			const hasPendingEdits = pendingEditors.size > 0 || newTask.trim() !== "";
 			const waitingForFeedback = team.planReviewState === "awaiting_feedback";
@@ -1856,26 +1846,6 @@ window.__ModuleLoader__.load({
 				className: ActivityPanel_module_css_default.planEditor,
 				"data-staging-editor": true,
 				children: [
-					(0, react_jsx_runtime.jsxs)("header", {
-						className: ActivityPanel_module_css_default.planHeader,
-						children: [(0, react_jsx_runtime.jsxs)("span", { children: [(0, react_jsx_runtime.jsxs)("span", { children: [(0, react_jsx_runtime.jsx)("strong", { children: t("plan.title") }), (0, react_jsx_runtime.jsx)("small", { children: t("plan.readySummary", {
-							members: team.members.length,
-							tasks: team.tasks.length,
-							links: dependencyLinks
-						}) })] }), (0, react_jsx_runtime.jsx)("em", { children: t("plan.badge") })] }), (0, react_jsx_runtime.jsx)("p", { children: t("plan.description") })]
-					}),
-					(0, react_jsx_runtime.jsxs)("ol", {
-						className: ActivityPanel_module_css_default.planFlow,
-						"aria-label": t("plan.flow.aria"),
-						children: [
-							(0, react_jsx_runtime.jsxs)("li", {
-								"data-active": true,
-								children: [(0, react_jsx_runtime.jsx)("span", { children: "1" }), t("plan.flow.review")]
-							}),
-							(0, react_jsx_runtime.jsxs)("li", { children: [(0, react_jsx_runtime.jsx)("span", { children: "2" }), t("plan.flow.spawn")] }),
-							(0, react_jsx_runtime.jsxs)("li", { children: [(0, react_jsx_runtime.jsx)("span", { children: "3" }), t("plan.flow.run")] })
-						]
-					}),
 					(0, react_jsx_runtime.jsxs)("section", {
 						className: ActivityPanel_module_css_default.planSection,
 						children: [(0, react_jsx_runtime.jsxs)("button", {
@@ -1886,8 +1856,9 @@ window.__ModuleLoader__.load({
 							onClick: () => {
 								setMembersOpen((current) => !current);
 							},
-							children: [(0, react_jsx_runtime.jsxs)("span", { children: [(0, react_jsx_runtime.jsx)("strong", { children: t("plan.members.title") }), (0, react_jsx_runtime.jsx)("small", { children: t("plan.members.count", { count: team.members.length }) })] }), (0, react_jsx_runtime.jsx)(DisclosureChevron, { open: membersOpen })]
-						}), membersOpen && (0, react_jsx_runtime.jsx)("div", {
+							children: [(0, react_jsx_runtime.jsx)("strong", { children: t("plan.members.title") }), (0, react_jsx_runtime.jsx)(DisclosureChevron, { open: membersOpen })]
+						}), (0, react_jsx_runtime.jsx)("div", {
+							hidden: !membersOpen,
 							id: membersId,
 							className: ActivityPanel_module_css_default.planList,
 							children: team.members.length === 0 ? (0, react_jsx_runtime.jsx)("p", {
@@ -1912,11 +1883,9 @@ window.__ModuleLoader__.load({
 							onClick: () => {
 								setTasksOpen((current) => !current);
 							},
-							children: [(0, react_jsx_runtime.jsxs)("span", { children: [(0, react_jsx_runtime.jsx)("strong", { children: t("plan.tasks.title") }), (0, react_jsx_runtime.jsx)("small", { children: t("plan.tasks.count", {
-								count: team.tasks.length,
-								links: dependencyLinks
-							}) })] }), (0, react_jsx_runtime.jsx)(DisclosureChevron, { open: tasksOpen })]
-						}), tasksOpen && (0, react_jsx_runtime.jsx)("div", {
+							children: [(0, react_jsx_runtime.jsx)("strong", { children: t("plan.tasks.title") }), (0, react_jsx_runtime.jsx)(DisclosureChevron, { open: tasksOpen })]
+						}), (0, react_jsx_runtime.jsx)("div", {
+							hidden: !tasksOpen,
 							id: tasksId,
 							className: ActivityPanel_module_css_default.planList,
 							children: team.tasks.length === 0 ? (0, react_jsx_runtime.jsx)("p", {
@@ -1930,7 +1899,9 @@ window.__ModuleLoader__.load({
 							}, task.id))
 						})]
 					}),
-					(0, react_jsx_runtime.jsxs)("form", {
+					react.createElement("details", { className: "new-assignment" },
+						react.createElement("summary", null, "+ ", t("plan.addTask"), newTask.trim() ? " · " + t("plan.unsaved") : ""),
+						(0, react_jsx_runtime.jsxs)("form", {
 						className: ActivityPanel_module_css_default.planNewTask,
 						onSubmit: (event) => {
 							addTask(event);
@@ -1949,7 +1920,7 @@ window.__ModuleLoader__.load({
 							disabled: busy || newTask.trim() === "",
 							children: busy ? t("plan.adding") : t("plan.addTask")
 						})]
-					}),
+					})),
 					(0, react_jsx_runtime.jsxs)("div", {
 						className: ActivityPanel_module_css_default.planApproveRow,
 						"data-armed": discardArmed || void 0,
@@ -1958,7 +1929,7 @@ window.__ModuleLoader__.load({
 						children: [
 							(0, react_jsx_runtime.jsxs)("span", {
 								className: ActivityPanel_module_css_default.planApproveCopy,
-								children: [(0, react_jsx_runtime.jsx)("strong", { children: discardArmed ? t("plan.discardConfirmTitle") : waitingForFeedback ? t("plan.feedbackTitle") : t("plan.approveTitle") }), (0, react_jsx_runtime.jsx)("small", { children: discardArmed ? t("plan.discardWarning") : waitingForFeedback ? t("plan.feedbackHint") : hasPendingEdits ? t("plan.pendingEdits") : t("plan.approveHint", {
+								children: [(discardArmed || waitingForFeedback) && (0, react_jsx_runtime.jsx)("strong", { children: discardArmed ? t("plan.discardConfirmTitle") : waitingForFeedback ? t("plan.feedbackTitle") : t("plan.approveTitle") }), (0, react_jsx_runtime.jsx)("small", { children: discardArmed ? t("plan.discardWarning") : waitingForFeedback ? t("plan.feedbackHint") : hasPendingEdits ? t("plan.pendingEdits") : t("plan.approveHint", {
 									members: team.members.length,
 									tasks: team.tasks.length
 								}) })]
@@ -2462,105 +2433,45 @@ window.__ModuleLoader__.load({
 		* The snapshot is not a chat transcript: it provides at most five unread
 		* captain messages, with no timestamps, so do not imply a complete history.
 		*/
-		function WorkspaceSummary({ team, t, discarded }) {
-			const completed = discarded ? 0 : team.tasks.filter((task) => task.status === "completed").length;
-			const total = team.tasks.length;
-			return (0, react_jsx_runtime.jsxs)("div", {
-				className: ActivityPanel_module_css_default.workspaceSummary,
-				children: [(0, react_jsx_runtime.jsxs)("section", {
-					className: ActivityPanel_module_css_default.completionCard,
-					"aria-label": t("progress.aria"),
-					children: [(0, react_jsx_runtime.jsx)("h3", { children: t("progress.title") }), (0, react_jsx_runtime.jsxs)("div", {
-						className: ActivityPanel_module_css_default.completionBody,
-						children: [(0, react_jsx_runtime.jsxs)("div", {
-							className: ActivityPanel_module_css_default.completionRing,
-							role: "img",
-							"aria-label": t("team.stats.completed", {
-								completed,
-								total
-							}),
-							"data-completed": completed,
-							"data-total": total,
-							children: [(0, react_jsx_runtime.jsxs)("svg", {
-								viewBox: "0 0 120 120",
-								"aria-hidden": true,
-								children: [(0, react_jsx_runtime.jsx)("circle", {
-									className: ActivityPanel_module_css_default.ringTrack,
-									cx: "60",
-									cy: "60",
-									r: "51"
-								}), (0, react_jsx_runtime.jsx)("circle", {
-									className: ActivityPanel_module_css_default.ringValue,
-									cx: "60",
-									cy: "60",
-									r: "51",
-									pathLength: "100",
-									strokeDasharray: `${total === 0 ? 0 : completed / total * 100} 100`
-								})]
-							}), (0, react_jsx_runtime.jsxs)("span", {
-								"aria-hidden": true,
-								children: [(0, react_jsx_runtime.jsxs)("strong", { children: [completed, (0, react_jsx_runtime.jsxs)("small", { children: [" / ", total] })] }), (0, react_jsx_runtime.jsx)("span", { children: t(discarded ? "task.status.notRun" : "workspace.completed") })]
-							})]
-						}), total === 0 ? (0, react_jsx_runtime.jsx)("p", {
-							className: ActivityPanel_module_css_default.summaryEmpty,
-							children: t("workspace.noTasks")
-						}) : (0, react_jsx_runtime.jsx)("ul", {
-							className: ActivityPanel_module_css_default.completionTasks,
-							tabIndex: 0,
-							"aria-label": t("workspace.taskSummary"),
-							children: team.tasks.map((task) => (0, react_jsx_runtime.jsxs)("li", {
-								"data-state": discarded ? "cancelled" : taskTone(task.state, task.status),
-								"data-verdict-stale": task.verdictStale === void 0 ? void 0 : "true",
-								title: taskTitle(task, taskModelLabel(task, team.members)),
-								children: [
-									(0, react_jsx_runtime.jsx)("span", {
-										className: ActivityPanel_module_css_default.completionDot,
-										"aria-hidden": true,
-										children: task.verdictStale !== void 0 ? "!" : !discarded && task.status === "completed" ? "✓" : "·"
-									}),
-									(0, react_jsx_runtime.jsx)("span", {
-										className: ActivityPanel_module_css_default.completionTaskId,
-										children: task.id
-									}),
-									(0, react_jsx_runtime.jsx)("span", {
-										className: ActivityPanel_module_css_default.completionTaskSubject,
-										title: task.subject,
-										children: task.subject
-									}),
-									(0, react_jsx_runtime.jsx)("span", {
-										className: ActivityPanel_module_css_default.completionTaskStatus,
-										children: discarded ? t("task.status.notRun") : task.verdictStale !== void 0 ? t("workspace.verdictStale") : taskStatusLabel(task.status, t)
-									})
-								]
-							}, task.id))
-						})]
-					})]
-				}), (0, react_jsx_runtime.jsxs)("section", {
-					className: ActivityPanel_module_css_default.inboxCard,
-					"aria-label": t("workspace.inbox"),
-					children: [(0, react_jsx_runtime.jsxs)("header", { children: [(0, react_jsx_runtime.jsx)("h3", { children: t("workspace.inbox") }), (0, react_jsx_runtime.jsx)("span", { children: t("workspace.inboxHint") })] }), team.captainInbox.length === 0 ? (0, react_jsx_runtime.jsx)("p", {
-						className: ActivityPanel_module_css_default.summaryEmpty,
-						children: t("workspace.inboxEmpty")
-					}) : (0, react_jsx_runtime.jsx)("ul", {
-						className: ActivityPanel_module_css_default.inboxMessages,
-						tabIndex: 0,
-						"aria-label": t("workspace.inbox"),
-						children: team.captainInbox.map((message, index) => {
-							const member = team.members.find((candidate) => candidate.name === message.from);
-							const art = message.from === CAPTAIN_ASSIGNEE ? LEAD_ART : memberArtUrl(message.from, member?.role ?? "");
-							return (0, react_jsx_runtime.jsxs)("li", { children: [art === null ? (0, react_jsx_runtime.jsx)("span", {
-								className: ActivityPanel_module_css_default.inboxInitial,
-								"aria-hidden": true,
-								children: memberInitial(message.from)
-							}) : (0, react_jsx_runtime.jsx)("img", {
-								src: art,
-								alt: "",
-								"aria-hidden": true
-							}), (0, react_jsx_runtime.jsxs)("div", { children: [(0, react_jsx_runtime.jsx)("strong", { children: message.from }), (0, react_jsx_runtime.jsx)("p", { children: message.content })] })] }, `${index}:${message.from}`);
-						})
-					})]
-				})]
-			});
+		function WorkspaceSummary({ team, t, discarded, onNavigate }) {
+			const h = react.createElement;
+			const members = orderDelegationMembers(team.members, team.tasks);
+			const byId = new Map(team.tasks.map(task => [task.id, task]));
+			const groups = new Map(members.map(member => [member.name, []]));
+			for (const task of team.tasks) {
+				if (!groups.has(task.assignee)) groups.set(task.assignee, []);
+				groups.get(task.assignee).push(task);
+			}
+			function taskRow(task) {
+				const status = discarded ? t("task.status.notRun") : task.verdictStale !== void 0 ? t("workspace.verdictStale") : taskStatusLabel(task.status, t);
+				const route = taskModelLabel(task, members);
+				const needs = task.dependencies.map(id => byId.get(id)?.subject ?? id);
+				return h("details", { key: task.id, "data-assignment": task.id, "data-status": discarded ? "cancelled" : task.status },
+					h("summary", null, h("span", null, task.subject), h("span", null, status)),
+					h("div", { className: "assignment-details" },
+						task.description && h("p", null, task.description),
+						task.verdictStale && h("p", null, task.verdictStale),
+						task.verdict && h("p", null, task.verdict),
+						needs.length > 0 && h("p", null, t("dependency.title"), " · ", formatTaskIds(needs, t)),
+						h("small", null, [task.id, task.kind, route].filter(Boolean).join(" · "))));
+			}
+			return h("div", { className: "team-assignments" },
+				Array.from(groups, ([name, tasks]) => {
+					const member = members.find(item => item.name === name);
+					const label = name === CAPTAIN_ASSIGNEE ? t("captain.name") : name || t("task.assignee.unclaimed");
+					const activity = member && !discarded && !team.halted && (member.status === "removed" || member.activity === "working" && !tasks.some(task => task.status === "in_progress") || tasks.some(task => task.state === "blocked")) ? memberStateLabel(member, tasks, false, t) : "";
+					const open = onNavigate && member?.id && !discarded && member.status !== "removed";
+					return h("section", { key: name, "data-activity": member?.activity },
+						h("header", null,
+							h("span", { className: "member-initial", "aria-hidden": true }, memberInitial(label)),
+							h("div", null, h("strong", null, label), member?.role && h("small", null, member.role), activity && h("small", { className: "member-activity" }, activity)),
+							open && h("button", { type: "button", onClick: () => onNavigate(team.captainSessionId, member.id),
+								"aria-label": t("member.open", { name: label }) }, t("member.view"))),
+						tasks.length ? tasks.map(taskRow) : h("p", null, t("assignment.empty")));
+				}),
+				team.captainInbox.length > 0 && h("section", { className: "team-reports" },
+					h("h3", null, t("workspace.inbox")),
+					team.captainInbox.map((message, index) => h("p", { key: index }, h("strong", null, message.from), " · ", message.content))));
 		}
 		function DependencyMap({ tasks, members, t, discarded = false, workspace = false, onSelectTask }) {
 			const [open, setOpen] = (0, react.useState)(true);
@@ -2837,10 +2748,10 @@ window.__ModuleLoader__.load({
 								className: ActivityPanel_module_css_default.historicPill,
 								children: t("team.stopped")
 							}),
-							(0, react_jsx_runtime.jsxs)("span", {
+							(!workspace || !historic && team.phase !== "staged" && !stopped && team.tasks.length > 0) && (0, react_jsx_runtime.jsxs)("span", {
 								className: ActivityPanel_module_css_default.teamStats,
 								children: [
-									(0, react_jsx_runtime.jsx)("span", {
+									!workspace && (0, react_jsx_runtime.jsx)("span", {
 										"data-stat": "members",
 										children: t("team.stats.members", { count: team.members.length })
 									}),
@@ -2851,7 +2762,7 @@ window.__ModuleLoader__.load({
 											total: team.tasks.length
 										})
 									}),
-									(0, react_jsx_runtime.jsx)("span", {
+									!workspace && (0, react_jsx_runtime.jsx)("span", {
 										"data-stat": "messages",
 										children: t("team.stats.messages", { count: team.messageCount })
 									})
@@ -2866,7 +2777,7 @@ window.__ModuleLoader__.load({
 									setStopError("");
 									setStopOpen(true);
 								},
-								children: (0, react_jsx_runtime.jsx)(IconStopFill16, {})
+								children: workspace ? react.createElement(react.Fragment, null, react.createElement(IconStopFill16), t("team.stop")) : (0, react_jsx_runtime.jsx)(IconStopFill16, {})
 							})
 						]
 					}),
@@ -2877,7 +2788,7 @@ window.__ModuleLoader__.load({
 						onDiscarded,
 						t
 					}),
-					(0, react_jsx_runtime.jsxs)("section", {
+					!workspace && (0, react_jsx_runtime.jsxs)("section", {
 						className: ActivityPanel_module_css_default.delegationSection,
 						"aria-label": t("delegation.aria"),
 						"data-delegation-map": true,
@@ -3068,7 +2979,7 @@ window.__ModuleLoader__.load({
 							})()
 						]
 					}),
-					(0, react_jsx_runtime.jsx)(DependencyMap, {
+					(!workspace || (team.phase !== "staged" || historic) && team.tasks.some(task => task.dependencies.length)) && (0, react_jsx_runtime.jsx)(DependencyMap, {
 						tasks: team.tasks,
 						members: team.members,
 						t,
@@ -3076,7 +2987,8 @@ window.__ModuleLoader__.load({
 						workspace,
 						onSelectTask: setSelectedTaskId
 					}),
-					workspace && (0, react_jsx_runtime.jsx)(WorkspaceSummary, {
+					workspace && (team.phase !== "staged" || historic) && (0, react_jsx_runtime.jsx)(WorkspaceSummary, {
+						onNavigate,
 						team,
 						t,
 						discarded
@@ -3660,7 +3572,76 @@ window.__ModuleLoader__.load({
 			const tag = document.createElement("style");
 			tag.dataset.plugin = "@nanmicoder/dsh-agent-teams";
 			tag.dataset.pluginCss = tagId;
-			tag.textContent = css;
+			tag.textContent = css + `
+[data-agent-teams-workspace] {
+ --ink:light-dark(#182436,#ebf1fa);--muted:light-dark(#526176,#a8b9d0);--line:light-dark(#dae2ec,#354156);
+ --water:light-dark(#1756bf,#90bbff);--wash:light-dark(#edf3fc,#202e45);--danger:light-dark(#a43131,#ff9da1);
+ --dsw-alias-label-primary:var(--ink);--dsw-alias-label-secondary:var(--muted);--dsw-alias-label-tertiary:var(--muted);
+ --dsw-alias-border-l2:var(--line);--dsw-alias-border-l1:var(--line);--dsw-alias-state-business-primary:var(--water);
+ --dsw-alias-bg-module-platform:light-dark(#fff,#151c28);--dsw-alias-bg-base:transparent;
+ --dsw-alias-bg-layer-1:light-dark(#fff,#192436);--dsw-alias-bg-layer-2:var(--wash);--dsw-alias-state-error-primary:var(--danger);
+ background:transparent;color:var(--ink);font-size:13px;line-height:1.45;overflow-wrap:anywhere
+}
+[data-agent-teams-workspace] *{box-sizing:border-box;min-width:0}
+.eDfHrq_root .eDfHrq_content{padding:13px 10px 22px;max-width:660px}
+.eDfHrq_root .eDfHrq_heading{margin:0 0 5px}
+.eDfHrq_root .eDfHrq_heading h2{font-size:12px;line-height:18px;letter-spacing:0;color:var(--muted);font-weight:500}
+.eDfHrq_root .aYQbCq_team[data-workspace-team]{display:block;border:none;margin:0;padding:0;background:none;box-shadow:none}
+.eDfHrq_root .aYQbCq_team[data-workspace-team] .aYQbCq_teamHead{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:0 0 14px;margin:0;border:0;background:none}
+.eDfHrq_root .aYQbCq_team[data-workspace-team] .aYQbCq_teamName{font-size:19px;line-height:1.3;letter-spacing:-.35px;font-weight:620;white-space:normal;overflow:visible;flex:1 1 auto}
+.eDfHrq_root .aYQbCq_team[data-workspace-team] .aYQbCq_teamStats,.eDfHrq_root .aYQbCq_team[data-workspace-team] .aYQbCq_historicPill{font-size:12px;margin:0;padding:0;background:none;color:var(--muted)}
+.eDfHrq_root .aYQbCq_team[data-workspace-team] .aYQbCq_teamStopButton{white-space:nowrap;width:auto;height:30px;gap:5px;padding:0 9px;border:1px solid var(--line);border-radius:8px;color:var(--ink);display:inline-flex;align-items:center;justify-content:center;font-size:12px}
+.eDfHrq_root .aYQbCq_team[data-workspace-team] .aYQbCq_teamStopButton svg{width:12px;height:12px}
+.team-assignments section,.eDfHrq_root .aYQbCq_team[data-workspace-team] .aYQbCq_planSection{margin:0;border:0;border-top:1px solid var(--line);border-radius:0;padding:14px 0;background:none}
+.team-assignments header{display:flex;align-items:center;gap:9px;margin:0 0 9px}
+.team-assignments header div{flex:1}
+.team-assignments strong{font-weight:600;font-size:14px}
+.team-assignments small,.team-assignments p{display:block;font-size:12px;color:var(--muted);margin:0;line-height:1.5}
+.team-assignments .member-initial{flex:none;display:grid;place-items:center;width:28px;height:28px;border-radius:50%;font-size:13px;font-weight:600;color:var(--water);background:var(--wash)}
+.team-assignments button{border:none;background:none;color:var(--water);padding:5px;font-size:12px;border-radius:7px}
+.team-assignments summary{list-style:none;cursor:pointer;display:flex;align-items:baseline;gap:8px;border-radius:6px;padding:7px 4px;font-size:13px;line-height:1.4}
+.team-assignments summary::-webkit-details-marker{display:none}
+.team-assignments summary span:first-child{flex:1}
+.team-assignments summary span:last-child{font-size:12px;max-width:45%;text-align:right;color:var(--muted)}
+.team-assignments summary::after{content:"";width:5px;height:5px;flex:none;align-self:center;margin-right:3px;border-right:1.4px solid var(--muted);border-bottom:1.4px solid var(--muted);transform:rotate(-45deg)}
+.team-assignments details[open] summary::after{transform:rotate(45deg)}
+.team-assignments details:is([data-status="claimed"],[data-status="in_progress"]) summary span:last-child{color:var(--water)}
+.team-assignments details[data-status="failed"] summary span:last-child{color:var(--danger)}
+.team-assignments .assignment-details{padding:2px 5px 8px}
+.team-assignments .team-reports p{margin-top:7px;white-space:pre-wrap;color:var(--ink)}
+.eDfHrq_root :is(button,summary):focus-visible{outline:2px solid var(--water);outline-offset:2px}
+.eDfHrq_root .team-assignments :is(button,summary):hover,.eDfHrq_root .aYQbCq_teamStopButton:hover{background:var(--wash)}
+.eDfHrq_root .aYQbCq_team[data-workspace-team] [data-staging-editor]{display:flex;flex-direction:column;gap:0;margin:0;padding:0;border:0;background:none}
+[data-staging-editor] .aYQbCq_planSection{padding:8px 0}
+[data-staging-editor] .aYQbCq_planSectionToggle{min-height:32px;padding:0;font-size:13px;line-height:1.4}
+[data-staging-editor] .aYQbCq_planSectionToggle strong{font-size:13px;font-weight:600}
+[data-staging-editor] .aYQbCq_planList{padding:0;gap:2px}
+[data-staging-editor] .aYQbCq_planList[hidden]{display:none}
+[data-staging-editor] .aYQbCq_planCard{border:0;background:none;border-radius:8px;overflow:visible}
+[data-staging-editor] .aYQbCq_planCardHeader{padding:8px;display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:13px;min-height:36px;line-height:1.4}
+[data-staging-editor] .aYQbCq_planCardHeader:hover,[data-staging-editor] .aYQbCq_planCard[data-open=true]{background:var(--wash)}
+[data-staging-editor] .aYQbCq_planCardIdentity{flex:1;gap:2px;display:grid;text-align:left}
+[data-staging-editor] .aYQbCq_planCardIdentity :is(strong,span){display:block;font-size:13px;line-height:1.4;overflow:visible;white-space:normal;overflow-wrap:anywhere}
+[data-staging-editor] .aYQbCq_planCardIdentity span{color:var(--muted);font-size:12px}
+[data-staging-editor] .aYQbCq_planCardBody{padding:10px}
+[data-staging-editor] .aYQbCq_planCardBody :is(input,textarea,select){font-size:13px;max-width:100%;min-height:32px}
+[data-staging-editor] .new-assignment{border-top:1px solid var(--line);padding:10px 0}
+[data-staging-editor] .new-assignment summary{list-style:none;color:var(--water);font-size:13px;cursor:pointer;width:fit-content;padding:4px 0}
+[data-staging-editor] .aYQbCq_planApproveRow{margin:10px 0 0;padding:0;background:none;border:none;position:static;display:flex;flex-direction:column;gap:9px;box-shadow:none}
+[data-staging-editor] .aYQbCq_planApproveCopy{display:block;color:var(--muted);font-size:12px;line-height:1.5}
+[data-staging-editor] .aYQbCq_planApproveCopy :is(strong,span,small){font-size:12px;line-height:1.5}
+[data-staging-editor] .aYQbCq_planReviewActions{display:flex;flex-direction:column;width:100%;gap:6px}
+[data-staging-editor] .aYQbCq_planReviewActions button{font-size:13px;min-height:32px;color:var(--muted);font-weight:500;padding:6px}
+[data-staging-editor] .aYQbCq_planReviewActions [data-plan-approve]{background:light-dark(#1c59c3,#90bbff);color:light-dark(white,#102443);min-height:36px;width:100%;border:0;border-radius:9px;font-weight:600}
+[data-staging-editor] .aYQbCq_planReviewActions [data-plan-approve]:enabled:hover{filter:brightness(.93)}
+[data-staging-editor] .aYQbCq_planSecondaryActions{display:flex;align-items:center;justify-content:space-between;gap:4px;flex-wrap:wrap}
+[data-staging-editor] button:disabled{cursor:default;opacity:.6}
+[data-staging-editor] [data-plan-discard]:enabled:hover{color:var(--danger)}
+html[data-motion] .eDfHrq_root *,html[data-motion] .eDfHrq_root button:active{animation:none;transition:none;transform:none}
+
+.team-assignments .member-activity{color:var(--water);font-weight:500}
+[data-staging-editor] .aYQbCq_planCardBody fieldset{min-inline-size:0}
+`;
 			document.head.appendChild(tag);
 		}
 		var WorkspaceActivity_module_css_default = {
@@ -3806,7 +3787,7 @@ window.__ModuleLoader__.load({
 					children: [
 						(0, react_jsx_runtime.jsxs)("header", {
 							className: WorkspaceActivity_module_css_default.heading,
-							children: [
+							children: selected ? react.createElement("h2", null, "Agent Teams") : [
 								(0, react_jsx_runtime.jsx)("img", {
 									src: LEAD_ART,
 									alt: "",
@@ -4107,7 +4088,9 @@ window.__ModuleLoader__.load({
 			"workspace.completed": "已完成",
 			"workspace.focus": "查看团队",
 			"workspace.noTasks": "等待队长拆解任务",
-			"workspace.inbox": "队长收件箱",
+			"workspace.inbox": "未读报告",
+			"member.open": "打开{name}的对话",
+			"member.view": "打开",
 			"workspace.inboxHint": "最近 5 条未读消息",
 			"workspace.inboxEmpty": "暂无未读消息。成员回报会在这里显示，队长读取后移出。",
 			"workspace.taskSummary": "任务完成情况",
@@ -4248,26 +4231,26 @@ window.__ModuleLoader__.load({
 			"plan.flow.review": "审查计划",
 			"plan.flow.spawn": "创建成员",
 			"plan.flow.run": "开始执行",
-			"plan.members.title": "成员与模型路由",
+			"plan.members.title": "成员与模型",
 			"plan.members.count": "{count} 名成员",
 			"plan.members.empty": "尚未规划成员",
-			"plan.tasks.title": "任务与依赖",
+			"plan.tasks.title": "任务分工",
 			"plan.tasks.count": "{count} 项任务 · {links} 条依赖",
 			"plan.tasks.empty": "尚未规划任务",
 			"plan.dependencies.none": "无依赖",
 			"plan.dependencies.count": "{count} 条依赖",
-			"plan.approve": "确认并启动团队",
+			"plan.approve": "审核并开始",
 			"plan.approving": "正在创建成员…",
 			"plan.approveTitle": "计划检查完毕？",
-			"plan.approveHint": "确认后将创建 {members} 名成员并调度 {tasks} 项任务。",
+			"plan.approveHint": "确认后，团队才会开始工作。",
 			"plan.approveConfirmTitle": "确认启动此团队",
 			"plan.approveWarning": "启动后不能再在此处编辑成员和依赖。",
 			"plan.approveConfirm": "确认启动",
-			"plan.continue": "返回对话修改",
+			"plan.continue": "在对话中修改",
 			"plan.returnToChat": "回到对话",
 			"plan.feedbackTitle": "正在等你说明修改方向",
 			"plan.feedbackHint": "队长会在对话中追问；收到你的回复后，只修改这份草案并再次等待确认。",
-			"plan.discard": "放弃本次计划",
+			"plan.discard": "放弃计划",
 			"plan.discardConfirmTitle": "放弃本次计划？",
 			"plan.discardWarning": "该计划会结束并归档；尚未创建任何成员，也不会执行任务。",
 			"plan.discardConfirm": "确认放弃",
@@ -4327,7 +4310,9 @@ window.__ModuleLoader__.load({
 			"workspace.completed": "completed",
 			"workspace.focus": "View team",
 			"workspace.noTasks": "Waiting for the captain to define tasks",
-			"workspace.inbox": "Captain inbox",
+			"workspace.inbox": "Unread reports",
+			"member.open": "Open {name}’s conversation",
+			"member.view": "Open",
 			"workspace.inboxHint": "Up to 5 recent unread messages",
 			"workspace.inboxEmpty": "No unread messages. Member reports appear here until the captain reads them.",
 			"workspace.taskSummary": "Task completion summary",
@@ -4468,26 +4453,26 @@ window.__ModuleLoader__.load({
 			"plan.flow.review": "Review plan",
 			"plan.flow.spawn": "Create members",
 			"plan.flow.run": "Start work",
-			"plan.members.title": "Members & model routes",
+			"plan.members.title": "Team and models",
 			"plan.members.count": "{count} members",
 			"plan.members.empty": "No members planned yet",
-			"plan.tasks.title": "Tasks & dependencies",
+			"plan.tasks.title": "Assignments",
 			"plan.tasks.count": "{count} tasks · {links} dependencies",
 			"plan.tasks.empty": "No tasks planned yet",
 			"plan.dependencies.none": "No dependencies",
 			"plan.dependencies.count": "{count} dependencies",
-			"plan.approve": "Approve & Run",
+			"plan.approve": "Review and start",
 			"plan.approving": "Creating members…",
 			"plan.approveTitle": "Plan ready?",
-			"plan.approveHint": "Approval creates {members} members and schedules {tasks} tasks.",
+			"plan.approveHint": "You’ll confirm before anyone starts work.",
 			"plan.approveConfirmTitle": "Confirm team launch",
 			"plan.approveWarning": "Member routes and dependencies cannot be edited here after launch.",
 			"plan.approveConfirm": "Confirm launch",
-			"plan.continue": "Return to chat & revise",
+			"plan.continue": "Revise in chat",
 			"plan.returnToChat": "Return to chat",
 			"plan.feedbackTitle": "Waiting for your revision direction",
 			"plan.feedbackHint": "The Captain will ask in chat. After your reply, it will revise this draft and wait for approval again.",
-			"plan.discard": "Discard this plan",
+			"plan.discard": "Discard plan",
 			"plan.discardConfirmTitle": "Discard this plan?",
 			"plan.discardWarning": "The plan will end and be archived. No members have been spawned and no tasks will run.",
 			"plan.discardConfirm": "Discard plan",
@@ -4496,7 +4481,7 @@ window.__ModuleLoader__.load({
 			"plan.saved": "Plan saved",
 			"plan.failed": "Operation failed: {message}",
 			"team.stats.members": "{count} members",
-			"team.stats.completed": "{completed}/{total} completed",
+			"team.stats.completed": "{completed} of {total} done",
 			"team.stats.messages": "{count} messages",
 			"delegation.aria": "Captain delegation map",
 			"captain.name": "Captain",
@@ -4599,7 +4584,7 @@ window.__ModuleLoader__.load({
 						inject: () => ({
 							state,
 							modelDirectories: native.modelDirectories,
-							openMember
+							openMember: ctx.sessions.openSubagent && ctx.sessions.refreshSubagents ? openMember : void 0
 						})
 					}, WorkspaceActivity);
 					bridge.set(native.sidebarRight);

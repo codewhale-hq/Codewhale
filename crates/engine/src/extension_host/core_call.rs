@@ -1497,6 +1497,7 @@ impl CoreCalls {
                             child_id: params.child_id,
                             prompt: params.prompt,
                             model: None,
+                            member_name: context.configuration.member_name,
                             persona: context.configuration.persona,
                             denied_tools: context.configuration.denied_tools,
                             delivery: "parent".into(),
@@ -1531,6 +1532,17 @@ impl CoreCalls {
                         return Err(refuse(
                             error_code::INVALID_PARAMS,
                             "child prompt is empty".into(),
+                        ));
+                    }
+                    if params.member_name.as_deref().is_some_and(|name| {
+                        member.is_none()
+                            || name.trim().is_empty()
+                            || name.len() > 256
+                            || name.chars().any(char::is_control)
+                    }) {
+                        return Err(refuse(
+                            error_code::INVALID_PARAMS,
+                            "invalid team member name".into(),
                         ));
                     }
                     let delivery = match params.delivery.as_str() {
@@ -1573,6 +1585,7 @@ impl CoreCalls {
                             invocation.cancel.child_token()
                         },
                         configuration: FrozenChildConfiguration {
+                            member_name: params.member_name,
                             persona: params.persona,
                             denied_tools: params.denied_tools,
                             delivery,

@@ -8373,6 +8373,17 @@ impl Engine {
             // Capture only this engine's reviewed, live plugin contributions. A
             // failed/withdrawn capture records retirement. Full bounded snapshots
             // use ordinary session history, not the smaller workspace line delta.
+            if self.rlm_host.is_none()
+                && self.config.features.enabled(Feature::ExtensionHost)
+                && let Some(attachment) = &self.extension_host
+            {
+                let deadline = tokio::time::Instant::now()
+                    + attachment.first_sync_wait(EXTENSION_FIRST_SYNC_WAIT);
+                tokio::select! {
+                    () = self.cancel_token.cancelled() => {}
+                    _ = attachment.wait_for_replay(deadline) => {}
+                }
+            }
             if let Some(plugins) = self.current_extension_plugin_view() {
                 self.plugin_registry = plugins;
             }

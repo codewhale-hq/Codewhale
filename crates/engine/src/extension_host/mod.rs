@@ -394,6 +394,7 @@ struct SupervisionState {
     last_start: Option<Instant>,
     launch_failed: bool,
     retry_ticket: u64,
+    replay_ticket: Option<u64>,
     policy: bool,
     dirty_teardowns: VecDeque<Instant>,
     dirty_restart_pending: bool,
@@ -597,6 +598,7 @@ struct AttachmentState {
     route_authority: Option<Arc<PluginAuthority>>,
     plugins: Arc<PluginRegistry>,
     desired: BTreeMap<String, String>,
+    selected_hosts: BTreeSet<Option<PathBuf>>,
     selection: codewhale_plugins::composition_scope::CompositionSelection,
     revision: u64,
     selection_cancel: CancellationToken,
@@ -1524,29 +1526,35 @@ fn schedule_restart(
         let Some(shared) = weak.upgrade() else {
             return;
         };
-        {
+        let runtime = {
             let _serial = shared.sync_lock.lock().await;
             let Some(runtime) = shared.cohort_runtime(&cohort) else {
                 return;
             };
             let mut slot = runtime.host.lock().expect("host lock");
+            let mut supervision = runtime.supervision.lock().expect("supervision lock");
             if runtime.host_generation.load(Ordering::SeqCst) != generation
-                || runtime
-                    .supervision
-                    .lock()
-                    .expect("supervision lock")
-                    .retry_ticket
-                    != ticket
+                || supervision.retry_ticket != ticket
                 || !matches!(&*slot, HostSlot::Restarting { .. })
             {
                 return;
             }
+            supervision.replay_ticket = Some(ticket);
+            drop(supervision);
             *slot = HostSlot::Idle;
-        }
+            drop(slot);
+            runtime
+        };
         let manager = ExtensionHostManager { shared };
         if let Err(error) = manager.reconcile_with_policy(policy).await {
             manager.shared.diagnostic(error);
         }
+        let mut supervision = runtime.supervision.lock().expect("supervision lock");
+        if supervision.replay_ticket == Some(ticket) {
+            supervision.replay_ticket = None;
+        }
+        drop(supervision);
+        manager.shared.reconcile_settled.notify_waiters();
     });
 }
 
@@ -2095,6 +2103,7 @@ impl ExtensionHostManager {
             .lock()
             .expect("registry lock")
             .forget_inactive_for_cohort(cohort);
+        self.shared.reconcile_settled.notify_waiters();
     }
 
     fn retry_launch_on_attach(&self) {
@@ -2162,6 +2171,7 @@ impl ExtensionHostManager {
                         },
                     )),
                     desired: BTreeMap::new(),
+                    selected_hosts: Default::default(),
                     selection: codewhale_plugins::composition_scope::CompositionSelection::default(
                     ),
                     revision: 1,
@@ -2402,6 +2412,7 @@ impl ExtensionHostManager {
                     },
                 ));
                 state.desired.clear();
+                state.selected_hosts.clear();
                 state.selection = Default::default();
             }
         }
@@ -4681,6 +4692,14 @@ impl DesiredScan {
                 desired: desired.clone(),
                 entries,
             };
+            state.selected_hosts = desired
+                .iter()
+                .filter_map(|(id, hash)| {
+                    let want = self.owners.get(id)?;
+                    (&want.authority.content_hash == hash)
+                        .then(|| want.cohort.agent_workspace().map(PathBuf::from))
+                })
+                .collect();
             state.desired = desired;
         }
         command::bump_epoch();
@@ -4820,6 +4839,7 @@ impl HostAttachment {
                 },
             ));
             state.desired.clear();
+            state.selected_hosts.clear();
             state.selection = Default::default();
         }
         command::bump_epoch();
@@ -5041,7 +5061,8 @@ impl HostAttachment {
     }
 
     pub fn selection_settled(&self) -> bool {
-        self.manager
+        let settled = self
+            .manager
             .shared
             .attachments
             .lock()
@@ -5049,12 +5070,70 @@ impl HostAttachment {
             .get(&self.id)
             .is_some_and(|state| {
                 state.settled.is_some() && state.settled == state.plugins.caller_selection()
-            })
+            });
+        settled && !self.selected_host_restarting()
+    }
+
+    fn selected_host_restarting(&self) -> bool {
+        let shared = &self.manager.shared;
+        let hosts = {
+            let attachments = shared.attachments.lock().expect("attachments lock");
+            let Some(state) = attachments.get(&self.id) else {
+                return false;
+            };
+            state.selected_hosts.clone()
+        };
+        hosts.into_iter().any(|path| {
+            let runtime = match path {
+                None => Arc::clone(&shared.plugin),
+                Some(path) => {
+                    let agents = shared.agent_cohorts.lock().expect("agent cohorts lock");
+                    let Some(runtime) = agents.get(&path) else {
+                        return false;
+                    };
+                    Arc::clone(runtime)
+                }
+            };
+            let slot = runtime.host.lock().expect("host lock");
+            let supervision = runtime.supervision.lock().expect("supervision lock");
+            supervision.replay_ticket == Some(supervision.retry_ticket)
+                || match &*slot {
+                    HostSlot::Restarting { .. } => true,
+                    HostSlot::Ready(host) | HostSlot::Unresponsive(host) => {
+                        host.has_exited() || host.is_retiring()
+                    }
+                    _ => false,
+                }
+        })
+    }
+
+    pub(crate) async fn wait_for_replay(&self, deadline: tokio::time::Instant) -> bool {
+        loop {
+            let settled = self.manager.shared.reconcile_settled.notified();
+            tokio::pin!(settled);
+            settled.as_mut().enable();
+            if !self.selected_host_restarting() {
+                return true;
+            }
+            if tokio::time::timeout_at(deadline, settled).await.is_err() {
+                return false;
+            }
+        }
     }
 
     pub async fn sync_within(&self, limit: Duration) -> bool {
-        self.sync_policy_within(activation::extension_host_policy_enabled(), limit)
-            .await
+        let deadline = tokio::time::Instant::now() + limit;
+        let policy = activation::extension_host_policy_enabled();
+        while self.wait_for_replay(deadline).await {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() || !self.sync_policy_within(policy, remaining).await {
+                return false;
+            }
+            if !self.selected_host_restarting() {
+                return true;
+            }
+        }
+        false
     }
 
     #[must_use]

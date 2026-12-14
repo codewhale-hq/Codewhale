@@ -3570,6 +3570,16 @@ impl RuntimeWorkerEventSink {
         let Some(record) = record else {
             return Ok(None);
         };
+        let member_name = record.team_member_name().map(str::to_owned);
+        let with_title = |mut payload: serde_json::Value| {
+            if let Some(name) = member_name.as_deref() {
+                payload["title"] = json!(name);
+                if let Some(object) = payload.as_object_mut() {
+                    object.remove("agent_name");
+                }
+            }
+            payload
+        };
         let Some(turn_id) = record.runtime_origin_turn_id else {
             return Ok(None);
         };
@@ -3626,7 +3636,10 @@ impl RuntimeWorkerEventSink {
                 ..
             } if owner_session_id == thread_id => {
                 // Hosts name the agent the way the TUI does (#6565).
-                let name = display_name.as_deref().unwrap_or(&id);
+                let name = member_name
+                    .as_deref()
+                    .or(display_name.as_deref())
+                    .unwrap_or(&id);
                 let message = format!(
                     "Sub-agent {name} spawned: {}",
                     summarize_text(&prompt, SUMMARY_LIMIT)
@@ -3651,9 +3664,11 @@ impl RuntimeWorkerEventSink {
                     Some(&turn_id),
                     Some(&item.id),
                     "agent.spawned",
-                    json!({ "item": item, "agent_id": id, "agent_name": display_name,
+                    with_title(
+                        json!({ "item": item, "agent_id": id, "agent_name": display_name,
                             "worker_status": worker_status, "parent_run_id": parent_run_id,
                             "spawn_depth": spawn_depth }),
+                    ),
                 )
                 .await?;
             }
@@ -3665,7 +3680,8 @@ impl RuntimeWorkerEventSink {
                 parent_run_id,
                 spawn_depth,
             } if owner_session_id == thread_id => {
-                let message = format!("Sub-agent {id}: {status}");
+                let name = member_name.as_deref().unwrap_or(&id);
+                let message = format!("Sub-agent {name}: {status}");
                 let item = TurnItemRecord {
                     schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
                     id: item_id,
@@ -3686,9 +3702,9 @@ impl RuntimeWorkerEventSink {
                     Some(&turn_id),
                     Some(&item.id),
                     "agent.progress",
-                    json!({ "item": item, "agent_id": id,
+                    with_title(json!({ "item": item, "agent_id": id,
                             "worker_status": activity.worker_status, "step": activity.step,
-                            "parent_run_id": parent_run_id, "spawn_depth": spawn_depth }),
+                            "parent_run_id": parent_run_id, "spawn_depth": spawn_depth })),
                 )
                 .await?;
             }
@@ -3707,7 +3723,10 @@ impl RuntimeWorkerEventSink {
                 let worker_status = outcome
                     .as_ref()
                     .map(crate::tools::subagent::subagent_status_name);
-                let name = display_name.as_deref().unwrap_or(&id);
+                let name = member_name
+                    .as_deref()
+                    .or(display_name.as_deref())
+                    .unwrap_or(&id);
                 let message = format!(
                     "Sub-agent {name} {}: {}",
                     worker_status.unwrap_or("settled (outcome unconfirmed)"),
@@ -3727,10 +3746,10 @@ impl RuntimeWorkerEventSink {
                     started_at: Some(Utc::now()),
                     ended_at: Some(Utc::now()),
                 };
-                let mut payload = json!({ "agent_id": id, "agent_name": display_name,
+                let mut payload = with_title(json!({ "agent_id": id, "agent_name": display_name,
                             "worker_status": worker_status, "parent_run_id": parent_run_id,
                             "spawn_depth": spawn_depth, "continuable": continuable,
-                            "usage": usage });
+                            "usage": usage }));
                 let receipt_id = if record.parent_outcome.is_none() {
                     self.save_item(&item).await?;
                     payload["item"] = json!(item);

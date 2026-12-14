@@ -513,8 +513,10 @@ function defineSubagents(host: AdapterHost): new (ctx: any) => Service {
         await Promise.all(listeners.map(async (callback: Function) => callback({ agent: child })))
         open = false
         signal.throwIfAborted()
+        const memberName = member ? (input.label as string).replace(/^agent-teams:[^:]+:/, '').trim() : ''
         started = await rpc('subagent/start', {
           prompt,
+          ...(memberName && Buffer.byteLength(memberName) <= 256 && !/\p{Cc}/u.test(memberName) && { member_name: memberName }),
           ...(member || options.model === undefined ? {} : { model: options.model }),
           ...(persona === undefined ? {} : { persona }),
           denied_tools: [...denied],

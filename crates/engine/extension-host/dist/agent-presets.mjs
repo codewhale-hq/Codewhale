@@ -16755,8 +16755,10 @@ function defineSubagents(host) {
         await Promise.all(listeners.map(async (callback) => callback({ agent: child })));
         open = false;
         signal.throwIfAborted();
+        const memberName = member ? input.label.replace(/^agent-teams:[^:]+:/, "").trim() : "";
         started = await rpc("subagent/start", {
           prompt,
+          ...memberName && Buffer.byteLength(memberName) <= 256 && !new RegExp("\\p{Cc}", "u").test(memberName) && { member_name: memberName },
           ...member || options.model === void 0 ? {} : { model: options.model },
           ...persona === void 0 ? {} : { persona },
           denied_tools: [...denied],

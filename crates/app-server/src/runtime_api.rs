@@ -4801,6 +4801,9 @@ fn agent_run_json(record: &AgentWorkerRecord) -> Value {
         } else {
             "brief"
         };
+        if let Some(name) = record.team_member_name() {
+            map.entry("title").or_insert_with(|| json!(name));
+        }
         map.insert("report_kind".to_string(), json!(kind));
         map.insert("objective_kind".to_string(), json!("brief"));
     }

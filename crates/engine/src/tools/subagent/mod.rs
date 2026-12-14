@@ -1135,6 +1135,19 @@ pub struct CoordinationRegistrationSnapshot {
 }
 
 impl AgentWorkerRecord {
+    #[must_use]
+    pub fn team_member_name(&self) -> Option<&str> {
+        self.spec
+            .launch_manifest
+            .as_ref()?
+            .activation
+            .as_ref()?
+            .configuration
+            .as_ref()?
+            .member_name
+            .as_deref()
+    }
+
     /// Build a record exactly as the manager does. `pub` so the agents
     /// roster projection (#5479) can be tested against real records instead of
     /// a hand-rolled struct literal that would drift from this one.
@@ -19318,6 +19331,7 @@ async fn spawn_subagent_from_input(
         nickname: workflow_identity
             .and_then(|identity| identity.workflow_task_label.as_deref())
             .or(spawn_request.session_name.as_deref())
+            .or_else(|| activation.as_ref()?.configuration.member_name.as_deref())
             .map(str::trim)
             .filter(|label| !label.is_empty())
             .map(str::to_string),

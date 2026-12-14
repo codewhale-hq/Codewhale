@@ -18,6 +18,7 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 - Web dialogs accept plugin questions with free text, choices and explicit skips. Tool search recognizes requests for definitions and yesterday’s sessions.
 - When a delegated session ends, its Whale home shows a single report with the result and any recorded pull request. You can open the session from the report.
 
+- Review assignments and see each teammate’s progress in one place. Chat identifies teammates by name as they work.
 - Desktop can review and enable the bundled Agent Teams service on a fresh profile. Team activity follows the selected local conversation, and disabling or revoking the plugin retires the previous approval for live requests.
 - Approve an Agent Teams plan once. The team can handle follow-up work within its existing permissions, even after a host restart. Changing the running roster or resuming a stopped team requires your approval.
 - Preview a finished local Fleet mission with `codewhale fleet build <run-id>` or `/fleet build <run-id>`. Combine static web files from task folders, check for changes and keep the last working preview open while you edit.
@@ -55,6 +56,7 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 
 ### Fixed
 
+- After an extension host restarts, the next turn waits for approved plugin tools to return before asking the model to continue.
 - OpenRouter refreshes no longer quote a flat price for models with time-based rates. Previously cached Flash 1214 rates are also withheld.
 - With no region selected, Bing and DuckDuckGo no longer default to China when a query mixes Han characters with half-width Japanese or Korean text. When a Chinese query returns no results, `web_search` can suggest alternate wording. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7791](https://github.com/codewhale-hq/Codewhale/issues/7791)).
 - If a Fleet worker restarts while Codewhale is cancelling its previous attempt, the replacement keeps running. Stopping an inactive worker reports a conflict.

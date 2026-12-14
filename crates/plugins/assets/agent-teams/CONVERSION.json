@@ -10,9 +10,9 @@
       "root": "",
       "package": "@nanmicoder/dsh-agent-teams",
       "entry": "lib/client.js",
-      "bytes": 253098,
+      "bytes": 257367,
       "files": {
-        "lib/client.js": "2dc205fba3a148a14c0c48d8d8e4761c3f55ea14170aa0483a05b7d57e617c7e"
+        "lib/client.js": "41a337eb758f9c09fb378236dff8d3cd1e7043141624583ec9230de07b065cf9"
       },
       "imports": {
         "lib/client.js": {

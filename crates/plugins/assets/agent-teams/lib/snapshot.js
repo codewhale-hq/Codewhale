@@ -120,7 +120,7 @@ export async function assembleTeamSnapshot(ctx, stateRoot, workspace, state, opt
         tasks: tasks.map((task) => ({
             id: task.id,
             subject: task.subject,
-            ...includePlanText ? { description: task.description ?? '' } : {},
+            description: task.description ?? '',
             status: task.status,
             state: taskVisualState(task.status, task.dependencies, tasks),
             assignee: task.assignee ?? '',

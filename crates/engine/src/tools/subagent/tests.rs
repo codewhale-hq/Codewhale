@@ -19052,6 +19052,7 @@ async fn run_subagent_task_claims_before_delivery_and_then_finalizes() {
         .expect("prepare caller-owned child");
     let identity = prepared.identity().clone();
     let configuration = FrozenChildConfiguration {
+        member_name: None,
         persona: Some("Exact persona\nincluding spacing  ".to_string()),
         denied_tools: vec!["write".to_string()],
         delivery: ChildActivationDelivery::Caller,
@@ -31396,6 +31397,7 @@ async fn subagent_return_check_skips_non_auto_modes_and_zero_actions_and_deliver
             .commit_prepared_child(
                 prepared,
                 FrozenChildConfiguration {
+                    member_name: None,
                     persona: None,
                     denied_tools: Vec::new(),
                     delivery: ChildActivationDelivery::Caller,

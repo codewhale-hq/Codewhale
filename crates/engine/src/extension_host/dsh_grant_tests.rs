@@ -788,6 +788,7 @@ async fn a_broker_ticket_is_refused_by_core_call_checkpoint_question_and_subagen
                 HostCohort::reviewed(),
                 HOST,
                 HostRequest::SubagentStart(super::protocol::SubagentStartParams {
+                    member_name: None,
                     owner: alpha.clone(),
                     ticket: network.clone(),
                     child_id: "child".into(),
