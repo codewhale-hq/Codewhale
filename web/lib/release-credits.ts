@@ -55,6 +55,7 @@ export const RELEASE_CONTRIBUTORS: string[] = [
  */
 export const UNRELEASED_CONTRIBUTORS: string[] = [
   "@7jrxt42BxFZo4iAnN4CX",
+  "@Android-Login-Analysis",
   "@NginxL",
   "@SergiuSSoluS",
   "@SparkofSpike",
