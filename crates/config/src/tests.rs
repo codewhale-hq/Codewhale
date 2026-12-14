@@ -3959,13 +3959,55 @@ fn malformed_project_config_is_distinguishable_from_a_missing_one() {
 }
 
 #[test]
+fn project_config_rejects_invalid_restrictions_without_exposing_values() {
+    let workspace = tempfile::tempdir().expect("workspace tempdir");
+    let config_dir = workspace.path().join(CODEWHALE_APP_DIR);
+    fs::create_dir_all(&config_dir).expect("mkdir project config");
+    let path = config_dir.join(CONFIG_FILE_NAME);
+    for key in ["approval_policy", "sandbox_mode"] {
+        for value in [r#""never-print-me""#, r#""""#, "true", "123", "[]", "{}"] {
+            fs::write(&path, format!("model = 'private-model'\n{key} = {value}\n")).unwrap();
+            let outcome = load_project_config_outcome(workspace.path());
+            let (file, reason) = outcome.invalid().expect("invalid restriction");
+            assert_eq!(file, path);
+            assert!(
+                reason.contains(key) && reason.contains("line 2"),
+                "{reason}"
+            );
+            assert!(!reason.contains("private-model") && !reason.contains("never-print-me"));
+        }
+    }
+}
+
+#[test]
+fn project_config_recognises_aliases_without_loosening_policy() {
+    let workspace = tempfile::tempdir().unwrap();
+    let config_dir = workspace.path().join(CODEWHALE_APP_DIR);
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(
+        config_dir.join(CONFIG_FILE_NAME),
+        "approval_policy = 'auto_review'\nsandbox_mode = 'external-sandbox'\n[extension]\ncustom = true\n",
+    ).unwrap();
+    let config = load_project_config(workspace.path()).unwrap();
+    assert!(config.extras.contains_key("extension"));
+    assert!(!project_approval_policy_is_allowed(
+        Some("never"),
+        config.approval_policy.as_deref().unwrap()
+    ));
+    assert!(!project_sandbox_mode_is_allowed(
+        Some("read-only"),
+        config.sandbox_mode.as_deref().unwrap()
+    ));
+}
+
+#[test]
 fn well_formed_project_config_still_loads() {
     let workspace = tempfile::tempdir().expect("workspace tempdir");
     let config_dir = workspace.path().join(CODEWHALE_APP_DIR);
     fs::create_dir_all(&config_dir).expect("mkdir project config");
     fs::write(
         config_dir.join(CONFIG_FILE_NAME),
-        "approval_policy = \"unless-trusted\"\n",
+        "approval_policy = \"untrusted\"\n",
     )
     .expect("write project config");
 
@@ -3976,7 +4018,7 @@ fn well_formed_project_config_still_loads() {
             .into_config()
             .and_then(|config| config.approval_policy)
             .as_deref(),
-        Some("unless-trusted"),
+        Some("untrusted"),
     );
 }
 

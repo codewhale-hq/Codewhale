@@ -2638,6 +2638,15 @@ fn run() -> Result<()> {
             });
         }
     };
+    if matches!(command, None | Some(Commands::Exec(_) | Commands::Fleet(_))) {
+        for warning in
+            permission_rule_warnings(&store).chain(store.config.extras.iter().filter_map(
+                |(key, value)| codewhale_runtime::config_keys::config_typo_warning(key, value),
+            ))
+        {
+            eprintln!("warning: {warning}");
+        }
+    }
     // Root session flags only reach the TUI through the `None` branch below;
     // no subcommand handler reads them. Accepting them silently resumes
     // nothing -- `codewhale --resume abc exec "..."` would start a fresh
@@ -6709,6 +6718,16 @@ fn apply_per_run_overrides(store: &mut ConfigStore, specs: &[String]) -> Result<
     Ok(())
 }
 
+fn permission_rule_warnings(store: &ConfigStore) -> impl Iterator<Item = String> + '_ {
+    store.permissions().rule_warnings().map(|warning| {
+        format!(
+            "unreachable permissions.toml rule #{}: {}",
+            warning.rule_index + 1,
+            warning.message
+        )
+    })
+}
+
 /// Read-only runtime-schema, credential, and endpoint check, plus a report of config.toml
 /// keys nothing reads (#6563). Unread keys are warnings: they are preserved
 /// on save and never fail the check. Never prints a credential — presence
@@ -6726,6 +6745,30 @@ fn run_config_doctor(store: &ConfigStore) -> Result<()> {
         )
     {
         errors.push(format!("{error:#}"));
+    }
+    if let Some(raw) = store.original_body()
+        && let Ok(document) = toml::from_str::<toml::Value>(raw)
+    {
+        if codewhale_config::config_path_is_workspace_scoped(store.path()) {
+            if let Some(reason) = codewhale_config::project_policy_error(raw, &document) {
+                errors.push(format!("invalid project config: {reason}"));
+            }
+        } else {
+            for key in ["approval_policy", "sandbox_mode", "verbosity"] {
+                if let Some(value) = document.get(key).and_then(toml::Value::as_str)
+                    && let Some(choices) = codewhale_config::config_toml_choices(key)
+                    && !choices.contains(&value.trim().to_ascii_lowercase().as_str())
+                {
+                    errors.push(format!(
+                        "invalid {key}; expected one of {}",
+                        choices.join(", ")
+                    ));
+                }
+            }
+        }
+    }
+    for warning in permission_rule_warnings(store) {
+        println!("warning: {warning}");
     }
     if let Some(diagnostic) =
         codewhale_runtime::settings::Settings::diagnostic_for_config(store.path())?
@@ -8729,6 +8772,50 @@ mod tests {
         assert!(
             apply_per_run_overrides(&mut store, &["stream.open_timout_secs=90".into()]).is_err()
         );
+    }
+
+    #[test]
+    fn config_doctor_rejects_bogus_policies_without_echoing_values() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        for path in [
+            temp.path().join("config.toml"),
+            temp.path().join(".codewhale/config.toml"),
+        ] {
+            for key in ["approval_policy", "sandbox_mode"] {
+                write_config_fixture(&path, &format!("{key} = 'never-print-me'\n"));
+                let store = ConfigStore::load(Some(path.clone())).unwrap();
+                let error = run_config_doctor(&store).unwrap_err().to_string();
+                assert!(
+                    error.contains(key) && !error.contains("never-print-me"),
+                    "{error}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn config_doctor_warns_for_unreachable_permission_rules_by_position() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("config.toml");
+        write_config_fixture(&path, "");
+        write_config_fixture(
+            &path.with_file_name("permissions.toml"),
+            r#"
+[[rules]]
+tool = "write_file"
+path = "src/main.rs"
+action = "deny"
+[[rules]]
+tool = "*"
+action = "deny"
+"#,
+        );
+        let store = ConfigStore::load(Some(path)).unwrap();
+        let warnings: Vec<_> = permission_rule_warnings(&store).collect();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("permissions.toml rule #2"));
+        assert!(warnings[0].contains("never match"));
+        run_config_doctor(&store).expect("rule warnings are nonfatal");
     }
 
     #[test]

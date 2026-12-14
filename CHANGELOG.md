@@ -23,6 +23,8 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 
 ### Changed
 
+- Project settings report invalid permission values. Config checks flag unreachable rules and likely misspellings. Duplicate skills share a single notice, with details in `/skills`.
+
 - The contributor test helper now accepts sandbox, palette, localization, memory, cloud-facts and app-server-protocol by name or source path.
 
 - DeepSeek’s default `deepseek-flash` now serves V4.1 Flash 1214. The direct DeepSeek providers also accept the release name as a shortcut for that rolling model. OpenRouter lists the exact release as `deepseek/deepseek-v4.1-flash-1214`. Existing selections stay unchanged.

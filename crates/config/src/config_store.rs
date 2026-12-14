@@ -258,6 +258,15 @@ impl ConfigStore {
         let (config, original_raw, legacy_root) = if checked_path_exists(&path)? {
             let raw = read_checked_config_file(&path)?;
             let (mut parsed, receipt) = parse_config_toml_with_receipt(&raw).map_err(|err| {
+                if crate::config_path_is_workspace_scoped(&path)
+                    && let Ok(document) = toml::from_str::<toml::Value>(&raw)
+                    && let Some(reason) = crate::project_policy_error(&raw, &document)
+                {
+                    return anyhow::anyhow!(
+                        "invalid project config at {}: {reason}",
+                        quote_os_path(&path)
+                    );
+                }
                 anyhow::anyhow!(
                     "failed to parse config at {} ({}); file contents were omitted",
                     quote_os_path(&path),

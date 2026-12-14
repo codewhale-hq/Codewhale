@@ -3659,6 +3659,27 @@ fn save_api_key_writes_config_file_under_cfg_test() -> Result<()> {
 }
 
 #[test]
+fn policy_control_blocks_edits_with_invalid_project_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("workspace");
+    let project = workspace.join(".codewhale");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("config.toml"), "sandbox_mode = 'readonly'").unwrap();
+    let config = Config {
+        requirements_path: Some(dir.path().join("missing.toml").display().to_string()),
+        ..Config::default()
+    };
+    assert_eq!(
+        config.approval_policy_control(None, None, &workspace),
+        ApprovalPolicyControl::Ambiguous
+    );
+    assert_eq!(
+        config.runtime_preset_blocker(None, None, &workspace),
+        Some("project runtime configuration")
+    );
+}
+
+#[test]
 fn policy_control_waits_for_foreign_test_env_overrides_to_restore() {
     // This is a deadlock ceiling, not a latency requirement. In the full
     // library suite, hundreds of environment-sensitive tests can acquire the

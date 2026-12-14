@@ -3560,3 +3560,19 @@ fn render_available_skills_index_filters_vendor_and_empty_plugins_and_marks_prel
         "{rendered}"
     );
 }
+
+#[test]
+fn ambient_shadow_warnings_keep_details_out_of_the_prompt() {
+    let warnings = vec![
+        "Skill `a` at /private/a is shadowed by /parent/a.".into(),
+        "Plugin skill `p:b` at /private/b is shadowed by /parent/b.".into(),
+        "policy rejected".into(),
+    ];
+    assert_eq!(
+        super::ambient_warnings(&warnings),
+        [
+            "policy rejected",
+            "Shadowed skills: 2. Run `/skills` for details."
+        ]
+    );
+}

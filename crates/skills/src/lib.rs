@@ -855,7 +855,7 @@ impl SkillRegistry {
                             .find(|s| s.name == skill.name)
                             .map(|s| s.path.clone());
                         if let Some(existing_path) = shadowed_by {
-                            registry.push_warning(format!(
+                            registry.warnings.push(format!(
                                 "Skill `{}` at {} is shadowed by {}.",
                                 skill.name,
                                 skill.path.display(),
@@ -1406,7 +1406,7 @@ fn merge_cached_roots(
                 continue;
             }
             if let Some(existing) = merged.skills.iter().find(|s| s.name == skill.name) {
-                merged.push_warning(format!(
+                merged.warnings.push(format!(
                     "Skill `{}` at {} is shadowed by {}.",
                     skill.name,
                     skill.path.display(),
@@ -1665,7 +1665,7 @@ fn merge_plugin_skill_snapshots(
             .iter()
             .find(|skill| skill.name == qualified_name)
         {
-            registry.push_warning(format!(
+            registry.warnings.push(format!(
                 "Plugin skill `{qualified_name}` at {} is shadowed by {}.",
                 snapshot.path.display(),
                 existing.path.display()
@@ -2829,14 +2829,29 @@ Skills are optional instruction packs. This index exposes routing metadata; bodi
 }
 
 fn ambient_warnings(warnings: &[String]) -> Vec<String> {
-    let (ignored, kept): (Vec<&String>, Vec<&String>) = warnings
-        .iter()
-        .partition(|warning| warning.contains("` ignored") || warning.contains("` unsupported:"));
-    let mut out: Vec<String> = kept.into_iter().cloned().collect();
-    if !ignored.is_empty() {
+    let mut ignored = 0;
+    let mut shadowed = 0;
+    let mut out = Vec::new();
+    for warning in warnings {
+        if warning.contains("` ignored") || warning.contains("` unsupported:") {
+            ignored += 1;
+        } else if (warning.starts_with("Skill `") || warning.starts_with("Plugin skill `"))
+            && warning.contains(" is shadowed by ")
+        {
+            shadowed += 1;
+        } else {
+            out.push(warning.clone());
+        }
+    }
+    if shadowed > 0 {
+        out.push(format!(
+            "Shadowed skills: {shadowed}. Run `/skills` for details."
+        ));
+    }
+    if ignored > 0 {
         out.push(format!(
             "{} frontmatter keys were ignored (Claude-style allowed-tools, model, context and similar; skills grant no authority); run `/skills` for per-skill detail.",
-            ignored.len()
+            ignored
         ));
     }
     out

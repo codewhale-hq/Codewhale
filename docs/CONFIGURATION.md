@@ -1666,7 +1666,7 @@ the `CODEWHALE_*` value wins.
   to off, because a typo in a kill switch must never resolve to "on". See
   [`TELEMETRY.md`](TELEMETRY.md).
 - `CODEWHALE_TELEMETRY_ENDPOINT` / `DEEPSEEK_TELEMETRY_ENDPOINT` (legacy alias)
-  — `https://`, or plain `http://` only for loopback. Overrides the config file.
+  — `https://`, or plain `http://` only for literal loopback IPs. Overrides the config file.
   Unset selects the shipped default,
   `https://telemetry.codewhale.net/v1/telemetry`; setting it to the **empty
   string** routes batches to a local dry-run file and contacts nobody. Either
@@ -2534,7 +2534,7 @@ deferred follow-up.
   is then written to `$CODEWHALE_HOME/telemetry/dryrun.jsonl` and no HTTP client
   is constructed at all, so you can read exactly what would have been sent. Any
   other value replaces the default outright. `https://` is required; plain
-  `http://` is accepted only for loopback hosts, and there is no environment
+  `http://` is accepted only for literal loopback IPs, and there is no environment
   variable that overrides that refusal. A rejected endpoint turns telemetry off
   for the run rather than falling back to plaintext or to the default. Override
   per process with `CODEWHALE_TELEMETRY_ENDPOINT` (legacy alias

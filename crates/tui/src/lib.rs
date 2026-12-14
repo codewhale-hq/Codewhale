@@ -15536,23 +15536,12 @@ fn merge_project_config_with_approval_baseline(
             "tool_launcher is read only from the managed configuration",
         ));
     }
-    for key in ["approval_policy", "sandbox_mode", "allow_shell"] {
-        let recognised = match (key, table.get(key)) {
-            (_, None) => true,
-            ("approval_policy", Some(toml::Value::String(value))) => {
-                codewhale_config::project_approval_policy_is_allowed(Some("auto"), value)
-            }
-            ("sandbox_mode", Some(toml::Value::String(value))) => {
-                codewhale_config::project_sandbox_mode_is_allowed(Some("external-sandbox"), value)
-            }
-            ("allow_shell", Some(toml::Value::Boolean(_))) => true,
-            _ => false,
-        };
-        if !recognised {
-            return Err(project_config_unusable(
-                &path,
-                &format!("{key} is not a recognised value"),
-            ));
+    if let Some(reason) = codewhale_config::project_policy_error(&raw, &project) {
+        return Err(project_config_unusable(&path, &reason));
+    }
+    for (key, value) in table {
+        if let Some(warning) = codewhale_runtime::config_keys::config_typo_warning(key, value) {
+            eprintln!("warning: project config: {warning}");
         }
     }
 

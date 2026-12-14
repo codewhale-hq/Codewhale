@@ -3261,8 +3261,10 @@ impl Config {
                     approval_policy_baseline_from_permission_posture(Some(&posture))
                 });
             let approval_baseline = self.approval_policy.as_deref().or(saved_approval_baseline);
-            let parsed_controls =
-                codewhale_config::load_project_config(workspace).is_some_and(|project| {
+            let parsed_controls = match codewhale_config::load_project_config_outcome(workspace) {
+                codewhale_config::ProjectConfigOutcome::Missing => false,
+                codewhale_config::ProjectConfigOutcome::Invalid { .. } => true,
+                codewhale_config::ProjectConfigOutcome::Loaded(project) => {
                     project.approval_policy.as_deref().is_some_and(|policy| {
                         codewhale_config::project_approval_policy_is_allowed(
                             approval_baseline,
@@ -3274,7 +3276,8 @@ impl Config {
                             sandbox,
                         )
                     })
-                });
+                }
+            };
             parsed_controls || project_config_root_bool(workspace, "allow_shell") == Some(false)
         };
         if !workspace_is_home && project_controls_runtime() {
@@ -3370,7 +3373,12 @@ impl Config {
                     approval_policy_baseline_from_permission_posture(Some(&posture))
                 });
             let approval_baseline = self.approval_policy.as_deref().or(saved_approval_baseline);
-            if codewhale_config::load_project_config(workspace)
+            let project = codewhale_config::load_project_config_outcome(workspace);
+            if project.invalid().is_some() {
+                return ApprovalPolicyControl::Ambiguous;
+            }
+            if project
+                .into_config()
                 .and_then(|project| project.approval_policy)
                 .is_some_and(|policy| {
                     codewhale_config::project_approval_policy_is_allowed(approval_baseline, &policy)
@@ -3885,6 +3893,15 @@ impl Config {
                     tracing::warn!("{msg}");
                 }
                 if let Ok(document) = toml::from_str::<toml::Value>(&contents) {
+                    if let Some(table) = document.as_table() {
+                        for (key, value) in table {
+                            if let Some(warning) =
+                                crate::config_keys::config_typo_warning(key, value)
+                            {
+                                tracing::warn!("{warning}");
+                            }
+                        }
+                    }
                     parsed.record_removable_preference_values(&document, profile);
                     codewhale_config::reject_unmanaged_tool_launcher(&document, path)?;
                 }
@@ -10429,6 +10446,7 @@ fn load_sibling_exec_policy_engine(config_path: Option<&Path>) -> Result<ExecPol
             false,
         )
     })?;
+    let _ = codewhale_config::collect_unreachable_rule_warnings(&permissions_path, &permissions);
     if permissions.is_empty() {
         Ok(ExecPolicyEngine::new(Vec::new(), Vec::new()))
     } else {
