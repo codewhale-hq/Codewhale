@@ -913,6 +913,25 @@ jobs:
       build_jobs: '4'
       debug: '0'
 
+  test-windows-required:
+    name: Test (windows-latest)
+    needs: [changes, test-windows]
+    if: >-
+      always() &&
+      needs.changes.outputs.scoped != 'true' &&
+      inputs.workspace_test_mode != 'shared-process-twice'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require the Windows test workflow to pass
+        env:
+          WINDOWS_TEST_RESULT: ${{ needs.test-windows.result }}
+        run: |
+          if [[ "${WINDOWS_TEST_RESULT}" != "success" ]]; then
+            echo "::error::Windows test workflow concluded ${WINDOWS_TEST_RESULT}; the required Test (windows-latest) gate cannot pass."
+            exit 1
+          fi
+
   portable-boundaries:
     name: Portable boundaries
     needs: changes
