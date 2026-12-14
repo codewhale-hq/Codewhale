@@ -2603,6 +2603,7 @@ fn replay_update_plan_uses_tool_result_status() {
     let tool_result = |id: &str, is_error: Option<bool>| Message {
         role: Role::User,
         content: vec![ContentBlock::ToolResult {
+            execution: None,
             execution_id: None,
             tool_use_id: id.to_string(),
             content: if is_error == Some(true) {
@@ -3917,6 +3918,7 @@ fn save_and_load_session_preserves_rich_update_plan_tool_payload() {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "plan-1".to_string(),
                 content: "Plan updated".to_string(),
@@ -4103,6 +4105,7 @@ fn resumed_transcript_rebuilds_every_tool_card_family() {
     let result = |id: &str, content: &str, is_error: Option<bool>| Message {
         role: Role::User,
         content: vec![ContentBlock::ToolResult {
+            execution: None,
             execution_id: None,
             tool_use_id: id.to_string(),
             content: content.to_string(),
@@ -4237,6 +4240,7 @@ fn resumed_tool_card_keeps_the_failure_it_recorded() {
     let result = Message {
         role: Role::User,
         content: vec![ContentBlock::ToolResult {
+            execution: None,
             execution_id: None,
             tool_use_id: "failed".to_string(),
             content: "exit status 1".to_string(),
@@ -4272,6 +4276,7 @@ fn resumed_view_image_failure_and_unpaired_call_do_not_fabricate_success() {
     let failed_result = Message {
         role: Role::User,
         content: vec![ContentBlock::ToolResult {
+            execution: None,
             execution_id: None,
             tool_use_id: "img-fail".to_string(),
             content: "image file not found".to_string(),
@@ -4335,6 +4340,7 @@ fn a_resumed_answer_rejoins_the_transcript_after_its_call() {
     let result = Message {
         role: Role::User,
         content: vec![ContentBlock::ToolResult {
+            execution: None,
             execution_id: None,
             tool_use_id: "ask-1".to_string(),
             content: serde_json::json!({
@@ -4374,6 +4380,7 @@ fn a_resumed_answer_names_the_header_that_asked_each_question() {
     let result = Message {
         role: Role::User,
         content: vec![ContentBlock::ToolResult {
+            execution: None,
             execution_id: None,
             tool_use_id: "ask-many".to_string(),
             content: serde_json::json!({
@@ -4411,6 +4418,7 @@ fn a_resumed_answer_that_no_longer_parses_leaves_only_the_call() {
     let result = Message {
         role: Role::User,
         content: vec![ContentBlock::ToolResult {
+            execution: None,
             execution_id: None,
             tool_use_id: "ask-big".to_string(),
             content: "[output spilled to art_abc123]".to_string(),
@@ -4450,6 +4458,7 @@ fn a_resumed_skipped_question_leaves_no_message_behind() {
     let result = Message {
         role: Role::User,
         content: vec![ContentBlock::ToolResult {
+            execution: None,
             execution_id: None,
             tool_use_id: "ask-skip".to_string(),
             content: serde_json::json!({
@@ -4482,6 +4491,7 @@ fn answer_call(id: &str) -> ContentBlock {
 
 fn answer_result(id: &str, content: String, is_error: Option<bool>) -> ContentBlock {
     ContentBlock::ToolResult {
+        execution: None,
         execution_id: None,
         tool_use_id: id.to_string(),
         content,
@@ -4495,6 +4505,200 @@ fn shipped_answer() -> String {
         "answers": [{"id": "pick", "kind": "choice", "label": "Ship it", "value": "Ship it"}],
     })
     .to_string()
+}
+
+fn recorded_input_transcript(name: &str, content: String) -> [Message; 2] {
+    let mut call = answer_call("provider-id");
+    let ContentBlock::ToolUse {
+        execution_id,
+        name: spelling,
+        ..
+    } = &mut call
+    else {
+        unreachable!()
+    };
+    *execution_id = Some("host-id".into());
+    *spelling = name.into();
+    let record = codewhale_protocol::ToolExecutionRecord {
+        resolved_name: Some("request_user_input".into()),
+        native_user_input: true,
+        request: Some(serde_json::from_value(serde_json::json!({
+            "questions": [
+                {"id":"actual", "header":"Release", "question":"When?", "options":[{"label":"Wait"}, {"label":"Today"}]},
+                {"id":"other", "header":"Notes", "question":"Comments?", "allow_free_text":true}
+            ]
+        })).unwrap()),
+        answers: Some(serde_json::from_value(serde_json::json!([
+            {"id":"actual", "kind":"choice", "label":"Wait", "value":"Wait"},
+            {"id":"other", "kind":"skipped", "label":"", "value":""}
+        ])).unwrap()),
+    };
+    [
+        Message {
+            role: Role::Assistant,
+            content: vec![call],
+        },
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                execution: Some(Box::new(record)),
+                execution_id: Some("host-id".into()),
+                tool_use_id: "provider-id".into(),
+                content,
+                is_error: Some(false),
+                content_blocks: None,
+            }],
+        },
+    ]
+}
+
+#[test]
+fn recorded_answer_replays_the_native_sheet_once_after_alias_resolution_and_spill() {
+    for output in [
+        shipped_answer(),
+        "[artifact only]".into(),
+        "altered by hook".into(),
+    ] {
+        let transcript = recorded_input_transcript("RequestUserInput", output);
+        let cells = transcript
+            .iter()
+            .flat_map(|message| {
+                super::history_cells_from_message_with_results(message, &transcript)
+            })
+            .collect::<Vec<_>>();
+        let [
+            HistoryCell::Tool(ToolCell::Generic(card)),
+            HistoryCell::Answer { content },
+        ] = cells.as_slice()
+        else {
+            panic!("expected one card followed by one recorded answer, got {cells:?}");
+        };
+        assert_eq!(card.name, "request_user_input");
+        assert_eq!(content, "Release: Wait");
+    }
+}
+
+#[test]
+fn recorded_answer_follows_the_saved_branch_without_adding_a_model_message() {
+    let tmp = tempfile::tempdir().unwrap();
+    let manager = SessionManager::new(tmp.path().join("sessions")).unwrap();
+    let transcript = recorded_input_transcript("request-user-input", "[artifact only]".into());
+    let session = create_saved_session(&transcript, "test-model", tmp.path(), 0, None);
+    manager.save_session(&session).unwrap();
+    let mut loaded = manager.load_session(&session.metadata.id).unwrap();
+    let answers = |messages: &[Message]| {
+        messages
+            .iter()
+            .flat_map(|message| super::history_cells_from_message_with_results(message, messages))
+            .filter_map(|cell| match cell {
+                HistoryCell::Answer { content } => Some(content),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(answers(&loaded.messages), ["Release: Wait"]);
+    let call = loaded.journal.as_ref().unwrap().root_to_leaf()[0]
+        .id
+        .clone();
+    let leaf = loaded.leaf_id.clone().unwrap();
+    loaded.journal_branch_to(&call).unwrap();
+    assert!(answers(&loaded.messages).is_empty());
+    loaded.journal_branch_to(&leaf).unwrap();
+    assert_eq!(answers(&loaded.messages), ["Release: Wait"]);
+    assert_eq!(loaded.messages.as_slice(), transcript.as_slice());
+}
+
+#[test]
+fn recorded_answer_cannot_be_supplied_by_a_plugin_or_an_unresolved_call() {
+    for (native, name) in [
+        (false, Some("request_user_input")),
+        (true, None),
+        (true, Some("request-user-input")),
+        (false, Some("RequestUserInput")),
+    ] {
+        let mut transcript = recorded_input_transcript("request_user_input", shipped_answer());
+        let ContentBlock::ToolResult {
+            execution: Some(record),
+            ..
+        } = &mut transcript[1].content[0]
+        else {
+            unreachable!()
+        };
+        record.native_user_input = native;
+        record.resolved_name = name.map(str::to_string);
+        let cells = super::history_cells_from_message_with_results(&transcript[0], &transcript);
+        assert!(
+            matches!(cells.as_slice(), [HistoryCell::Tool(_)]),
+            "{cells:?}"
+        );
+    }
+}
+
+#[test]
+fn recorded_answer_never_falls_back_to_the_original_request_or_result() {
+    for fault in [
+        "no request",
+        "no answers",
+        "wrong question",
+        "invented choice",
+    ] {
+        let mut transcript = recorded_input_transcript("request_user_input", shipped_answer());
+        let ContentBlock::ToolResult {
+            execution: Some(record),
+            ..
+        } = &mut transcript[1].content[0]
+        else {
+            unreachable!()
+        };
+        match fault {
+            "no request" => record.request = None,
+            "no answers" => record.answers = None,
+            "wrong question" => record.answers.as_mut().unwrap()[0].id = "pick".into(),
+            _ => record.answers.as_mut().unwrap()[0].value = "Ship it".into(),
+        }
+        let cells = super::history_cells_from_message_with_results(&transcript[0], &transcript);
+        assert!(
+            matches!(
+                cells.as_slice(),
+                [HistoryCell::Tool(_), HistoryCell::System { .. }]
+            ),
+            "{fault}: {cells:?}"
+        );
+    }
+}
+
+#[test]
+fn recorded_answer_requires_one_successful_host_execution() {
+    for fault in ["failed", "duplicate", "unpaired", "provider only"] {
+        let mut transcript =
+            recorded_input_transcript("request_user_input", shipped_answer()).to_vec();
+        let ContentBlock::ToolResult {
+            execution_id,
+            is_error,
+            ..
+        } = &mut transcript[1].content[0]
+        else {
+            unreachable!()
+        };
+        match fault {
+            "failed" => *is_error = Some(true),
+            "duplicate" => transcript.push(transcript[1].clone()),
+            "unpaired" => *execution_id = Some("different".into()),
+            _ => {
+                *execution_id = None;
+                let ContentBlock::ToolUse { execution_id, .. } = &mut transcript[0].content[0]
+                else {
+                    unreachable!()
+                };
+                *execution_id = None;
+            }
+        }
+        let cells = super::history_cells_from_message_with_results(&transcript[0], &transcript);
+        assert!(
+            matches!(cells.as_slice(), [HistoryCell::Tool(_)]),
+            "{fault}: {cells:?}"
+        );
+    }
 }
 
 #[test]

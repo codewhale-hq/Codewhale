@@ -219,16 +219,8 @@ pub(crate) async fn cycle_permission_posture(
     }
 }
 
-/// Open the one canonical provider setup surface for onboarding. Fresh
-/// onboarding opens on the full provider catalog, hosted providers included
-/// (#5563). Local runtimes are always listed, as not checked until one answers
-/// the startup probe; during onboarding, `L` filters to them only after a local
-/// runtime is detected. Missing-key
-/// recovery instead focuses the already-configured route so an exact Kimi
-/// Code K3 configuration can expose its plan route before a secret is entered.
-/// Either way the picker opens on the navigable list (#4763): onboarding never
-/// drops a user straight into a key/OAuth prompt for a route they were not
-/// shown.
+/// Fresh onboarding offers account and local setup. Missing-key recovery
+/// focuses the already-configured route in the full provider catalog.
 pub(crate) async fn open_model_connection_setup(
     app: &mut App,
     config: &Config,

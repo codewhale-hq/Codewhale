@@ -5575,6 +5575,7 @@ wire = "{wire}"
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "call-1".to_string(),
                     content: "listed files".to_string(),
@@ -5642,6 +5643,7 @@ wire = "{wire}"
         messages.push(Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "call-current".into(),
                 content: "result".into(),
@@ -5708,6 +5710,7 @@ wire = "{wire}"
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "call-1".to_string(),
                     content: "stdout line\nstderr line".to_string(),

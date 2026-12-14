@@ -73,6 +73,7 @@ fn seed_transcript(app: &mut App) {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "call-7".to_string(),
                 content: "Authorization: Bearer result-secret-token\nfetch ok".to_string(),
@@ -241,6 +242,7 @@ fn unknown_optional_booleans_stay_null_and_are_not_dropped() {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "call-unknown".to_string(),
                 content: "no error flag was recorded".to_string(),

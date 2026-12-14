@@ -561,6 +561,7 @@ mod adapter_agreement_tests {
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     tool_use_id: "call_1".to_string(),
                     content: "ok".to_string(),
                     is_error: None,

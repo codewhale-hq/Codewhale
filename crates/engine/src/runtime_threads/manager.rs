@@ -812,6 +812,7 @@ pub(super) fn session_recovery_projection(messages: &[Message]) -> Vec<Value> {
                     is_error,
                     content_blocks,
                     execution_id,
+                    ..
                 } if role == "user" => {
                     let mut row = json!([
                         "tool_result",
@@ -14346,11 +14347,19 @@ impl RuntimeThreadManager {
                                 content,
                                 is_error,
                                 content_blocks,
+                                execution,
                             } => {
-                                let name = tool_names
-                                    .get(&block.tool_call_key())
-                                    .copied()
-                                    .unwrap_or_default();
+                                let name = if execution
+                                    .as_ref()
+                                    .is_some_and(|record| record.native_user_input)
+                                {
+                                    REQUEST_USER_INPUT_TOOL_NAME
+                                } else {
+                                    tool_names
+                                        .get(&block.tool_call_key())
+                                        .copied()
+                                        .unwrap_or_default()
+                                };
                                 tool_results.push(SeedItem::ToolResult {
                                     tool_use_id: tool_use_id.clone(),
                                     execution_id: execution_id.clone(),
@@ -14358,7 +14367,9 @@ impl RuntimeThreadManager {
                                     is_error: *is_error,
                                     content_blocks: content_blocks
                                         .as_ref()
-                                        .filter(|_| name != REQUEST_USER_INPUT_TOOL_NAME)
+                                        .filter(|_| {
+                                            !name.eq_ignore_ascii_case(REQUEST_USER_INPUT_TOOL_NAME)
+                                        })
                                         .map(|blocks| {
                                             blocks
                                                 .iter()
@@ -19628,23 +19639,6 @@ source_usage_records: Default::default(),
             );
         }
         let tool_declarations = checkpoint_tool_declarations(&request.snapshot.messages)?;
-        let private_results: HashSet<_> = request
-            .snapshot
-            .messages
-            .iter()
-            .flat_map(|message| &message.content)
-            .filter_map(|block| match block {
-                ContentBlock::ToolUse {
-                    execution_id,
-                    id,
-                    name,
-                    ..
-                } if name == REQUEST_USER_INPUT_TOOL_NAME => {
-                    Some((execution_id.clone(), id.clone()))
-                }
-                _ => None,
-            })
-            .collect();
         let settled_calls: HashSet<_> = request
             .snapshot
             .messages
@@ -19660,25 +19654,7 @@ source_usage_records: Default::default(),
             })
             .collect();
         let mut messages = request.snapshot.messages.clone();
-        for message in &mut messages {
-            crate::core::engine::redact_tool_blocks(message, |text| {
-                crate::client::redact_model_bound_text(text, receipt_secrets)
-            });
-            for block in &mut message.content {
-                if let ContentBlock::ToolResult {
-                    execution_id,
-                    tool_use_id,
-                    content,
-                    content_blocks,
-                    ..
-                } = block
-                    && private_results.contains(&(execution_id.clone(), tool_use_id.clone()))
-                {
-                    *content = REDACTED_USER_INPUT_RECEIPT.to_string();
-                    *content_blocks = None;
-                }
-            }
-        }
+        redact_runtime_tool_history(&mut messages, receipt_secrets);
         let store = self.store.clone();
         let owner = self._process_owner_lock.clone();
         let owner_path = self
@@ -20548,7 +20524,7 @@ source_usage_records: Default::default(),
                         }
                         item.ended_at = Some(now);
                         let record_artifacts = match &result {
-                            Ok(_) => name != REQUEST_USER_INPUT_TOOL_NAME,
+                            Ok(_) => !name.eq_ignore_ascii_case(REQUEST_USER_INPUT_TOOL_NAME),
                             Err(error) => error.metadata().is_some_and(|metadata| {
                                 crate::tools::shell::completed_bash_artifact_handle(
                                     metadata, &name, &id, &thread_id,
@@ -20565,7 +20541,7 @@ source_usage_records: Default::default(),
                                 };
                                 let detail =
                                     tool_receipt_detail(&name, &output.content, &receipt_secrets);
-                                if name == REQUEST_USER_INPUT_TOOL_NAME {
+                                if name.eq_ignore_ascii_case(REQUEST_USER_INPUT_TOOL_NAME) {
                                     // The engine must return the structured
                                     // answers to the model, but Runtime
                                     // receipts are durable and fan out to UI
@@ -22043,11 +22019,7 @@ source_usage_records: Default::default(),
             && let Some(item_id) = completed_compaction_item.as_deref()
         {
             let mut messages = engine.get_session_snapshot().await?.messages;
-            for message in &mut messages {
-                crate::core::engine::redact_tool_blocks(message, |text| {
-                    crate::client::redact_model_bound_text(text, &receipt_secrets)
-                });
-            }
+            redact_runtime_tool_history(&mut messages, &receipt_secrets);
             let store = self.store.clone();
             let reference =
                 tokio::task::spawn_blocking(move || store.save_settled_history(&messages))
@@ -23278,8 +23250,55 @@ pub(super) fn tool_kind_for_name(name: &str) -> TurnItemKind {
     TurnItemKind::ToolCall
 }
 
+pub(super) fn redact_runtime_tool_history(messages: &mut [Message], secrets: &[String]) {
+    let private_results: HashSet<_> = messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .filter_map(|block| match block {
+            ContentBlock::ToolUse {
+                execution_id,
+                id,
+                name,
+                ..
+            } if name.eq_ignore_ascii_case(REQUEST_USER_INPUT_TOOL_NAME) => {
+                Some((execution_id.clone(), id.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    for message in messages {
+        for block in &mut message.content {
+            if let ContentBlock::ToolResult {
+                execution_id,
+                tool_use_id,
+                content,
+                content_blocks,
+                execution,
+                ..
+            } = block
+            {
+                let native = execution
+                    .as_ref()
+                    .is_some_and(|record| record.native_user_input);
+                if native || private_results.contains(&(execution_id.clone(), tool_use_id.clone()))
+                {
+                    *content = REDACTED_USER_INPUT_RECEIPT.to_string();
+                    *content_blocks = None;
+                }
+                if let Some(record) = execution {
+                    record.request = None;
+                    record.answers = None;
+                }
+            }
+        }
+        crate::core::engine::redact_tool_blocks(message, |text| {
+            crate::client::redact_model_bound_text(text, secrets)
+        });
+    }
+}
+
 pub fn tool_receipt_detail(name: &str, content: &str, secrets: &[String]) -> String {
-    if name == REQUEST_USER_INPUT_TOOL_NAME {
+    if name.eq_ignore_ascii_case(REQUEST_USER_INPUT_TOOL_NAME) {
         REDACTED_USER_INPUT_RECEIPT.to_string()
     } else {
         crate::client::redact_model_bound_text(content, secrets)

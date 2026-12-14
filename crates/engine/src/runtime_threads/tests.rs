@@ -8657,6 +8657,7 @@ async fn seed_thread_keeps_tool_results_on_preceding_turn() -> Result<()> {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "tool-1".to_string(),
                 content: "one".to_string(),
@@ -8670,6 +8671,7 @@ async fn seed_thread_keeps_tool_results_on_preceding_turn() -> Result<()> {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "tool-2".to_string(),
                 content: "two".to_string(),
@@ -8680,6 +8682,7 @@ async fn seed_thread_keeps_tool_results_on_preceding_turn() -> Result<()> {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "tool-3".to_string(),
                 content: "three".to_string(),
@@ -8797,6 +8800,7 @@ async fn seeded_session_records_carry_a_total_order() -> Result<()> {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "tool-1".to_string(),
                 content: "listing".to_string(),
@@ -27254,6 +27258,37 @@ mod execution_identity {
                 .to_string()
                 .contains("inconsistent provider identity")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn execution_record_redacts_local_secrets_and_keeps_private_answers_out_of_runtime_history()
+    -> Result<()> {
+        let mut history: Vec<Message> = serde_json::from_value(json!([
+            {"role":"assistant","content":[{"type":"tool_use","id":"wire","execution_id":"host","name":"request-user-input","input":{}}]},
+            {"role":"user","content":[{
+                "type":"tool_result","tool_use_id":"wire","execution_id":"host",
+                "content":"private answer","content_blocks":[{"type":"text","text":"private detail"}],
+                "execution":{
+                    "resolved_name":"request_user_input","native_user_input":true,
+                    "request":{"questions":[{"id":"q","question":"private secret","options":[{"label":"secret"}]}]},
+                    "answers":[{"kind":"custom","id":"q","label":"","value":"private secret"}]
+                }
+            }]},
+            {"role":"assistant","content":[{"type":"tool_use","id":"legacy","name":"REQUEST_USER_INPUT","input":{}}]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"legacy","content":"private legacy answer"}]}
+        ]))?;
+        crate::core::engine::redact_tool_blocks(&mut history[1], |text| {
+            text.replace("secret", "[redacted]")
+        });
+        let local = serde_json::to_string(&history)?;
+        assert!(!local.contains("secret"));
+        assert!(local.contains("private [redacted]"));
+        redact_runtime_tool_history(&mut history, &[]);
+        let shared = serde_json::to_string(&history)?;
+        assert!(!shared.contains("private"));
+        assert!(shared.contains(REDACTED_USER_INPUT_RECEIPT));
+        assert!(shared.contains("request_user_input"));
         Ok(())
     }
 

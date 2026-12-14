@@ -276,6 +276,7 @@ fn tool_result(id: &str, content: &str, is_error: bool) -> Message {
     Message {
         role: Role::User,
         content: vec![ContentBlock::ToolResult {
+            execution: None,
             execution_id: None,
             tool_use_id: id.into(),
             content: content.into(),

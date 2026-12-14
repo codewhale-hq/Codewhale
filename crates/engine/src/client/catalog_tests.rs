@@ -15,6 +15,46 @@ const KEY: &str = "catalog-key-canary-7f092";
 const CURSOR: &str = "cursor/second +?&=雪-canary";
 
 #[tokio::test]
+async fn chatgpt_models_http_preserves_gpt_63_astra_metadata() {
+    let server = MockServer::start().await;
+    let client = CodewhaleClient::new(&{
+        let __cw_config_init_0_0 = Some("openai-codex".into());
+        let __cw_config_init_0_1 = Some(ProvidersConfig {
+            openai_codex: ProviderConfig {
+                api_key: Some(KEY.into()),
+                base_url: Some(format!("{}/v1", server.uri())),
+                ..ProviderConfig::default()
+            },
+            ..ProvidersConfig::default()
+        });
+        let mut __cw_config_init_0_value: Config = Config::default();
+        __cw_config_init_0_value.provider = __cw_config_init_0_0;
+        __cw_config_init_0_value.providers = __cw_config_init_0_1;
+        __cw_config_init_0_value
+    })
+    .expect("explicit local ChatGPT protocol fixture");
+    mount_models_json(
+        &server,
+        200,
+        json!({"models":[{
+            "slug":"gpt-6.3-astra",
+            "display_name":"GPT-6.3 Astra",
+            "visibility":"list",
+            "context_window":272000,
+            "max_context_window":872000,
+            "supported_reasoning_levels":["low","medium","high","xhigh","max"]
+        }]}),
+    )
+    .await;
+    let models = client.list_models().await.expect("account roster");
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].id, "gpt-6.3-astra");
+    assert_eq!(models[0].context_window, Some(272_000));
+    assert_eq!(models[0].reasoning, Some(true));
+    assert_eq!(models[0].efforts, ["low", "medium", "high", "xhigh", "max"]);
+}
+
+#[tokio::test]
 async fn chatgpt_models_http_uses_visible_roster_and_rejects_secret_labels() {
     let server = MockServer::start().await;
     let client = CodewhaleClient::new(&{

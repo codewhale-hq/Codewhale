@@ -481,6 +481,7 @@ mod tests {
                     thought_signature: None,
                 },
                 ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "call-1".to_string(),
                     content: "root:$6$verysecrethash".to_string(),

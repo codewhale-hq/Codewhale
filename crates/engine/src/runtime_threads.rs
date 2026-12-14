@@ -7247,6 +7247,7 @@ pub fn reconstruct_messages_from_turns_with(
                             .and_then(Value::as_array)
                             .cloned();
                         user_blocks.push(ContentBlock::ToolResult {
+                            execution: None,
                             execution_id: identity.execution_id.map(str::to_string),
                             tool_use_id: identity.provider_id.to_string(),
                             content,
@@ -7259,6 +7260,7 @@ pub fn reconstruct_messages_from_turns_with(
                         // its result, so the rebuilt turn is complete.
                         flush_assistant(&mut assistant_blocks, &mut messages);
                         user_blocks.push(ContentBlock::ToolResult {
+                            execution: None,
                             execution_id: identity.execution_id.map(str::to_string),
                             tool_use_id: identity.provider_id.to_string(),
                             content,

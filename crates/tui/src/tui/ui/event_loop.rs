@@ -3398,6 +3398,7 @@ pub(crate) async fn run_event_loop(
                             app.push_api_message(Message {
                                 role: Role::User,
                                 content: vec![ContentBlock::ToolResult {
+                                    execution: None,
                                     execution_id: Some(id.clone()),
                                     tool_use_id: model_call.provider_id,
                                     content: tool_content,

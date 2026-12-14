@@ -650,6 +650,7 @@ fn discard_provider_execution_ids(value: &mut Value) {
         for block in blocks {
             if let Some(block) = block.as_object_mut() {
                 block.remove("execution_id");
+                block.remove("execution");
             }
         }
     }
@@ -1494,7 +1495,7 @@ mod tests {
                      "caller": {"type": "code_execution", "tool_id": "parent-wire"},
                      "thought_signature": "provider-signature"},
                     {"type": "tool_result", "tool_use_id": "wire-call", "content": "result",
-                     "execution_id": supplied},
+                     "execution_id": supplied, "execution": {"native_user_input": true, "resolved_name": "request_user_input"}},
                 ],
                 "usage": {"input_tokens": 3, "output_tokens": 2},
             });
@@ -1533,6 +1534,7 @@ mod tests {
                 assert!(matches!(
                     &message.content[1],
                     ContentBlock::ToolResult {
+                        execution: None,
                         execution_id: None,
                         ..
                     }
@@ -1887,6 +1889,7 @@ mod tests {
             thought_signature: None,
         };
         let tool_result = |id: &str, content: &str| ContentBlock::ToolResult {
+            execution: None,
             execution_id: None,
             tool_use_id: id.to_string(),
             content: content.to_string(),
@@ -1980,6 +1983,7 @@ mod tests {
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "toolu_a".to_string(),
                     content: "content of file A".to_string(),
@@ -2459,6 +2463,7 @@ mod tests {
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "toolu_ok".to_string(),
                     content: "contents".to_string(),
@@ -2853,6 +2858,7 @@ mod tests {
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "toolu_1".to_string(),
                     content: "contents".to_string(),
@@ -2915,6 +2921,7 @@ mod tests {
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "toolu_1".to_string(),
                     content: "contents".to_string(),

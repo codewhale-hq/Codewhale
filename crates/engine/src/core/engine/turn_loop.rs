@@ -124,7 +124,10 @@ mod model_step;
 mod preparation;
 mod tool_batch;
 
+type ExecutionRecord = Option<Box<codewhale_protocol::ToolExecutionRecord>>;
+
 struct PlannedToolCalls {
+    executions: Vec<ExecutionRecord>,
     plans: Vec<ToolExecutionPlan>,
     hook_contexts: std::collections::HashMap<String, String>,
     batch_sandbox_policy: codewhale_sandbox::SandboxPolicy,
@@ -2271,6 +2274,7 @@ impl Engine {
         let mut hook_contexts: std::collections::HashMap<String, String> =
             std::collections::HashMap::new();
         let mut plans: Vec<ToolExecutionPlan> = Vec::with_capacity(tool_uses.len());
+        let mut executions = Vec::with_capacity(tool_uses.len());
         // Resolve the batch's effective policy once. Ordinary approval
         // preserves it; an explicit sandbox escalation can replace it for
         // only the exact call that receives separate user approval.
@@ -2448,8 +2452,15 @@ impl Engine {
             // catalog but absent from the execution registry (or when the
             // registry itself is None) fell through every approval branch
             // with approval_required=false and executed with no gate.
-            let registry_has_spec =
-                tool_registry.is_some_and(|registry| registry.get(&tool_name).is_some());
+            let spec = tool_registry.and_then(|registry| registry.get(&tool_name));
+            let registry_has_spec = spec.is_some();
+            if source == ToolCallSource::Model {
+                executions.push(Some(Box::new(tool_execution_record(
+                    &tool_name,
+                    tool_def,
+                    spec.as_deref(),
+                ))));
+            }
             if blocked_error.is_none() && tool_name == PRUNE_CONTEXT_NAME && tool_def.is_some() {
                 if registry_has_spec
                     || source == ToolCallSource::Extension
@@ -3643,6 +3654,7 @@ impl Engine {
             self.session.pending_prefix_change_reason = Some("tool_surface".to_string());
         }
         PlannedToolCalls {
+            executions,
             plans,
             hook_contexts,
             batch_sandbox_policy,
@@ -3923,6 +3935,7 @@ impl Engine {
     async fn execute_planned_tools(
         &mut self,
         plans: Vec<ToolExecutionPlan>,
+        executions: &mut [ExecutionRecord],
         origin_turn_id: &str,
         current_text_visible: &str,
         tool_catalog: &mut Vec<codewhale_models::Tool>,
@@ -4426,7 +4439,15 @@ impl Engine {
                                 )
                                 .await;
                                 let result = self
-                                    .await_user_input(&tool_id, request)
+                                    .await_user_input_withdrawal(
+                                        &tool_id,
+                                        request,
+                                        CancellationToken::new(),
+                                        None,
+                                        executions[plan.index]
+                                            .as_deref_mut()
+                                            .filter(|record| record.native_user_input),
+                                    )
                                     .await
                                     .and_then(|response| {
                                         ToolResult::json(&response)
@@ -5240,7 +5261,7 @@ impl Engine {
                             }
                             let request_id = format!("question_{}", uuid::Uuid::new_v4().simple());
                             let outcome = {
-                                let wait = self.await_user_input_withdrawal(&request_id, request, withdraw, Some(clock.as_ref()));
+                                let wait = self.await_user_input_withdrawal(&request_id, request, withdraw, Some(clock.as_ref()), None);
                                 tokio::pin!(wait);
                                 tokio::select! {
                                     biased;
@@ -6114,6 +6135,7 @@ impl Engine {
         client: &dyn crate::core::model_client::ModelClient,
         tool_policy: &mut ToolSurfacePolicy,
         outcomes: Vec<Option<ToolExecOutcome>>,
+        mut executions: Vec<ExecutionRecord>,
         turn: &mut TurnContext,
         tool_catalog: &mut Vec<codewhale_models::Tool>,
         active_tool_names: &mut std::collections::HashSet<String>,
@@ -6133,6 +6155,7 @@ impl Engine {
         let mut goal_tool_ran = false;
 
         for outcome in outcomes.into_iter().flatten() {
+            let execution = executions[outcome.index].take();
             let tool_input = outcome.input.clone();
             let tool_name_for_ws = outcome.name.clone();
             let terminal_status = outcome.terminal.status;
@@ -6449,6 +6472,7 @@ impl Engine {
                             role: Role::User,
                             content: vec![ContentBlock::ToolResult {
                                 execution_id: Some(outcome.id),
+                                execution,
                                 tool_use_id: model_call.provider_id,
                                 content: output_for_context,
                                 is_error: Some(!output.success),
@@ -6493,6 +6517,7 @@ impl Engine {
                             role: Role::User,
                             content: vec![ContentBlock::ToolResult {
                                 execution_id: Some(outcome.id),
+                                execution,
                                 tool_use_id: model_call.provider_id,
                                 content: format!("Error: {error}"),
                                 is_error: Some(true),
@@ -8715,6 +8740,20 @@ fn moonshot_digit_led_wire_recovery_name(tool_name: &str) -> Option<&str> {
         .then_some(unprefixed)
 }
 
+fn tool_execution_record(
+    name: &str,
+    definition: Option<&Tool>,
+    spec: Option<&dyn crate::tools::spec::ToolSpec>,
+) -> codewhale_protocol::ToolExecutionRecord {
+    codewhale_protocol::ToolExecutionRecord {
+        resolved_name: (definition.is_some() || spec.is_some()).then(|| name.to_owned()),
+        native_user_input: name == REQUEST_USER_INPUT_NAME
+            && spec.is_some_and(|spec| spec.native_user_input()),
+        request: None,
+        answers: None,
+    }
+}
+
 fn resolve_tool_definition<'a>(
     tool_name: &mut String,
     tool_catalog: &'a [Tool],
@@ -9125,6 +9164,7 @@ mod tests {
             Message {
                 role: codewhale_models::Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     tool_use_id: "call_prune".to_string(),
                     content: "ok".to_string(),
                     execution_id: None,
@@ -10648,6 +10688,40 @@ mod tests {
     }
 
     #[test]
+    fn execution_record_distinguishes_native_alias_dynamic_name_and_unresolved_call() {
+        let dynamic = codewhale_app_server_protocol::runtime::DynamicToolSpec {
+            namespace: None,
+            name: "RequestUserInput".into(),
+            description: "External question".into(),
+            input_schema: json!({"type": "object"}),
+            defer_loading: false,
+        };
+        let registry = crate::tools::ToolRegistryBuilder::new()
+            .with_user_input_tool(Default::default())
+            .with_dynamic_tools(&[dynamic])
+            .build(crate::tools::ToolContext::new("."));
+        let catalog = registry.to_api_tools();
+        let record = |requested: &str| {
+            let mut name = requested.to_string();
+            let def = resolve_tool_definition(&mut name, &catalog, Some(&registry), false);
+            tool_execution_record(&name, def, registry.get(&name).as_deref())
+        };
+        let alias = record("request-user-input");
+        assert_eq!(
+            alias.resolved_name.as_deref(),
+            Some(REQUEST_USER_INPUT_NAME)
+        );
+        assert!(alias.native_user_input);
+        let external = record("RequestUserInput");
+        assert_eq!(external.resolved_name.as_deref(), Some("RequestUserInput"));
+        assert!(!external.native_user_input);
+        assert!(external.request.is_none() && external.answers.is_none());
+        let unknown = record("not_a_tool");
+        assert_eq!(unknown.resolved_name, None);
+        assert!(!unknown.native_user_input);
+    }
+
+    #[test]
     fn hidden_legacy_name_keeps_its_executable_handler() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let context = crate::tools::spec::ToolContext::new(tmp.path().to_path_buf());
@@ -11718,7 +11792,7 @@ impl Engine {
         let mut catalog = policy.catalog.clone();
         let mut active = policy.active_names.clone();
         let mut budget = ToolCallBudget::new(policy.max_tool_calls);
-        let planned = self
+        let mut planned = self
             .plan_tool_calls(
                 client.as_ref(),
                 &mut turn,
@@ -11749,6 +11823,7 @@ impl Engine {
         let (outcomes, _) = self
             .execute_planned_tools(
                 planned.plans,
+                &mut planned.executions,
                 &turn_id,
                 "",
                 &mut catalog,
@@ -11772,6 +11847,7 @@ impl Engine {
                 client.as_ref(),
                 policy,
                 outcomes,
+                planned.executions,
                 &mut turn,
                 &mut catalog,
                 &mut active,

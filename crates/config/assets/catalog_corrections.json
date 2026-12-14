@@ -2074,6 +2074,23 @@
         "reasoning": true,
         "family": "OpenAi"
       },
+      "gpt-6.3-astra": {
+        "source": "official OpenAI model documentation, verified 2026-12-13; see source_receipts",
+        "canonical_id": "openai/gpt-6.3-astra",
+        "context_window": 1050000,
+        "max_output": 128000,
+        "reasoning": true,
+        "family": "OpenAi",
+        "display_name": "GPT-6.3 Astra",
+        "aliases": [
+          "gpt-6.3-astra"
+        ],
+        "modalities": [
+          "text",
+          "image",
+          "audio"
+        ]
+      },
       "gpt-6.2-sol": {
         "source": "models.dev openai/gpt-6.2-sol, discovered 2026-11-18; unreviewed",
         "context_window": 1050000,
@@ -2092,6 +2109,7 @@
       "gpt-6-sol": "gpt_56",
       "gpt-6.1-sol": "gpt_56",
       "gpt-6-luna": "gpt_56",
+      "gpt-6.3-astra": "gpt_56",
       "gpt-5-codex": "codex",
       "gpt-5.1-codex": "codex",
       "gpt-5.1-codex-mini": "codex",
@@ -4101,6 +4119,14 @@
         ]
       },
       {
+        "id": "gpt-6.3-astra",
+        "label": "OpenAI",
+        "added_at": "2026-12-11",
+        "aliases": [
+          "gpt-6.3-astra"
+        ]
+      },
+      {
         "id": "gemini-4-neon",
         "label": "Google",
         "added_at": "2026-11-18",
@@ -4110,6 +4136,7 @@
       }
     ],
     "constants": {
+      "OPENAI_GPT_6_3_ASTRA_MODEL": "gpt-6.3-astra",
       "ORCAROUTER_AUTO_MODEL": "orcarouter/auto",
       "OPENROUTER_ARCEE_TRINITY_LARGE_THINKING_MODEL": "arcee-ai/trinity-large-thinking",
       "OPENROUTER_GEMMA_4_31B_MODEL": "google/gemma-4-31b-it",
@@ -4265,6 +4292,8 @@
       "https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool": "verified 2026-10-17: web search examples run on claude-opus-5-5",
       "https://developers.openai.com/api/docs/changelog": "verified 2026-10-17: gpt-6-sol and gpt-6-luna 2026-09-22, gpt-6.1-sol 2026-09-29; gpt-6-astra lacks the none effort and its tool calls require the Responses API, so it is not offered on the direct Chat route",
       "https://developers.openai.com/api/docs/models/gpt-6-sol": "verified 2026-10-17: $2 in / $0.20 cached / $10 out / $2.50 cache write; gpt-6.1-sol $2 / $0.10 / $10 / $2.50 and gpt-6-luna $0.10 / $0.01 / $0.50 per the changelog",
+      "https://developers.openai.com/api/docs/models/gpt-6.3-astra": "verified 2026-12-13: gpt-6.3-astra supports Chat Completions and Responses, function calling, text/image/audio input, 1050000 context, 922000 maximum input, 128000 output and low/medium/high/xhigh/max reasoning; $8 input / $0.40 cached / $10 cache write / $40 output, with long-context rates above 272000 input; Fast mode supported, Ultrafast unsupported",
+      "https://learn.chatgpt.com/codex/whats-new/gpt-63-astra": "verified 2026-12-13: GPT-6.3 Astra rolled out 2026-12-11 in ChatGPT and Codex; live account availability remains provider-owned",
       "https://developers.openai.com/api/docs/deprecations": "verified 2026-10-17: gpt-5.3-codex and gpt-5.1 move to gpt-6-sol and gpt-5.4-nano to gpt-6-luna, all shutting down 2027-04-01; the catalog has no lifecycle field, so the rows stay until shutdown",
       "https://ai.google.dev/gemini-api/docs/changelog": "verified 2026-10-17: gemini-4-argon GA 2026-10-13, gemini-3.8-flash GA 2026-09-02; gemini-3.7-flash (auto-routed to gemini-3.8-flash) and gemini-3.5-flash (auto-routed to gemini-3.6-flash) deprecated 2026-10-08 and kept only as selector aliases",
       "https://ai.google.dev/gemini-api/docs/models": "verified 2026-10-17: gemini-4-argon and gemini-3.8-flash are stable; argon's 1M context is stated; the output ceiling is recorded from its own model page (see the aistudio.google.com receipts, verified 2026-11-10)",
@@ -5951,7 +5980,8 @@
         "$DEFAULT_QIANFAN_MODEL"
       ],
       "openai-codex": [
-        "$DEFAULT_OPENAI_CODEX_MODEL"
+        "$DEFAULT_OPENAI_CODEX_MODEL",
+        "$OPENAI_GPT_6_3_ASTRA_MODEL"
       ],
       "openmodel": [
         "$DEFAULT_OPENMODEL_MODEL"

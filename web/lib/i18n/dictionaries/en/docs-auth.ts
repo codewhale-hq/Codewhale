@@ -91,7 +91,7 @@ codewhale --provider anthropic --model claude-sonnet-5-5`,
       title: "Codewhale accounts",
       blocks: [
         {
-          p: "A provider key and a Codewhale account are different things. Local use never needs an account. Codewhale accounts are not open yet, and cloud computers are invite-only. Provider keys stay on your machine with `codewhale auth set`.",
+          p: "A provider key and a Codewhale account are different things. Local use never needs an account. The 0.10.6 preview supports sign-in for existing accounts. Cloud computers are invite-only. Provider keys stay on your machine with `codewhale auth set`.",
         },
         {
           rows: [
@@ -102,7 +102,7 @@ codewhale --provider anthropic --model claude-sonnet-5-5`,
           codeTerms: true,
         },
         {
-          p: "`codewhale login` does not accept provider keys; those always go through `codewhale auth set`. The session is kept in your operating system's credential manager when one is available, and in the private Codewhale secrets file otherwise — for example over SSH or in a container. [Sign in to Codewhale](/docs/account) covers each surface step by step.",
+          p: "`codewhale login` does not accept provider keys; those always go through `codewhale auth set`. The private Codewhale secrets file stores the session by profile and service. [Sign in to Codewhale](/docs/account) covers each surface step by step.",
         },
       ],
     },

@@ -2181,6 +2181,7 @@ fn exec_is_background(input: &serde_json::Value) -> bool {
 /// The persisted result that pairs with a replayed tool call.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct RestoredToolResult<'a> {
+    pub execution: Option<&'a codewhale_protocol::ToolExecutionRecord>,
     pub content: &'a str,
     pub is_error: Option<bool>,
 }
