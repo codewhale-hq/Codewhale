@@ -71,6 +71,12 @@ tools             cargo test -p codewhale-tools --lib --locked
 tui               cargo test -p codewhale-tui --lib --locked
 tui-kit           cargo test -p codewhale-tui-kit --lib --locked
 skill-install     cargo test -p codewhale-skill-install --lib --locked
+sandbox           cargo test -p codewhale-sandbox --lib --locked
+palette           cargo test -p codewhale-palette --lib --locked
+localization      cargo test -p codewhale-localization --lib --locked
+memory            cargo test -p codewhale-memory --lib --locked
+cloud-facts       cargo test -p codewhale-cloud-facts --lib --locked
+app-server-protocolcargo test -p codewhale-app-server-protocol --lib --locked
 skills            cargo test -p codewhale-skills --lib --locked
 plugins           cargo test -p codewhale-plugins --lib --locked
 util              cargo test -p codewhale-util --lib --locked
@@ -231,6 +237,12 @@ case $area in
   tui) pkg=codewhale-tui ;;
   tui-kit) pkg=codewhale-tui-kit ;;
   skill-install) pkg=codewhale-skill-install ;;
+  sandbox) pkg=codewhale-sandbox ;;
+  palette) pkg=codewhale-palette ;;
+  localization) pkg=codewhale-localization ;;
+  memory) pkg=codewhale-memory ;;
+  cloud-facts) pkg=codewhale-cloud-facts ;;
+  app-server-protocol) pkg=codewhale-app-server-protocol ;;
   skills) pkg=codewhale-skills ;;
   plugins) pkg=codewhale-plugins ;;
   util) pkg=codewhale-util ;;

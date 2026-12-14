@@ -5,6 +5,10 @@ The Engine owns agent turns, model requests and sessions. Start with the
 the files you are changing. [CONTRIBUTING.md](CONTRIBUTING.md) covers local
 setup, issue and patch submission, and maintainer responsibilities.
 
+[Project invariants](.codewhale/constitution.json) cover the tool catalog,
+replay and verification. Scoped guides supplement these rules within their
+directories. Where a directory has no guide, follow its nearest ancestor.
+
 ## Working rules
 
 - Trace the user-facing behavior to its owner and check existing callers before

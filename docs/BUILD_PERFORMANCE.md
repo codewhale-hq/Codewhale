@@ -46,27 +46,12 @@ build already needed for validation. The structural follow-up remains the
 [TUI deconstruction](design/TUI_DECONSTRUCTION.md): move implementation and its
 existing tests together so each subsystem can build independently.
 
-## Where the time goes (baseline, commit 533c530b)
+## Measuring a local build
 
-| Step | Wall | Notes |
-| --- | --- | --- |
-| Cold `cargo build -p codewhale-tui` (empty target) | 94 s (user 270 s) | 543 units; `codewhale-tui` alone is 70 s and is the critical path; next longest units are `codewhale-config` 7.5 s, `jsonschema` 6.3 s, `codewhale-workflow` 5.6 s, `tokio` 5.4 s. Load 13. |
-| Cold `cargo test -p codewhale-tui --lib --no-run` (empty target) | 148 s (user 347 s) | The 10.5k-test unit binary is 357 MB and trips the macOS linker's `__eh_frame > 16MB` compact-unwind warning (harmless). Load 20. |
-| Incremental `cargo build -p codewhale-tui` after a one-line edit | 12.5 s | Load 11. |
-| Incremental `cargo test -p codewhale-tui --lib --no-run` after a one-line edit | 19 s | Load 11. |
-| `cargo test --workspace --all-features --locked --no-run` with deps warm | 155 s (user 366 s) | 61 test binaries. Load 6→11. |
-| Cold-ish `cargo check --workspace --all-targets --locked` (deps built) | 82 s | Load 19. |
-| Running the tui unit suite with libtest (`cargo test -p codewhale-tui --lib`) | 268 s | From the release gate log; 10,531 tests. Load ~10. |
-| Running the same suite with `cargo nextest run -p codewhale-tui --lib` | 96–108 s | Same tests, one process per test, all cores busy. Load 12–20. |
-| Running the whole workspace under `cargo nextest run --workspace --all-features` | 353 s | 12,744 tests, PTY suite serialized by the nextest config. Load 17. |
+Use `scripts/dev-test.sh --status` to record the active cache settings. Compare
+the same crate, profile and filters on the same machine. Record compile time
+separately from test execution and distinguish cold builds from warm reruns.
 
-Structural facts behind those numbers:
-
-- `crates/tui` is ~746k lines of Rust (609k non-test, 137k inline tests in
-  488 `#[cfg(test)]` modules, 10.6k `#[test]`/`#[tokio::test]` functions).
-  It compiles as one crate, so the frontend of that crate is the critical
-  path of every build and every unit-test run recompiles it with
-  `cfg(test)`.
 - Dependencies are already trimmed (`reqwest` rustls-no-provider, `image`
   png only, `syntect` default-fancy, `rmcp` no default features, `mimalloc`
   no default features). `cargo tree -d` shows only routine duplicates
@@ -84,55 +69,6 @@ Structural facts behind those numbers:
   system allocator is used.
 - `[profile.dev] debug = "line-tables-only"` is already set (#5246) and
   Cargo already uses `split-debuginfo = unpacked` on macOS.
-- `target/debug` grows past 50 GB only through accumulation across
-  feature sets and worktrees; a fresh test build is ~7 GB.
-
-## A0 receipts (commit 533c530b + hermeticity fixes; empty target dir)
-
-`CARGO_TARGET_DIR=<target-dir>/compile-speed-baseline`, HTML
-timing reports archived under
-`backups/compile-speed-evidence-20260815/` (a0-cold-lib-test-timing.html,
-a0-incremental-lib-test-timing.html, a0-llvm-lines-top40.txt).
-
-| Receipt | Wall | Load (1 min) |
-| --- | --- | --- |
-| Cold `cargo test -p codewhale-tui --lib --locked --no-run --timings` | 127 s (user 329 s) | 8.9 |
-| `touch crates/runtime/src/elapsed.rs` + same command | 21 s | 12.3 |
-| `touch` + `cargo test -p codewhale-tui --lib --locked elapsed::` (the everyday loop) | 20 s (4 tests run) | 11.2 |
-| Lib-test binary size | 357 MB (`codewhale_tui-<hash>`); links with the `__eh_frame section too large (max 16MB)` compact-unwind warning | — |
-| `cargo check -p codewhale-tui --lib --tests` incremental after `touch` (frontend only) | 14 s | 6.2 |
-| Incremental full lib-test build after `touch`, same conditions | 28 s | 6.2 |
-
-Cold timing report, top units (605 units): `codewhale-tui` lib test
-**106.0 s**, `codewhale-config` 7.9 s, `jsonschema` 5.8 s, `moxcms` 4.7 s,
-`codewhale-protocol` 4.2 s, `tokio` 4.0 s, `rustls` 3.8 s, `schemaui`
-3.4 s, `rmcp` 3.4 s, `h2` 3.3 s, `jsonschema` (second copy) 3.2 s,
-`codewhale-workflow` 3.2 s, `syn` 3.1 s, `rio-vt` 3.1 s, `regex-automata`
-3.0 s. The incremental report has exactly one non-zero unit: `codewhale-tui`
-lib test 20.8 s. So the everyday tax is the tui crate itself, split
-roughly half frontend (check --tests 14 s) and half codegen + link (28 s
-total); dependencies and the linker are not where the time is.
-
-`cargo llvm-lines -p codewhale-tui --lib`: **8,138,810 lines in 223,052
-copies**. Largest single function is the `rust_i18n` backend closure
-(`_RUST_I18N_BACKEND::{closure#0}`, 311,782 lines, 3.8 % of the crate on
-its own — the 15 locale packs are compiled into a match by the `i18n!`
-macro), then `run_event_loop` 27 k, `Engine::run_turn` 26 k,
-`RuntimeThreadManager::monitor_turn` 16 k, then serde `Deserialize`
-expansions for `Config`/`ProvidersConfig`/`Settings` (5–6 k each, several
-copies per toml deserializer).
-
-### A0.1 dependency ratchet
-
-`cargo metadata --locked` counted **690** packages and `cargo deny check
-bans` warned on duplicate `fancy-regex`, `jsonschema`, `jsonschema-regex`,
-`referencing` plus stale `jni`/`jni-sys`/`redox_syscall` skips. Cause: the
-workspace `jsonschema` pin had been bumped to 0.49 while `schemaui` 0.12
-(latest 0.12.4 included) still requires `^0.46`. Pinning the workspace
-back to the 0.46 line removes the second jsonschema stack (**685**
-packages; deny bans and advisories clean; `--locked` resolves;
-codewhale-workflow-js 61 tests and the tui schema tests pass). Cold saving
-is the two duplicated units (~9 s of unit time, ~3 s of wall).
 
 ### A1 cache topology (desk-local, not committed)
 
@@ -172,74 +108,7 @@ new worktree still paid a cold compile into `./target`.
 
 | Class | What changed | What it is not |
 | --- | --- | --- |
-| **Compile-time** | `scripts/dev-test.sh` / `scripts/dev-cargo.sh` set `CARGO_BUILD_BUILD_DIR=$CODEWHALE_CACHE_ROOT/build/{workspace-path-hash}`, so concurrent worktrees do not share a Cargo lock. A leftover `./target` (Cargo still writes `CACHEDIR.TAG` there when build-dir is split) does **not** turn isolation off; `CODEWHALE_DEV_CACHE=local` keeps `./target` if you want that. Cargo older than 1.91 falls back to a per-workspace `CARGO_TARGET_DIR`. | Not a smaller rustc unit. Workspace crates still rebuild. |
-| **Compile-time (sccache)** | `RUSTC_WRAPPER=sccache` and `SCCACHE_DIR=$CODEWHALE_CACHE_ROOT/sccache/<rustc-commit>` only when incremental is already off (`CARGO_INCREMENTAL=0` or `CODEWHALE_SCCACHE=1`) **and** `sccache` is on `PATH`. | Not enabled on the everyday incremental loop. sccache cannot cache incremental units; wrapping those builds adds overhead and 0% hits. Missing sccache is a printed fallback, not an error. |
-| **Test-runtime** | `scripts/dev-test.sh` uses `cargo nextest run` when `cargo-nextest` is installed (`CODEWHALE_DEV_NEXTEST=0` forces libtest). Same binaries; process per test. Retries stay 0. `RUST_MIN_STACK=16MiB` is exported when unset. | Not a compile win. nextest does not run doctests; `cargo test --doc` remains a separate gate. |
-| **Ergonomics** | `--list` and path mapping cover every workspace crate (`app-server`, `workflow-js`, …). `scripts/dev-cache.sh --status` / `--self-check` print the topology. | No product behavior change. |
-
-Defaults never contain a machine-specific absolute path:
-
-```sh
-# Portable default:
-#   ${XDG_CACHE_HOME:-$HOME/.cache}/codewhale
-# Desk override, if you want the cache on a particular volume:
-export CODEWHALE_CACHE_ROOT=/path/to/cache/codewhale
-
-scripts/dev-cache.sh --self-check
-scripts/dev-test.sh crates/command-contract/src/elapsed.rs
-CARGO_INCREMENTAL=0 scripts/dev-cargo.sh test -p codewhale-config --lib --locked --no-run
-```
-
-Hermetic script test (no rustc compile): `sh scripts/dev-cache.test.sh`.
-When the repository build lock governs Cargo, the entry point disables the
-external `cargowhale` governor for that process. Running both governors can
-replace the selected cache and recreate deleted tracked files while forcing
-their timestamps. Keep one build owner and a frozen source manifest; a build
-helper must not change that source. This leaves the machine's global settings
-unchanged.
-`scripts/dev-test.sh --self-check` reports the helper's resolved cache
-topology; its own script test, `scripts/dev-test.test.sh`, was removed in
-`d64b9429b7`.
-
-### Helper verification (2026-08-15, this worktree)
-
-Recorded after other lanes released the machine (load 3.2–5.6). rustc
-1.97.0, cargo 1.97.0, sccache 0.17.0. `CODEWHALE_CACHE_ROOT` set to a
-volume-local override for the run; no caches or targets were deleted.
-
-Cargo expands `{workspace-path-hash}` to `build/d4/96565f96fb3682` for
-this worktree. The first isolated `codewhale-config` `--no-run` created a
-stub `./target` (`CACHEDIR.TAG`); treating that as a warm traditional
-target made the next command recompile into `./target` (8.65 s). The
-helper now stays isolated unless `CODEWHALE_DEV_CACHE=local` or `0`.
-
-**Compile-time** (`scripts/dev-cargo.sh test … --locked --offline --no-run`):
-
-| Step | Wall | Notes |
-| --- | ---: | --- |
-| First isolated `codewhale-config --lib --no-run` | 9.14 s (user 23.8 s) | 90 units into the hashed build-dir |
-| Warm isolated same command (after the stub-target fix) | 0.13 s | `Finished` in 0.07 s |
-| `touch crates/config/src/lib.rs` + isolated `--no-run` | 0.93 s | only `codewhale-config` rebuilt |
-| First isolated `codewhale-tui --lib --no-run` | **121.5 s** (user 305 s) | 600 units; 340 MB binary; A0 empty-target was 127 s / 329 s |
-| `touch crates/runtime/src/elapsed.rs` + isolated `--no-run` | **18.15 s** | everyday compile loop; A0 was 21 s / 19 s |
-| `CODEWHALE_SCCACHE=1` config `--no-run` on the already-warm tree | 5.21 s then 0.14 s | wrapper and `SCCACHE_DIR=…/sccache/<rustc-commit>` set; 0 sccache hits because only workspace crates recompiled and the build-dir was not emptied |
-
-**Test-runtime**:
-
-| Step | Wall | Notes |
-| --- | ---: | --- |
-| `scripts/dev-test.sh config` (nextest, 557 tests) | run 0.479 s / real 2.40 s | includes a 0.85 s profile flip compile |
-| `CODEWHALE_DEV_NEXTEST=0 scripts/dev-test.sh config` (libtest) | body 0.11 s / real 0.27 s | 557 tiny tests: process-per-test is slower here |
-| `scripts/dev-test.sh crates/runtime/src/elapsed.rs` | run 0.023 s / real 2.81 s | 4 passed, 10,516 skipped; nextest filter works |
-
-The 268 s → ~100 s nextest win remains the earlier tui-unit-suite receipt.
-Config is too small for that win; nextest is still the right default for
-unfiltered crate/workspace runs.
-
-**Ergonomics:** `sh` and `dash` both passed `dev-cache.test.sh` (22) and
-`dev-test.test.sh` (27) at the time; `dev-test.test.sh` has since been removed
-(`d64b9429b7`). Missing sccache is a fallback. `--list` covers
-every workspace crate.
+| Use `scripts/dev-test.sh --list` to find a package or pass its source path.
 
 ### A2 nextest in CI
 

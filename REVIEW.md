@@ -17,6 +17,14 @@ can be compared.
   integrating it, as [CONTRIBUTING.md](CONTRIBUTING.md)
   describes under "How Your Contribution Lands".
 
+## What a green check covers
+
+| Check | Evidence |
+| --- | --- |
+| [Main landing](.github/workflows/main-landing.yml) | Formatting, changelog sync, budget checks and their self-tests, generated facts and range checks. A successful dispatch only confirms that full CI was requested. |
+| [Full CI](.github/workflows/ci.yml) | Check the run for the exact commit. Inspect workspace Clippy with all targets and features, test jobs and any skipped jobs before recording the result. |
+| [Release checklist](docs/RELEASE_CHECKLIST.md) | Record platform and packaged lifecycle results separately for the frozen candidate. |
+
 ## Before the passes
 
 1. Find the intent. It is the issue the change links: a public `#N`, or for

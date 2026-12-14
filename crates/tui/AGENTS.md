@@ -68,9 +68,9 @@ Use both or the workspace gate only when the risk genuinely spans both.
 targeted invocation for a source path (for example
 `scripts/dev-test.sh crates/command-contract/src/elapsed.rs`). It uses `cargo nextest
 run` when nextest is installed (`CODEWHALE_DEV_NEXTEST=0` forces libtest)
-and applies `scripts/dev-cache.sh` to the canonical checkout's Cargo build-dir,
-respecting existing cache settings. Keep the same checkout on `main`; do not
-create a worktree for parallel edits or a build. For PTY
+and applies `scripts/dev-cache.sh` in the current worktree,
+respecting existing cache settings. Follow the [root worktree rules](../../AGENTS.md)
+and build in the worktree that owns the change. For PTY
 failures, reproduce the behavior directly before changing it. Script one input
 at a time and capture after the UI settles. Choose the terminal sizes relevant
 to the change from 40x12, 60x16, 80x24, 100x32, and 140x40; judge motion from

@@ -40,13 +40,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           # The preflight diffs against the push's base commit to scope feature
           # receipts, and the changelog/budget checks read history.
           fetch-depth: 0
 
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: 1.100.0
           components: rustfmt
@@ -66,6 +66,9 @@ jobs:
           set -euo pipefail
           python3 scripts/check-readme-translations.py
           bash scripts/check-readme-locales.sh
+          python3 scripts/test_check_dead_code_budget.py
+          python3 scripts/test_check_blocking_calls_budget.py
+          python3 scripts/check-swallowed-errors-budget.test.py
           python3 scripts/check-dead-code-budget.py
           python3 scripts/check-blocking-calls-budget.py
           python3 scripts/check-swallowed-errors-budget.py
@@ -112,7 +115,7 @@ jobs:
       actions: write
       contents: read
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           sparse-checkout: scripts/release
           persist-credentials: false
@@ -127,6 +130,7 @@ jobs:
           fi
           echo "${receipt}"
           gh workflow run ci.yml --repo "${GITHUB_REPOSITORY}" --ref main -f expected_sha="${GITHUB_SHA}"
+          echo "[Find the full CI run for ${GITHUB_SHA}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/workflows/ci.yml?query=branch%3Amain+sha%3A${GITHUB_SHA})" >> "${GITHUB_STEP_SUMMARY}"
 
   web_changes:
     name: Web change detection

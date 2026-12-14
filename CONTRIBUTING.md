@@ -435,8 +435,9 @@ not start the issue. Agents and maintainers follow
 
 ## How maintainers ship
 
-Maintainers, and the agents working for them, land small verified slices
-directly on `main` with the checks they ran in the commit message. Every push
+Maintainers and their agents work in short-lived worktrees from `origin/main`.
+After independent review and verification, maintainers fast-forward `main`
+with the checks they ran in each commit message. Every push
 to `main` runs a fast preflight. The landing workflow reuses a successful full
 Linux, macOS and Windows CI run for the pushed commit, or dispatches a full run
 if it cannot verify one. A release also needs a green `release-candidate.yml`
