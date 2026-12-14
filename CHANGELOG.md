@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.6] - 2026-12-13
+
+Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You can return to an unanswered question from Home, see what a worker finished before reaching its budget, and confirm which worker to stop on the Fleet board. Terminal and Desktop sign-in share the same local profile.
+
 ### Added
 
 - Added GPT-6.3 Astra (`gpt-6.3-astra`) to the OpenAI API catalog and ChatGPT/Codex fallback roster, with low/medium/high/xhigh/max reasoning. The API supports 1.05M context and 128K output. ChatGPT uses a 272K context fallback when account limits are unavailable.
@@ -17,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The CLI preserves a provider’s literal `Auto` model name across route changes, resume and replay. Ollama discovery avoids duplicate probes.
 - The website and the docs now start you with the Codewhale desktop app on macOS and Linux x64, and with the terminal app on Windows. The install page has a section for each app, and the README, the install guide and the first-time guide give the desktop app’s first steps.
 
 ### Fixed
@@ -37,7 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A provider that uses `Auto` as a literal model name can now opt in with `literal_auto`, including in the picker. Thanks [@gaord](https://github.com/gaord) ([#7767](https://github.com/codewhale-hq/Codewhale/pull/7767)).
 - Moonshot Chat requests respect the selected route’s thinking and tool choice rules, including K3.1 aliases. Thanks [@asto18089](https://github.com/asto18089) ([#7786](https://github.com/codewhale-hq/Codewhale/pull/7786)).
 - Return to an unanswered question from Home and jump back to a delivered answer, including after resume when the saved question and reply match. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7762](https://github.com/codewhale-hq/Codewhale/pull/7762), [#7789](https://github.com/codewhale-hq/Codewhale/pull/7789)).
-- Skill and plugin suggestions recognize C++, .NET and Chinese keywords in sentences. Thanks [@nurlanmnn](https://github.com/nurlanmnn) ([#7793](https://github.com/codewhale-hq/Codewhale/pull/7793)).
+- Skill and plugin suggestions recognize C++, .NET and Chinese keywords in sentences (#7792). Thanks [@nurlanmnn](https://github.com/nurlanmnn) ([#7793](https://github.com/codewhale-hq/Codewhale/pull/7793)).
 - Windows retries a transient access denial only when opening a private directory it just created. Thanks [@asto18089](https://github.com/asto18089) ([#7782](https://github.com/codewhale-hq/Codewhale/pull/7782)).
 - The latest skill catalog survives automatic compaction. Mixed-length descriptions share the listing budget without losing every preview. Thanks [@laozidabo](https://github.com/laozidabo) and [@7jrxt42BxFZo4iAnN4CX](https://github.com/7jrxt42BxFZo4iAnN4CX) ([#7768](https://github.com/codewhale-hq/Codewhale/pull/7768), [#7432](https://github.com/codewhale-hq/Codewhale/issues/7432)).
 - The stream duration limit now ends a silent model response on time, even during a pending read. Idle timeout records include the turn and request IDs when available. Thanks [@bevis-wong](https://github.com/bevis-wong) ([#6184](https://github.com/codewhale-hq/Codewhale/issues/6184)).
@@ -65,7 +70,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Restore CI coverage for authority recap omissions in /context and session checkpoints during pending Work updates.
 - Workers that reach a budget limit keep a brief handback with their last visible report and recent tool records, with missing results identified.
 - Direct tool errors report terminal status and recorded shell exit codes, with distinct guidance for user-input and command timeouts.
-- Correct the code mode docs to describe Python and its tool discovery arguments.
+- The code mode guide now describes Python and its tool discovery arguments (#7765).
 - Settings clients can reset the saved Default mode for new sessions without changing existing sessions or unrelated preferences.
 - Saving unrelated preferences keeps the Default mode inherited when there is no saved override.
 - Restore every persisted tool card (including `read_file`, `grep_files`, `exec_shell`, `write_file`, `review`, MCP, `view_image`, `web_search`, and `update_plan`) when resuming a session, using the resumed session's workspace and honest failed/stopped `view_image` status. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7745](https://github.com/codewhale-hq/Codewhale/pull/7745), [#7755](https://github.com/codewhale-hq/Codewhale/issues/7755)).
@@ -75,9 +80,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Clarified repository contribution boundaries and access requirements for Desktop (`codewhale-app`) and the hosted platform (`codewhale-platform`) in `CONTRIBUTING.md` and `docs/WEB.md`. Thanks [@NginxL](https://github.com/NginxL) and [@luochen211](https://github.com/luochen211) ([#7732](https://github.com/codewhale-hq/Codewhale/pull/7732), [#7724](https://github.com/codewhale-hq/Codewhale/issues/7724)).
 - Reconciled curated Models.dev catalog selections and corrections with upstream rows (adding canonical rows for StepFun `step-5`, Z.ai `GLM-5.4`, OrcaRouter `deepseek/deepseek-v4.1-flash-1017`, and Moonshot highspeed variants; updating Z.ai `GLM-5-Turbo` and `GLM-5.1` context windows to 202,752 tokens; and retiring `dots-studio/dots-3-note-preview:free`). Thanks [@laozidabo](https://github.com/laozidabo) ([#7744](https://github.com/codewhale-hq/Codewhale/issues/7744)).
 - Unified Simplified Chinese documentation, website catalog, and TUI `zh-Hans` locale terminology against the expanded glossary (`docs/zh_hans/GLOSSARY.md`). Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7740](https://github.com/codewhale-hq/Codewhale/pull/7740), [#7741](https://github.com/codewhale-hq/Codewhale/pull/7741)).
-- Updated `pet/tui/Cargo.lock` (`serde_json` 1.0.157, `rustix` 1.1.6, `codewhale-app-server-protocol` 0.10.5) and bumped `protobufjs` to 7.6.6 in `integrations/feishu-bridge` to clear dependency advisories. Thanks [@laozidabo](https://github.com/laozidabo) ([#7742](https://github.com/codewhale-hq/Codewhale/pull/7742), [#7758](https://github.com/codewhale-hq/Codewhale/pull/7758)).
-- Refreshed release documentation and package metadata for 0.10.5: canonical GHCR image names, published-release facts, current SDK and WinGet versions, and timeless install examples.
+- Updated dependencies in the pet lockfile after [#7738](https://github.com/codewhale-hq/Codewhale/issues/7738). Thanks [suki @laozidabo](https://github.com/laozidabo) ([#7742](https://github.com/codewhale-hq/Codewhale/pull/7742)). The Feishu bridge update is tracked separately in [#7758](https://github.com/codewhale-hq/Codewhale/pull/7758).
+- Refreshed release documentation and package metadata for 0.10.5 (#7751), including canonical GHCR image names, published-release facts, current SDK and WinGet versions, and timeless install examples.
 - Fixed Windows npm release smoke checks that could lose track of the npm and npx shims when packing or installing from a different directory.
+- Updated build tooling and dependencies (#7567, #7682, #7686, #7772, #7774).
+
+### Known issues
+
+- On Windows, browser sign-in with ChatGPT can still fail during identity verification (#7203). The reported Paseo approval behavior remains under investigation (#6992). Check the startup permission summary before starting work.
+- Android support remains a [Termux preview](https://github.com/codewhale-hq/Codewhale/blob/main/docs/TERMUX.md). Windows 10 version 1607 and native Windows ARM64 still need runtime checks for this build (#7756).
+- The stream deadline fix addresses a pending read. Other causes of long session stalls remain under investigation (#6184). The skill catalog changes retain the existing discovery limits (#7432).
+- Connect with Gemini for Google AI Ultra is unavailable in this build (#7747, #7748, #7749, #7750). An API key uses separate billing.
+
+### Contributors
+
+Thanks to [@NginxL](https://github.com/NginxL), [Sh1Zuku @SparkofSpike](https://github.com/SparkofSpike), [@asto18089](https://github.com/asto18089), [Ben Gao @gaord](https://github.com/gaord), [suki @laozidabo](https://github.com/laozidabo), and [Nurlan Mammadli @nurlanmnn](https://github.com/nurlanmnn) for patches and reviews.
+
+Thanks to [@7jrxt42BxFZo4iAnN4CX](https://github.com/7jrxt42BxFZo4iAnN4CX), [@Android-Login-Analysis](https://github.com/Android-Login-Analysis), [@SergiuSSoluS](https://github.com/SergiuSSoluS), [bevis huang @bevis-wong](https://github.com/bevis-wong), [JD Stark @jdstark4](https://github.com/jdstark4), [落尘 @luochen211](https://github.com/luochen211), [@thejayjetson](https://github.com/thejayjetson), [@wjq2026](https://github.com/wjq2026), and [Stephen Xu @wlon](https://github.com/wlon) for reports, reproductions and verification. Earlier DeepSeek endpoint reports in #1079 and #5564 informed #7776.
 
 ## [0.10.5] - 2026-12-05
 
@@ -14776,7 +14795,8 @@ overflow report and `/theme` picker edge-wrapping patch in #1814.
 
 Older releases (v0.8.39 and earlier) are archived in [docs/CHANGELOG_ARCHIVE.md](docs/CHANGELOG_ARCHIVE.md).
 
-[Unreleased]: https://github.com/codewhale-hq/CodeWhale/compare/v0.10.5...HEAD
+[Unreleased]: https://github.com/codewhale-hq/CodeWhale/compare/v0.10.6...HEAD
+[0.10.6]: https://github.com/codewhale-hq/CodeWhale/compare/v0.10.5...v0.10.6
 [0.10.5]: https://github.com/codewhale-hq/CodeWhale/compare/v0.10.4...v0.10.5
 [0.10.4]: https://github.com/codewhale-hq/CodeWhale/compare/v0.10.3...v0.10.4
 [0.10.3]: https://github.com/codewhale-hq/CodeWhale/compare/v0.10.2...v0.10.3
