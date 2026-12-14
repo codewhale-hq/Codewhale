@@ -1653,7 +1653,12 @@ Whale home row carries `whale_id` (`"default"` for the main Whale). `GET
 
 `PATCH /v1/threads/{id}` accepts `whale_id` once, on a root conversation that
 has none: `"default"` or a valid saved whale ID. Changing or clearing it is
-refused with `400`.
+refused with `400`. A saved whale ID must name a saved native whale: an
+unsaved ID or an ACP whale is refused with `400`. The whale's saved
+`permission_posture` applies unless the request sends one, and its saved
+`child_posture` becomes the conversation's child ceiling, capped at its
+permission posture. Choosing a home that gains a child ceiling is refused while
+a turn is running.
 
 A Whale home receives one `status` item for each delegated child that settles,
 in the home's latest turn, as a normal `item.completed` event. Its `summary`

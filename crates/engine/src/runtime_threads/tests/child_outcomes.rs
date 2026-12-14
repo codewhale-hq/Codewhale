@@ -798,3 +798,73 @@ async fn whale_id_patch_only_sets_an_unset_root_home() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn whale_id_patch_applies_the_saved_whale_profile() -> Result<()> {
+    let _home = crate::test_support::SealedHome::new();
+    let manager = test_manager(test_runtime_dir())?;
+    let save = |id: &str, fields: serde_json::Value| {
+        let serde_json::Value::Object(fields) = fields else {
+            unreachable!()
+        };
+        crate::saved_whales::save(id, fields, None)
+    };
+    save(
+        "reviewer",
+        json!({"permission_posture": "accept_edits", "child_posture": "ask"}),
+    )?;
+    save("ceiling", json!({"child_posture": "full_access"}))?;
+    save(
+        "relay",
+        json!({"external_agent_id": "devin", "external_agent_transport": "acp"}),
+    )?;
+
+    let adopt = |thread_id: String, whale_id: &'static str| {
+        let manager = &manager;
+        async move {
+            manager
+                .update_thread(
+                    &thread_id,
+                    UpdateThreadRequest {
+                        whale_id: Some(whale_id.into()),
+                        ..Default::default()
+                    },
+                )
+                .await
+        }
+    };
+
+    let home = manager
+        .create_thread(CreateThreadRequest::default())
+        .await?;
+    let adopted = adopt(home.id.clone(), "reviewer").await?;
+    assert_eq!(adopted.whale_id.as_deref(), Some("reviewer"));
+    assert_eq!(adopted.permission_posture.as_deref(), Some("accept_edits"));
+    assert_eq!(adopted.child_posture.as_deref(), Some("ask"));
+    assert!(adopted.schema_version >= super::super::required_thread_schema_version(&[], true));
+    let stored = manager.get_thread(&home.id).await?;
+    assert_eq!(stored.child_posture.as_deref(), Some("ask"));
+
+    let capped = manager
+        .create_thread(CreateThreadRequest {
+            permission_posture: Some("accept_edits".into()),
+            ..Default::default()
+        })
+        .await?;
+    let capped = adopt(capped.id, "ceiling").await?;
+    assert_eq!(capped.child_posture.as_deref(), Some("accept_edits"));
+    assert_eq!(capped.permission_posture.as_deref(), Some("accept_edits"));
+
+    for (whale_id, message) in [("relay", "ACP agent"), ("nosuchwhale", "Save the whale")] {
+        let plain = manager
+            .create_thread(CreateThreadRequest::default())
+            .await?;
+        let error = adopt(plain.id.clone(), whale_id).await.unwrap_err();
+        assert!(error.to_string().contains(message), "{error:#}");
+        let untouched = manager.get_thread(&plain.id).await?;
+        assert!(untouched.whale_id.is_none());
+        assert!(untouched.child_posture.is_none());
+        assert!(!manager.thread_reports_child_outcomes(&plain.id));
+    }
+    Ok(())
+}

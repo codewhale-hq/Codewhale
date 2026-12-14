@@ -10842,7 +10842,7 @@ impl RuntimeThreadManager {
     async fn update_thread_under_history_guard_inner(
         &self,
         id: &str,
-        req: UpdateThreadRequest,
+        mut req: UpdateThreadRequest,
         config_path: Option<&Path>,
         config_profile: Option<&str>,
         enforce_worker_model_pool: bool,
@@ -10897,6 +10897,37 @@ impl RuntimeThreadManager {
             None => None,
         };
         let initial_thread = self.store.load_thread(id).ok();
+        let whale_child_posture = match req.whale_id.clone().filter(|whale_id| {
+            whale_id != "default"
+                && initial_thread.as_ref().is_some_and(|thread| {
+                    thread.whale_id.is_none()
+                        && thread.executor.is_none()
+                        && thread.parent_thread_id.is_none()
+                })
+        }) {
+            Some(whale_id) => {
+                let whale = codewhale_runtime::runtime_control::owner_work(move || {
+                    crate::saved_whales::get(&whale_id)
+                })
+                .await
+                .map_err(|error| {
+                    if error.is::<crate::saved_whales::Missing>() {
+                        anyhow!("Save the whale before choosing this conversation as its home")
+                    } else {
+                        error
+                    }
+                })?;
+                anyhow::ensure!(
+                    whale.settings.external_agent_transport.is_none(),
+                    "This whale runs an ACP agent. Start its home from the whale instead of choosing an existing conversation."
+                );
+                if req.permission_posture.is_none() {
+                    req.permission_posture = whale.settings.permission_posture.clone();
+                }
+                whale.settings.child_posture
+            }
+            None => None,
+        };
         let has_executor = initial_thread
             .as_ref()
             .is_some_and(|thread| thread.executor.is_some());
@@ -11144,6 +11175,7 @@ impl RuntimeThreadManager {
                         provider_switch,
                         bare_model_validated,
                         shell_policy_workspace,
+                        whale_child_posture,
                     )
                     .await
             })
@@ -11159,6 +11191,7 @@ impl RuntimeThreadManager {
             provider_switch,
             bare_model_validated,
             shell_policy_workspace,
+            whale_child_posture,
         )
         .await
     }
@@ -11174,6 +11207,7 @@ impl RuntimeThreadManager {
         provider_switch: Option<(String, Option<String>, String)>,
         bare_model_validated: Option<String>,
         shell_policy_workspace: Option<PathBuf>,
+        whale_child_posture: Option<String>,
     ) -> Result<ThreadRecord> {
         let configured_sandbox_mode = self.read_config().sandbox_mode.clone();
         let mut executor_choices = Vec::new();
@@ -11341,6 +11375,9 @@ impl RuntimeThreadManager {
                     "whale_id can only be set once, on a root conversation"
                 );
                 thread.whale_id = Some(whale_id.to_string());
+                thread.schema_version = thread
+                    .schema_version
+                    .max(super::required_thread_schema_version(&[], true));
                 changes.insert("whale_id".to_string(), json!(whale_id));
             }
             let policy_patch = if req.mode.is_some()
@@ -11361,6 +11398,34 @@ impl RuntimeThreadManager {
                 thread.permission_posture.as_deref(),
                 thread.auto_approve,
             );
+            if changes.contains_key("whale_id")
+                && let Some(saved) = whale_child_posture.as_deref()
+            {
+                let parent = policy_patch
+                    .as_ref()
+                    .map_or(previous_policy.permission, |policy| policy.permission);
+                let ceiling = RuntimePolicyProjection::from_request("agent", Some(saved), None)?;
+                let child_posture = Some(
+                    codewhale_runtime::runtime_policy::approval_wire(
+                        ceiling.permission.capped_at(parent),
+                    )
+                    .to_string(),
+                );
+                if thread.child_posture != child_posture {
+                    if active
+                        .engines
+                        .get(id)
+                        .and_then(|state| state.active_turn.as_ref())
+                        .is_some()
+                    {
+                        bail!(
+                            "thread '{id}' already has an active turn; finish it before choosing it as a whale home"
+                        );
+                    }
+                    thread.child_posture = child_posture.clone();
+                    changes.insert("child_posture".to_string(), json!(child_posture));
+                }
+            }
 
             if let Some(archived) = req.archived
                 && thread.archived != archived
@@ -11564,7 +11629,8 @@ impl RuntimeThreadManager {
             let workspace_changed = changes.contains_key("workspace");
             let rebuild_engine = workspace_changed
                 || changes.contains_key("system_prompt")
-                || changes.contains_key("agent_preset");
+                || changes.contains_key("agent_preset")
+                || changes.contains_key("child_posture");
             if rebuild_engine
                 && active
                     .engines

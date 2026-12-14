@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- A Whale home gets one report-back line when a session it delegated finishes, fails, stops or is interrupted, with the session, its summary and any pull request, posted exactly once even across a restart. Session lists now say whether a child was delegated, forked or run by Fleet, and a session can record its GitHub pull request (capabilities `thread_child_outcomes` and `thread_pull_request_refs`).
+- A Whale home gets one report-back line when a session it delegated finishes, fails, stops or is interrupted, with the session, its summary and any pull request, posted exactly once even across a restart. Session lists now say whether a child was delegated, forked or run by Fleet, and a session can record its GitHub pull request (capabilities `thread_child_outcomes` and `thread_pull_request_refs`). Choosing an existing conversation as a saved whale's home applies that whale's permission posture and child limit, and is refused for an ACP whale or a whale that is not saved.
 
 ## [0.10.6] - 2026-12-13
 
