@@ -155,7 +155,7 @@ jobs:
       - uses: taiki-e/install-action@b6620ca104fb7b50dafa1109be9622abc1fdd381
         with:
           tool: cargo-nextest@0.9.151
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
       - name: Hold this machine's build lock (self-hosted)
@@ -336,7 +336,7 @@ jobs:
       - uses: taiki-e/install-action@b6620ca104fb7b50dafa1109be9622abc1fdd381
         with:
           tool: cargo-nextest@0.9.151
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         # The extension-host integration tests spawn the real bundle under
         # Node >= 22.19; CODEWHALE_EXT_HOST_TESTS makes a missing Node a
         # failure instead of a silent skip.
