@@ -250,7 +250,11 @@ pub struct FleetExecutorTickReport {
 /// the classification depend on prose that any refactor could silently change.
 #[derive(Debug, thiserror::Error)]
 pub enum FleetControlError {
-    /// The exact worker exists (or does not) but has no leased task to cancel.
+    #[error("no Fleet worker with id {worker_id} in this workspace's ledger")]
+    UnknownWorker { worker_id: String },
+    #[error("worker {worker_id} no longer has that running Fleet task")]
+    LeaseChanged { worker_id: String },
+    /// The worker exists but has no leased task to cancel.
     #[error("worker {worker_id} has no running Fleet task")]
     NoActiveTask { worker_id: String },
     /// No durable run with that exact id in this workspace's ledger.
@@ -1720,21 +1724,20 @@ impl FleetManager {
     pub fn interrupt_worker(&self, worker_id: &str) -> Result<FleetWorkerInspection> {
         let state = self.ledger.rebuild_state()?;
         let Some(task) = active_task_for_worker(&state, worker_id) else {
-            return Err(FleetControlError::NoActiveTask {
+            let known = state.workers.contains_key(worker_id);
+            let worker_id = worker_id.to_string();
+            let error = if known {
+                FleetControlError::NoActiveTask { worker_id }
+            } else {
+                FleetControlError::UnknownWorker { worker_id }
+            };
+            return Err(error.into());
+        };
+        if !self.ledger.interrupt_lease(task, worker_id, &timestamp())? {
+            return Err(FleetControlError::LeaseChanged {
                 worker_id: worker_id.to_string(),
             }
             .into());
-        };
-        let cancelled = self.ledger.cancel_task_if_active(
-            &task.entry.run_id,
-            &task.entry.task_id,
-            Some(worker_id),
-            &timestamp(),
-            Some("operator"),
-            Some("operator"),
-        )?;
-        if !cancelled {
-            bail!("worker {worker_id} no longer has that running Fleet task");
         }
         self.refresh_run_status(&task.entry.run_id)?;
         self.inspect_worker(worker_id)

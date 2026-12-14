@@ -3344,6 +3344,17 @@ fn test_fleet_route_config() -> codewhale_runtime::config::Config {
     .with_legacy_root(Some("test-key".to_string()), None)
 }
 
+#[test]
+fn fleet_interrupt_changed_lease_returns_conflict() {
+    for action in ["interrupt", "stop"] {
+        let err = codewhale_engine::fleet::manager::FleetControlError::LeaseChanged {
+            worker_id: "worker".into(),
+        };
+        let response = fleet_interrupt_error(action, "worker", err.into());
+        assert_eq!(response.status, StatusCode::CONFLICT);
+    }
+}
+
 #[tokio::test]
 async fn fleet_status_runtime_api_exposes_state_and_actions() -> Result<()> {
     let root = std::env::temp_dir().join(format!("codewhale-fleet-api-{}", Uuid::new_v4()));
@@ -3510,6 +3521,19 @@ async fn fleet_status_runtime_api_exposes_state_and_actions() -> Result<()> {
         .await?;
     assert_eq!(interrupted["action"], "interrupt");
     assert_eq!(interrupted["worker"]["last_error"], "cancelled by operator");
+
+    for action in ["interrupt", "stop"] {
+        for (id, status) in [
+            (worker_id.as_str(), reqwest::StatusCode::CONFLICT),
+            ("unknown", reqwest::StatusCode::BAD_REQUEST),
+        ] {
+            let response = client
+                .post(format!("http://{addr}/v1/fleet/workers/{id}/{action}"))
+                .send()
+                .await?;
+            assert_eq!(response.status(), status, "{action} {id}");
+        }
+    }
 
     let restart_url = format!("http://{addr}/v1/fleet/workers/{worker_id}/restart");
     let guard = sub_agent_manager.read().await;

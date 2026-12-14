@@ -55,6 +55,7 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 
 ### Fixed
 
+- If a Fleet worker restarts while Codewhale is cancelling its previous attempt, the replacement keeps running. Stopping an inactive worker reports a conflict.
 - The catalog audit now respects the Z.ai default of GLM-5.3 and still detects an accidental change to that default.
 - Restarting a Fleet worker now reports a conflict if its task changed or the worker is busy, so clients can distinguish a retry from an invalid request.
 
