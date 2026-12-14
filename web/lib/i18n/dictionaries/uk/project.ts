@@ -54,7 +54,6 @@ export const project = {
   giveFeedback: "Надіслати відгук",
   seeWhereToHelp: "Знайти, чим допомогти",
   mergedInTheLastFewDays: "Об’єднано за останні кілька днів",
-  eachOfThesePullRequestsMergedUnder: "Кожну з цих змін прийнято із зазначенням автора на GitHub.",
   pickUpSomethingOpenNow: "Візьміть відкриту задачу",
   theseIssuesCarryTheHelpWantedLabel: "Ці issue зараз мають позначку help wanted на GitHub. Залиште коментар, щоб узяти задачу.",
   closedOfTotalClosed: "Закрито {closed} із {total}",

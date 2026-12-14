@@ -13,8 +13,6 @@ import { FallbackRegion } from "@/components/fallback-region";
 export const revalidate = 300;
 
 const MARKETPLACE_REPO = "https://github.com/codewhale-hq/codewhale-plugin-marketplace";
-const DSH_REPO = "https://github.com/deepseek-ai/deepseek-harness";
-const DSH_COMPAT_DOC = "https://github.com/codewhale-hq/Codewhale/blob/main/docs/DSH_PLUGIN_COMPAT.md";
 
 const AUTH_LABEL: Record<ConnectorAuth, LocalizedText> = {
   oauth: PLUGINS_COPY.authOauth,
@@ -67,18 +65,6 @@ export default async function PluginsPage({ params }: { params: Promise<{ locale
               </li>
             ))}
           </ul>
-          <div className="stack mt-4">
-            <p>
-              {t(PLUGINS_COPY.originBefore)}
-              <Link href={DSH_REPO} className="link">{t(PLUGINS_COPY.originName)}</Link>
-              {t(PLUGINS_COPY.originAfter)}
-            </p>
-            <p className="section-scope">{t(PLUGINS_COPY.dshStatus)}</p>
-            <Link href={DSH_COMPAT_DOC} className="section-link">
-              {t(PLUGINS_COPY.dshLink)}
-              <Icon name="external" className="icon" />
-            </Link>
-          </div>
         </Section>
 
         <Section id="plugins-desktop" title={t(PLUGINS_COPY.desktopTitle)} scope={t(PLUGINS_COPY.desktopLead)}>
@@ -120,7 +106,6 @@ export default async function PluginsPage({ params }: { params: Promise<{ locale
           <pre tabIndex={0} className="code-block mt-4">{connectorCommands}</pre>
           <div className="stack mt-4">
             <p className="section-scope">{t(PLUGINS_COPY.connectorsNote)}</p>
-            <p className="section-scope">{t(PLUGINS_COPY.connectorsGoogle)}</p>
             <Link href={`/${locale}/docs/mcp`} className="section-link">
               {t(PLUGINS_COPY.connectorsLink)}
               <Icon name="arrow-right" className="icon icon-flip" />
@@ -169,7 +154,6 @@ export default async function PluginsPage({ params }: { params: Promise<{ locale
               </li>
             ))}
           </ol>
-          <p className="section-scope mt-4">{t(PLUGINS_COPY.safeHashes)}</p>
           <p className="section-scope mt-4">{t(PLUGINS_COPY.sourcesLead)}</p>
           <pre tabIndex={0} className="code-block mt-2">{PLUGIN_SOURCES}</pre>
         </Section>

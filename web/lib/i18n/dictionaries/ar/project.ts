@@ -54,7 +54,6 @@ export const project = {
   giveFeedback: "أرسل ملاحظاتك",
   seeWhereToHelp: "اعرف أين يمكنك المساعدة",
   mergedInTheLastFewDays: "دُمج خلال الأيام القليلة الماضية",
-  eachOfThesePullRequestsMergedUnder: "وصل كل تغيير من هذه التغييرات مع نسبته إلى صاحبه على GitHub.",
   pickUpSomethingOpenNow: "اختر مهمة مفتوحة الآن",
   theseIssuesCarryTheHelpWantedLabel: "تحمل هذه المسائل حاليًا وسم help wanted على GitHub. ويمكنك التعليق لتتولى إحداها.",
   closedOfTotalClosed: "أُغلق {closed} من {total}",

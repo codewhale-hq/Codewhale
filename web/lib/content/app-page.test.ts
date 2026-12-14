@@ -11,7 +11,7 @@ function strings(value: unknown): string[] {
 }
 
 describe("/app copy", () => {
-  const text = strings([APP_COPY, AVAILABILITY_ROWS.filter((row) => row.pages.includes("app"))]).join("\n");
+  const text = strings([APP_COPY, AVAILABILITY_ROWS.filter((row) => row.id === "desktop")]).join("\n");
 
   it("offers no download and never links the hosted app", () => {
     expect(text).not.toMatch(/downloads\.codewhale\.net|app\.codewhale\.net/);
@@ -21,11 +21,6 @@ describe("/app copy", () => {
   it("names no price, plan, hours, date or UI toolkit", () => {
     expect(text).not.toMatch(/\$\d|per month|hours|GPUI|figma/i);
     expect(text).not.toMatch(/\bplans?\b|pricing/);
-  });
-
-  it("shows the four required surfaces plus the terminal and local browser", () => {
-    const ids = AVAILABILITY_ROWS.filter((row) => row.pages.includes("app")).map((row) => row.id);
-    expect(ids).toEqual(["terminal", "local-browser", "hosted-web", "desktop", "phone"]);
   });
 
   it("pairs every capture with alt text, under one caption and a scope that names the build and the model", () => {

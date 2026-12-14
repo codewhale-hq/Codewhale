@@ -40,6 +40,10 @@ record to that. Without a desktop release record, the page is the
 terminal-first page: the version B subhead, the terminal section 6 body, and no
 desktop words or download links.
 
+The page shows the installer and the desktop screenshot once. Section
+6 closes with two links, to the desktop downloads and the terminal installer, and
+does not repeat the install box.
+
 ## The belief
 
 The model you use is usually someone else's. You rent it, and it changes under

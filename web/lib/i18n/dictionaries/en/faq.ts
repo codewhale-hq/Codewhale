@@ -14,7 +14,7 @@ export const faq: FaqDict = {
   title: "Frequently asked questions",
   titleAside: "常见问题",
   titleAsideLang: "zh",
-  lead: "Each answer cites its sources: code, docs, release notes, or GitHub issues. If your question is missing, open an issue on GitHub.",
+  lead: "If your question is missing, open an issue on GitHub.",
   notCovered: "Didn't find your question?",
   openIssue: "Open an issue",
   searchPlaceholder: "Search the FAQ",
@@ -23,7 +23,6 @@ export const faq: FaqDict = {
   searchMatches: "{matched} of {total} questions match \"{query}\"",
   searchNoMatches: "No questions match \"{query}\"",
   answerClassName: "",
-  sourcesLabel: "Sources",
   noResultsTitle: "No results found",
   noResultsBody: "Try a different keyword.",
 };

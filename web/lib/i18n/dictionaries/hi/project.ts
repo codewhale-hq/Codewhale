@@ -54,7 +54,6 @@ export const project = {
   giveFeedback: "प्रतिक्रिया दें",
   seeWhereToHelp: "मदद का काम देखें",
   mergedInTheLastFewDays: "पिछले कुछ दिनों में मर्ज हुए बदलाव",
-  eachOfThesePullRequestsMergedUnder: "इनमें से हर बदलाव अपने लेखक के GitHub श्रेय के साथ शामिल हुआ।",
   pickUpSomethingOpenNow: "अभी खुला काम चुनें",
   theseIssuesCarryTheHelpWantedLabel: "इन issue पर अभी GitHub में help wanted लेबल है। इन्हें लेने के लिए टिप्पणी करें।",
   closedOfTotalClosed: "{total} में से {closed} बंद",

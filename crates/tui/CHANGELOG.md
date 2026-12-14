@@ -21,6 +21,7 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 
 ### Changed
 
+- The website says each thing once. The home, desktop app, plugins, models, Computer Use, Contribute, docs and FAQ pages drop repeated sections, source lists and entries about unreleased features.
 - The website’s home and Contribute pages refresh their GitHub stars, merged pull requests and milestones every six hours and on each deploy. They hide merged work when its data is more than a week old.
 - The CLI preserves a provider’s literal `Auto` model name across route changes, resume and replay. Ollama discovery avoids duplicate probes.
 - The website’s desktop app page now opens with the app and the download for your computer, shows each part of the app at a size you can read, and lists each download file with its checksum. The install page uses the same download list.
@@ -28,6 +29,7 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 
 ### Fixed
 
+- The Computer Use page now says that some actions on Windows and Linux use your real mouse and keyboard. In 16 languages it also no longer says the plugin supports only Mac, and it gives the Windows setup steps.
 - The website still reads public GitHub data when GitHub rejects its access token.
 - On a phone, the website’s home page now shows a close-up of the desktop app asking to run a command, where it used to show the whole window too small to read.
 - The Android archive now installs both commands in Termux when Android blocks hard links. The installer keeps existing files intact if another process creates them during installation ([#7756](https://github.com/codewhale-hq/Codewhale/issues/7756)).

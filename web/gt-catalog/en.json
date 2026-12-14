@@ -55,7 +55,6 @@
     "giveFeedback": "Give feedback",
     "seeWhereToHelp": "See where to help",
     "mergedInTheLastFewDays": "Merged in the last few days",
-    "eachOfThesePullRequestsMergedUnder": "Each of these changes landed with its author's GitHub credit.",
     "pickUpSomethingOpenNow": "Pick up something open now",
     "theseIssuesCarryTheHelpWantedLabel": "These issues carry the help wanted label on GitHub right now, and you can comment on one to claim it.",
     "closedOfTotalClosed": "{closed} of {total} closed",
@@ -442,7 +441,6 @@
     "topicsHeading": "By topic",
     "webGuideTag": "Web guide",
     "sourceDocTag": "Source doc",
-    "sourceDetails": "Details",
     "emptyTitle": "No matching entry",
     "emptyBody": "Try a different word — searches match English and Chinese — or browse the complete docs directory on GitHub.",
     "emptyCta": "GitHub docs directory ↗",
@@ -2733,9 +2731,9 @@
   },
   "computer-use": {
     "metaTitle": "Computer Use · macOS & Windows · Codewhale",
-    "metaDescription": "Let an agent work in macOS and Windows apps while you keep using your computer. Download the Computer Use helper or use it built into Codewhale Desktop.",
+    "metaDescription": "Let your agent work in macOS and Windows apps. On a Mac, you can keep using the computer while it works. Download the helper, or use it built into Codewhale Desktop.",
     "title": "Computer Use",
-    "lead": "Let your agent work in macOS and Windows apps while you keep using your computer.",
+    "lead": "Let your agent work in macOS and Windows apps. On a Mac, you can keep using the computer while it works.",
     "publisher": "By Codewhale",
     "download": "Download for Mac",
     "downloadZip": "ZIP archive (used by the in-app updater)",
@@ -2753,26 +2751,26 @@
     "steps": [
       {
         "title": "Install the helper",
-        "body": "On macOS, open the disk image, drag Codewhale Computer Use into Applications, and launch it from Applications. On Windows, extract the x64 preview ZIP and launch Codewhale Computer Use.exe (or use the built-in Computer Use toggle inside Codewhale Desktop)."
+        "body": "On macOS, open the disk image, drag Codewhale Computer Use into Applications, and launch it from Applications. On Windows, extract the x64 preview ZIP and launch Codewhale Computer Use.exe."
       },
       {
         "title": "Review permissions",
-        "body": "On macOS, use the setup buttons to grant Accessibility and Screen Recording in System Settings. On Windows, no extra OS permissions are required beyond standard desktop access; use the tray Control Panel or Mini preview to monitor and control sessions."
+        "body": "On macOS, use the setup buttons to grant Accessibility and Screen Recording in System Settings. Windows needs no extra permissions."
       },
       {
         "title": "Connect your agent",
-        "body": "Choose the macOS or Windows MCP setup command below. Compatible MCP Apps hosts (including Codewhale Desktop and codewhale web) automatically render the live container viewport in chat and the side panel with Bring to front, Background, Pause, Live, Refresh, and Stop controls."
+        "body": "Choose the macOS or Windows MCP setup command below."
       }
     ],
     "controlsTitle": "Stay in control",
-    "controlsBody": "Standard mode runs in the background without per-app prompts. Apps you deny stay off limits; Pause suspends computer use and Stop computer use ends current sessions, while strict approval remains optional. Published releases ship window-scoped ScreenCaptureKit sharing and virtual display parking on macOS, PrintWindow background window capture and UIA accessibility on Windows 11, and the live MCP App viewport across both platforms.",
+    "controlsBody": "Standard mode runs without per-app prompts. Apps you deny stay off limits; Pause suspends computer use and Stop computer use ends current sessions, while strict approval remains optional.",
     "updateTitle": "Updates when you choose",
-    "updateBody": "On macOS, choose Check for updates from the app to verify the download, Codewhale signature, and Apple notarization before replacing the bundle (keeping the previous copy for recovery). On Windows, download the latest x64 preview archive and verify its SHA-256 checksum.",
+    "updateBody": "On macOS, choose Check for updates in the app. It verifies the download, the Codewhale signature and Apple notarization before it installs, and keeps the previous copy. On Windows, download the latest ZIP and check its SHA-256 checksum.",
     "help": "Setup and troubleshooting",
     "notes": "Release notes",
     "demo": "See the background check",
     "source": "View on GitHub",
-    "platforms": "Published releases include the notarized universal macOS app and an unsigned Windows 11 x64 preview with full native desktop parity (PrintWindow background capture, UIA controls, paced Win11 input, and live MCP App viewport), and the marketplace plugin supports both macOS and Windows. Linux remains available via experimental source or Docker setup.",
+    "platforms": "The macOS app is notarized. The Windows 11 x64 preview is unsigned. Linux is experimental, from source or Docker. On Windows and Linux, some actions use your real mouse and keyboard.",
     "connectTitle": "Connect Codewhale",
     "connectVersion": "Codewhale 0.10.2 includes an older Computer Use plugin. Installing the catalog entry does not upgrade it. Use the installed desktop helper directly over MCP.",
     "connectLimit": "Direct MCP adds tools without plugin skills. Do not use it alongside an older built-in plugin; if that plugin is enabled, run /plugin disable computer-use first.",

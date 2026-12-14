@@ -54,7 +54,6 @@ export const project = {
   giveFeedback: "Kirim masukan",
   seeWhereToHelp: "Cari tempat membantu",
   mergedInTheLastFewDays: "Digabungkan dalam beberapa hari terakhir",
-  eachOfThesePullRequestsMergedUnder: "Setiap perubahan ini masuk dengan kredit GitHub untuk penulisnya.",
   pickUpSomethingOpenNow: "Ambil pekerjaan yang terbuka sekarang",
   theseIssuesCarryTheHelpWantedLabel: "Issue ini saat ini berlabel help wanted di GitHub. Anda dapat berkomentar untuk mengambilnya.",
   closedOfTotalClosed: "{closed} dari {total} ditutup",

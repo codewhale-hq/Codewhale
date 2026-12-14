@@ -25,9 +25,7 @@ import { EmptyState } from "./surface-state";
 /*  Helpers                                                            */
 /* ------------------------------------------------------------------ */
 
-function topicSources(topic: DocTopic): string[] {
-  return Array.isArray(topic.repoSource) ? topic.repoSource : [topic.repoSource];
-}
+const FEATURED_TASKS = 8;
 
 function highlight(text: string, query: string): React.ReactNode {
   // Index arithmetic lives in search-utils: lowercasing can change a
@@ -66,7 +64,6 @@ function TopicRow({
   query,
   webGuideTag,
   sourceDocTag,
-  sourceDetails,
   onSelect,
 }: {
   topic: DocTopic;
@@ -74,16 +71,11 @@ function TopicRow({
   query: string;
   webGuideTag: string;
   sourceDocTag: string;
-  sourceDetails: string;
   onSelect?: () => void;
 }) {
   const href = docTopicHref(topic, locale);
   const isExternal = docTopicIsExternal(topic);
-  const sources = topicSources(topic);
 
-  // The row is a link; its provenance (the repository files the entry is
-  // written from) sits beside it behind a disclosure, so it is there for
-  // maintainers without crowding the index.
   return (
     <div className="docs-topic-item">
       <Link
@@ -102,17 +94,6 @@ function TopicRow({
         </div>
         <span className="docs-topic-arrow" aria-hidden="true">{isExternal ? "↗" : "→"}</span>
       </Link>
-      <details className="docs-topic-details">
-        <summary>{sourceDetails}</summary>
-        <p className="docs-topic-source">
-          {sources.map((s, i) => (
-            <span key={s}>
-              {i > 0 && ", "}
-              <code>{highlight(s, query)}</code>
-            </span>
-          ))}
-        </p>
-      </details>
     </div>
   );
 }
@@ -334,11 +315,11 @@ export function DocsSearch({ locale, compact = false }: { locale: string; compac
             <section id="tasks" className="docs-result-group docs-task-group">
               <div className="docs-result-heading">
                 <h2>{t.tasksHeading}</h2>
-                <span>{filteredTasks.length}</span>
+                {hasQuery ? <span>{filteredTasks.length}</span> : null}
               </div>
               {!hasQuery && <p className="docs-result-lead">{t.tasksLead}</p>}
               <div className="docs-topic-list">
-                {filteredTasks.map((task) => (
+                {(hasQuery ? filteredTasks : filteredTasks.slice(0, FEATURED_TASKS)).map((task) => (
                   <TaskRow key={task.id} task={task} locale={locale} query={query} onSelect={hasQuery ? selectSearchResult : undefined} />
                 ))}
               </div>
@@ -351,14 +332,14 @@ export function DocsSearch({ locale, compact = false }: { locale: string; compac
               {!hasQuery && (
                 <div className="docs-result-heading docs-result-heading-topics">
                   <h2>{t.topicsHeading}</h2>
-                  <span>{filteredTopics.length}</span>
+                  {hasQuery ? <span>{filteredTopics.length}</span> : null}
                 </div>
               )}
               {[...grouped.entries()].map(([category, topics]) => (
                 <section key={category} id={category} className="docs-result-group">
                   <div className="docs-result-heading">
                     <h3>{pickText(DOC_CATEGORY_LABELS[category], locale)}</h3>
-                    <span>{topics.length}</span>
+                    {hasQuery ? <span>{topics.length}</span> : null}
                   </div>
                   <div className="docs-topic-list">
                     {topics.map((topic) => (
@@ -369,7 +350,6 @@ export function DocsSearch({ locale, compact = false }: { locale: string; compac
                         query={query}
                         webGuideTag={t.webGuideTag}
                         sourceDocTag={t.sourceDocTag}
-                        sourceDetails={t.sourceDetails}
                       onSelect={hasQuery ? selectSearchResult : undefined}
                       />
                     ))}

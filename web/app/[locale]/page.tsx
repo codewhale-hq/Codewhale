@@ -48,7 +48,7 @@ const SESSION_OPENS_ON = 3;
 const PROVIDER_ROWS = [7, 17] as const;
 const RECEIPT_ROWS_WIDE = [17, 37] as const;
 const RECEIPT_ROWS_NARROW = [11, 34] as const;
-const MERGED_ROWS = 8;
+const MERGED_ROWS = 4;
 const AGENT_ROLES = [
   { name: "explore", text: "agentRoleExplore" },
   { name: "implement", text: "agentRoleImplement" },
@@ -121,10 +121,7 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
   }));
 
   const desktopState = surfaceState("desktop");
-  const cloudState = surfaceState("cloud-computers");
   const desktopStateLabel = stateLabel(desktopState, locale);
-  const cloudStateLabel = stateLabel(cloudState, locale);
-  const desktopPart = parts.find((part) => part.id === "desktop");
   const released = releaseView(facts);
   const counted = (key: string, forms: HomeDict["factModels"], n: number, href: string): Fact => {
     const number = numbers.format(n);
@@ -184,9 +181,9 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
     preferTerminal: d.heroPreferTerminal,
     archName: DESKTOP_ARCH_NAME,
   };
-  const install = (id: string) =>
+  const install =
     desktopFirst ? (
-      <HeroGetStarted id={id} locale={locale} downloads={macDownloads} linux={linux} text={getStartedText} terminal={terminalBox} />
+      <HeroGetStarted id="home-hero-get-started" locale={locale} downloads={macDownloads} linux={linux} text={getStartedText} terminal={terminalBox} />
     ) : (
       <HeroTerminalBox locale={locale} {...terminalBox} />
     );
@@ -250,19 +247,7 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
             <span className="home-title-lead">{d.heroTitleLead}</span> <span className="home-title-answer">{titleAnswer}</span>
           </h1>
           <p className="home-subhead">{brand(desktopFirst ? d.heroIntro : d.heroIntroTerminal)}</p>
-          {install("home-hero-get-started")}
-          <p className="home-version" aria-label={d.sectionDirectionHeading}>
-            {desktopFirst ? null : (
-              <Link href={`/${locale}/app`} className="home-version-link">
-                <Status tone={STATE_TONE[desktopState]}>
-                  {d.mapDesktop}: {desktopStateLabel}
-                </Status>
-              </Link>
-            )}
-            <Status tone={STATE_TONE[cloudState]}>
-              {d.mapCloud}: {cloudStateLabel}
-            </Status>
-          </p>
+          {install}
         </div>
         <div className="home-hero-shot">{heroShot}</div>
         {factRow}
@@ -335,16 +320,7 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
           <p className="home-body"><InlineCode text={d.sectionDirectionBody} /></p>
         </div>
         <RouteMap parts={parts} engine={d.mapHeading} label={d.sectionDirectionHeading} locale={locale} />
-        <figure className="home-desktop">
-          <div className="figure-frame home-desktop-frame">
-            <DesktopShot id="approval" narrow="approval-steps" alt={d.directionShotAlt} sizes="(max-width: 64rem) 100vw, 64rem" />
-          </div>
-          <figcaption className="home-desktop-caption">
-            {desktopPart ? <Status tone={STATE_TONE[desktopState]}>{desktopPart.name}: {desktopPart.stateWord}</Status> : null}
-            <span className="home-caption">{d.directionShotCaption}</span>
-            <Link href={`/${locale}/app`} className="link">{d.directionShotLink}</Link>
-          </figcaption>
-        </figure>
+        {desktopState === "released" ? null : desktopPreview}
       </section>
 
       <div className="home-sections">
@@ -387,7 +363,10 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
             <h2 id="home-start" className="home-h2">{d.sectionStartHeading}</h2>
             <p className="home-body"><InlineCode text={desktopFirst ? d.sectionStartBody : d.terminalStartBody} /></p>
           </div>
-          {install("home-start-get-started")}
+          <div className="actions home-start-actions">
+            {desktopFirst ? <Link href={`/${locale}/app#download`} className="btn btn-primary btn-lg">{d.heroDesktopLink}</Link> : null}
+            <Link href={`/${locale}/install${desktopFirst ? "#terminal" : ""}`} className={`btn btn-lg ${desktopFirst ? "btn-secondary" : "btn-primary"}`}>{d.installTerminalTitle}</Link>
+          </div>
         </div>
       </section>
     </div>

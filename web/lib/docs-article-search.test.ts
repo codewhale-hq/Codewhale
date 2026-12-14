@@ -55,7 +55,7 @@ describe("article section search", () => {
         ["winget install --id", desktopFirst ? "/install#terminal" : "/install#install-overview"],
         ...(desktopFirst ? [[INSTALL_COPY.desktopStep5[locale], "/install#desktop"]] : []),
         ["codewhale --version", "/install#install-verify"],
-        ["DEEPSEEK_API_KEY", "/models#models-setup"],
+        ["DEEPSEEK_API_KEY", "/models#providers-title"],
         ["/plugin trust <name>", "/plugins#safe-title"],
         ["extension_host", "/plugins#reference-title"],
         [".codewhale/constitution.json", "/constitution#constitution-rank"],

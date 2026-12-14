@@ -136,8 +136,6 @@ function getCustomDocSearchSections(locale: string): DocSearchSection[] {
     section("/models", "models-setup", modelTitle, t(MODELS_COPY.setupTitle), [
       t(MODELS_COPY.setupLead), t(MODELS_COPY.providerDocs),
       ...MODELS_COPY.steps.flatMap(step => [t(step.title), t(step.detail).replaceAll("`", "")]),
-      t(MODELS_COPY.routeDeepseekTitle), t(MODELS_COPY.routeDeepseekBody), "DEEPSEEK_API_KEY",
-      t(MODELS_COPY.routeFirstPartyTitle), t(MODELS_COPY.routeFirstPartyBody),
       t(MODELS_COPY.routeCompatTitle), t(MODELS_COPY.routeCompatBody), t(MODELS_COPY.routeCompatConfig).replaceAll("`", ""),
     ]),
     section("/models", "models-title", modelTitle, t(MODELS_COPY.modelsTitle), [
@@ -154,21 +152,20 @@ function getCustomDocSearchSections(locale: string): DocSearchSection[] {
     ]),
     section("/plugins", "kinds-title", pluginTitle, t(PLUGINS_COPY.kindsTitle), [
       ...PLUGIN_KINDS.flatMap(kind => [t(kind.title), t(kind.detail)]),
-      t(PLUGINS_COPY.originBefore) + t(PLUGINS_COPY.originName) + t(PLUGINS_COPY.originAfter), t(PLUGINS_COPY.dshStatus), t(PLUGINS_COPY.dshLink),
     ]),
     ...(pluginsComingApplies(runtimeCapabilityContext(BUILD_FACTS).release) ? [section("/plugins", "coming-title", pluginTitle, t(PLUGINS_COPY.comingTitle), [
       t(PLUGINS_COPY.comingLead), ...PLUGINS_COMING.flatMap(item => [t(item.title), t(item.detail)]),
     ])] : []),
     section("/plugins", "connectors-title", pluginTitle, t(PLUGINS_COPY.connectorsTitle), [
       t(PLUGINS_COPY.connectorsLead), ...CONNECTORS.map(connector => connector.name), t(PLUGINS_COPY.connectorsNote),
-      t(PLUGINS_COPY.connectorsGoogle), t(PLUGINS_COPY.connectorsLink),
+      t(PLUGINS_COPY.connectorsLink),
     ]),
     section("/plugins", "catalog-title", pluginTitle, t(PLUGINS_COPY.catalogTitle), [
       t(PLUGINS_COPY.catalogLead), ...CATALOG_FEATURED.flatMap(entry => [entry.title, t(entry.detail), `/plugin marketplace install codewhale ${entry.name}`]),
     ]),
     section("/plugins", "safe-title", pluginTitle, t(PLUGINS_COPY.safeTitle), [
       t(PLUGINS_COPY.safeLead), ...PLUGINS_COPY.safeSteps.flatMap(step => [t(step.title), step.command, t(step.detail)]),
-      t(PLUGINS_COPY.safeHashes), t(PLUGINS_COPY.sourcesLead), PLUGIN_SOURCES,
+      t(PLUGINS_COPY.sourcesLead), PLUGIN_SOURCES,
     ]),
     section("/plugins", "reference-title", pluginTitle, t(PLUGINS_COPY.referenceTitle), [
       ...PLUGIN_COMMANDS, ...PLUGIN_COMPATIBILITY.flatMap(format => [t(format.title), t(format.detail)]),

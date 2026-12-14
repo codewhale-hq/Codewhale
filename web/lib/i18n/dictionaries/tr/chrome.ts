@@ -82,7 +82,7 @@ export const chrome: ChromeDict = {
   downloadVersion: "Sürüm {version}",
   downloadSize: "Boyut {size}",
   downloadChecksum: "SHA-256 sağlama toplamı",
-  downloadSigned: "İmzalı ve noter onaylı",
+  downloadSigned: "İmzalı ve notarize edilmiş",
   downloadLinux: "Linux",
   downloadAptTitle: "apt ile kur",
   downloadAptTrust: "apt deposu Codewhale'in anahtarıyla imzalanır ve güncellemeler apt ile kurulur.",

@@ -54,7 +54,6 @@ export const project = {
   giveFeedback: "Gửi phản hồi",
   seeWhereToHelp: "Tìm việc để giúp",
   mergedInTheLastFewDays: "Được hợp nhất trong vài ngày qua",
-  eachOfThesePullRequestsMergedUnder: "Mỗi thay đổi này được đưa vào kèm ghi công cho tác giả trên GitHub.",
   pickUpSomethingOpenNow: "Nhận một việc đang mở",
   theseIssuesCarryTheHelpWantedLabel: "Những issue này hiện có nhãn help wanted trên GitHub. Bạn có thể bình luận để nhận việc.",
   closedOfTotalClosed: "Đã đóng {closed} trên {total}",

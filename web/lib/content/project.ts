@@ -122,7 +122,6 @@ export const PROJECT_COPY = {
   loopHelp: projectText("seeWhereToHelp"),
 
   mergedPageHeading: projectText("mergedInTheLastFewDays"),
-  mergedPageScope: projectText("eachOfThesePullRequestsMergedUnder"),
   openNowHeading: projectText("pickUpSomethingOpenNow"),
   openNowScope: projectText("theseIssuesCarryTheHelpWantedLabel"),
   milestoneProgress: projectText("closedOfTotalClosed"),

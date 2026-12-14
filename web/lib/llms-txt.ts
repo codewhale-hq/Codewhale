@@ -73,7 +73,7 @@ const EXTRA_PAGES: readonly { path: string; title: string; description: string }
 
 function appPage(surface: SurfaceContext): string {
   const state = (id: "desktop" | "hosted-web") => stateLabel(surfaceState(id, surface), "en");
-  return `- [Desktop and browser apps](${SITE_URL}/en/app): ${APP_COPY.surfaces.desktop.en}: ${state("desktop")}. ${APP_COPY.surfaces.browser.en}: ${state("hosted-web")}.`;
+  return `- [Desktop app](${SITE_URL}/en/app): ${APP_COPY.surfaces.desktop.en}: ${state("desktop")}. ${APP_COPY.surfaces.browser.en}: ${state("hosted-web")}.`;
 }
 
 function installLines(facts: RepoFacts): string[] {

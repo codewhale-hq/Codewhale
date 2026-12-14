@@ -319,8 +319,6 @@ export interface DocsShellDict {
   webGuideTag: string;
   /** Row tag for a GitHub source document. */
   sourceDocTag: string;
-  /** Per-row disclosure that reveals the repository files a topic comes from. */
-  sourceDetails: string;
   emptyTitle: string;
   emptyBody: string;
   emptyCta: string;
@@ -550,7 +548,6 @@ export interface FaqDict {
   searchNoMatches: string;
   /** Extra classes on each answer. Empty in both locales today: CJK leading lives in `.prose` (primitives.css). */
   answerClassName: string;
-  sourcesLabel: string;
   noResultsTitle: string;
   noResultsBody: string;
 }

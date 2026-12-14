@@ -108,7 +108,7 @@ const EN: DocsPageDict = {
       id: "sign-out",
       title: "Sign out",
       blocks: [
-        { p: "Desktop and the terminal share the account session for the same local profile and service. Signing out ends that shared session." },
+        { p: "Desktop and the terminal share the account session for the same local profile and service. Signing out ends that shared session. Your folders, conversations and model keys stay on this computer." },
         {
           rows: [
             ["Desktop app", "Press Sign out in Settings, Account, or press your name at the bottom of the sidebar and choose Sign out."],
@@ -291,7 +291,7 @@ const ZH: DocsPageDict = {
       id: "sign-out",
       title: "退出登录",
       blocks: [
-        { p: "桌面应用和终端在使用同一台电脑上的相同配置档和服务时共享账户会话。退出登录会结束该共享会话。" },
+        { p: "桌面应用和终端在使用同一台电脑上的相同配置档和服务时共享账户会话。退出登录会结束该共享会话。你的文件夹、对话和模型密钥仍保留在这台电脑上。" },
         {
           rows: [
             ["桌面应用", "在设置的账户页点击退出登录，或点击侧边栏底部你的名字并选择退出登录。"],

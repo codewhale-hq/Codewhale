@@ -82,7 +82,7 @@ export const chrome: ChromeDict = {
   downloadVersion: "Wersja {version}",
   downloadSize: "Rozmiar {size}",
   downloadChecksum: "Suma kontrolna SHA-256",
-  downloadSigned: "Podpisano i poświadczono notarialnie",
+  downloadSigned: "Podpisano i notaryzowano",
   downloadLinux: "Linux",
   downloadAptTitle: "Zainstaluj przez apt",
   downloadAptTrust: "Repozytorium apt jest podpisane kluczem Codewhale, a aktualizacje instalują się przez apt.",

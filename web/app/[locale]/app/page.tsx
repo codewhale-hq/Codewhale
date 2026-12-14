@@ -5,7 +5,6 @@ import { DesktopHeroDownload } from "@/components/desktop-hero-download";
 import { DesktopShot, desktopShotPointWidth } from "@/components/desktop-shot";
 import { FallbackRegion } from "@/components/fallback-region";
 import { Icon } from "@/components/icon";
-import { InlineCode } from "@/components/route/inline-code";
 import { Status } from "@/components/status-badge";
 import { AVAILABILITY_ROWS, describeRow } from "@/lib/content/availability";
 import { APP_COPY, appHeaderCopy } from "@/lib/content/app-page";
@@ -31,8 +30,7 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
  * leads with the app and the download for the reader's computer, then shows
  * what the app does, the downloads and the first task. Without one it says
  * where the app stands and points to the terminal. Copy lives in
- * lib/content/app-page.ts and the surface table in lib/content/availability.ts,
- * which /product reads too.
+ * lib/content/app-page.ts.
  */
 export default async function AppPage({ params }: { params: Promise<{ locale: string }> }) {
   const { locale } = await params;
@@ -41,8 +39,7 @@ export default async function AppPage({ params }: { params: Promise<{ locale: st
   const chrome = getChrome(copyLocale);
   const home = getHome(copyLocale);
   const header = appHeaderCopy(locale);
-  const rows = AVAILABILITY_ROWS.filter((row) => row.pages.includes("app"));
-  const desktopRow = rows.find((row) => row.id === "desktop");
+  const desktopRow = AVAILABILITY_ROWS.find((row) => row.id === "desktop");
   const desktop = desktopRow ? describeRow(desktopRow, copyLocale) : null;
   const downloads = desktop?.downloads ?? [];
   const linux = desktop?.linux ?? null;
@@ -160,7 +157,6 @@ export default async function AppPage({ params }: { params: Promise<{ locale: st
                 <h2 className="dapp-h2" id="download-title">
                   {t(APP_COPY.downloadHeading)}
                 </h2>
-                <p className="dapp-body">{t(APP_COPY.downloadScope)}</p>
               </div>
               <DesktopDownloads
                 downloads={downloads}
@@ -169,7 +165,7 @@ export default async function AppPage({ params }: { params: Promise<{ locale: st
                 linuxId="download-linux"
                 footer={
                   <>
-                    <p>{home.heroWindowsNote}</p>
+                    <p>{home.heroWindowsNote} {desktopRow?.releaseNote ? t(desktopRow.releaseNote) : null}</p>
                     <Link href={terminalHref} className="section-link">
                       {home.installTerminalTitle}
                       <Icon name="arrow-right" className="icon icon-flip" />
@@ -213,77 +209,20 @@ export default async function AppPage({ params }: { params: Promise<{ locale: st
             ))}
           </div>
           <p className="dapp-note">
-            {t(APP_COPY.signInNote)}{" "}
             <Link href={`/${locale}/docs/account`} className="link">
               {t(APP_COPY.actions.signIn)}
             </Link>
           </p>
         </section>
 
-        <section className="dapp-section" aria-labelledby="app-runs">
-          <div className="dapp-section-head">
-            <h2 className="dapp-h2" id="app-runs">
-              {t(APP_COPY.runsHeading)}
+        {released ? null : (
+          <section className="dapp-section dapp-close" aria-labelledby="app-start">
+            <h2 className="dapp-h2" id="app-start">
+              {t(APP_COPY.closingTitle)}
             </h2>
-          </div>
-          <div className="data-table-wrap">
-            <table className="data-table app-table">
-              <thead>
-                <tr>
-                  <th scope="col">{t(APP_COPY.runsSurface)}</th>
-                  <th scope="col">{t(APP_COPY.runsState)}</th>
-                  <th scope="col">{t(APP_COPY.runsDetail)}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((row) => {
-                  const view = describeRow(row, copyLocale);
-                  return (
-                    <tr key={row.id}>
-                      <th scope="row">{t(row.surface)}</th>
-                      <td>
-                        <Status tone={view.tone}>{view.status}</Status>
-                      </td>
-                      <td>
-                        {view.detail}
-                        {view.link && row.href && row.linkLabel ? (
-                          <>
-                            {" "}
-                            <Link href={`/${locale}${row.href}`} className="link">
-                              {t(row.linkLabel)}
-                            </Link>
-                          </>
-                        ) : null}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-        <section className="dapp-section dapp-close" aria-labelledby="app-start">
-          <h2 className="dapp-h2" id="app-start">
-            {t(released ? APP_COPY.closingDesktopTitle : APP_COPY.closingTitle)}
-          </h2>
-          <p className="dapp-body">
-            <InlineCode text={t(released ? APP_COPY.closingDesktopBody : APP_COPY.closingBody)} />
-          </p>
-          <div className="actions dapp-actions">
-            <Link href={released ? terminalHref : `/${locale}/install`} className={`btn btn-lg ${released ? "btn-secondary" : "btn-primary"}`}>
-              {released ? home.installTerminalTitle : t(APP_COPY.actions.install)}
-            </Link>
-            <Link href={`/${locale}${APP_COPY.guidePath}`} className={released ? "dapp-more" : "btn btn-secondary btn-lg"}>
-              {t(released ? APP_COPY.actions.web : APP_COPY.actions.guide)}
-            </Link>
-            {released ? (
-              <Link href={`/${locale}/docs/account`} className="dapp-more">
-                {t(APP_COPY.actions.signIn)}
-              </Link>
-            ) : null}
-          </div>
-        </section>
+            <p className="dapp-body">{t(APP_COPY.closingBody)}</p>
+          </section>
+        )}
       </div>
     </FallbackRegion>
   );

@@ -245,24 +245,6 @@
   border-bottom: 1px solid var(--hairline);
 }
 .docs-topic-item > .docs-topic-row { border-bottom: 0; }
-.docs-topic-details { padding-block: 1rem; }
-.docs-topic-details > summary {
-  color: var(--ink-mute);
-  font-size: 0.75rem;
-  cursor: pointer;
-  border-radius: var(--radius-control);
-}
-.docs-topic-details > summary:hover { color: var(--ink); }
-.docs-topic-details { max-width: 15rem; text-align: end; }
-.docs-topic-source {
-  margin-top: 0.4rem;
-  color: var(--ink-mute);
-  font-size: 0.75rem;
-  line-height: 1.6;
-  overflow-wrap: anywhere;
-}
-.docs-topic-source code { font-family: var(--font-mono); }
-
 .docs-source-note {
   margin-top: 2.5rem;
   padding-top: 1.25rem;

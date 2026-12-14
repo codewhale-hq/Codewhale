@@ -43,10 +43,6 @@ export const MODELS_COPY = {
       detail: { en: "Run `/provider` or `/model` again when the task changes. Your session stays open.", zh: "任务变化时再次运行 `/provider` 或 `/model`，会话保持不变。" },
     },
   ],
-  routeDeepseekTitle: { en: "DeepSeek (default)", zh: "DeepSeek（默认）" },
-  routeDeepseekBody: { en: "Save a DeepSeek key and start working. The default model is {model}.", zh: "保存 DeepSeek 密钥即可开始工作，默认模型为 {model}。" },
-  routeFirstPartyTitle: { en: "Anthropic, OpenAI, Google and more", zh: "Anthropic、OpenAI、Google 等" },
-  routeFirstPartyBody: { en: "Each provider reads its own credential setting.", zh: "每家提供商读取各自的凭据设置。" },
   routeCompatTitle: { en: "Any OpenAI-compatible endpoint", zh: "任何兼容 OpenAI 的端点" },
   routeCompatBody: { en: "Point Codewhale at any gateway or self-hosted server that speaks the OpenAI Chat Completions API, such as OrcaRouter or llama.cpp.", zh: "让 Codewhale 指向任何支持 OpenAI Chat Completions API 的网关或自托管服务，例如 OrcaRouter 或 llama.cpp。" },
   routeCompatConfig: { en: "Add a `[providers.<name>]` table to config.toml with `kind = \"openai-compatible\"` and its `base_url`, then select it with `provider = \"<name>\"`.", zh: "在 config.toml 中添加 `[providers.<name>]` 表，设置 `kind = \"openai-compatible\"` 与 `base_url`，再用 `provider = \"<name>\"` 选中它。" },
@@ -72,13 +68,6 @@ export const MODELS_COPY = {
 export const FIRST_PARTY_PROVIDER_IDS = [
   "deepseek", "anthropic", "openai", "openai-codex", "google", "xai",
   "mistral", "moonshot", "zai", "minimax", "meta", "xiaomi-mimo", "stepfun",
-];
-
-export const ROUTE_PROVIDERS = [
-  { id: "anthropic", label: "Anthropic" },
-  { id: "openai", label: "OpenAI" },
-  { id: "google", label: "Google" },
-  { id: "xai", label: "xAI" },
 ];
 
 export const MODEL_MAKERS: { key: string; label: string; providers: string[] }[] = [

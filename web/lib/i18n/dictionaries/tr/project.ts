@@ -54,7 +54,6 @@ export const project = {
   giveFeedback: "Geri bildirim verin",
   seeWhereToHelp: "Nerede yardımcı olabileceğinizi görün",
   mergedInTheLastFewDays: "Son birkaç günde birleştirildi",
-  eachOfThesePullRequestsMergedUnder: "Bu değişikliklerin her biri, yazarına GitHub’da katkı payı verilerek eklendi.",
   pickUpSomethingOpenNow: "Şu anda açık olan bir işi üstlenin",
   theseIssuesCarryTheHelpWantedLabel: "Bu sorun kayıtları şu anda GitHub’da help wanted etiketini taşıyor; birini üstlenmek için yorum yapabilirsiniz.",
   closedOfTotalClosed: "{total} kaydın {closed} tanesi kapatıldı",

@@ -60,11 +60,11 @@ describe("FAQPage structured data", () => {
     });
   });
 
-  it("covers all 48 curated pairs from the shared FAQ content", () => {
+  it("covers all 38 curated pairs from the shared FAQ content", () => {
     const questions = [...faqContent.matchAll(/^\s+q: "(.+)"/gm)].map((match) => match[1]);
     questions.push(AUTO_ROUTING_COPY.question.en, AUTO_ROUTING_COPY.question.zh);
-    expect(questions).toHaveLength(48);
-    expect(new Set(questions).size).toBe(48);
+    expect(questions).toHaveLength(38);
+    expect(new Set(questions).size).toBe(38);
     expect(faqContent).toContain("const faqEn");
     expect(faqContent).toContain("const faqZh");
     expect(faqPage).toContain("buildFaqPageJsonLd({");

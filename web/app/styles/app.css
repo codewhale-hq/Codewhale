@@ -109,7 +109,6 @@ body:has(.dapp) .site-nav { border-bottom-color: transparent; }
 .dapp-ledger dd { margin: 0; color: var(--muted); font-size: 1rem; line-height: 1.55; }
 .dapp-note { max-width: 52rem; margin: var(--space-5) 0 0; color: var(--muted); font-size: var(--text-ui); line-height: 1.6; }
 .dapp-close { padding-bottom: var(--dapp-gap); }
-.dapp-close .dapp-actions { align-items: center; gap: var(--space-2) var(--space-5); }
 
 .dapp .first-run-title {
   font-size: clamp(1.75rem, 3vw, 2.625rem);
@@ -122,7 +121,6 @@ body:has(.dapp) .site-nav { border-bottom-color: transparent; }
 
 @media (min-width: 56rem) {
   .dapp-ledgers { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: clamp(2.5rem, 6vw, 5rem); }
-  .app-table tbody th { white-space: nowrap; }
 }
 
 @media (min-width: 44rem) {
@@ -156,9 +154,4 @@ body:has(.dapp) .site-nav { border-bottom-color: transparent; }
   .dapp-title { font-size: 2.25rem; line-height: 1.1; }
   .dapp-body { font-size: 1.0625rem; line-height: 1.647; }
   .dapp-get-actions .btn { flex: 1 1 100%; }
-  .dapp-close .dapp-actions { display: grid; justify-items: start; gap: var(--space-1); }
-  .app-table thead { display: none; }
-  .app-table tbody tr { display: grid; gap: var(--space-1); padding: var(--space-3) var(--space-4); }
-  .app-table tbody tr + tr { border-top: 1px solid var(--line); }
-  .app-table tbody tr > * { padding: 0; border-top: 0 !important; }
 }

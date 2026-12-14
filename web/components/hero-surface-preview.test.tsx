@@ -72,7 +72,10 @@ describe("HeroSurfacePreview and homepage surface presentation", () => {
     const html = renderToStaticMarkup(await HomePage({ params: Promise.resolve({ locale: "en" }) }));
     for (const download of downloads) expect(html).toContain(`href="${download.url}"`);
     expect(html.match(/id="home-hero-get-started"/g)).toHaveLength(1);
-    expect(html.match(/id="home-start-get-started"/g)).toHaveLength(1);
+    expect(html.match(/class="home-install"/g)).toHaveLength(1);
+    const start = html.slice(html.indexOf('class="home-start"'));
+    expect(start).toContain('href="/en/app#download"');
+    expect(start).toContain('href="/en/install#terminal"');
     expect(html.indexOf(downloads[0].url)).toBeLessThan(html.indexOf("hero-install"));
   });
 
@@ -85,7 +88,7 @@ describe("HeroSurfacePreview and homepage surface presentation", () => {
     const html = renderToStaticMarkup(await HomePage({ params: Promise.resolve({ locale: "en" }) }));
     const pictures = [...html.matchAll(/<picture[\s\S]*?<\/picture>/g)].map((match) => match[0]).filter((picture) => picture.includes("/app/shots/approval-"));
     expect(pictures.length).toBeGreaterThan(0);
-    if (desktopDownloads(DESKTOP_RELEASE).length > 0) expect(pictures).toHaveLength(4);
+    if (desktopDownloads(DESKTOP_RELEASE).length > 0) expect(pictures).toHaveLength(2);
     for (const picture of pictures) expect(picture).toMatch(/<source media="\(max-width: 40rem\)"[^>]*approval-steps-/);
     for (const locale of locales) expect(getHome(locale).directionShotAlt, locale).not.toMatch(/Allow|Deny/);
   });
@@ -125,7 +128,7 @@ describe("HeroSurfacePreview and homepage surface presentation", () => {
     const html = renderToStaticMarkup(element);
 
     const desktopLabel = stateLabel(surfaceState("desktop"), locale);
-    const cloudLabel = stateLabel(surfaceState("cloud-computers"), locale);
+    const cloudLabel = getHome(locale).mapStateInviteOnly;
     expect(html).toContain(desktopLabel);
     expect(html).toContain(cloudLabel);
     if (locale === "en") {

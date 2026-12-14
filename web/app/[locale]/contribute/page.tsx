@@ -41,7 +41,7 @@ export default async function ContributePage({ params }: { params: Promise<{ loc
   const merch = getMerchCopy(locale);
   const standing = [...STANDING_PROJECTS, SKILL_CONTRIBUTION];
   const facts = await getFacts();
-  const pulse = await loadProjectPulse(8, 96);
+  const pulse = await loadProjectPulse(5, 48);
   const chrome = getChrome(locale);
   const activity = pulse.activity;
   const countForms = parseExclusions().confirmed ? t.mergedPeopleCount : t.mergedAccountsCount;
@@ -166,7 +166,6 @@ export default async function ContributePage({ params }: { params: Promise<{ loc
             layout="split"
             label={pickText(PROJECT_COPY.liveLabel, locale)}
             title={pickText(PROJECT_COPY.mergedPageHeading, locale)}
-            scope={pickText(PROJECT_COPY.mergedPageScope, locale)}
             link={<Link href="#milestones" className="btn btn-secondary">{pickText(PROJECT_COPY.goalsLink, locale)}<Icon name="arrow-right" className="icon icon-flip" /></Link>}
           >
             {mergedCount ? <p className="page-meta tabular" title={countAsOf}>{mergedCount}{countAsOf ? <span className="sr-only"> {countAsOf}</span> : null}</p> : null}

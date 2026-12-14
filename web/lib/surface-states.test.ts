@@ -384,14 +384,11 @@ describe("the Linux desktop download", () => {
     expect(released).toContain('id="download"');
     expect(released).toContain('id="download-linux"');
     expect(released).toContain('id="first-task"');
-    expect(released.indexOf('id="download"')).toBeLessThan(released.indexOf('id="app-runs"'));
-    expect(released).toContain(APP_COPY.closingDesktopTitle[copy]);
     expect(released).not.toContain(APP_COPY.closingTitle[copy]);
+    expect(released).not.toContain("<table");
     const pageIds = [...released.matchAll(/ id="([^"]+)"/g)].map((match) => match[1]);
     expect(new Set(pageIds).size).toBe(pageIds.length);
-    const table = released.slice(released.indexOf("<table"), released.indexOf("</table>"));
-    expect(table.match(/<tr/g)).toHaveLength(6);
-    expect(table).not.toContain('href="#download"');
+    expect(released).toContain(AVAILABILITY_ROWS.find((row) => row.id === "desktop")!.releaseNote![copy]);
 
     holder.release = null;
     const unreleased = await render(AppPage as Page, locale);

@@ -363,8 +363,7 @@ a.road-name:hover { text-decoration-color: currentColor; }
 
 /* ---------- the close ---------- */
 .home-start { padding-block: var(--home-gap); }
-.home-start .home-install,
-.home-start .home-get-started { margin-top: 2rem; }
+.home-start-actions { margin-top: 2rem; }
 
 /* ---------- phone and tablet ---------- */
 @media (max-width: 63.99rem) {
@@ -433,8 +432,7 @@ a.road-name:hover { text-decoration-color: currentColor; }
   .home-merged-title { grid-column: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   .home-start-inner > .home-text { grid-column: 1 / span 6; }
-  .home-start-inner > .home-install,
-  .home-start-inner > .home-get-started { grid-column: 8 / -1; margin-top: 0.5rem; }
+  .home-start-inner > .home-start-actions { grid-column: 8 / -1; margin-top: 0.5rem; }
 }
 
 /* ---------- motion ---------- */

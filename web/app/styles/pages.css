@@ -42,7 +42,6 @@
 .faq-index { flex: none; width: 1.75rem; color: var(--muted); font-size: var(--text-caption); font-weight: 500; }
 .faq-question { flex: 1; min-width: 0; }
 .faq-answer { max-width: none; padding-inline-start: calc(var(--space-4) + 1.75rem + var(--space-3)); font-size: var(--text-body); }
-.faq-sources { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); color: var(--muted); font-size: var(--text-caption); }
 .faq-more { margin-top: var(--space-6); }
 @media (max-width: 640px) {
   .faq-answer { padding-inline-start: var(--space-4); }
