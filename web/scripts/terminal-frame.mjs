@@ -103,7 +103,23 @@ export function parse(ansi, columns, rows, where) {
   return cellRows;
 }
 
-export function compact(cellRows) {
+export const COLOR_TOLERANCE = 4;
+
+function channels(color) {
+  return [1, 3, 5].map((at) => parseInt(color.slice(at, at + 2), 16));
+}
+
+function near(a, b, tolerance) {
+  if (a === b) return true;
+  const x = channels(a);
+  const y = channels(b);
+  return x.every((value, at) => Math.abs(value - y[at]) <= tolerance);
+}
+
+const decoration = (style) => `${style.underline ? 1 : 0}${style.strike ? 1 : 0}${style.dim ? 1 : 0}`;
+const weight = (style) => `${style.bold ? 1 : 0}${style.italic ? 1 : 0}`;
+
+export function compact(cellRows, tolerance = COLOR_TOLERANCE) {
   const styles = [];
   const styleIndex = new Map();
   const indexOf = (style) => {
@@ -117,22 +133,29 @@ export function compact(cellRows) {
   const lines = cellRows.map((cells) => {
     const runs = [];
     for (const [ch, style] of cells) {
+      const blank = ch === " ";
+      const lined = Boolean(style.underline || style.strike);
       const last = runs.at(-1);
-      if (ch === " ") {
-        const visible = (s) => `${s.bg}|${s.underline ? 1 : 0}|${s.strike ? 1 : 0}|${s.dim ? 1 : 0}`;
-        if (last && !styles[last[1]].wide && visible(styles[last[1]]) === visible(style)) {
-          last[0] += ch;
-          continue;
+      const joins =
+        last &&
+        !style.wide &&
+        !last.style.wide &&
+        decoration(last.style) === decoration(style) &&
+        near(last.style.bg, style.bg, tolerance) &&
+        (!lined || near(last.style.fg, style.fg, tolerance)) &&
+        (blank || last.blank || (weight(last.style) === weight(style) && near(last.style.fg, style.fg, tolerance)));
+      if (joins) {
+        if (last.blank && !blank) {
+          last.style = { ...style, bg: last.style.bg, ...(lined ? { fg: last.style.fg } : {}) };
+          last.blank = false;
         }
-        const plain = { fg: DEFAULT_FG, bg: style.bg, ...(style.dim ? { dim: true } : {}), ...(style.underline ? { underline: true } : {}), ...(style.strike ? { strike: true } : {}) };
-        runs.push([ch, indexOf(plain)]);
+        last.text += ch;
         continue;
       }
-      const index = indexOf(style);
-      if (last && last[1] === index && !style.wide) last[0] += ch;
-      else runs.push([ch, index]);
+      const plain = { fg: lined ? style.fg : DEFAULT_FG, bg: style.bg, ...(style.dim ? { dim: true } : {}), ...(style.underline ? { underline: true } : {}), ...(style.strike ? { strike: true } : {}) };
+      runs.push({ text: ch, style: blank ? plain : style, blank });
     }
-    return runs;
+    return runs.map((run) => [run.text, indexOf(run.style)]);
   });
   return { styles, lines };
 }

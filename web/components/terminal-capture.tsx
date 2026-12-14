@@ -23,7 +23,8 @@ function runStyle(style: TerminalCaptureStyle): CSSProperties {
  * A real terminal frame as live HTML text: the PTY cells the terminal
  * emulator parsed (lib/terminal-captures/released, compacted by
  * scripts/render-released-capture.mjs), drawn as styled runs in the system
- * monospace font. Nothing is retouched or staged.
+ * monospace font. Nothing is staged and no character is changed; cells
+ * whose colours are within COLOR_TOLERANCE of each other share a run.
  *
  * The frame or a contiguous detail scales with the frame's width and the
  * grid's column count, staying live, selectable text.
