@@ -11097,7 +11097,7 @@ async fn check_operate_auto_merge(
     let pr = req.pr.clone();
     let agent = req.agent.clone();
     let checker_for_task = checker.clone();
-    // The checker shells out synchronously (`python3 …; .status()`); run it on
+    // The checker shells out synchronously; run it on
     // the blocking pool so a slow `gh`/network wait cannot pin a Tokio worker.
     let decision = tokio::task::spawn_blocking(move || {
         codewhale_engine::operate::evaluate_auto_merge(

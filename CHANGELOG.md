@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Expired accounts show the same sign-in steps during model setup as in the terminal. Plugins and overrides cannot claim reserved names from older conversations.
 - A Whale home gets one report-back line when a session it delegated finishes, fails, stops or is interrupted, with its summary and any pull request recorded on the session. Reports recover after a restart without querying GitHub in the background. Session lists now say whether a child was delegated, forked or run by Fleet, and a session can record its GitHub pull request (capabilities `thread_child_outcomes` and `thread_pull_request_refs`). Choosing an existing conversation as a saved whale's home applies that whale's permission posture and child limit, and is refused for an ACP whale or a whale that is not saved.
 
+### Fixed
+
+- Windows can retire read-only plugin snapshots, start PowerShell when it is missing from PATH and locate Python for Operate checks.
+
 ## [0.10.6] - 2026-12-13
 
 Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You can return to an unanswered question from Home, see what a worker finished before reaching its budget, and confirm which worker to stop on the Fleet board. Terminal and Desktop sign-in share the same local profile.

@@ -575,6 +575,30 @@ fn only_direct_children_of_the_owned_roots_are_ever_removed() {
     assert!(outside.join("precious.txt").exists());
 }
 
+#[cfg(windows)]
+#[test]
+fn retires_a_bundled_snapshot_with_read_only_acl_and_attributes() {
+    let h = Home::new();
+    let snapshot = crate::builtin::materialize_at_home(&h.home)
+        .unwrap()
+        .unwrap();
+    let bundle = snapshot.join(crate::builtin::AGENT_TEAMS_BUNDLE_NAME);
+    let file = bundle.join("plugin.json");
+    let mut permissions = fs::metadata(&file).unwrap().permissions();
+    permissions.set_readonly(true);
+    super::super::unlock_owned_plugin_entry(&file).unwrap();
+    fs::set_permissions(&file, permissions.clone()).unwrap();
+    super::super::harden_staged_tree(&bundle).unwrap();
+    let _unprivileged = super::super::windows_acl_tests::UnprivilegedThreadToken::adopt().unwrap();
+    assert!(fs::metadata(&file).unwrap().permissions().readonly());
+    permissions.set_readonly(false);
+    assert!(fs::set_permissions(&file, permissions).is_err());
+
+    retire_dir(&h.snapshots(), &snapshot).unwrap();
+    assert!(!snapshot.exists());
+    assert_eq!(fs::read_dir(h.snapshots()).unwrap().count(), 0);
+}
+
 #[test]
 fn a_malformed_state_file_aborts_before_any_directory_is_touched() {
     let h = Home::new();

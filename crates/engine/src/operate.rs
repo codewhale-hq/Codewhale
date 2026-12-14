@@ -839,7 +839,14 @@ pub fn evaluate_auto_merge(
             reason: "auto-merge checker missing; fail-closed".to_string(),
         };
     }
-    match Command::new("python3")
+    let Some(interpreter) = codewhale_dependencies::resolve_python_interpreter() else {
+        return AutoMergeDecision::Deny {
+            reason: "auto-merge checker failed to start: Python interpreter not found".to_string(),
+        };
+    };
+    let (program, args) = codewhale_dependencies::split_interpreter_spec(&interpreter);
+    match Command::new(program)
+        .args(args)
         .arg(checker)
         .arg("--repo")
         .arg(request.repo)

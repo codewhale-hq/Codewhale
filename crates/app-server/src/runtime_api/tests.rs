@@ -30425,6 +30425,8 @@ mod thread_snapshot_ownership {
     /// restores.
     #[tokio::test]
     async fn a_concurrent_writers_change_is_never_undone_as_the_turns() -> Result<()> {
+        use codewhale_sandbox::shell_dispatcher::{ShellKind, global_dispatcher};
+
         let _env = lock_test_env();
         let root = test_root("concurrent");
         let _home = EnvVarGuard::set("CODEWHALE_HOME", root.join("home"));
@@ -30490,10 +30492,17 @@ mod thread_snapshot_ownership {
             .as_str()
             .context("thread id")?
             .to_string();
+        let command = match global_dispatcher().kind() {
+            kind if kind.is_powershell() => {
+                "Set-Content -LiteralPath shell.txt -Value shell -NoNewline -Encoding ascii"
+            }
+            ShellKind::Cmd => r#">shell.txt <NUL set /p "=shell" & ver >NUL"#,
+            _ => "printf shell > shell.txt",
+        };
         fx.mock.push_turn(canned::tool_call_turn(
             "call_shell_write",
             "bash",
-            &json!({ "command": "printf shell > shell.txt" }).to_string(),
+            &json!({ "command": command }).to_string(),
         ));
         fx.mock.push_turn(canned::simple_text_turn("done"));
         let shell_turn = scripted_turn(&fx, &shell_thread, "run a command").await?;

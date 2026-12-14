@@ -913,6 +913,8 @@ fn make_tree_removable(path: &Path) -> io::Result<()> {
     if metadata_is_link_or_reparse(&metadata) {
         return Ok(());
     }
+    #[cfg(windows)]
+    super::unlock_owned_plugin_entry(path)?;
     if metadata.is_dir() {
         #[cfg(unix)]
         {
@@ -922,7 +924,7 @@ fn make_tree_removable(path: &Path) -> io::Result<()> {
             codewhale_config::private_directory::tighten_mode(path, 0o700)
                 .map_err(|error| io::Error::other(error.to_string()))?;
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         {
             let mut permissions = metadata.permissions();
             permissions.set_readonly(false);
@@ -932,7 +934,7 @@ fn make_tree_removable(path: &Path) -> io::Result<()> {
             make_tree_removable(&entry?.path())?;
         }
     } else {
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         {
             let mut permissions = metadata.permissions();
             permissions.set_readonly(false);

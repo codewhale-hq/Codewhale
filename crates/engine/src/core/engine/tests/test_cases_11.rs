@@ -603,8 +603,13 @@ async fn operate_model_shell_uses_normal_approval_and_workspace_sandbox() {
             "first provider request must expose {name} without discovery"
         );
     }
-    let written = std::fs::read_to_string(workspace.path().join("operate-mode-approved.txt"))
+    let written = std::fs::read(workspace.path().join("operate-mode-approved.txt"))
         .expect("workspace-scoped shell output");
+    let (encoding, bom_len) =
+        encoding_rs::Encoding::for_bom(&written).unwrap_or((encoding_rs::UTF_8, 0));
+    let written = encoding
+        .decode_without_bom_handling_and_without_replacement(&written[bom_len..])
+        .expect("decode workspace-scoped shell output");
     assert_eq!(written.trim_end(), "operate-approved");
 }
 
