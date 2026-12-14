@@ -3524,7 +3524,6 @@ pub(super) struct RuntimeWorkerEventSink {
     pub(super) event_tx: broadcast::Sender<RuntimeEventRecord>,
     pub(super) notices: Arc<parking_lot::Mutex<HashMap<String, Vec<ActiveNotice>>>>,
     pub(super) owner: std::sync::Weak<RuntimeProcessOwnerLock>,
-    pub(super) network_policy: Option<Arc<codewhale_net::network_policy::NetworkPolicyDecider>>,
     pub(super) child_outcomes: Arc<Mutex<()>>,
 }
 
@@ -3726,18 +3725,24 @@ impl RuntimeWorkerEventSink {
                     started_at: Some(Utc::now()),
                     ended_at: Some(Utc::now()),
                 };
-                self.save_item(&item).await?;
-                let mut payload = json!({ "item": item, "agent_id": id, "agent_name": display_name,
+                let mut payload = json!({ "agent_id": id, "agent_name": display_name,
                             "worker_status": worker_status, "parent_run_id": parent_run_id,
                             "spawn_depth": spawn_depth, "continuable": continuable,
                             "usage": usage });
+                let receipt_id = if record.parent_outcome.is_none() {
+                    self.save_item(&item).await?;
+                    payload["item"] = json!(item);
+                    Some(item.id.as_str())
+                } else {
+                    None
+                };
                 if let Some(kind) = limit_kind {
                     payload["limit_kind"] = json!(kind);
                 }
                 self.emit_event(
                     &thread_id,
                     Some(&turn_id),
-                    Some(&item.id),
+                    receipt_id,
                     "agent.completed",
                     payload,
                 )
@@ -10896,7 +10901,11 @@ impl RuntimeThreadManager {
             }
             None => None,
         };
-        let initial_thread = self.store.load_thread(id).ok();
+        let initial_thread = if req.whale_id.is_some() {
+            Some(self.store.load_thread(id)?)
+        } else {
+            self.store.load_thread(id).ok()
+        };
         let whale_child_posture = match req.whale_id.clone().filter(|whale_id| {
             whale_id != "default"
                 && initial_thread.as_ref().is_some_and(|thread| {
@@ -18720,13 +18729,6 @@ source_usage_records: Default::default(),
             event_tx: self.event_tx.clone(),
             notices: self.notices.clone(),
             owner: Arc::downgrade(&self._process_owner_lock),
-            network_policy: self.read_config().network.clone().map(|policy| {
-                Arc::new(
-                    codewhale_net::network_policy::NetworkPolicyDecider::with_default_audit(
-                        codewhale_net::network_policy::NetworkPolicy::from(policy),
-                    ),
-                )
-            }),
             child_outcomes: Arc::new(Mutex::new(())),
         });
         let input_settlement = self.user_input_settlement(&thread.id);
@@ -23329,10 +23331,11 @@ impl crate::tools::subagent::SubAgentThreadHost for RuntimeThreadSubagentHost {
         })
     }
 
-    fn reports_child_outcomes(&self, parent_thread_id: &str) -> bool {
+    fn reports_child_outcomes(&self, parent_thread_id: &str) -> Result<bool> {
         self.manager
             .upgrade()
-            .is_some_and(|manager| manager.thread_reports_child_outcomes(parent_thread_id))
+            .context("RuntimeThreadManager was dropped")?
+            .thread_reports_child_outcomes(parent_thread_id)
     }
 }
 

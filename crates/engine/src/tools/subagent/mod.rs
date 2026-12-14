@@ -1119,6 +1119,8 @@ pub struct ParentOutcomeObligation {
     pub parent_thread_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub posted_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    terminal_seq: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -1216,6 +1218,13 @@ impl AgentWorkerRecord {
         if !self.status.is_terminal() {
             return None;
         }
+        if let Some(seq) = self
+            .parent_outcome
+            .as_ref()
+            .and_then(|state| state.terminal_seq)
+        {
+            return Some(seq);
+        }
         Some(
             self.events
                 .iter()
@@ -1231,12 +1240,8 @@ impl AgentWorkerRecord {
         let Some(obligation) = self.parent_outcome.as_ref() else {
             return false;
         };
-        self.status.is_terminal()
-            && obligation.posted_seq.is_none_or(|posted| {
-                self.events
-                    .iter()
-                    .any(|event| event.seq > posted && !event.status.is_terminal())
-            })
+        self.terminal_seq()
+            .is_some_and(|terminal| obligation.posted_seq.is_none_or(|posted| terminal > posted))
     }
 
     fn prepared_attempt(&self, spec: AgentWorkerSpec, sequence: &mut u64, now_ms: u64) -> Self {
@@ -4633,6 +4638,7 @@ impl SubAgentManager {
                     record.parent_outcome = Some(ParentOutcomeObligation {
                         parent_thread_id: parent.to_string(),
                         posted_seq: None,
+                        terminal_seq: None,
                     });
                 }
                 record.result_summary = Some(summary.to_string());
@@ -8751,6 +8757,13 @@ impl SubAgentManager {
         now_ms: u64,
     ) {
         *sequence = sequence.saturating_add(1);
+        if let Some(obligation) = &mut record.parent_outcome {
+            if status.is_terminal() {
+                obligation.terminal_seq.get_or_insert(*sequence);
+            } else {
+                obligation.terminal_seq = None;
+            }
+        }
         record.events.push_back(AgentWorkerEvent {
             seq: *sequence,
             worker_id: record.spec.worker_id.clone(),
@@ -11299,10 +11312,13 @@ impl SubAgentManager {
             && self
                 .thread_host
                 .as_ref()
-                .is_some_and(|host| host.reports_child_outcomes(&runtime.context.state_namespace)))
+                .map(|host| host.reports_child_outcomes(&runtime.context.state_namespace))
+                .transpose()?
+                .unwrap_or(false))
         .then(|| ParentOutcomeObligation {
             parent_thread_id: runtime.context.state_namespace.clone(),
             posted_seq: None,
+            terminal_seq: None,
         });
         let durable_registration = public_child_id.is_some()
             || options.reserved_agent_id.is_some()
@@ -15881,7 +15897,7 @@ fn compact_durable_store_to_fit(
     let initial_bytes = payload.len();
     let max_bytes = usize::try_from(MAX_SUBAGENT_STATE_BYTES).unwrap_or(usize::MAX);
     let foreign_live = live_foreign_store_owners(store, path, writer);
-    let protected = store_protected_ids(store, writer, protected_id, &foreign_live);
+    let mut protected = store_protected_ids(store, writer, protected_id, &foreign_live);
     let awaiting_cancel: HashSet<String> = store
         .state
         .agents
@@ -15969,6 +15985,14 @@ fn compact_durable_store_to_fit(
         }
     }
 
+    protected.extend(
+        store
+            .state
+            .workers
+            .iter()
+            .filter(|worker| worker.parent_outcome_due())
+            .map(|worker| worker.spec.worker_id.clone()),
+    );
     let mut candidate_ids = HashSet::new();
     for agent in &store.state.agents {
         if !protected.contains(&agent.id) && agent.status != SubAgentStatus::Running {
@@ -19284,8 +19308,8 @@ pub trait SubAgentThreadHost: Send + Sync {
         reg: SubAgentThreadRegistration,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send>>;
 
-    fn reports_child_outcomes(&self, _parent_thread_id: &str) -> bool {
-        false
+    fn reports_child_outcomes(&self, _parent_thread_id: &str) -> Result<bool> {
+        Ok(false)
     }
 }
 

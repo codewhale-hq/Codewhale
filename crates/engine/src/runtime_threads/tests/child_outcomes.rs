@@ -91,7 +91,12 @@ async fn register_child(
         None,
         Some(origin_turn.to_string()),
     );
-    workers.settle_test_worker_for_parent_outcome(id, Some(&home.id), status, summary)
+    workers.settle_test_worker_for_parent_outcome(
+        id,
+        home.whale_id.as_ref().map(|_| home.id.as_str()),
+        status,
+        summary,
+    )
 }
 
 fn outcome_items(manager: &RuntimeThreadManager, thread_id: &str) -> Result<Vec<TurnItemRecord>> {
@@ -178,7 +183,7 @@ async fn agent_completed_events(
 async fn whale_home_receives_one_outcome_per_child_with_its_terminal_state() -> Result<()> {
     let manager = test_manager(test_runtime_dir())?;
     let (home, turn_id) = home_thread(&manager, true).await?;
-    assert!(manager.thread_reports_child_outcomes(&home.id));
+    assert!(manager.thread_reports_child_outcomes(&home.id)?);
     let workers = memory_workers(&home.workspace);
     for id in ["child_done", "child_failed", "child_cancelled"] {
         register_child(
@@ -299,13 +304,18 @@ async fn whale_home_receives_one_outcome_per_child_with_its_terminal_state() -> 
     }
     let receipts = agent_completed_events(&manager, &home.id, "child_done", 1).await?;
     assert_eq!(receipts.len(), 1, "the existing receipt keeps its dedupe");
-    assert!(
-        receipts[0].payload["item"]["summary"]
-            .as_str()
-            .unwrap()
-            .starts_with("Sub-agent child_done session completed")
-    );
-    assert!(receipts[0].payload["item"].get("metadata").is_none());
+    assert!(receipts[0].payload.get("item").is_none());
+    assert!(receipts[0].item_id.is_none());
+    assert_eq!(receipts[0].payload["worker_status"], "completed");
+    for id in manager.store.load_turn(&turn_id)?.item_ids {
+        assert!(
+            !manager
+                .store
+                .load_item(&id)?
+                .summary
+                .starts_with("Sub-agent ")
+        );
+    }
     Ok(())
 }
 
@@ -313,7 +323,7 @@ async fn whale_home_receives_one_outcome_per_child_with_its_terminal_state() -> 
 async fn ordinary_parent_keeps_its_receipt_and_gets_no_outcome() -> Result<()> {
     let manager = test_manager(test_runtime_dir())?;
     let (parent, turn_id) = home_thread(&manager, false).await?;
-    assert!(!manager.thread_reports_child_outcomes(&parent.id));
+    assert!(!manager.thread_reports_child_outcomes(&parent.id)?);
     let workers = memory_workers(&parent.workspace);
     register_child(
         &workers,
@@ -506,7 +516,7 @@ async fn crash_after_item_save_converges_without_a_duplicate() -> Result<()> {
         manager
             .reconcile_child_outcomes_for_test(&home, workers.clone())
             .await?,
-        0
+        1
     );
     assert!(
         manager
@@ -516,11 +526,30 @@ async fn crash_after_item_save_converges_without_a_duplicate() -> Result<()> {
             .contains(&item_id)
     );
     assert_eq!(outcome_items(&manager, &home.id)?.len(), 1);
-    assert!(
+    let pending = memory_workers(&home.workspace);
+    register_child(
+        &pending,
+        "child_saved",
+        &home,
+        &turn_id,
+        AgentWorkerStatus::Completed,
+        "Saved",
+    )
+    .await?;
+    assert_eq!(
+        manager
+            .reconcile_child_outcomes_for_test(&home, pending)
+            .await?,
+        0
+    );
+    assert_eq!(
         manager
             .events_since(&home.id, None)?
             .iter()
-            .all(|event| event.item_id.as_deref() != Some(item_id.as_str()))
+            .filter(|event| event.event == "item.completed"
+                && event.item_id.as_deref() == Some(item_id.as_str()))
+            .count(),
+        1
     );
     assert!(
         !workers
@@ -530,6 +559,61 @@ async fn crash_after_item_save_converges_without_a_duplicate() -> Result<()> {
             .unwrap()
             .parent_outcome_due()
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn child_outcome_waits_for_a_readable_unarchived_home() -> Result<()> {
+    let manager = test_manager(test_runtime_dir())?;
+    let (home, turn_id) = home_thread(&manager, true).await?;
+    let workers = memory_workers(&home.workspace);
+    register_child(
+        &workers,
+        "child_retry",
+        &home,
+        &turn_id,
+        AgentWorkerStatus::Completed,
+        "Retry",
+    )
+    .await?;
+    let mut future = home.clone();
+    future.schema_version = MAX_SUPPORTED_RUNTIME_SCHEMA_VERSION + 1;
+    std::fs::write(
+        manager.store.thread_path(&home.id)?,
+        serde_json::to_vec(&future)?,
+    )?;
+    assert!(manager.thread_reports_child_outcomes(&home.id).is_err());
+    assert!(
+        manager
+            .reconcile_child_outcomes_for_test(&home, workers.clone())
+            .await
+            .is_err()
+    );
+    let mut archived = home.clone();
+    archived.archived = true;
+    manager.store.save_thread(&archived)?;
+    assert_eq!(
+        manager
+            .reconcile_child_outcomes_for_test(&home, workers.clone())
+            .await?,
+        0
+    );
+    assert!(
+        workers
+            .read()
+            .await
+            .get_worker_record("child_retry")
+            .context("child")?
+            .parent_outcome_due()
+    );
+    manager.store.save_thread(&home)?;
+    assert_eq!(
+        manager
+            .reconcile_child_outcomes_for_test(&home, workers)
+            .await?,
+        1
+    );
+    assert_eq!(outcome_items(&manager, &home.id)?.len(), 1);
     Ok(())
 }
 
@@ -568,6 +652,14 @@ async fn child_interrupted_by_restart_reports_once_as_continuable() -> Result<()
     assert_eq!(
         manager
             .reconcile_child_outcomes_for_test(&home, workers.clone())
+            .await?,
+        0
+    );
+    drop(workers);
+    let reopened = ledger_workers(&home.workspace, &state_root);
+    assert_eq!(
+        manager
+            .reconcile_child_outcomes_for_test(&home, reopened)
             .await?,
         0
     );
@@ -745,7 +837,7 @@ async fn whale_id_patch_only_sets_an_unset_root_home() -> Result<()> {
         )
         .await?;
     assert_eq!(updated.whale_id.as_deref(), Some("default"));
-    assert!(manager.thread_reports_child_outcomes(&home.id));
+    assert!(manager.thread_reports_child_outcomes(&home.id)?);
     manager
         .update_thread(
             &home.id,
@@ -864,7 +956,7 @@ async fn whale_id_patch_applies_the_saved_whale_profile() -> Result<()> {
         let untouched = manager.get_thread(&plain.id).await?;
         assert!(untouched.whale_id.is_none());
         assert!(untouched.child_posture.is_none());
-        assert!(!manager.thread_reports_child_outcomes(&plain.id));
+        assert!(!manager.thread_reports_child_outcomes(&plain.id)?);
     }
     Ok(())
 }

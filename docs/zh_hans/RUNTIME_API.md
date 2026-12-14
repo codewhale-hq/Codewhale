@@ -1115,9 +1115,27 @@ fork 还可能包含 `backtrack_depth_from_tail` 与 `dropped_turn_id`，而
 锚定到具名回合的 fork（`/fork-at-turn`）会报告它们，其深度
 从该回合解析得出，并点名它丢弃的第一个用户回合（不是锚点，具名回合 fork 会保留锚点，
 也不是夹在两者之间的无提示词回合，比如一次手动压缩）。
-在 v0.8.40 中，线程列表与摘要响应仍是扁平的，因此需要
-图的客户端应当从事件重建它，而不是假定列表顺序就是
-一棵完整的树。
+
+当 `thread_child_outcomes` 为 `true` 时，带有 `parent_thread_id` 的摘要行还会返回
+`parent_edge_kind`。委派为 `spawned`，分支为 `fork`，Fleet 工作线程为 `coordinates`，
+未记录关系的旧线程为 `unknown`。Whale 主对话带有 `whale_id`，默认值为 `"default"`。
+
+`PATCH /v1/threads/{id}` 可以为尚未绑定 Whale 的根对话一次性设置 `whale_id`。
+可选值为 `"default"` 或已保存的原生 Whale ID。ACP Whale 不支持此方式。
+未显式指定权限时使用已保存的 `permission_posture`。子任务的 `child_posture`
+不能超过对话权限。运行中的回合不能添加子任务权限上限。
+
+委派的子会话结束后，主对话的最新回合会收到一条带有 `metadata.child_outcome`
+的 `status` 记录，通过 `item.completed` 发送。记录包括子线程 ID、最终状态、摘要
+和已登记的拉取请求。此时 `agent.completed` 仍报告工作状态，但不再附带重复的
+`item` 或 `item_id`。普通对话保持原有行为。重启后再次连接或开始回合时，
+引擎会补发缺失的报告，无需调用模型。子会话恢复后再次结束会产生新报告。
+
+当 `thread_pull_request_refs` 为 `true` 时，可用 `PUT /v1/threads/{id}/pull-request`
+登记 GitHub 拉取请求。必填的 `url` 必须与可选的 `repository` 和 `number` 一致。
+还可提供 `head_sha` 及 `state`（默认为 `open`，也可以是 `draft`、`merged` 或 `closed`）。
+线程和摘要通过 `pull_request` 返回该记录，分支不继承。引擎不会在后台查询 GitHub，
+报告中的 `pull_request_lookup` 为 `skipped`。
 
 ### 对话模式
 

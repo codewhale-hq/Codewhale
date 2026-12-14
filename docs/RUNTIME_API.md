@@ -1683,7 +1683,7 @@ reads `Session "<title>" finished` (or `failed`, `stopped`, `interrupted`) and
     "head_sha": "…",
     "recorded_at": "2026-12-13T10:00:00Z"
   },
-  "pull_request_lookup": "found",
+  "pull_request_lookup": "skipped",
   "origin_turn_id": "turn_…",
   "terminal_seq": 17,
   "finished_at": "2026-12-13T10:00:00Z"
@@ -1693,23 +1693,22 @@ reads `Session "<title>" finished` (or `failed`, `stopped`, `interrupted`) and
 `state` is `completed`, `failed`, `cancelled`, `interrupted` or
 `budget_exhausted`. `child_thread_id`, `pull_request` and `origin_turn_id` may
 be `null`. The item ID is derived from the parent, the child and the terminal
-transition, so a restart re-posts nothing it already posted, and a resumed child
-that settles again posts a second item. A child interrupted by a restart is
-posted on the next attach without starting a model turn. Workers recorded before
-this field existed are not backfilled. Ordinary conversations get no outcome
-items. The existing `agent.completed` receipt and the background-completion
-wake are unchanged.
+transition. A resumed child that settles again posts a second item. On attach
+or the next turn the Engine checks pending reports and repairs missing
+`item.completed` events without starting a model turn. Archived homes wait
+until reopened. Workers recorded before this field existed are not backfilled.
+In a Whale home, `agent.completed` carries the worker state without a second
+`item` or `item_id`. Ordinary conversations keep their original
+`agent.completed` item. The background-completion wake is unchanged.
 
-`pull_request_lookup` says where the pull request came from: `skipped` when a
-client already recorded one or the child shares the parent's or the default
-branch, `found` or `none` after a read-only `gh pr list --head <branch>` in the
-child workspace, and `unavailable` when network policy, `gh` or the lookup
-failed. When `thread_pull_request_refs` is `true`, `PUT
+`pull_request_lookup` is `skipped`. Reports use only pull requests recorded
+on the child before the report is saved. The Engine does no background GitHub
+lookup. When `thread_pull_request_refs` is `true`, `PUT
 /v1/threads/{id}/pull-request` records one directly with `{"url", "repository"?,
 "number"?, "state"?, "head_sha"?}`. The URL must be an `https://github.com`
 pull request that agrees with `repository` and `number`. `state` is `open`
 (default), `draft`, `merged` or `closed`. Summary rows and the thread record
-carry it as `pull_request`; forks do not inherit it.
+carry it as `pull_request`. Forks do not inherit it.
 
 ### Conversation modes
 

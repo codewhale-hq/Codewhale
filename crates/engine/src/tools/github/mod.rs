@@ -18,7 +18,7 @@ use crate::tools::spec::{
 };
 
 mod actions;
-pub(crate) mod cli;
+mod cli;
 pub mod host;
 pub mod report;
 mod schema;

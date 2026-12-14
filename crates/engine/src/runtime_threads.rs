@@ -1803,6 +1803,9 @@ pub struct RuntimeEventReplay {
 type RuntimeEventReader = BufReader<std::io::Take<File>>;
 
 enum RuntimeEventMatch {
+    ItemCompleted {
+        item_id: String,
+    },
     ThreadStarted,
     TurnCompleted {
         turn_id: String,
@@ -5199,6 +5202,10 @@ impl RuntimeThreadStore {
         let path = self.events_path(thread_id)?;
         while let Some(event) = read_complete_event(&mut reader, &path)? {
             let matches = match expected {
+                RuntimeEventMatch::ItemCompleted { item_id } => {
+                    event.event == "item.completed"
+                        && event.item_id.as_deref() == Some(item_id.as_str())
+                }
                 RuntimeEventMatch::ThreadStarted => {
                     event.event == "thread.started"
                         && event
