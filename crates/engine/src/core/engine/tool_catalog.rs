@@ -1691,6 +1691,9 @@ fn suggest_tool_names(catalog: &[Tool], requested: &str, limit: usize) -> Vec<St
     let mut candidates: Vec<(u8, usize, String)> = Vec::new();
     for tool in catalog {
         let candidate = tool.name.to_ascii_lowercase();
+        if candidate == requested {
+            continue;
+        }
         let prefix_match = candidate.starts_with(&requested) || requested.starts_with(&candidate);
         let contains_match = candidate.contains(&requested) || requested.contains(&candidate);
         let distance = codewhale_config::suggest::edit_distance(&candidate, &requested);
