@@ -208,27 +208,27 @@ Workflow 源码是在内嵌的纯 Rust Monty 沙箱（`codewhale-workflow-py`）
 ```python
 async def main(args):
     fleet_docs, workflow_docs = await parallel([
-        {
+        task({
             "label": "fleet-docs",
             "prompt": "Inspect docs/FLEET.md for command and task-spec coverage.",
-            "agent_type": "review",
+            "type": "review",
             "profile": "reviewer",
-        },
-        {
+        }),
+        task({
             "label": "workflow-docs",
             "prompt": "Inspect docs/WORKFLOW_AUTHORING.md for Workflow authoring coverage.",
-            "agent_type": "review",
+            "type": "review",
             "profile": "reviewer",
-        },
+        }),
     ])
     return await task({
         "label": "readiness-summary",
         "prompt": (
             "Summarize the exact docs gaps and the safest next edit.\n\n"
-            f"Fleet docs:\n{fleet_docs['output']}\n\n"
-            f"Workflow docs:\n{workflow_docs['output']}"
+            f"Fleet docs:\n{fleet_docs}\n\n"
+            f"Workflow docs:\n{workflow_docs}"
         ),
-        "agent_type": "review",
+        "type": "review",
     })
 ```
 

@@ -576,10 +576,10 @@ codewhale update --rollback
 
 ```bash
 dir="$(dirname "$(command -v codewhale)")"     # the install PATH actually selects
-mkdir -p "$dir/.keep" && mv "$dir/codewhale" "$dir/codew" "$dir/.keep/"
+keep="$(mktemp -d "$dir/.keep.XXXXXX")" && mv "$dir/codewhale" "$dir/codew" "$keep/"
 curl -fsSL https://codewhale.net/install.sh | CODEWHALE_VERSION=v0.9.13 CODEWHALE_INSTALL_DIR="$dir" sh \
-  && rm -r "$dir/.keep" \
-  || mv "$dir/.keep/codewhale" "$dir/.keep/codew" "$dir/"   # restore on failure
+  && [ -x "$dir/codewhale" ] && rm -r "$keep" \
+  || mv "$keep/codewhale" "$keep/codew" "$dir/"   # restore on failure
 hash -r; codewhale --version      # codewhale 0.9.13 (a0b81f619b66)
 ```
 
