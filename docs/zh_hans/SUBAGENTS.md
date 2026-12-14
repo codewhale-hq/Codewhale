@@ -112,6 +112,8 @@ Scout、reviewer 和 planner 智能体、被 `write_authority: "read_only"` 收�
 - 文本过滤器 `sort`、`uniq`、`cut`、`tr` 和 `comm`，以及字面量的 `echo`/`printf`；
 - 有网络授权时，`gh` 的 issue/pr/release/repo/run/workflow 的 view 或 list 读取。
 
+shell 拒绝某次探测时，如果智能体可以使用 `read` 或 `grep_files`，请改用它们。如果这次探测必不可少，请把被拦截的命令和目前的发现报告给父智能体。
+
 即使有网络授权，`npm view` 也会被拒绝：npm 配置可以选择可执行的辅助程序，因此包元数据读取不在这套有界语法之内。
 
 被准入的命令可以用 `|`、`&&`、`||` 和 `;` 连接，例如 `git diff HEAD && echo '=== FILES ===' && ls -la`。开头的 `cd <dir> &&` 用来设置工作目录，该目录必须在工作区之内。唯一允许的重定向是 `2>/dev/null`、`>/dev/null` 和 `2>&1`。引号内的文本是数据，所以 `rg 'a && b' src` 是一次搜索。其他重定向、`$` 或反引号展开、子 shell、后台运行、行内环境变量赋值，以及任何其他程序（如 `python`、`awk`、`jq` 或 `cargo`）都会被拒绝。选项和路径操作数仍会被检查，并且每一次 `gh` 或 `npm` 读取，无论出现在命令的哪个位置，都需要网络授权。

@@ -31,7 +31,7 @@ F5 replies & agents · /whale standard view
 | `/whale full` | The same as `/whale`. In the terminal the whale view is already the full view; the word exists so the command reads the same as in the desktop app. |
 | `/whale still` | Hold the whale still, or let it move again. |
 | `/whale name <text>` | Name the whale. The name replaces `Codewhale` in the view's first line. Up to 32 characters, with no control or invisible formatting characters. |
-| `/whale color <name|#rrggbb>` | Colour the whale with one of the desktop app's colours (`scout`, `patch`, `harbor`, `echo`, `keel`, `lantern`, `violet`, `amber`) or a hex value. Each dot keeps its own brightness. `/whale color default` restores the whale's own colours. |
+| `/whale color <name\|#rrggbb>` | Colour the whale with one of the desktop app's colours (`scout`, `patch`, `harbor`, `echo`, `keel`, `lantern`, `violet`, `amber`) or a hex value. Each dot keeps its own brightness. `/whale color default` restores the whale's own colours. |
 
 The view being on or off is saved as the `pet_mode` setting (also in the
 settings editor), so a new session starts the way you left it. The name and

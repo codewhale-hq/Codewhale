@@ -696,8 +696,8 @@
                 "Your Node install is owned by the system. Do not use sudo: point npm at a folder you own with `npm config set prefix \"$HOME/.npm-global\"`, add its `bin` to your PATH, and install again."
               ],
               [
-                "`refusing to replace existing ~/.local/bin/codewhale`",
-                "A different version is already there. Run `codewhale update`, or remove the old binaries first."
+                "`is not a Codewhale release file this installer can upgrade`",
+                "The file at that path is a symlink, belongs to another user, or is a different program. It was not changed. Install into a new folder with `CODEWHALE_INSTALL_DIR`."
               ],
               [
                 "`checksum mismatch`",

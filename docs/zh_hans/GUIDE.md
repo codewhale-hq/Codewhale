@@ -1,7 +1,7 @@
 # Codewhale 用户指南
 
 > 英文原文：[GUIDE.md](../GUIDE.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-09-29。
+> 最后与英文同步日期（last synced with English revision）：2026-12-14。
 
 本指南面向你使用 Codewhale 的第一个小时。它涵盖了主要工作流程、重要安全控制，以及当你需要完整参考时接下来该看什么。
 
@@ -9,13 +9,13 @@ Codewhale 有更深入的参考文档，涵盖安装、配置、提供商（prov
 
 ## 1. 欢迎使用 Codewhale
 
-Codewhale 是一个终端编码智能体（agent）。你从某个工作区运行它，交给它一个任务，它就能用结构化工具检查文件、运行命令、编辑代码，并带回证据汇报结果。
+Codewhale 是一个编码智能体（agent），可在桌面应用或终端中使用。你在某个工作区里运行它，交给它一个任务，它就能用结构化工具检查文件、运行命令、编辑代码，并带回证据汇报结果。
 
 与普通聊天模型的重要区别在于，Codewhale 是围绕 “驾驭框架”（harness） 构建的：
 
 - 它让活动工作区和会话保持可见。
 - 它把每个回合都路由到明确的模式与审批规则。
-- 它在转录中展示工具调用，而不是把工作藏起来。
+- 它在对话记录中展示工具调用，而不是把工作藏起来。
 - 它可以保存会话、分叉对话，并在之后继续。
 - 它可以运行子智能体来执行专注的后台工作。
 
@@ -37,7 +37,9 @@ Codewhale 是一个终端编码智能体（agent）。你从某个工作区运�
 
 ## 2. 首次启动
 
-在 macOS 或 Linux 上首次安装时，使用官方 GitHub Release。安装器会校验发布资源，
+要使用桌面应用，请按安装指南中的[桌面应用](INSTALL.md#desktop-app)一节操作；本指南的其余部分介绍终端应用。
+
+在 macOS 或 Linux 上首次安装时，使用官方 GitHub Release。安装器会核对发布文件的校验和，
 并在 `codewhale` 和 `codew` 两个命令名下提供同一运行时：
 
 ```bash
@@ -51,8 +53,8 @@ Windows 用户请选择 [GitHub Releases](https://github.com/codewhale-hq/CodeWh
 [安装与迁移指南](INSTALL.md#recommended-official-github-releases)。Android/Termux 使用专用的
 [预览压缩包或源码构建路径](INSTALL.md#android--termux-arm64)。
 
-当你想要隔离的运行时，也可以用 Docker。使用 `latest` 标签拉取最新公开发行的镜像；
-要测试当前 `main`，请[从源码构建](DOCKER.md#本地构建)。
+当你想要隔离的运行时，也可以用 Docker。拉取 `ghcr.io/codewhale-hq/codewhale:latest`，
+或[从源码构建](DOCKER.md#本地构建)。
 
 ```bash
 docker volume create codewhale-home
@@ -73,17 +75,17 @@ codewhale
 使用 GitHub 安装器的默认目录时，在把该目录加入 PATH 之前，可以通过
 `"$HOME/.local/bin/codewhale"` 启动。
 
-首次启动时，Codewhale 只询问本次安装仍然需要的决定：无法推断语言时询问语言，未配置可用路由时询问提供商，文件夹需要决定时询问工作区信任。提供商步骤包含明确的离线路由。就绪界面随后打开真正的编辑器，保留命令行中提供的任务，或为当前文件夹建议第一个任务。
+首次启动时，即使没有密钥或路由，Codewhale 也会直接打开输入框。没有密钥或路由时，要等连接提供商之后才会询问是否信任工作区；否则只在文件夹需要决定时询问。发送第一条消息时才会要求选择提供商：在你登录或使用自己的密钥期间，消息会留在输入框中；只有本地 Ollama 服务器有响应时，才会提供本地模型选项。提供商步骤也包含明确的离线路由。
 
-此后所有可选内容都保持可用。用 `/setup` 打开渐进式设置与修复指南，用 `/settings` 打开完整的带类型编辑器，想自定义内置工作约定时用 `/constitution`。本地化遥测选择只在工作区就绪后出现，不会阻塞编辑器。
+此后所有可选内容都保持可用。用 `/setup` 打开渐进式设置与修复指南，用 `/settings` 打开完整的带类型编辑器，想在内置宪章之上添加自己的宪章时用 `/constitution`。本地化遥测选择只在工作区就绪后出现，不会阻塞输入框。
 
-DeepSeek 是默认提供商。如果你想在首次启动之前或之后配置它的 key，最直接的设置路径是：
+DeepSeek 是默认提供商。如果你想在首次启动之前或之后配置它的 API 密钥，最直接的设置路径是：
 
 ```bash
 codewhale auth set --provider deepseek
 ```
 
-你也可以通过环境变量提供 key：
+你也可以通过环境变量提供 API 密钥：
 
 ```bash
 export DEEPSEEK_API_KEY="your-key"
@@ -97,6 +99,8 @@ codewhale
 ```bash
 codewhale doctor
 ```
+
+它会打印简短的结论：Codewhale 是否就绪、哪些部分正常、哪些需要处理，以及下一步该做什么。`codewhale doctor --full` 会打印每一项检查。
 
 当你需要机器可读的报告用于提交 issue 时，用 JSON 形式：
 
@@ -116,7 +120,23 @@ JSON 把凭据的 `source`（来源）与字面的 `availability`（可用性）
 
 ## 3. 你的第一个任务
 
-从一个真实工作区里的只读任务开始：
+先做一个范围明确的任务：打开已有的项目文件夹并启动 Codewhale：
+
+```bash
+cd /path/to/your/project
+codewhale
+```
+
+把 `/path/to/your/project` 换成你的文件夹。选择 Plan，然后把下面的内容粘贴到输入框：
+
+```text
+阅读这个项目中的一个源文件，说明它的作用，并引用文件路径和支持说明的行号。
+不要修改文件或运行命令。
+```
+
+模型会收到回答所需的文件内容。请自己打开它引用的文件，把引用的行与说明对照。当你能确认文件的作用，并且引用的证据支持回答时，这个任务就完成了。发现不一致时，请继续追问。如果设置失败或没有收到回复，请按[故障排查](INSTALL.md#13-troubleshooting)中的步骤操作。之后你可以配置 Fleet；第一个任务并不需要它。
+
+然后在真实工作区里尝试一个只读任务：
 
 ```text
 梳理仓库结构，并告诉我 CLI 入口点在哪里。
@@ -166,14 +186,20 @@ JSON 把凭据的 `source`（来源）与字面的 `availability`（可用性）
 交互式 TUI 有几个稳定的区域：
 
 - 头部（Header）：当前会话、活动模型、模式和总体状态。
-- 转录区（对话记录，Transcript）：对话、工具调用、命令输出摘要和模型回复。
+- 对话记录（Transcript）：对话、工具调用、命令输出摘要和模型回复。
 - 输入框（Composer）：你在这里输入提示、斜杠命令和文件提及。
 - 任务面板（Tasks panel）：输入框下方的一条（或可选的侧栏），承载活动目标、待办列表和子智能体。行会保持整个会话——已完成的工作显示为"已完成"而不是消失——点击某一行（或对它按 `Enter`）会打开它的详情。
 - 状态与底部区域：实时活动、排队的后续动作和简短命令提示。
 
 当模型通过 `request_user_input` 提问时，问题面板会从对话记录底部展开，上方的对话仍然可见。面板打开时，可用 `PageUp` / `PageDown`、`Home` / `End`，或带 `Ctrl`、`Alt`、`Shift` 修饰键的 `↑` / `↓` 浏览对话记录。鼠标位于面板上方时，滚轮滚动对话记录；位于面板内时，滚动问题内容。滚轮浏览后，移动选项或开始输入会让当前内容重新进入视野。用 `↑` / `↓` 选择、`Enter` 确认、`←` / `h` 返回上一题，`Esc` 取消整组问题。每题都有可填写自定义回答的“其他”选项，输入文字时内容保持可见。相关按键见 [KEYBINDINGS.md](KEYBINDINGS.md)。
 
-底部区域可配置。运行 `/statusline` 选择哪些内容可见，或在 `config.toml` 里设置 `[tui].status_items`。每个键只对应屏幕上的一样东西：`mode` 是姿态栏（posture bar）的 plan/act/operate 片区，而 `model`、`context_percent`、`cost`、`balance`（仅限预付费提供商：DeepSeek、DeepSeekCN、OpenRouter、SiliconFlow）、`cache`、`tokens`、`ttft`、`output_rate`、`workspace` 和 `git_branch` 是它下方指标行的片区。
+如果请求尚未回答，问题面板却从屏幕上消失了（被其他界面盖住，或提交失败），可以从主页（Home）返回。请求待处理期间，卡片会在所有行的上方显示 **Action required** 行；点击它，或用方向键移到该行并按 `Enter`，问题面板就会回到前台。如果面板只是被其他界面盖住，返回后已回答的问题保持不变；如果面板已完全关闭，则会根据请求重新生成，并从第一个问题开始。
+
+你的回答会作为你自己的消息记录在对话记录中，紧跟在提问的调用之后，因此面板关闭后仍能看到你的选择。它与普通提示的行为相同：滚动到视口上方后，固定标题会显示它，点击该标题即可返回。如果请求包含多个问题，每个回答前会标明对应问题的标题；跳过的问题不会列出。
+
+恢复会话时，这条消息会根据请求和随调用保存的回答重新生成，因此在 `/resume` 和切换分支之后，你的选择及其跳转位置仍然保留。它是重新生成的文字，而不是回放的录像：如果保存的回答已无法读取，屏幕上只保留该调用及其结果，不显示这条消息。
+
+底部区域可配置。运行 `/statusline` 选择哪些内容可见，或在 `config.toml` 里设置 `[tui].status_items`。每个键只对应屏幕上的一样东西：`mode` 是姿态栏（posture bar）的 plan/work 片区，而 `model`、`context_percent`、`cost`、`balance`（仅限预付费提供商：DeepSeek、DeepSeekCN、OpenRouter、SiliconFlow）、`cache`、`tokens`、`ttft`、`output_rate`、`workspace` 和 `git_branch` 是它下方指标行的片区。
 省略 `status_items` 以保持内置默认；把它设为 `[]` 只保留帮助提示。
 
 `workspace` 和 `git_branch` 默认关闭。工作区片区显示文件夹名称；链接工作树会包含父目录以区分同名文件夹。分支片区显示当前分支或游离 HEAD 的短 SHA，并用 `(wt)` 标记链接工作树。名称过长时，保留末尾并限制为 24 个显示列。Git 信息沿用每 15 秒的后台刷新机制，也可按需刷新；无法取得 Git 信息时省略分支片区。这些信息对应当前会话的工作区，完整路径仍可在 `/status` 查看。
@@ -182,15 +208,15 @@ JSON 把凭据的 `source`（来源）与字面的 `availability`（可用性）
 
 `status`、`agents`、`reasoning_replay`、`prefix_stability`、`last_tool_elapsed` 和 `rate_limit` 这些键在 0.9.13 中已退役：它们不驱动任何东西。旧的配置文件仍可加载——已退役的键会被忽略并在日志中给出警告。
 
-`status_items` 负责组合这两行；另有两个尺寸预设决定每行绘制多少。`[tui].posture_bar` 和 `[tui].metrics_line` 各接受 `full`、`compact` 或 `hidden`。姿态栏默认使用 `full`，让活动控件始终可见；指标行默认使用 `compact`，保留选定的性能读数，同时去掉次要计数和帮助提示。它们也可以在运行时用 `/config posture_bar compact` 设置。TOML 中的值必须使用小写；`/config` 命令不区分大小写。`compact` 是该行走完最初几级逐级精简的过程后的样子：姿态栏保留权限与模式片区——以及属于建议而非装饰的容量警示——并舍弃时钟、计数和提示；指标行保留路由、上下文读数、成本和余额，并在空间足够时保留已选的 TTFT 和输出速率，舍弃次要计数与帮助提示。`hidden` 把该行交还给转录区。狭小的 tmux 面板可以隐藏两行而不动 `/statusline` 的组合。
+`status_items` 负责组合这两行；另有两个尺寸预设决定每行绘制多少。`[tui].posture_bar` 和 `[tui].metrics_line` 各接受 `full`、`compact` 或 `hidden`。姿态栏默认使用 `full`，让活动控件始终可见；指标行默认使用 `compact`，保留选定的性能读数，同时去掉次要计数和帮助提示。它们也可以在运行时用 `/config posture_bar compact` 设置。TOML 中的值必须使用小写；`/config` 命令不区分大小写。`compact` 是该行走完最初几级逐级精简的过程后的样子：姿态栏保留权限与模式片区——以及属于建议而非装饰的容量警示——并舍弃时钟、计数和提示；指标行保留路由、上下文读数、成本和余额，并在空间足够时保留已选的 TTFT 和输出速率，舍弃次要计数与帮助提示。`hidden` 把该行交还给对话记录。狭小的 tmux 窗格可以隐藏两行而不动 `/statusline` 的组合。
 
 `ttft` 和 `output_rate` 默认都开启，在 full 和 compact 行里都能用。`/statusline` 可以分别切换它们；Space 预览，Enter 保存，Esc 恢复你之前的设置。旧的 `session_metrics` 仍会同时启用这两项读数。这一对读数显示：`ttft 1.5s`（到首个流式 token 的平均时间）和 `120 avg tok/s`（本次会话中提供商报告的输出 token 总数，除以同一批调用的实测请求总秒数）。该速率包含连接建立、首 token 等待以及响应过程中的停顿，不包含工具执行和调用之间的空闲时间；它衡量的是请求的实际吞吐量，而非解码器速度。流式和非流式调用遵循相同规则；没有独立请求计时的回执，其 token 和时间都不计入。请求进行期间，保留上一次实测的平均值。两项读数与 `/status` 使用同一组累加器，`/status` 会打印完整数据。缺少证据时省略，而不是估算。在窄行上，这一对会先于成本和上下文读数被舍弃。
 
-每一次文件读取、命令和编辑，都会在发生时出现在转录区。`/receipts` 会逐条列出本次会话做过的每个动作，详见 [Codewhale 记录了什么](#codewhale-记录了什么)。如果某条命令失败，把可见的失败输出作为你下一条指令的一部分，而不是从头再来。
+每一次文件读取、命令和编辑，都会在发生时出现在对话记录中。`/receipts` 会逐条列出本次会话做过的每个动作，详见 [Codewhale 记录了什么](#codewhale-记录了什么)。如果某条命令失败，把可见的失败输出作为你下一条指令的一部分，而不是从头再来。
 
 输入框接受普通提示和斜杠命令。输入 `/` 可以发现可用命令。想让模型专注于某个特定文件或目录而不是广泛搜索时，使用文件提及。
 
-当一个回合跨越多个步骤时，工作栏很有用。它让目标、待办列表和智能体状态保持可见，同时转录区继续增长——包括在工作落定之后，这样你仍然可以打开看看发生了什么。
+当一个回合跨越多个步骤时，任务面板很有用。它让目标、待办列表和智能体状态保持可见，同时对话记录继续增长——包括在工作落定之后，这样你仍然可以打开看看发生了什么。
 
 键盘快捷键因上下文、终端和平台而异。本指南不重复完整的快捷键目录，以免与 TUI 脱节。
 
@@ -200,7 +226,7 @@ JSON 把凭据的 `source`（来源）与字面的 `availability`（可用性）
 
 Codewhale 有两种可见的 TUI 模式：
 
-| 模式 | 用于 | 默认权限级别 |
+| 模式 | 用于 | 默认权限姿态 |
 | --- | --- | --- |
 | Plan | 改动前的探索、设计与审查 | 只读调查 |
 | Work | 常规的多步编码工作 | Accept Edits：仓库内编辑直接应用，命令需审批 |
@@ -221,18 +247,18 @@ Codewhale 有两种可见的 TUI 模式：
 ```
 
 Plan 模式是在陌生仓库里开始的最安全位置。它用于检查和决策，不做文件编辑。当 Plan 回合成功完成非空回复时，Codewhale 会询问如何继续，即使计划只是普通文本。
-**Work（询问）** 和 **Work（自动审核）** 会以对应权限切换到 Work，并将获批回复的原文作为下一条消息发送。该回合已有的待办事项会保留；纯文本计划会添加一个待处理事项，不会替换其他工作。如果 Codewhale 无法准备工作状态，它会留在 Plan，不会开始执行任务。
+**Work（询问）**、**Work（接受编辑）** 和 **Work（自动审核）** 会以对应权限切换到 Work，并将获批回复的原文作为下一条消息发送。该回合已有的待办事项会保留；纯文本计划会添加一个待处理事项，不会替换其他工作。如果 Codewhale 无法准备工作状态，它会留在 Plan，不会开始执行任务。
 **继续规划** 或 `Esc` 留在 Plan。你也可以在那里输入反馈来修订计划。只有在输入框为空且没有打开其他视图时才会出现这个提问；`/mode work` 始终可用。
 
 Work 模式是大多数贡献工作的默认模式。它允许 Codewhale 读文件、跑检查、编辑文件，同时把有风险的动作留在审批门禁之后。
 
-Operate 已退役；`/mode operate` 会切到 Work 并说明这一点。多智能体工作在任何模式下都通过 `/fleet`进行，并保持相同的审批、沙箱、shell、ask 规则和仓库保护。小型或紧密耦合的工作直接处理。多步骤委派使用简洁的 Workflow 计划，明确依赖关系、工作范围，并在步骤间传递完成证据。Fleet 配置和管理的就是这些子智能体及其角色。一个范围明确、可独立完成的任务可以直接交给一个智能体；后续工作通过 `followup` 继续使用同一个智能体。`codewhale dispatch "<task>"` 在账号拥有相应访问权限时使用 Codewhale 云端计算机运行工作；可用性和准入由账号服务决定。
+`operate` 仍会按 Work 解析，因此旧的设置或脚本可以继续使用。Work 保留这套直接工具面，以及审批、沙箱、shell、ask 规则和仓库保护。小型或紧密耦合的工作直接处理。多步骤委派使用简洁的 Workflow 计划，明确依赖关系、工作范围，并在步骤间传递完成证据。Fleet 配置和管理的就是这些子智能体及其角色。一个范围明确、可独立完成的任务可以直接交给一个智能体；后续工作通过 `followup` 继续使用同一个智能体。`codewhale dispatch "<task>"` 在账号拥有相应访问权限时使用 Codewhale 云端计算机运行工作；可用性和准入由账号服务决定。
 
-本地工作无需 Codewhale 账号。`/login` 在 TUI 内开始账号登录，显示浏览器链接和验证码，并提供复制和取消操作。`/login status` 查看账号状态；`/connect` 连接模型提供商或本地模型。登录会保留已选择的模型和未发送的消息；账号已登录与模型可用是不同的状态。
+本地工作无需 Codewhale 账号。在 0.10.6 预览版中，`codewhale account status` 显示此配置档的[账号](ACCOUNT.md)。`/login` 在 TUI 内开始账号登录，显示浏览器链接和验证码，并提供复制和取消操作。`/connect` 连接模型提供商或本地模型。登录会保留已选择的模型和未发送的消息；账号已登录与模型可用是不同的状态。
 
 `/logout`、`codewhale logout` 和 `codewhale account logout` 仅退出 Codewhale 账号，保留本地模型连接和对话。如需同时移除所有已保存的提供商凭据，请使用 `codewhale logout --all` 并确认；非交互使用可通过 `--all --yes` 确认。
 
-对于你信任的工作区，如果你确实希望动作不经审批提示就继续，可以用 `Shift+Tab` 选择 Full Access（完全访问）权限级别。不要在你不信任的仓库里使用 Full Access。
+对于你信任的工作区，如果你确实希望动作不经审批提示就继续，可以用 `Shift+Tab` 选择 Full Access（完全访问）权限姿态。不要在你不信任的仓库里使用 Full Access。
 
 模式与模型路由是分开的。`Shift+Tab` 权限拨盘按 Ask → Accept Edits → Plan → Auto-Review → Full Access 切换，而 `/model auto` 控制回合的模型与思考选择。
 
@@ -250,13 +276,13 @@ Operate 已退役；`/mode operate` 会切到 Work 并说明这一点。多智�
 | --- | --- |
 | `/mode` | 打开模式选择器，或用 `/mode agent` 切换 |
 | `/model` | 选择模型，或用 `/model auto` |
-| `/provider` | 选择活动的 API 提供商|
+| `/provider` | 选择活动的 API 提供商 |
 | `/fleet [任务]` | 让当前智能体在本次对话中协调工作。用 `/fleet off` 退出 |
 | `/agents` | 管理已保存的单个智能体 |
 | `/fleet members` | 查看 Fleet 成员名册 |
 | `/fleet saved` | 选择或切换已命名保存的 fleet |
 | `/fleet context` | 列出共享项目笔记，用 `/fleet context read <name>` 阅读指定笔记 |
-| `/fleet board` | 列出共享任务，用 `add`、`claim` 和 `done` 更新任务 |
+| `/fleet board` | 查看任务看板（mission）。用 `/fleet board list` 列出共享任务，用 `add`、`claim` 或 `done` 更新任务 |
 | `/view-plan` | 打开会话计划，用 `save`、`edit` 或 `build` 保存、编辑或执行该计划 |
 | `/worktree` | 打开 Git 工作树管理器。`/workspace worktrees` 也会打开同一视图 |
 | `/context limit <tokens>` | 设置模型的上下文窗口，用 `/context limit reset` 恢复自动设置 |
@@ -265,7 +291,7 @@ Operate 已退役；`/mode operate` 会切到 Work 并说明这一点。多智�
 | `/workflows` | 打开实时 Workflow 运行仪表盘：该工作区日志记录的每一次运行，含阶段、子项、进度和主机侧取消 |
 | `/config` | 编辑运行时与提供商设置 |
 | `/settings` | 打开类型化设置编辑器，`/settings text` 可打印解析后的配置值 |
-| `/statusline` | 选择哪些底部状态芯片可见 |
+| `/statusline` | 选择哪些底部状态片区可见 |
 | `/anchor` | 固定一条事实，使其在 Codewhale 压缩上下文时仍被保留，可用 `/anchor list` 和 `/anchor remove <n>` 管理固定项 |
 | `/structcopy` | 将单个会话对象（`turn <n>`、`tool <call-id>`、`plan`、`workflow <run-id>`）复制为脱敏后的 JSON |
 | `/remote-env` | 查看托管 Work 选项，`/remote-env open` 可基于 GitHub 或 CNB 分支最新提交打开新的托管 Work |
@@ -273,6 +299,7 @@ Operate 已退役；`/mode operate` 会切到 Work 并说明这一点。多智�
 | `/receipts` | 列出本次会话做过的事：改动的文件、运行的命令、网页和 MCP 调用、智能体、审批及审批人、失败 |
 | `/compact` | 压缩长上下文以回收 token 预算 |
 | `/copy` | 把最近一条已完成的助手回复复制到剪贴板 |
+| `/export` | 复制对话，或将其保存为 Markdown、HTML 或 JSON；见[导出对话](#导出对话) |
 | `/review` | 请求结构化的审查工作流 |
 | `/memory` | 启用时检查或管理记忆 |
 | `/mcp` | 配置或检查 MCP 服务器集成 |
@@ -289,20 +316,37 @@ Operate 已退役；`/mode operate` 会切到 Work 并说明这一点。多智�
 
 面向持久多智能体工作的下一步：[FLEET_WORKFLOW_TUTORIAL.md](./FLEET_WORKFLOW_TUTORIAL.md) 带你走一遍 fleet 任务规范、监控和 Workflow 编写。
 
-Fleet 是持久花名册对外的名称。`codewhale fleet …` 是命令，`/fleet` 是斜杠命令。Fleet 这个名字也用在那些必须跨版本保持稳定的地方：持久账本 `.codewhale/fleet.jsonl`、已保存的花名册 `fleets/<name>.toml`、`[fleet]` 配置表，以及 `codewhale workflow run --fleet` 标志。
+Fleet 是持久名册对外的名称。`codewhale fleet …` 是命令，`/fleet` 是斜杠命令。Fleet 这个名字也用在那些必须跨版本保持稳定的地方：持久账本 `.codewhale/fleet.jsonl`、已保存的名册 `fleets/<name>.toml`、`[fleet]` 配置表，以及 `codewhale workflow run --fleet` 标志。
 
 想让 Codewhale 每回合自己选模型和思考级别时，用 `/model auto`。当 DeepSeek 路由模型可用时，Auto 可以在脱敏清单中选取任何可运行的 provider/模型组合。该分类会把最新请求（上限 4,000 字符）加上最多六条最近上下文行的有界摘要（每条 900 字符）发送到 `DeepSeek / deepseek-flash`。凭据、端点和提供商错误文本不会包含在清单里。没有该路由器时，Auto 使用本地的、感知提供商的启发式方法，不发送任何路由请求。如果分类尝试未通过验证或出错，Auto 回退到该启发式方法，同时把尝试过的分类器数据路径保留在回合回执中。
 
 `/model` 选择器会说明哪条数据路径可用，并显示最后解析的路由。`Ctrl+O` 打开所选或当前回合的推理详情；`Ctrl+Alt+O`（或 `/turn inspect`）打开整回合的回合检查器（Turn Inspector），其模型路由区记录具体的 provider/模型、strong/fast 配对、所选层级、选择范围、路由原因，以及分类器是否收到了路由上下文。当你需要可重复的比较、严格的提供商边界或完全不要分类请求时，使用固定模型。
 
-会话变长、模型开始承载太多历史记录时，用 `/compact`。压缩会用简洁的工作摘要换取原始转录细节。
+会话变长、模型开始承载太多历史记录时，用 `/compact`。压缩会用简洁的工作摘要换取原始对话记录的细节。
 
 ### 回看当前对话
 
 输入 `/transcript` 打开当前对话的记录视图，默认跟随最新输出。用 `PageUp` 和 `PageDown` 翻页。
 向上翻页会暂停跟随。按 `End` 跳回最新输出并恢复跟随，按 `Esc` 返回输入框。
 
-本指南有意不列出每条命令。命令面比上手流程变化更频繁，你在会话里时，TUI 命令面板才是事实来源。
+### 导出对话
+
+`/export` 把脱敏后的对话记录复制到剪贴板。`/export file` 改为保存到文件，文件格式由扩展名决定：
+
+```text
+/export file                     自动命名的 Markdown，保存在 Codewhale 导出文件夹中
+/export file notes.html          独立的 HTML 页面（支持浅色和深色，不含脚本）
+/export file notes.json          带类型化消息块的结构化 JSON
+/export file notes.md --no-tools 不含工具调用及结果的 Markdown
+/export file notes.md --force    替换已有文件
+/export turn                     把最近一个回合导出为交接说明
+```
+
+`--format md|html|json` 优先于扩展名；单独使用 `--format html` 或 `--format json` 会写入自动命名的文件。HTML 和 JSON 只能保存为文件，因为经剪贴板粘贴会丢失结构。自动命名的文件为 `<codewhale home>/exports` 下的 `codewhale-<title>-<timestamp>.<ext>`。`~` 会被展开，带空格的路径可以用引号括起来，没有 `--force` 时绝不会替换已有文件。
+
+所有格式都不包含系统提示词和内部推理，会对疑似机密的值和带有凭据的 URL 脱敏，并把工具输出放入代码围栏，使其无法伪造标题或消息。`/share` 会在确认后把同样的 HTML 页面以 secret gist 形式发布。
+
+本指南有意不列出每条命令。命令面比引导流程变化更频繁，你在会话里时，TUI 命令面板才是事实来源。
 
 ### 实时终端面板
 
@@ -310,7 +354,7 @@ Fleet 是持久花名册对外的名称。`codewhale fleet …` 是命令，`/fl
 
 点击会话或按 `Alt+Down` / `Alt+Up` 切换会话。按 `Ctrl+N` 新开一个自己的 shell，模型原来的会话会继续保留。用鼠标滚轮或 `PageUp` / `PageDown` 回看输出。新 shell 受当前权限和文件系统范围约束。范围收窄后，原来未受沙箱限制的 shell 无法继续使用。
 
-面板显示最近 64 KiB 的输出，提示省略的字节数，并与模型各自保留输出读取位置。会话重置或丢失后需要重新选择，以免输入送到复用旧名称的会话。macOS 和 Linux 支持此面板。面板按 ANSI 样式显示输出。需要光标定位或备用屏幕的程序请使用常规终端，Codewhale 重启后此面板从新的输出开始显示。
+在 macOS 和 Linux 上，交互式标签页按终端单元格渲染。进度更新会覆盖所在行，使用备用屏幕的程序退出后会恢复 shell 界面。面板会让 PTY 适应窗格大小，最大 512 列、256 行，保留 256 行回滚内容，并缓存最近查看的四个屏幕。它用自己的游标以 64 KiB 为单位读取引擎保留的输出。如果中间有缺失，会从新屏幕开始，并显示错过的字节数。后台命令的标签页显示其 stdout 和 stderr 日志。会话重置或丢失后，需要明确选择，输入才会送到替代它的会话。进程重启会结束 PTY。
 
 粘贴会直接发送给终端，带换行的文本可能立即执行其中的命令。面板会拒绝含其他控制字符或超过 64 KiB 的粘贴。在终端按行读取输入时，达到 1 KiB 的粘贴会在发送前整段拒绝，以免终端截断。较长的内容请通过文件传递。
 
@@ -336,7 +380,7 @@ Codewhale 的工具是结构化操作。模型不只是产出文字，还能调�
 只检查和编辑此仓库下的文件，不要改动上级目录或全局配置。
 ```
 
-当命令需要网络、在工作区外写入或有风险的 shell 操作时，除非你配置了更宽松的行为，否则期待一个审批提示。
+当命令需要网络、在工作区外写入或有风险的 shell 操作时，除非你配置了更宽松的行为，否则会出现审批提示。
 
 好的工具指令是具体的：
 
@@ -345,7 +389,7 @@ Codewhale 的工具是结构化操作。模型不只是产出文字，还能调�
 如果失败，报告失败并在扩大测试范围之前停止。
 ```
 
-避免在专注修复期间要求广泛的清理。较小的工具范围使转录更易于审查，最终的差异更易于合并。
+避免在专注修复期间要求广泛的清理。较小的工具范围使对话记录更易于审查，最终的 diff 更易于合并。
 
 下一步：[TOOL_SURFACE.md](TOOL_SURFACE.md) 列出工具面，[SANDBOX.md](SANDBOX.md) 讲解沙箱行为。
 
@@ -354,8 +398,8 @@ Codewhale 的工具是结构化操作。模型不只是产出文字，还能调�
 Codewhale 把这些记录保存在你的机器上，位于 `~/.codewhale/` 下：
 
 - **会话。** `sessions/<id>.json` 保存完整的对话，包括每一次工具调用及其结果文本。应用和 `codewhale serve` 的线程，则把每次调用作为一个回合条目（turn item）保存在 `tasks/runtime/` 下，含其输入、状态、开始和结束时间以及结构化结果。
-- **审批。** `sessions/<id>/approval_receipts.jsonl` 记录 Codewhale 请求过的每一次审批、决定，以及决定人：你、某条会话规则，或当前生效的权限级别。应用线程也会在其事件日志里记录每个决定。没有询问就运行的调用（Full Access、允许规则、已记住的授权）没有审批记录；每个回合所处的权限级别会随该回合一起保存。
-- **撤销点。** `/undo` 撤销上一次请求及其能够证明归属的文件改动。`/undo select` 可选择从哪次请求开始，连同之后的请求一起撤销，并显示检查、恢复和保存进度。这两个命令都不会改变权限级别。恢复文件需要该请求自己的工具执行记录、完整恢复点，以及仍与执行结束时一致的文件。记录缺失或不完整时，包括旧会话或关闭快照后运行的请求，命令会拒绝操作并保留文件和对话；`/undo force` 也不能绕过这些检查。没有写文件的请求可以仅回退对话。按两次 Esc 也只回退对话。`/restore` 明确选择工作区快照，可能覆盖之后的编辑，因此需要 `/trust on` 或 Full Access。
+- **审批。** `sessions/<id>/approval_receipts.jsonl` 记录 Codewhale 请求过的每一次审批、决定，以及决定人：你、某条会话规则，或当前生效的权限姿态。应用线程也会在其事件日志里记录每个决定。没有询问就运行的调用（Full Access、允许规则、已记住的授权）没有审批记录；每个回合所处的权限姿态会随该回合一起保存。
+- **撤销点。** `/undo` 撤销上一次请求及其能够证明归属的文件改动。`/undo select` 可选择从哪次请求开始，连同之后的请求一起撤销，并显示检查、恢复和保存进度。这两个命令都不会改变权限姿态。恢复文件需要该请求自己的工具执行记录、完整恢复点，以及仍与执行结束时一致的文件。记录缺失或不完整时，包括旧会话或关闭快照后运行的请求，命令会拒绝操作并保留文件和对话；`/undo force` 也不能绕过这些检查。没有写文件的请求可以仅回退对话。按两次 Esc 也只回退对话。`/restore` 明确选择工作区快照，可能覆盖之后的编辑，因此需要 `/trust on` 或 Full Access。
 - **安全事件。** `audit.log` 记录凭据变更、hook 环境变量的键名、压缩（compaction）过程、终端的审批路由，以及 Auto-Review 的裁决。它不是一份会话做过什么的清单。
 
 要查看一次会话做了什么，运行 `/receipts`，或在 shell 里运行：
@@ -369,11 +413,11 @@ codewhale receipts <session-id> --format json
 
 ## 8. 子智能体与并行工作
 
-子智能体是后台子智能体（child agent）。父会话给子智能体一个专注的任务，收到一个 agent id，然后可以在子智能体运行时继续工作。
+子智能体是在后台运行的下级智能体（child agent）。父会话给子智能体一个专注的任务，收到一个 agent id，然后可以在子智能体运行时继续工作。
 
 主要的编排工具是：
 
-- `agent`：带任务和角色启动一个专注的子智能体。子智能体在后台运行，返回一份紧凑回执加转录句柄。
+- `agent`：带任务和角色启动一个专注的子智能体。子智能体在后台运行，返回一份紧凑回执加对话记录句柄。
 
 你通常不需要直接调用这些工具。用自然语言请求并行工作：
 
@@ -396,9 +440,9 @@ codewhale receipts <session-id> --format json
 
 ### 长时间工作如何保持连贯
 
-跨越多个回合的工作不依赖无限增长的聊天转录。这是普通 Agent 行为——不需要打开任何东西，也没有单独的工作流要学：
+跨越多个回合的工作不依赖无限增长的对话记录。这是普通 Agent 行为——不需要打开任何东西，也没有单独的工作流要学：
 
-- 工作上下文在整个会话中保持加载。大段源材料和持久转录作为数据保存，智能体可以搜索和切片，有用的变量与导入跨回合存活。
+- 工作上下文在整个会话中保持加载。大段源材料和持久对话记录作为数据保存，智能体可以搜索和切片，有用的变量与导入跨回合存活。
 - Workflow 组合独立的 `task(...)` 调用和并行扇出。
 - `agent` 消息与后续动作直接协调活动的子智能体。
 - 目标（Goals）在工作期间保留持久目标。
@@ -434,13 +478,13 @@ codewhale receipts <session-id> --format json
 codewhale doctor
 ```
 
-提交详细 issue 时用 JSON：
+加上 `--full` 可查看每一项检查。提交详细 issue 时用 JSON：
 
 ```bash
 codewhale doctor --json
 ```
 
-对于认证问题，用结构化的来源状态确认声明了什么。Doctor 刻意不检查环境、secret-store、钥匙串或 OAuth token 的值。当实时检查合适时，用 `codewhale doctor --probe-api` 选择加入（本地端点用 `--probe-local`）。
+对于认证问题，用 `codewhale doctor --full` 中结构化的来源状态确认声明了什么。Doctor 刻意不检查环境、secret-store、钥匙串或 OAuth 令牌的值。当实时检查合适时，用 `codewhale doctor --probe-api` 主动启用（本地端点用 `--probe-local`）。
 
 对于提供商问题，确认活动的提供商和模型：
 
@@ -461,7 +505,7 @@ codewhale doctor --json
 - 相关的 doctor 输出。
 - 问题是否在新工作区里也出现。
 
-不要把 API key、私有源码或密钥粘贴进公开 issue。
+不要把 API 密钥、私有源码或其他机密信息粘贴进公开 issue。
 
 下一步：[OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md) 有运维分诊与恢复步骤。
 
@@ -514,9 +558,17 @@ python3 your_file.py
 
 Codewhale 会保存会话。用 README 和模式指南里讲到的会话选择器或 resume/continue CLI 路径。对于有风险的实验，在改变方向前先分叉（fork）会话。
 
-`/sessions` 选择器以当前工作区为范围启动，这样恢复会保持挂在打开的项目上。在选择器里按 `a` 显示所有工作区的会话，或在恢复某个特定 id 之前运行 `codewhale sessions` 列出所有已保存会话及其最后更新时间。
+`/sessions` 选择器以当前工作区为范围启动，这样恢复的会话始终属于你打开的项目。在选择器里按 `a` 显示所有工作区的会话，或在恢复某个特定 id 之前运行 `codewhale sessions` 列出所有已保存会话及其最后更新时间。
 
 用 `/rename <名称>` 修改会话名，新名称会显示在会话选择器里。用 `/title <名称>` 设置当前会话的终端标签名。直接输入 `/title` 可查看当前生效的标签名，`/title off` 清除会话的自定义标签名。如果设置过默认标签名，清除后会恢复默认值。
+
+如果你移动或重命名了项目文件夹，请在恢复会话之前一并更新已保存的会话、恢复检查点和 Runtime 线程绑定：
+
+```sh
+codewhale sessions migrate --old-path /path/to/old-project --new-path /path/to/new-project
+```
+
+加上 `--dry-run` 可预览受影响的记录，加上 `--session <id>` 只迁移一个会话。
 
 要归档持久记录及其产物（artifact），运行：
 
@@ -524,19 +576,29 @@ Codewhale 会保存会话。用 README 和模式指南里讲到的会话选择�
 codewhale sessions export <id-or-unique-prefix> --output session.tar.xz
 ```
 
-归档包含 `session.json`、可移植的 `container.json`、一份清单（manifest），以及 `artifacts/` 下的普通文件。`--skip-artifacts` 只导出记录本身，`--compression 0` 到 `9` 选择 xz 预设（默认 `6`），`--force` 替换已存在的输出。请把归档存放在会话存储之外。符号链接会被跳过；带链接的产物根目录、硬链接、不可移植的文件名，以及超过 64 层目录或 100,000 个条目的目录树，都会导致导出失败，且不会替换目标文件。
+归档包含 `session.json`、可移植的 `container.json`、一份清单（manifest），以及 `artifacts/` 下的普通文件。`--skip-artifacts` 只导出记录本身，`--compression 0` 到 `9` 选择 xz 预设（默认 `6`），`--force` 替换已存在的输出。请把归档存放在会话存储之外。符号链接会被跳过；本身是链接的产物根目录、硬链接、不可移植的文件名，以及超过 64 层目录或 100,000 个条目的目录树，都会导致导出失败，且不会替换目标文件。
 
 与经过脱敏的 `/export` 不同，这些归档保留未脱敏的会话内容，包括系统提示词、思考内容、工具调用及其结果、日志分支和审批回执。如果解压后的 `session.json` 不超过 256 MiB，请先关闭正在使用该会话的其他窗口，再在 TUI 中运行 `/load <path-to-session.json>`。此大小限制按解压后的文件计算。`/resume` 只导入对话。解压出的产物仍是独立文件，`/load` 不会把它们装入产物存储。如果必须让所有产物反映同一时刻的状态，请在归档前暂停写入；增长中的文件会被限制在其记录的大小内，缩小的文件会使导出中止。
 
-要从网页应用继续当前正在运行的会话，输入 `/rc` 或用 `codewhale rc` 启动。在系统浏览器里批准一次性验证码。租约有效期间，浏览器拥有新的提示和审批，终端只作为可查看的只读界面。连接后，横幅和一条转录备注会显示实时会话链接；`/rc open` 在浏览器里打开它，`/rc link` 打印它。`/rc status` 显示归属，`/rc stop` 把它交回终端，interrupt 仍然可用。断开的连接会保持本地输入锁定，直到最后一个网页端租约过期，这样两个控制端永远不会互相抢占。从一个终端登记的每个文件夹共享同一个稳定的设备 id，因此网页应用每台机器列出一台电脑，而不是每个会话一台。
+如果较长的线性会话超过 8 MiB 的完整历史传输上限，无法直接恢复，可以预览或执行有归档保护的裁剪。它把最早的日志条目移到 `.journal-archive/<id>.jsonl`，保留最近的工作内容：
+
+```sh
+codewhale sessions trim <id-or-unique-prefix>                  # 试运行
+codewhale sessions trim <id-or-unique-prefix> --apply          # 裁剪到 7.0 MiB
+codewhale sessions trim <id-or-unique-prefix> --keep-mib 6 --apply
+```
+
+运行 `--apply` 之前，请关闭所有打开的会话。如果还需要独立的 `.tar.xz` 备份，请先用 `codewhale sessions export <id>` 导出。
+
+要从网页应用继续当前正在运行的会话，输入 `/rc` 或用 `codewhale rc` 启动。在系统浏览器里批准一次性验证码。租约有效期间，浏览器拥有新的提示和审批，终端作为仍可查看的安全界面。连接后，横幅和对话记录中的一条提示会显示实时会话链接；`/rc open` 在浏览器里打开它，`/rc link` 打印它。app.codewhale.net 上的托管浏览器应用尚未开放。`/rc status` 显示归属，`/rc stop` 把它交回终端，interrupt 仍然可用。断开的连接会保持本地输入锁定，直到最后一个网页端租约过期，这样两个控制端永远不会互相抢占。从一个终端登记的每个文件夹共享同一个稳定的设备 id，因此网页应用每台机器列出一台电脑，而不是每个会话一台。
 
 远程控制失败时，错误提示消失后，原因仍可在当前终端的对话记录和 TUI 日志中查看。底栏随后会显示 `/rc status`；运行它可查询失败原因，以及重试是否需要等待先前的租约结束。
 
-> 注：app.codewhale.net 上的托管浏览器应用尚未开放，在它开放之前 `/rc` 没有可连接的对象。桌面应用（Electron 与 React，开发版本）是正在构建的客户端；本地浏览器客户端 `codewhale web` 已发布，无需账号。
+> 注：app.codewhale.net 上的托管浏览器应用尚未开放。桌面应用已发布，可在 `codewhale.net/app` 查看下载。本地浏览器客户端 `codewhale web` 已发布，无需账号。
 
 ### 模型糊涂了，我该怎么办？
 
-停下来，重新陈述目标、约束和当前证据。如果转录很长，用 `/compact`，或带简短交接开一个新会话。如果是运维问题，运行 `codewhale doctor` 并检查报告的配置与提供商状态。
+停下来，重新陈述目标、约束和当前证据。如果对话记录很长，用 `/compact`，或带简短交接开一个新会话。如果是运维问题，运行 `codewhale doctor` 并检查报告的配置与提供商状态。
 
 ### 项目规则应该放在提示里还是文件里？
 

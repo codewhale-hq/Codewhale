@@ -96,6 +96,7 @@ always_load = ["read_media"]
 - **像素预算：** 允许的最大总像素数为 **33,554,432 像素**（约 3350 万像素，`MAX_IMAGE_PIXELS`）。
 - **内存上限：** 解码期间的安全内存分配上限为 **64 MiB**（`MAX_DECODE_ALLOC_BYTES`）。
 - **传输载荷上限：** 重新编码后的图像载荷上限为 **5 MiB**（`MAX_WIRE_IMAGE_BYTES`），以符合提供商限制。
+- **交付预算：** 默认读取（`detail` 为 `auto`/`low`）会沿 JPEG/PNG 质量阶梯重新编码，以符合 **256 KiB** 的交付预算（`READ_IMAGE_BYTE_BUDGET`）；`high`/`original` 细节级别和裁剪读取保留完整的 5 MiB 传输预算。
 
 ### 4.3. 活跃路由的视觉能力检查
 - 在读取图像前，`read_media` 会检查 `context.route_capabilities.image_input`。

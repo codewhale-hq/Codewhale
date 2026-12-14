@@ -244,9 +244,9 @@ What it does (verified):
   `~/.cargo/bin`, Homebrew and MacPorts bin directories, `node_modules`,
   `/nix/store`…), into your home directory or `/`, or into a directory that
   other users or groups can write (`chmod go-w <dir>` fixes one you own). It
-  also refuses to overwrite a *different* existing `codewhale` unless you ask
-  for it with `CODEWHALE_FORCE_REINSTALL=1` (see [re-running the
-  installer](#re-running-the-installer)).
+  also refuses to overwrite an existing `codewhale` that is not a Codewhale
+  release binary unless you ask for it with `CODEWHALE_FORCE_REINSTALL=1` (see
+  [re-running the installer](#re-running-the-installer)).
 
 Expected output:
 
@@ -458,8 +458,9 @@ tar -xzf codewhale-linux-x64.tar.gz
 cd codewhale-linux-x64 && ./install.sh               # -> ~/.local/bin; PREFIX=/some/dir ./install.sh -> /some/dir/bin
 ```
 
-The archive's `install.sh` never uses sudo, leaves differing existing files
-alone and asks nothing. Like the web installer, it adds the
+The archive's `install.sh` never uses sudo and asks nothing. It upgrades an
+earlier Codewhale in place (old files go to the recovery folder) and refuses,
+without changing it, a file that is not a Codewhale release binary. Like the web installer, it adds the
 marked PATH block to your shell profile when the directory is not on `PATH`
 (`./install.sh --no-modify-path` skips that). (Archives older than 0.10.3 take no
 options and only print an `export` line for the current shell; see
@@ -1283,10 +1284,11 @@ run; `NO_PROXY` matches still go direct either way.
 
 Set `CODEWHALE_LOCAL_PROXY_FALLBACK=0` to keep the previous behaviour.
 
-**`codewhale install: refusing to replace existing ~/.local/bin/codewhale`.**
-A different version is already installed there. Run `codewhale update`, or
-delete the two files first (§7 rollback), or install into a fresh
-`CODEWHALE_INSTALL_DIR`.
+**`codewhale install: ~/.local/bin/codewhale is not a Codewhale release file this installer can upgrade`.**
+The file there is a symlink, belongs to another user, or is a different
+program. The installer did not change it. Install into a fresh
+`CODEWHALE_INSTALL_DIR`, or set `CODEWHALE_FORCE_REINSTALL=1` to move a regular
+file you own to the recovery folder and install anyway.
 
 **`codewhale install: checksum mismatch for codew-linux-x64`.**
 The download was corrupted or tampered with. Nothing was installed. Retry, and

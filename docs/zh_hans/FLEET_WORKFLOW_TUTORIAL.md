@@ -8,10 +8,10 @@ Fleet 和 Workflow 设计上要配合使用，但解决的是问题的不同部�
 - **Fleet** 负责配置并管理同一批智能体（sub-agent）：可复用的角色、模型路由、权限、日志、
   产物，以及状态/重启/停止控制。
 - **Workflow** 描述编排：阶段、分支、归约、循环，以及可通过 fleet/子智能体运行时
-  派发的 智能体叶子节点。
+  派发的智能体叶子节点。
 
 **默认的产品路径：** 用自然语言提需求。规模小或耦合紧密的工作，Work 会在
-当前权限设置下直接处理。多步委派使用一份精简的 Workflow 计划：具名步骤、依赖、
+当前权限姿态下直接处理。多步委派使用一份精简的 Workflow 计划：具名步骤、依赖、
 受限范围和完成检查；结果与证据传递给需要它们的步骤。一个受限的独立任务可以
 直接用后台智能体（agent）。要继续同一个智能体的工作，用 `followup`。后台任务运行期间，
 输入框依然可用，普通的多智能体工作也不需要工作流文件。详见：
@@ -19,7 +19,7 @@ Fleet 和 Workflow 设计上要配合使用，但解决的是问题的不同部�
 
 本教程讲的是**手动**的 fleet 任务规范 / 入库 Workflow 路径，面向需要持久宿主
 worker 和可审阅规范的运维者。一句话的请求仍然不应该悄悄生成 `tasks.json`；
-worker 卡片和权限设置让派发过程可见，又不必暴露编写机制。
+worker 卡片和权限姿态让派发过程可见，又不必暴露编写机制。
 
 示例使用 `codewhale fleet` 和 `/fleet`。磁盘路径、配置键和 Workflow 的
 `--fleet` 标志都用 Fleet 这个名字。
@@ -52,7 +52,7 @@ codewhale fleet init
 
 这样，fleet 定义就是跨仓库的，而不是某个运行中会话的权限来源。多仓库操作请从
 共享父工作区启动 Codewhale。配置能用，不等于已经拿到文件系统访问权；会话的工作区、
-显式受信任路径、信任模式和权限设置仍然拥有最终决定权。
+显式受信任路径、信任模式和权限姿态仍然拥有最终决定权。
 
 ## 2. 编写 fleet 任务规范
 
@@ -199,59 +199,41 @@ codewhale fleet stop --all
 
 ## 4. 编写 Workflow
 
-Workflow 源码是声明式 JavaScript 或 TypeScript，会被编译（lower）为带类型的 Rust
-`WorkflowSpec`。它不是通用的 JavaScript 运行时：imports、进程访问、
-文件系统读写、网络调用、`eval`、`async` 和 `await` 都会被拒绝。
+Workflow 源码是在内嵌的纯 Rust Monty 沙箱（`codewhale-workflow-py`）中执行的 Python。它不是宿主机上的 `python3` 进程：
+在所有平台上，文件系统访问、shell 执行、网络调用和操作系统环境访问都会被拒绝。
 
-创建一个入库文件，例如 `workflows/docs_readiness.workflow.js`。仓库里还有一个
-持续维护的示例 `.codewhale/workflows/issue_audit.workflow.js`。
+创建一个入库文件，例如 `workflows/docs_readiness.workflow.py`。仓库里还有一个
+持续维护的示例 `.codewhale/workflows/issue_audit.workflow.py`。
 
-```js
-export default workflow({
-  "id": "docs-readiness",
-  "goal": "Inspect fleet and Workflow docs, then synthesize a readiness note",
-  "nodes": [
-    {
-      "branch": {
-        "id": "parallel-docs-audit",
-        "parallel": true,
-        "children": [
-          {
-            "agent": {
-              "id": "fleet-docs",
-              "prompt": "Inspect docs/FLEET.md for command and task-spec coverage.",
-              "agent_type": "review",
-              "mode": "read_only",
-              "profile": "reviewer",
-              "file_scope": ["docs/FLEET.md"]
-            }
-          },
-          {
-            "agent": {
-              "id": "workflow-docs",
-              "prompt": "Inspect docs/WORKFLOW_AUTHORING.md for Workflow authoring coverage.",
-              "agent_type": "review",
-              "mode": "read_only",
-              "profile": "reviewer",
-              "file_scope": ["docs/WORKFLOW_AUTHORING.md"]
-            }
-          }
-        ]
-      }
-    },
-    {
-      "reduce": {
-        "id": "readiness-summary",
-        "inputs": ["fleet-docs", "workflow-docs"],
-        "prompt": "Summarize the exact docs gaps and the safest next edit."
-      }
-    }
-  ]
-});
+```python
+async def main(args):
+    fleet_docs, workflow_docs = await parallel([
+        {
+            "label": "fleet-docs",
+            "prompt": "Inspect docs/FLEET.md for command and task-spec coverage.",
+            "agent_type": "review",
+            "profile": "reviewer",
+        },
+        {
+            "label": "workflow-docs",
+            "prompt": "Inspect docs/WORKFLOW_AUTHORING.md for Workflow authoring coverage.",
+            "agent_type": "review",
+            "profile": "reviewer",
+        },
+    ])
+    return await task({
+        "label": "readiness-summary",
+        "prompt": (
+            "Summarize the exact docs gaps and the safest next edit.\n\n"
+            f"Fleet docs:\n{fleet_docs['output']}\n\n"
+            f"Workflow docs:\n{workflow_docs['output']}"
+        ),
+        "agent_type": "review",
+    })
 ```
 
-当前的 Workflow 节点包装器有 `agent`、`branch`、`sequence` 和 `reduce`。
-`agent.profile` 指定一个 fleet 名册配置；显式的 agent 字段会覆盖配置里的默认值。
+Workflow 脚本使用 `await task(...)`、`await parallel(...)`、`await pipeline(...)`、`phase(title)`、`log(...)` 和
+`await verify_candidate(...)`。`profile` 指定一个 Fleet 名册配置；显式的任务字段会覆盖配置里的默认值。
 
 面向模型的 `workflow` 工具可以用内联源码或 `source_path` 启动、运行、检查或
 取消一个工作流。当 Codewhale 走这条路径时，要是该工作流会启动多个 worker 或
@@ -269,7 +251,7 @@ them.
 ```
 
 审阅生成的规范之后，把它保存为 `tasks.json`，再运行上面的 fleet 命令。
-对工作流，请让 Codewhale 起草一个 `.workflow.js` 文件、展示计划，
+对工作流，请让 Codewhale 起草一个 `.workflow.py` 文件、展示计划，
 并且只在批准之后再走 workflow 工具路径。
 
 这一步审阅是有意设计的。它会在启动持久 worker 之前，把提供商路由、DeepSeek 或其他

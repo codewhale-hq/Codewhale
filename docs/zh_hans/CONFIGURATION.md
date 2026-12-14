@@ -250,11 +250,12 @@ allow_shell = true
 
 ### 账号提供商密钥
 
-新的 Codewhale 账号暂未开放，本指南也不建议把提供商密钥保存在账号中。请用 `/provider`
-或 `codewhale auth set --provider <provider>` 把密钥保存在你自己的机器上；使用本地密钥或
-本地模型从不需要账号。
+`/connect` 提供“在此电脑上连接”；在 0.10.6 预览版中还提供“使用 Codewhale 继续”（见[账号](ACCOUNT.md)）。
+账号方式会登录，并列出账号服务报告的可用模型连接。没有就绪的连接时，可以重试或改为在本机设置。
+仅登录账号不会提供模型访问权限，也不会更改已选择的模型。使用本地提供商密钥或本地模型从不需要账号；
+请用 `/provider` 或 `codewhale auth set --provider <provider>` 管理它们。
 
-如果你已经有账号，以下命令用于管理保存在账号中的密钥：
+对于支持保存提供商密钥的账号，以下命令用于管理这些密钥：
 
 ```bash
 codewhale account keys list              # configured status, never secret values
@@ -263,8 +264,9 @@ codewhale account keys remove deepseek   # remove the account's saved key
 
 登录绝不会上传本地密钥；移除账号中的密钥不会改变本地副本，也不会撤销提供商侧的密钥。
 
-账号会话与提供商密钥分开保存。`codewhale account status` 查看会话；
-`codewhale account logout` 移除所选 `--profile` 的账号会话，不删除提供商密钥。
+账号会话与提供商密钥分开保存。在 0.10.6 预览版中，`/login` 在 TUI 内登录，`codewhale login` 从 shell 登录。
+`codewhale account status` 查看会话。`/logout`、`codewhale logout` 和 `codewhale account logout`
+只移除所选 `--profile` 的账号会话。明确执行的 `codewhale logout --all` 还会清除已保存的模型凭据。
 账号会话使用私有 `0600` Codewhale secrets 文件，按 profile 和账号 API 来源隔离，
 不使用 OS 钥匙串。旧的 `codewhale cloud ...` 仍是账号命令的别名。
 
@@ -643,7 +645,7 @@ codewhale config unset 'providers.command_code.model_context_windows."MiniMaxAI/
 4. `static Kimi Code safe floor`——Kimi Code 会员为 262,144 token，因为 1M 访问受套餐限制（Allegretto 及以上）。
 5. `catalog`——内置的路由目录（先是人工维护的数据，然后是内置的 Models.dev 行）。官方 `openai-codex` 目录只提供当前账号的模型选择，不提供上下文窗口元数据。使用 `codewhale models --update --provider openai-codex` 刷新；这条路由不读取 `$CODEX_HOME`。
 6. `model-name hint`——从模型名本身解析出的 `_Nk` 后缀（`qwen3-32b-256k` → 256,000），与厂商无关。服务引擎可能并不遵循的命名约定，并不是关于该路由的事实，所以这一级位于 catalog *之下*：同一 id 的任何 catalog 行都胜过它（#5441）。
-7. `fallback`——当解析后的路由没有匹配任何目录条目时（见 [`MODELS_AND_PROVIDERS.md`](../MODELS_AND_PROVIDERS.md)）采用的静态按 provider 能力路径：Anthropic 线路（wire）的路由为 200,000，`openai-codex` 为 128,000，Ollama 为 8,192，否则用 Codewhale 审核过的按模型上限（`codewhale_models::context_window_for_model`），模型未知时最终为 128,000。
+7. `fallback`——当解析后的路由没有匹配任何目录条目时（见 [`MODELS_AND_PROVIDERS.md`](./MODELS_AND_PROVIDERS.md)）采用的静态按 provider 能力路径：Anthropic 线路（wire）的路由为 200,000，`openai-codex` 上的 `gpt-6.3-astra` 为 272,000，其他 `openai-codex` 模型为 128,000，Ollama 为 8,192，否则用 Codewhale 审核过的按模型上限（`codewhale_models::context_window_for_model`），模型未知时最终为 128,000。
 
 ### “(unverified)”是什么意思
 
@@ -1217,7 +1219,7 @@ codewhale 还把用户偏好存储在：
 
 `/task digest`(别名 `/tasks digest`)以纯文本渲染规范的 Work Graph 操作和四状态待办列表，运行中的工作优先。它读取与样式化 Work 面相同的快照，不拥有并行的进度状态。
 
-Plan 和 Work 是 UI 中的日常可见模式；Operate 是显式预览入口，其 Workflow 控制面仍在构建中。用 `/mode` 切换。为了兼容，较旧设置文件中的 `default_mode = "normal"` 仍作为 `agent` 加载。
+Plan 和 Work 是 UI 中的两种模式。用 `/mode` 或 `Shift+Tab` 权限拨盘切换，Plan 位于 Accept Edits 与 Auto-Review 之间。已退役的 `operate` 写法仍会解析为 Work，并提示一次。为了兼容，较旧设置文件中的 `default_mode = "normal"` 仍作为 `agent` 加载。
 
 本地化范围在 [LOCALIZATION.md](./LOCALIZATION.md) 中跟踪。v0.7.6 核心包只覆盖高可见性 TUI chrome;provider/工具 schema、个性提示和完整文档保持英语，除非之后显式翻译。
 
@@ -1599,7 +1601,7 @@ enabled = true
 
 ### 目标循环（`[goal]`）
 
-Operate 模式的目标会一直运行到完成门，默认没有 token、时间或继续次数的上限（#5052）。显式提供的 token 预算只是遥测，除非设置了 `[goal] enforce_token_budget`。想要断路器的用户可以选择加入一个：
+目标会一直运行到完成门禁，默认没有 token、时间或继续次数的上限（#5052）。显式提供的 token 预算只是遥测，除非设置了 `[goal] enforce_token_budget`。想要断路器的用户可以选择加入一个：
 
 ```toml
 [goal]

@@ -9,9 +9,8 @@ Codewhale 为 [Termux](https://termux.dev) 提供 Android arm64 的构建与发�
 
 ## 安装
 
-请使用 Android 专用的 GitHub 发布归档。
-[v0.9.11 发行版](https://github.com/codewhale-hq/CodeWhale/releases/tag/v0.9.11)
-包含 `codewhale-android-arm64.tar.gz`；设备支持仍为**预览**。
+请使用[最新发行版](https://github.com/codewhale-hq/CodeWhale/releases/latest)中 Android 专用的
+GitHub 发布归档（`codewhale-android-arm64.tar.gz`）；设备支持仍为**预览**。
 按 [Android / Termux 安装步骤](./INSTALL.md#android--termux-arm64) 用配套的
 `codewhale-bundles-sha256.txt` 校验归档包，再用 `PREFIX="$PREFIX"` 运行包内安装器，
 让命令装进 `$PREFIX/bin`。已经直接安装过的，用 `codewhale update` 更新；
@@ -38,7 +37,7 @@ macOS/Linux 通用的 Web 安装脚本不是 Android 的安装途径。
    也继承用户授予 Termux 的存储及其他权限。参见
    [Android 应用沙箱](https://source.android.com/docs/security/app-sandbox)
    与 [Termux 文件系统布局](https://github.com/termux/termux-packages/wiki/Termux-file-system-layout)。
-2. **Codewhale 的逐命令沙箱后端**——Seatbelt（macOS）或需要手动开启的
+2. **Codewhale 的逐命令沙箱后端**——Seatbelt（macOS）或
    bubblewrap 封装（Linux）能进一步限制子命令可访问的范围。
    Android 上 Codewhale 目前不提供这一层。
 3. **Codewhale 自身的门禁**——工作区信任、审批提示、`allow_shell`/`disallowed-tools`，
