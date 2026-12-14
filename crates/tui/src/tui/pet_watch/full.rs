@@ -1,6 +1,6 @@
 //! The `/whale` surface over the foreground Engine session. No prompt, worker
 //! or execution authority lives here.
-use super::PetWatch;
+use crate::tui::ambient_life::solid_mark::SolidMark;
 use crate::tui::{
     app::App,
     history::HistoryCell,
@@ -13,8 +13,9 @@ use codewhale_engine::{
 };
 use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_ratatui::{
-    AgentCard, Caps, DotWhale, MotionMode, PetMode, PetModeAreas, PetStyle, State, StatusMark,
-    Subagent, SubagentControls, SubagentUsage, SubagentViewWords, Theme, WhalePet,
+    AgentCard, Caps, DotWhale, MotionMode, Paint, PetMode, PetModeAreas, PetStyle, Role, State,
+    StatusMark, Subagent, SubagentControls, SubagentUsage, SubagentViewWords, Theme,
+    color::{self, ColorDepth},
     whale_motion::{Context, Inputs, Presence},
 };
 use ratatui::{Frame, layout::Rect, text::Line};
@@ -23,20 +24,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn needs(
-    watch: &PetWatch,
-    theme: &Theme,
-    locale: Locale,
-) -> Option<(Cow<'static, str>, Cow<'static, str>)> {
+fn needs(theme: &Theme, locale: Locale) -> Option<(Cow<'static, str>, Cow<'static, str>)> {
     if theme.ascii() {
         Some((
             tr(locale, MessageId::PetNeedsUnicode),
             tr(locale, MessageId::PetWords),
-        ))
-    } else if watch.dots.as_ref().is_some_and(|dots| dots.failed()) {
-        Some((
-            tr(locale, MessageId::PetNeedsDots),
-            tr(locale, MessageId::PetFallbackWhale),
         ))
     } else {
         None
@@ -175,7 +167,10 @@ fn inputs(app: &App) -> Inputs {
         presence,
         activity: None,
         context: Context {
-            turn_id: app.runtime_turn_id.clone(),
+            turn_id: app
+                .runtime_turn_id
+                .clone()
+                .or_else(|| app.pet_watch.active_turn_id.clone()),
             status: app.runtime_turn_status.clone(),
             ..Default::default()
         },
@@ -231,13 +226,6 @@ pub(super) fn tick(app: &mut App, visible: bool, now: Instant) {
     });
     let motion = motion(app);
     let theme = theme(app);
-    let painted_local = app.pet_watch.dots_frame.is_some() && app.pet_watch.dots_area.is_some();
-    let local = app
-        .pet_watch
-        .dots_frame
-        .as_ref()
-        .filter(|_| painted_local && motion.animates())
-        .map(|f| Duration::from_millis(if f.busy { 66 } else { 250 }));
     let state = &mut app.pet_watch;
     state.full.update(
         app.current_session_id.as_deref(),
@@ -246,22 +234,29 @@ pub(super) fn tick(app: &mut App, visible: bool, now: Instant) {
         now,
         motion,
     );
+    let working = inputs.presence == Presence::Working;
     state.full_inputs = Some(inputs);
     if changed {
+        state.mark_step = 0;
         state.full_next = None;
         app.needs_redraw = true;
     }
-    let stage = state.full.next_frame_in(&agents, &theme).map(|s| {
-        if painted_local {
-            s.max(Duration::from_millis(200))
+    if (working || !agents.is_empty())
+        && let Some(interval) = state.full.next_frame_in(&agents, &theme)
+    {
+        let interval = interval.max(Duration::from_millis(if agents.is_empty() {
+            250
         } else {
-            s
-        }
-    });
-    if let Some(interval) = [local, stage].into_iter().flatten().min() {
+            120
+        }));
         if state.full_next.is_none_or(|deadline| now >= deadline) {
             state.full_next = now.checked_add(interval);
-            app.needs_redraw |= stage.is_some();
+            state.mark_step = if working {
+                (state.mark_step + 3) % 24
+            } else {
+                0
+            };
+            app.needs_redraw = true;
         }
     } else {
         state.full_next = None;
@@ -326,18 +321,8 @@ fn render(frame: &mut Frame, area: Rect, app: &mut App, inspect: bool) {
     );
     let owner = inputs(app);
     let motion = motion(app);
-    let tinted = app
-        .pet_watch
-        .color()
-        .zip(app.pet_watch.dots_frame.as_ref())
-        .map(|(color, f)| tint(&f.materials, color));
-    let dot_whale = app.pet_watch.dots_frame.as_ref().map(|f| {
-        DotWhale::new(&f.points, tinted.as_deref().unwrap_or(&f.materials))
-            .caption(&words)
-            .hollow(f.hollow)
-    });
-    let missing = (!plan.pet.is_empty() && dot_whale.is_none())
-        .then(|| needs(&app.pet_watch, &theme, app.ui_locale))
+    let missing = (!plan.pet.is_empty())
+        .then(|| needs(&theme, app.ui_locale))
         .flatten()
         .map(|(requirement, shown)| {
             Line::styled(
@@ -457,7 +442,7 @@ fn render(frame: &mut Frame, area: Rect, app: &mut App, inspect: bool) {
     let mut view = PetMode::new(&theme, mark);
     view.style = PetStyle::Color;
     view.cove = false;
-    view.dot_whale = dot_whale;
+    view.dot_whale = Some(DotWhale::new(&[], &[]).caption(""));
     view.notice = notice.or(missing);
     view.title = title.into();
     view.agents = if inspect { &agents } else { &[] };
@@ -527,13 +512,42 @@ fn render(frame: &mut Frame, area: Rect, app: &mut App, inspect: bool) {
         app.pet_watch.full.focus_agents,
     )
     .pet;
-    let art = WhalePet::art_area(pet);
-    app.pet_watch.dots_area = (!painted.is_empty()
-        && (inspect || app.view_stack.is_empty())
-        && !theme.ascii()
-        && art.width >= 16
-        && art.height >= 8)
-        .then_some(pet);
+    let mut caption = pet;
+    if !theme.ascii()
+        && codewhale_ratatui::text::width(&words) <= usize::from(pet.width)
+        && let Some(logo) = SolidMark::fitting(pet.width, pet.height.saturating_sub(2))
+    {
+        let top = pet.y + (pet.height - logo.height - 2) / 2;
+        let base = mark_style(&theme, app.pet_watch.color());
+        let gleam = if motion.animates()
+            && theme.depth() == ColorDepth::TrueColor
+            && theme.paints_grounds()
+        {
+            base.fg(color::blend(
+                theme.token(Role::Foreground),
+                base.fg.unwrap_or(theme.token(Role::Accent)),
+                0.25,
+            ))
+        } else {
+            base
+        };
+        let step = app.pet_watch.mark_step;
+        logo.paint(
+            Rect::new(pet.x, top, pet.width, logo.height),
+            frame.buffer_mut(),
+            |x| {
+                if (x + 3).abs_diff(step) <= 2 {
+                    gleam
+                } else {
+                    base
+                }
+            },
+        );
+        caption = Rect::new(pet.x, top + logo.height + 1, pet.width, 1);
+    }
+    DotWhale::new(&[], &[])
+        .caption(&words)
+        .paint(caption, frame.buffer_mut(), &theme);
     if let Ok(mut copy_area) = app.pet_watch.copy_area.lock() {
         *copy_area = copy_hint.as_ref().and_then(|hint| {
             let width = codewhale_ratatui::text::width(hint);
@@ -560,21 +574,23 @@ fn render(frame: &mut Frame, area: Rect, app: &mut App, inspect: bool) {
     });
     app.pet_watch.area = Some(plan.pet);
 }
-fn tint(materials: &[[f64; 4]], color: [u8; 3]) -> Vec<[f64; 4]> {
-    let [r, g, b] = color.map(f64::from);
-    let peak = r.max(g).max(b);
-    let hue = if peak > 0.0 {
-        [r / peak, g / peak, b / peak]
-    } else {
-        [1.0; 3]
+fn mark_style(theme: &Theme, custom: Option<[u8; 3]>) -> ratatui::style::Style {
+    let base = theme.fg(Role::Accent);
+    let Some([r, g, b]) = custom.filter(|_| theme.paints_grounds()) else {
+        return base;
     };
-    materials
-        .iter()
-        .map(|m| {
-            let value = m[0].max(m[1]).max(m[2]);
-            [hue[0] * value, hue[1] * value, hue[2] * value, m[3]]
-        })
-        .collect()
+    let ink = color::rgb(color::tint_keeping_luminance(
+        theme.token_hex(Role::Accent),
+        u32::from_be_bytes([0, r, g, b]),
+        0.9,
+    ));
+    match (theme.depth(), ink) {
+        (ColorDepth::Ansi256, ratatui::style::Color::Rgb(r, g, b)) => base.fg(
+            ratatui::style::Color::Indexed(color::rgb_to_ansi256(r, g, b)),
+        ),
+        (ColorDepth::TrueColor, _) => base.fg(ink),
+        _ => base,
+    }
 }
 
 #[cfg(test)]
@@ -604,7 +620,7 @@ mod tests {
             .collect()
     }
     #[test]
-    fn native_main_stage_wakes_the_existing_idle_loop_and_stops_when_hidden() {
+    fn native_main_stage_sleeps_at_rest_and_stops_when_hidden() {
         let mut app = app();
         app.low_motion = false;
         app.fancy_animations = true;
@@ -615,6 +631,9 @@ mod tests {
             .draw(|frame| render_main(frame, frame.area(), &mut app))
             .unwrap();
         let now = Instant::now();
+        super::super::tick(&mut app, now);
+        assert!(app.pet_watch.next_frame_in(now).is_none());
+        app.is_loading = true;
         super::super::tick(&mut app, now);
         assert!(app.pet_watch.next_frame_in(now).is_some());
         app.view_stack
@@ -646,7 +665,7 @@ mod tests {
         assert_eq!(motion(&app), MotionMode::Still);
     }
     #[test]
-    fn a_terminal_draws_its_own_dot_whale_from_its_own_session() {
+    fn legacy_projector_tracks_the_foreground_session() {
         let projector = super::super::dots::Projector::new().expect("committed bundle loads");
         assert!(projector.observe(
             r#"[{"event":"turn_started","turn_id":"t"},
@@ -673,22 +692,24 @@ mod tests {
             .expect("a still rest frame");
         assert!(rest.hollow);
         assert_ne!(rest.points, still.points, "editing reshapes the dots");
-
+    }
+    #[test]
+    fn stage_draws_the_solid_mark_without_a_projector() {
         let mut app = app();
         assert!(!paint(&mut app, 100, 32).contains(" needs "));
-        app.pet_watch.dots_frame = Some(frame);
         app.pet_watch.set_name(Some("Moby".into()));
         let painted = paint(&mut app, 100, 32);
         assert!(!painted.contains(" needs "), "{painted}");
         assert!(painted.contains("Moby"), "{painted}");
+        assert!(painted.contains('█'), "{painted}");
         assert!(
-            painted
+            !painted
                 .chars()
                 .any(|c| ('\u{2801}'..='\u{28FF}').contains(&c))
         );
     }
     #[test]
-    fn hold_still_stops_the_stage_and_a_colour_keeps_each_dot_s_brightness() {
+    fn hold_still_stops_the_stage_and_keeps_the_mark() {
         let mut app = app();
         app.low_motion = false;
         app.fancy_animations = true;
@@ -696,22 +717,18 @@ mod tests {
         app.pet_watch.set_still(true);
         assert_eq!(motion(&app), MotionMode::Still);
 
-        let tinted = tint(
-            &[[40.0, 80.0, 120.0, 0.5], [120.0, 200.0, 240.0, 0.9]],
-            [255, 0, 0],
-        );
-        assert_eq!(tinted, [[120.0, 0.0, 0.0, 0.5], [240.0, 0.0, 0.0, 0.9]]);
-        assert_eq!(
-            tint(&[[10.0, 20.0, 30.0, 1.0]], [0, 0, 0])[0][..3],
-            [30.0; 3]
-        );
+        app.pet_watch.enabled = true;
+        super::super::tick(&mut app, Instant::now());
+        assert!(app.pet_watch.full_next.is_none());
+        assert!(paint(&mut app, 100, 32).contains('█'));
     }
     #[test]
-    fn a_dot_whale_that_cannot_start_falls_back_to_the_block_whale_and_says_so() {
-        let mut starting = app();
-        starting.pet_watch.dots = Some(super::super::dots::Dots::start());
-        assert!(!paint(&mut starting, 100, 32).contains(" needs "));
-
+    fn legacy_projector_failure_cannot_hide_the_native_mark() {
+        let worker = super::super::dots::Dots::start();
+        worker.reset();
+        worker.observe(r#"{"event":"turn_started","turn_id":"t"}"#.to_owned());
+        worker.set_view(true, false, false);
+        let _ = worker.take();
         let dots = super::super::dots::failing_for_test();
         let deadline = Instant::now() + Duration::from_secs(60);
         while !dots.failed() && Instant::now() < deadline {
@@ -720,22 +737,9 @@ mod tests {
         assert!(dots.failed());
         let mut app = app();
         app.pet_watch.enabled = true;
-        app.pet_watch.dots = Some(dots);
-        app.pet_watch.dots_frame = Some(super::super::dots::Frame {
-            points: vec![[0.0, 0.0]; 980],
-            materials: vec![[100.0, 150.0, 200.0, 0.9]; 980],
-            hollow: false,
-            busy: false,
-        });
         super::super::tick(&mut app, Instant::now());
-        assert!(app.pet_watch.dots_frame.is_none());
-        assert!(paint(&mut app, 100, 32).contains(" needs "));
-        app.pet_watch.enabled = false;
-        super::super::tick(&mut app, Instant::now());
-        assert!(
-            app.pet_watch.dots.is_none(),
-            "pet off with no habitat drops the thread"
-        );
+        let painted = paint(&mut app, 100, 32);
+        assert!(painted.contains('█') && !painted.contains(" needs "));
     }
     #[test]
     fn roster_scope_and_missing_vs_zero_receipts_come_from_the_existing_owner_guard() {

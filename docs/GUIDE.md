@@ -325,9 +325,11 @@ secondary counts and the help hint. `hidden` gives the
 row back to the transcript. A small tmux pane can hide both rows without
 touching what `/statusline` composes.
 
-Both `ttft` and `output_rate` are on by default and work in full or compact
-rows. `/statusline` lets you toggle them separately; Space previews, Enter saves,
-and Esc restores your previous settings. Legacy `session_metrics` still enables
+The default footer keeps mode, model, context and cost. Open `/status` for
+session diagnostics. Use `/statusline` to add `ttft`, `output_rate`, `cache`
+or `tokens`. Both timing readings work in full and compact rows. For cache
+and token counts, choose `/config metrics_line full`. Space previews changes
+in the picker, Enter saves them, and Esc restores your previous settings. Legacy `session_metrics` still enables
 both readings. The pair shows: `ttft 1.5s` — the mean time to first streamed token — and `120 avg tok/s`,
 the session's provider-reported output tokens divided by the measured request
 seconds for those same calls. The rate includes connection setup, time to first

@@ -34,6 +34,10 @@ fn frame_app() -> App {
     app.launch.visible = false;
     app.ui_locale = codewhale_localization::Locale::En;
     app.metrics_line = codewhale_runtime::config::ChromeRowPreset::Full;
+    app.status_items.extend([
+        codewhale_runtime::config::StatusItem::SessionMetrics,
+        codewhale_runtime::config::StatusItem::Tokens,
+    ]);
     // The posture bar's permission chip carries the filesystem-scope notice
     // (`files: workspace (unenforced)`) whenever no sandbox backend can
     // actually enforce the policy — true on default Linux and all Windows,
@@ -179,10 +183,14 @@ fn composed_frame_paints_each_fact_in_exactly_one_row() {
         facts.push(("output rate", "40 avg tok/s".to_string()));
         if width >= 120 {
             facts.push(("agent count", "2 agents".to_string()));
-            facts.push((
-                "help hint",
-                crate::tui::shell_key_routing::info_help_hint(app.ui_locale),
-            ));
+            assert_eq!(
+                count_rows_containing(
+                    &rows,
+                    &crate::tui::shell_key_routing::info_help_hint(app.ui_locale)
+                ),
+                0,
+                "help yields to live actions during a turn"
+            );
         }
         for (name, needle) in facts {
             if needle.is_empty() {
@@ -223,15 +231,6 @@ fn composed_frame_paints_each_fact_in_exactly_one_row() {
             "{width}x{height}: the fixture must pin the scope notice: {}",
             rows[posture]
         );
-        // The bar carries the working clock (#5914) — how long the current
-        // turn has been doing what it is doing, and how long the session has
-        // worked. The turn half is the last live fact to shed (CW-8264), so
-        // it paints at every width here; against this fixture's pinned scope
-        // notice the counts need 120 columns beside it. The session half
-        // sheds first and needs ~175 with the running hint, which also names
-        // the agent arrows (`← for agents · ↓ to manage`). Each paints in
-        // exactly one row wherever it paints. The metrics line carries no
-        // repository, branch or provider.
         // First turn: the turn half names the phase and stays; the session
         // reading is the identical duration, so it is suppressed rather than
         // stated twice (#6041). The shed-order contract itself lives in
@@ -469,6 +468,8 @@ fn statusline_full_frame_presets_preserve_transcript_composer_and_hitboxes() {
         app.cursor_position = app.input.chars().count();
         app.composer_border = true;
         app.status_items = StatusItem::default_footer();
+        app.status_items
+            .extend([StatusItem::Ttft, StatusItem::OutputRate, StatusItem::Tokens]);
         app.posture_bar = ChromeRowPreset::Full;
         app.metrics_line = ChromeRowPreset::Full;
         app.session_metrics

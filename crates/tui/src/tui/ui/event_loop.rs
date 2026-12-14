@@ -545,8 +545,9 @@ const TURN_COMPLETE_SNAPSHOT_WAIT: Duration = LAUNCH_SESSION_SYNC_WAIT;
 pub(super) fn reconcile_terminal_snapshot(
     app: &mut App,
     source: &codewhale_engine::core::ops::SessionSnapshotSource,
-    snapshot: codewhale_engine::core::ops::SessionSnapshot,
+    snapshot: impl Into<codewhale_engine::core::engine::handle::TerminalTranscript>,
 ) -> Result<()> {
+    let snapshot = snapshot.into();
     let mismatch = if snapshot.source.as_ref() != Some(source) {
         "source"
     } else if !app.owns_session_projection(Some(source)) {
@@ -579,7 +580,7 @@ pub(super) fn reconcile_terminal_snapshot(
         app,
         &snapshot.session_id,
         &snapshot.workspace,
-        Arc::new(snapshot.messages),
+        snapshot.messages,
     ) {
         return Ok(());
     } else {
@@ -3648,16 +3649,29 @@ pub(crate) async fn run_event_loop(
                                     "Engine session snapshot unavailable during a newer dispatch"
                                 )))
                             } else {
-                                Some(
-                                    await_terminal_snapshot_with_timeout(
-                                        TURN_COMPLETE_SNAPSHOT_WAIT,
-                                        engine_handle.get_session_snapshot(),
-                                    )
-                                    .await
-                                    .and_then(|snapshot| {
-                                        reconcile_terminal_snapshot(app, source, snapshot)
-                                    }),
-                                )
+                                use codewhale_engine::core::engine::handle::TerminalTranscriptLookup;
+                                match engine_handle.take_terminal_transcript(source) {
+                                    TerminalTranscriptLookup::Retained(transcript) => {
+                                        Some(reconcile_terminal_snapshot(app, source, transcript))
+                                    }
+                                    TerminalTranscriptLookup::NotRetained => {
+                                        Some(Err(anyhow::anyhow!(
+                                            "Engine no longer retains this completed turn"
+                                        )))
+                                    }
+                                    TerminalTranscriptLookup::Unavailable => Some(
+                                        await_terminal_snapshot_with_timeout(
+                                            TURN_COMPLETE_SNAPSHOT_WAIT,
+                                            engine_handle.get_session_snapshot(),
+                                        )
+                                        .await
+                                        .and_then(
+                                            |snapshot| {
+                                                reconcile_terminal_snapshot(app, source, snapshot)
+                                            },
+                                        ),
+                                    ),
+                                }
                             }
                         } else {
                             None

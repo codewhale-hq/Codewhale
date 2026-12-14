@@ -2884,13 +2884,16 @@ fn shell_work_rows(app: &App) -> Vec<WorkRow> {
                 entry.status.as_str()
             };
             let elapsed_secs = entry.duration_ms.map(|ms| ms / 1_000);
-            let objective = command.to_string();
+            let preview = app.live_shell_previews.get(&entry.id).filter(|_| {
+                app.task_panel_session_id == app.current_session_id && !app.task_panel_unavailable
+            });
+            let objective = preview.map_or(command, String::as_str).to_string();
             WorkRow {
                 id: WorkRowId(format!("shell:{}", entry.id)),
                 mark: agent_mark(WorkBucket::Active),
                 // The command is what a person recognises; the id stays in
                 // the detail and the inspector (#6565).
-                label: objective.clone(),
+                label: command.to_string(),
                 detail: format!("{status} · {}", entry.id),
                 tone: WorkTone::Live,
                 selectable: true,
@@ -4582,6 +4585,24 @@ mod tests {
             role: None,
             files_touched: 0,
         }
+    }
+
+    #[test]
+    fn live_shell_preview_keeps_the_command_and_drops_output_on_session_change() {
+        let mut app = test_app();
+        app.current_session_id = Some("active".into());
+        app.task_panel_session_id = app.current_session_id.clone();
+        app.task_panel
+            .push(running_shell_entry("shell_123", "make check"));
+        app.live_shell_previews
+            .insert("shell_123".into(), "12/19 passed".into());
+        let row = shell_work_rows(&app).pop().unwrap();
+        assert_eq!(row.label, "make check");
+        assert_eq!(row.agent.unwrap().objective, "12/19 passed");
+        app.set_current_session_id(Some("other".into()));
+        assert!(app.live_shell_previews.is_empty());
+        let row = shell_work_rows(&app).pop().unwrap();
+        assert_eq!(row.agent.unwrap().objective, "make check");
     }
 
     #[test]

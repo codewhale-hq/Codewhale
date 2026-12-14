@@ -21,6 +21,9 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 
 ### Changed
 
+- The default terminal footer shows mode, model, context and cost. Use `/status` for diagnostics or `/statusline` to customize it. Running shell jobs preview the last nonempty line of standard output, falling back to standard error.
+- `/whale` and the completion cue use a compact Codewhale logo. The logo stops animating when work ends.
+- Page through long questions and revisit earlier answers with Shift+Tab. Switching workers restores your scroll position. The rewind preview shows which requests stay and where editing resumes.
 - The website says each thing once. The home, desktop app, plugins, models, Computer Use, Contribute, docs and FAQ pages drop repeated sections, source lists and entries about unreleased features.
 - The website’s home and Contribute pages refresh their GitHub stars, merged pull requests and milestones every six hours and on each deploy. They hide merged work when its data is more than a week old.
 - The CLI preserves a provider’s literal `Auto` model name across route changes, resume and replay. Ollama discovery avoids duplicate probes.
@@ -29,6 +32,7 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 
 ### Fixed
 
+- The terminal can save a completed turn while the next goal step is already running, without waiting for the Engine to become idle. Thanks to @7jrxt42BxFZo4iAnN4CX for [#7357](https://github.com/codewhale-hq/Codewhale/issues/7357).
 - The Computer Use page now says that some actions on Windows and Linux use your real mouse and keyboard. In 16 languages it also no longer says the plugin supports only Mac, and it gives the Windows setup steps.
 - The website still reads public GitHub data when GitHub rejects its access token.
 - On a phone, the website’s home page now shows a close-up of the desktop app asking to run a command, where it used to show the whole window too small to read.
@@ -51,7 +55,7 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 - Return to an unanswered question from Home and jump back to a delivered answer, including after resume when the saved question and reply match. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7762](https://github.com/codewhale-hq/Codewhale/pull/7762), [#7789](https://github.com/codewhale-hq/Codewhale/pull/7789)).
 - Skill and plugin suggestions recognize C++, .NET and Chinese keywords in sentences (#7792). Thanks [@nurlanmnn](https://github.com/nurlanmnn) ([#7793](https://github.com/codewhale-hq/Codewhale/pull/7793)).
 - Windows retries a transient access denial only when opening a private directory it just created. Thanks [@asto18089](https://github.com/asto18089) ([#7782](https://github.com/codewhale-hq/Codewhale/pull/7782)).
-- The latest skill catalog survives automatic compaction. Mixed-length descriptions share the listing budget without losing every preview. Thanks [@laozidabo](https://github.com/laozidabo) and [@7jrxt42BxFZo4iAnN4CX](https://github.com/7jrxt42BxFZo4iAnN4CX) ([#7768](https://github.com/codewhale-hq/Codewhale/pull/7768), [#7432](https://github.com/codewhale-hq/Codewhale/issues/7432)).
+- The latest skill catalog survives automatic compaction. Mixed-length descriptions share the listing budget without losing every preview. When all skill names fit, the catalog summarizes warnings as needed to keep every name visible. Thanks [@laozidabo](https://github.com/laozidabo) and [@7jrxt42BxFZo4iAnN4CX](https://github.com/7jrxt42BxFZo4iAnN4CX) ([#7768](https://github.com/codewhale-hq/Codewhale/pull/7768), [#7432](https://github.com/codewhale-hq/Codewhale/issues/7432)).
 - The stream duration limit now ends a silent model response on time, even during a pending read. Idle timeout records include the turn and request IDs when available. Thanks [@bevis-wong](https://github.com/bevis-wong) ([#6184](https://github.com/codewhale-hq/Codewhale/issues/6184)).
 - Background Work saves now pause after repeated failures, show the cause once, and retry when the work or session changes. Thanks [@SergiuSSoluS](https://github.com/SergiuSSoluS) ([#7794](https://github.com/codewhale-hq/Codewhale/issues/7794)).
 - Unfinished To-do lists now survive conversation summaries. Long tool runs get one reminder to check progress against an unchanged list. Thanks [@wjq2026](https://github.com/wjq2026) ([#7788](https://github.com/codewhale-hq/Codewhale/issues/7788)).

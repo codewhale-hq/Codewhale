@@ -136,8 +136,33 @@ pub(super) struct TurnControl {
     pub reason: Arc<StdMutex<Option<CancelReason>>>,
 }
 
+pub struct TerminalTranscript {
+    pub source: Option<crate::core::ops::SessionSnapshotSource>,
+    pub session_id: String,
+    pub workspace: std::path::PathBuf,
+    pub messages: Arc<Vec<codewhale_models::Message>>,
+}
+
+pub enum TerminalTranscriptLookup {
+    Retained(TerminalTranscript),
+    NotRetained,
+    Unavailable,
+}
+
+impl From<crate::core::ops::SessionSnapshot> for TerminalTranscript {
+    fn from(snapshot: crate::core::ops::SessionSnapshot) -> Self {
+        Self {
+            source: snapshot.source,
+            session_id: snapshot.session_id,
+            workspace: snapshot.workspace,
+            messages: Arc::new(snapshot.messages),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct TurnControls {
+    pub transcripts: Option<VecDeque<TerminalTranscript>>,
     next_id: u64,
     pub active: Option<TurnControl>,
     pub pending: VecDeque<TurnControl>,
@@ -1372,6 +1397,39 @@ impl EngineHandle {
         self.send(Op::GetContextBudget { tx }).await?;
         rx.await
             .map_err(|_| anyhow::anyhow!("Engine dropped context budget oneshot"))
+    }
+
+    pub fn enable_terminal_transcripts(&self) {
+        self.turn_controls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .transcripts
+            .get_or_insert_with(VecDeque::new);
+    }
+
+    pub fn take_terminal_transcript(
+        &self,
+        source: &crate::core::ops::SessionSnapshotSource,
+    ) -> TerminalTranscriptLookup {
+        let mut controls = self
+            .turn_controls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(queue) = controls.transcripts.as_mut() else {
+            return TerminalTranscriptLookup::Unavailable;
+        };
+        if let Some(transcript) = queue
+            .iter()
+            .position(|entry| entry.source.as_ref() == Some(source))
+            .and_then(|index| queue.remove(index))
+        {
+            return TerminalTranscriptLookup::Retained(transcript);
+        }
+        if source.turn_id.is_some() && source.compaction_id.is_none() {
+            TerminalTranscriptLookup::NotRetained
+        } else {
+            TerminalTranscriptLookup::Unavailable
+        }
     }
 
     /// Request a snapshot of the current session state.

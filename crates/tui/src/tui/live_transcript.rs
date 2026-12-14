@@ -647,10 +647,9 @@ impl ModalView for LiveTranscriptOverlay {
                 " Undo {} request(s) and their file changes (←/→ select, Enter undo, Esc cancel) ",
                 selected_idx + 1
             ),
-            Mode::BacktrackPreview { selected_idx } => format!(
-                " Backtrack preview — turn {} (\u{2190}/\u{2192} step, Enter rewind, Esc cancel) ",
-                selected_idx + 1
-            ),
+            Mode::BacktrackPreview { .. } => {
+                " Backtrack preview (←/→ step, Enter rewind, Esc cancel) ".to_string()
+            }
             Mode::Tail => {
                 if self.sticky_to_bottom.get() {
                     " Live transcript (tailing) ".to_string()
@@ -682,6 +681,38 @@ impl ModalView for LiveTranscriptOverlay {
                 ActionHint::new("q/Esc", "close"),
             ],
         );
+
+        let mut content = content;
+        if let Mode::BacktrackPreview { selected_idx } = self.mode
+            && !self.undo_selection
+            && content.width >= 32
+            && content.height >= 6
+        {
+            let total = self
+                .snapshots
+                .iter()
+                .filter(|s| matches!(s.cell, HistoryCell::User { .. }))
+                .count();
+            if selected_idx < total {
+                let target = total - selected_idx;
+                let above = format!("{} kept ┬─ Current ({total})", target - 1);
+                let below = format!(
+                    "{}      └─ Edit request {target}",
+                    " ".repeat((target - 1).to_string().len())
+                );
+                for (label, color) in [(above, palette::TEXT_DIM), (below, palette::TEXT_PRIMARY)] {
+                    buf.set_stringn(
+                        content.x,
+                        content.y,
+                        label,
+                        content.width as usize,
+                        Style::default().fg(color),
+                    );
+                    content.y += 1;
+                    content.height -= 1;
+                }
+            }
+        }
 
         // `content` already excludes the border, padding, and footer rows.
         let visible_height = content.height as usize;
@@ -1090,6 +1121,30 @@ mod tests {
         let area = Rect::new(0, 0, 40, 10);
         let mut buf = Buffer::empty(area);
         v.render(area, &mut buf);
+    }
+
+    #[test]
+    fn backtrack_preview_shows_the_kept_prefix_and_edit_branch_only_for_rewind() {
+        let mut view = LiveTranscriptOverlay::new();
+        install_snapshots(
+            &mut view,
+            vec![
+                user("first"),
+                assistant("done", false),
+                user("second"),
+                user("third"),
+            ],
+        );
+        view.set_backtrack_preview(1);
+        let area = Rect::new(0, 0, 60, 20);
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+        let text = buffer_text(&buf);
+        assert!(text.contains("1 kept ┬─ Current (3)"));
+        assert!(text.contains("└─ Edit request 2"));
+        view.set_undo_selection();
+        view.render(area, &mut buf);
+        assert!(!buffer_text(&buf).contains("Edit request"));
     }
 
     #[test]

@@ -473,7 +473,14 @@ fn render_info_row(
     // The metrics line no longer pins `/help` forever (founder, 2026-09-08).
     // The route still appears until its binding has been used, then retires
     // with the other footer hints so the row stays quiet once help is learned.
-    let help_hint = if app.chrome_density == codewhale_runtime::settings::ChromeDensity::Quiet {
+    let help_hint = if app.is_loading
+        || !app.input.is_empty()
+        || !app.view_stack.is_empty()
+        || app.work_surface.focused
+        || app.is_history_search_active()
+    {
+        String::new()
+    } else if app.chrome_density == codewhale_runtime::settings::ChromeDensity::Quiet {
         format!(
             "/ {}",
             app.tr(codewhale_localization::MessageId::CommandPaletteTitle)
@@ -3580,7 +3587,7 @@ mod tests {
     }
 
     #[test]
-    fn default_compact_footer_keeps_measured_performance_at_working_widths() {
+    fn compact_footer_keeps_measured_performance_on_demand() {
         use ratatui::{Terminal, backend::TestBackend};
         let mut app = app_with_context_percent(60);
         app.ui_locale = codewhale_localization::Locale::En;
@@ -3588,6 +3595,16 @@ mod tests {
         app.metrics_line = codewhale_runtime::config::ChromeRowPreset::Compact;
         app.session_metrics
             .record_model_call(120, 4_800, Some(1_000), Some(5_000));
+        let summary = crate::tui::session_metrics::full_text(
+            crate::tui::session_metrics::snapshot_from_app(&app),
+            app.ui_locale,
+            false,
+        );
+        assert!(summary.contains("24 avg tok/s"), "{summary}");
+        let row = metrics_row(&app, 140);
+        assert!(!row.contains("ttft") && !row.contains("tok/s"), "{row}");
+        app.status_items
+            .extend([StatusItem::Ttft, StatusItem::OutputRate]);
         for width in [80, 100, 140] {
             let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
             terminal

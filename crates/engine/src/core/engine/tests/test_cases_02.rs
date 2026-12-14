@@ -1540,6 +1540,7 @@ async fn queued_ordinary_turn_does_not_multiply_engine_goal_continuations() {
     let client: crate::core::model_client::SharedModelClient = model.clone();
     let (engine, handle) = Engine::new_with_model_client(engine_config, &config, client);
     let goal_state = engine.config.goal_state.clone();
+    handle.enable_terminal_transcripts();
     let run_task = tokio::spawn(engine.run());
     let send_message = |content: &str| {
         Op::SendMessage(TurnSpec {
@@ -1592,6 +1593,63 @@ async fn queued_ordinary_turn_does_not_multiply_engine_goal_continuations() {
     tokio::time::timeout(model_turn_event_timeout(), third_entered.notified())
         .await
         .expect("coalesced synthetic continuation was never entered");
+    let directory = tempfile::tempdir().unwrap();
+    let manager =
+        crate::session_manager::SessionManager::new(directory.path().join("sessions")).unwrap();
+    let mut projected = None;
+    let mut completed = Vec::new();
+    let mut events = handle.rx_event.write().await;
+    while let Ok(event) = events.try_recv() {
+        if let Event::SessionUpdated { messages, .. } = &event {
+            projected = Some(messages.clone());
+        }
+        if let Event::TurnComplete {
+            turn_id,
+            submission_id,
+            compaction_id,
+            ..
+        } = event
+        {
+            let source = crate::core::ops::SessionSnapshotSource::terminal(
+                turn_id,
+                submission_id,
+                compaction_id,
+            )
+            .unwrap();
+            let crate::core::engine::handle::TerminalTranscriptLookup::Retained(transcript) =
+                handle.take_terminal_transcript(&source)
+            else {
+                panic!("completed transcript during active goal");
+            };
+            assert_eq!(transcript.source.as_ref(), Some(&source));
+            assert!(matches!(
+                handle.take_terminal_transcript(&source),
+                crate::core::engine::handle::TerminalTranscriptLookup::NotRetained
+            ));
+            let saved = crate::session_manager::create_saved_session_with_id_and_mode(
+                transcript.session_id.clone(),
+                &transcript.messages,
+                "local-model",
+                &transcript.workspace,
+                0,
+                None,
+                Some("agent"),
+            );
+            manager.save_session(&saved).unwrap();
+            let loaded = manager
+                .load_session_snapshot(&transcript.session_id)
+                .unwrap();
+            assert_eq!(
+                loaded.messages.as_slice(),
+                projected.take().unwrap().as_slice()
+            );
+            completed.push(transcript.messages);
+        }
+    }
+    drop(events);
+    assert_eq!(completed.len(), 2);
+    assert!(completed[1].len() > completed[0].len());
+    assert!(completed[1].starts_with(&completed[0]));
     handle
         .send(Op::SetGoalStatus {
             goal_id: None,
@@ -1620,5 +1678,129 @@ async fn queued_ordinary_turn_does_not_multiply_engine_goal_continuations() {
     tokio::time::timeout(model_turn_event_timeout(), run_task)
         .await
         .expect("engine did not shut down after queued-turn coalescing")
+        .expect("engine task");
+}
+
+#[tokio::test]
+async fn evicted_terminal_transcript_is_an_immediate_miss_and_survivors_keep_order() {
+    use crate::core::engine::handle::TerminalTranscriptLookup;
+
+    let model = std::sync::Arc::new(IndexedGatedGoalModelClient {
+        calls: std::sync::atomic::AtomicUsize::new(0),
+        gates: HashMap::new(),
+        max_calls: 3,
+    });
+    let config = goal_custom_route_config();
+    let engine_config = EngineConfig {
+        model: "local-model".to_string(),
+        max_steps: 1,
+        snapshots_enabled: false,
+        terminal_chrome_enabled: false,
+        ..EngineConfig::default()
+    };
+    let client: crate::core::model_client::SharedModelClient = model.clone();
+    let (engine, handle) = Engine::new_with_model_client(engine_config, &config, client);
+    assert!(matches!(
+        handle.take_terminal_transcript(&crate::core::ops::SessionSnapshotSource::turn(
+            "turn-before-enable".to_string(),
+            None,
+        )),
+        TerminalTranscriptLookup::Unavailable
+    ));
+    handle.enable_terminal_transcripts();
+    let run_task = tokio::spawn(engine.run());
+    let send_message = |content: &str| {
+        Op::SendMessage(TurnSpec {
+            profile_constitution: None,
+            max_output_tokens: None,
+            content: content.to_string(),
+            images: Vec::new(),
+            mode: AppMode::Agent,
+            route: resolved_route_for_test(&config, "local-model"),
+            compaction: Box::new(CompactionConfig::default()),
+            initial_routed_usage: Box::default(),
+            goal_objective: None,
+            goal_token_budget: None,
+            goal_status: crate::tools::goal::GoalStatus::Active,
+            reasoning_effort: None,
+            reasoning_effort_auto: false,
+            auto_model: false,
+            allow_shell: false,
+            trust_mode: false,
+            auto_approve: false,
+            approval_mode: ApprovalMode::Suggest,
+            translation_enabled: false,
+            allowed_tools: None,
+            dynamic_tools: Vec::new(),
+            hook_executor: None,
+            verbosity: None,
+            provenance: UserInputProvenance::ExternalUser,
+            input_authorship: crate::core::ops::TurnInputAuthorship::NotPerson,
+            submission_id: None,
+        })
+    };
+
+    let mut sources = Vec::new();
+    for content in ["first turn", "second turn", "third turn"] {
+        handle
+            .send(send_message(content))
+            .await
+            .expect("send ordinary turn");
+        let source = tokio::time::timeout(model_turn_event_timeout(), async {
+            let mut events = handle.rx_event.write().await;
+            loop {
+                if let Event::TurnComplete {
+                    turn_id,
+                    submission_id,
+                    compaction_id,
+                    ..
+                } = events.recv().await.expect("engine event stream closed")
+                {
+                    break crate::core::ops::SessionSnapshotSource::terminal(
+                        turn_id,
+                        submission_id,
+                        compaction_id,
+                    )
+                    .expect("ordinary turn names its terminal source");
+                }
+            }
+        })
+        .await
+        .expect("ordinary turn did not complete");
+        sources.push(source);
+    }
+    assert_eq!(model.calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+
+    assert!(matches!(
+        handle.take_terminal_transcript(&sources[0]),
+        TerminalTranscriptLookup::NotRetained
+    ));
+
+    let TerminalTranscriptLookup::Retained(second) = handle.take_terminal_transcript(&sources[1])
+    else {
+        panic!("second completed transcript must survive eviction");
+    };
+    let TerminalTranscriptLookup::Retained(third) = handle.take_terminal_transcript(&sources[2])
+    else {
+        panic!("third completed transcript must survive eviction");
+    };
+    assert_eq!(second.source.as_ref(), Some(&sources[1]));
+    assert_eq!(third.source.as_ref(), Some(&sources[2]));
+    assert_eq!(second.session_id, third.session_id);
+    assert_eq!(second.workspace, third.workspace);
+    assert!(third.messages.len() > second.messages.len());
+    assert!(third.messages.starts_with(&second.messages));
+
+    assert!(matches!(
+        handle.take_terminal_transcript(&crate::core::ops::SessionSnapshotSource::compaction(
+            "compaction-1".to_string()
+        )),
+        TerminalTranscriptLookup::Unavailable
+    ));
+
+    handle.send(Op::Shutdown).await.expect("shutdown engine");
+    tokio::time::timeout(model_turn_event_timeout(), run_task)
+        .await
+        .expect("engine did not shut down after transcript eviction")
         .expect("engine task");
 }

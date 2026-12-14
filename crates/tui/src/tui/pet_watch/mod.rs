@@ -1,13 +1,16 @@
 //! The whale view of one terminal. Engine events from this terminal's own
-//! session are projected here once and drawn locally as the dot whale; no
+//! session are projected here once and drawn locally as the whale; no
 //! other process takes part.
 //!
 //! Known limits: hold-still lasts until this terminal closes. The name and
 //! colour live in settings.toml beside `pet_mode`; a change another process
 //! makes is picked up within two seconds while the whale is kept.
-use crate::tui::{app::App, underwater::ShellPhase, views::ModalKind};
-use codewhale_engine::core::events::{Event, TurnOutcomeStatus};
+use crate::tui::{app::App, views::ModalKind};
+use codewhale_engine::core::events::Event;
+#[cfg(test)]
+use codewhale_engine::core::events::TurnOutcomeStatus;
 use ratatui::layout::Rect;
+#[cfg(test)]
 use serde_json::json;
 use std::{
     sync::{Arc, Mutex},
@@ -16,6 +19,7 @@ use std::{
 const IDENTITY_POLL: Duration = Duration::from_secs(2);
 type IdentityStamp = Option<(SystemTime, u64)>;
 type DiskIdentity = (Option<String>, Option<String>);
+#[cfg(test)]
 mod dots;
 mod full;
 mod habitat;
@@ -34,9 +38,7 @@ pub struct PetWatch {
     pub(crate) area: Option<Rect>,
     pub(crate) inspect_area: Option<Rect>,
     copy_area: Arc<Mutex<Option<Rect>>>,
-    dots: Option<dots::Dots>,
-    dots_frame: Option<dots::Frame>,
-    dots_area: Option<Rect>,
+    mark_step: u16,
     controls: Arc<Mutex<Vec<Control>>>,
     /// `/whale`: the whale replaces the ordinary shell backdrop.
     pub(crate) enabled: bool,
@@ -81,6 +83,10 @@ impl PetWatch {
         self.color = color.and_then(codewhale_command_contract::whale_identity::whale_color_rgb);
     }
     fn refresh_identity(&mut self, now: Instant) -> bool {
+        #[cfg(test)]
+        if self.detached {
+            return false;
+        }
         let pending = self
             .identity_poll
             .lock()
@@ -113,10 +119,7 @@ impl PetWatch {
     fn reset(&mut self, session: Option<String>) {
         self.session = session;
         self.active_turn_id = None;
-        if let Some(dots) = &self.dots {
-            dots.reset();
-        }
-        self.dots_frame = None;
+        self.mark_step = 0;
         self.work_history_start = 0;
         self.full = codewhale_ratatui::PetModeState::default();
         self.full_next = None;
@@ -127,17 +130,8 @@ impl PetWatch {
             *selection = None;
         }
     }
-    fn start_dots(&mut self) {
-        #[cfg(test)]
-        if self.detached {
-            return;
-        }
-        self.dots = Some(dots::Dots::start());
-    }
-    /// Tests drive the shell without the dot whale's thread.
     #[cfg(test)]
     pub(crate) fn detach_for_test(&mut self) {
-        self.dots = None;
         self.detached = true;
     }
     pub fn observe(&mut self, event: &Event, session: Option<&str>) {
@@ -146,11 +140,6 @@ impl PetWatch {
         }
         if let Event::TurnStarted { turn_id, .. } = event {
             self.active_turn_id = Some(turn_id.clone());
-        }
-        if let Some(text) = metadata(event, self.active_turn_id.as_deref())
-            && let Some(dots) = &self.dots
-        {
-            dots.observe(text);
         }
         if matches!(event, Event::TurnComplete { .. }) {
             self.active_turn_id = None;
@@ -192,6 +181,7 @@ fn start_identity_read(poll: Arc<Mutex<(IdentityStamp, Option<DiskIdentity>, boo
 }
 /// Existing protocol projection defines the variant names. This allowlist
 /// removes payloads before the dot whale's bounded queue; no model text escapes.
+#[cfg(test)]
 fn metadata(event: &Event, turn_id: Option<&str>) -> Option<String> {
     let mut value = match event {
         Event::TurnStarted { turn_id, .. } => json!({"event":"turn_started","turn_id":turn_id}),
@@ -341,8 +331,6 @@ pub fn set_enabled(app: &mut App, enabled: bool) {
     } else {
         let session = app.pet_watch.session.clone();
         app.pet_watch.reset(session);
-        app.pet_watch.dots = None;
-        app.pet_watch.dots_frame = None;
     }
     app.needs_redraw = true;
 }
@@ -377,12 +365,8 @@ pub fn tick(app: &mut App, now: Instant) {
     let visible = !app.redaction_gate
         && app.onboarding == crate::tui::app::OnboardingState::None
         && is_open(app);
-    let motion = visible && full::motion(app).animates();
-    let waiting = matches!(
-        ShellPhase::from_app(app),
-        ShellPhase::Waiting | ShellPhase::Approval
-    );
-    let keep_dots = app.pet_watch.enabled || app.view_stack.contains_kind(ModalKind::PetHabitat);
+    let keep_identity =
+        app.pet_watch.enabled || app.view_stack.contains_kind(ModalKind::PetHabitat);
     let controls = app
         .pet_watch
         .controls
@@ -393,30 +377,12 @@ pub fn tick(app: &mut App, now: Instant) {
         command(app, control);
     }
     let state = &mut app.pet_watch;
-    if keep_dots && state.refresh_identity(now) {
+    if keep_identity && state.refresh_identity(now) {
         app.needs_redraw = true;
     }
     let state = &mut app.pet_watch;
     if state.session != app.current_session_id {
         state.reset(app.current_session_id.clone());
-    }
-    let want = visible && state.dots_area.is_some();
-    if !keep_dots {
-        state.dots = None;
-        state.dots_frame = None;
-    } else if want && state.dots.is_none() {
-        state.start_dots();
-    }
-    if let Some(dots) = &state.dots {
-        dots.set_view(want, motion, waiting);
-        if dots.failed() {
-            state.dots_frame = None;
-        } else if let Some(frame) = dots.take() {
-            state.dots_frame = Some(frame);
-            if visible {
-                app.needs_redraw = true;
-            }
-        }
     }
     full::tick(app, visible, now);
 }
@@ -505,10 +471,7 @@ mod tests {
         assert_eq!(app.view_stack.top_kind(), Some(ModalKind::PetHabitat));
         assert!(is_open(&app));
         tick(&mut app, Instant::now());
-        assert!(
-            app.pet_watch.dots.is_none(),
-            "detached tests start no thread"
-        );
+        assert!(app.pet_watch.identity_checked.is_none());
         set_enabled(&mut app, false);
         assert!(app.view_stack.is_empty());
         assert!(!is_open(&app));
@@ -527,7 +490,7 @@ mod tests {
         assert!(!app.pet_watch.enabled);
         assert!(app.view_stack.is_empty());
         assert_eq!(app.input, "kept draft");
-        assert!(app.pet_watch.dots.is_none());
+        assert!(app.pet_watch.full_next.is_none());
     }
 
     #[test]

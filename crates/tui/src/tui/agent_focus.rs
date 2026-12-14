@@ -335,6 +335,18 @@ fn result_cells(app: &App, result: Option<&(String, bool)>) -> Vec<HistoryCell> 
     ]
 }
 
+const MAX_SAVED_AGENT_SCROLLS: usize = 32;
+
+fn remember_scroll(app: &mut App, focus: &AgentFocus) {
+    if let Some(top) = focus.scroll_top {
+        if app.agent_scroll_positions.len() >= MAX_SAVED_AGENT_SCROLLS {
+            app.agent_scroll_positions.pop_front();
+        }
+        app.agent_scroll_positions
+            .push_back((focus.agent_id.clone(), top));
+    }
+}
+
 /// Focus a child: its full transcript owns the main area and the composer
 /// addresses its fork. Re-focusing the same child is a no-op that keeps the
 /// scroll position; focusing another child replaces the focus.
@@ -357,12 +369,21 @@ pub(crate) fn focus_agent(app: &mut App, agent_id: &str) {
     focus.omitted_messages = omitted;
     focus.result = result_block_for(app, agent_id, &messages);
     focus.last_refresh = Instant::now();
-    app.agent_focus = Some(focus);
+    focus.scroll_top = app
+        .agent_scroll_positions
+        .iter()
+        .position(|(id, _)| id == agent_id)
+        .and_then(|index| app.agent_scroll_positions.remove(index))
+        .map(|(_, top)| top);
+    if let Some(previous) = app.agent_focus.replace(focus) {
+        remember_scroll(app, &previous);
+    }
+    app.viewport.pending_scroll_delta = 0;
+    app.viewport.jump_to_latest_button_area = None;
     codewhale_engine::extension_host::command::bump_epoch();
     // The composer is now the natural owner: the next keys address the
     // worker, and Esc leaves focus rather than the rail.
     crate::tui::work_surface::release_focus(app);
-    app.scroll_to_bottom();
     let status = app
         .tr(MessageId::AgentFocusOpened)
         .replace("{agent}", &label);
@@ -377,9 +398,11 @@ pub(crate) fn exit_focus(app: &mut App) -> bool {
     let Some(focus) = app.agent_focus.take() else {
         return false;
     };
+    remember_scroll(app, &focus);
+    app.viewport.pending_scroll_delta = 0;
+    app.viewport.jump_to_latest_button_area = None;
     // The rail tracked this worker as its opened row while focused.
     crate::tui::work_surface::agent_details_closed(app, &focus.agent_id);
-    app.scroll_to_bottom();
     let status = app.tr(MessageId::AgentFocusClosed).into_owned();
     app.show_command_result(status, StatusToastLevel::Info);
     app.needs_redraw = true;
@@ -503,6 +526,7 @@ pub(crate) fn apply_follow_up_receipt(
                 codewhale_engine::extension_host::command::bump_epoch();
                 focus_agent(app, &receipt.target_agent_id);
                 if let Some(focus) = app.agent_focus.as_mut() {
+                    focus.scroll_top = None;
                     focus.local_cells = carried;
                     focus.wrapped = None;
                 }
@@ -1293,6 +1317,54 @@ mod tests {
         app.scroll_down(100_000);
         let back = render(&mut app, 60, 10);
         assert!(back.contains("line 39"), "{back}");
+        assert!(app.agent_focus.as_ref().unwrap().scroll_top.is_none());
+    }
+
+    #[test]
+    fn restoring_focus_keeps_each_transcript_at_its_own_position() {
+        let tmp = tempdir().expect("tempdir");
+        let mut app = test_app(tmp.path().to_path_buf());
+        app.scroll_to_transcript_line(7);
+        let main = app.viewport.transcript_scroll;
+        let messages: Vec<serde_json::Value> = (0..40)
+            .map(|i| json!({"role": "assistant", "content": [{"type": "text", "text": format!("line {i}"), "cache_control": null}]}))
+            .collect();
+        seed_resident_transcript(&mut app, "agent_a", json!(messages));
+        focus_agent(&mut app, "agent_a");
+        app.scroll_up(1000);
+        assert!(render(&mut app, 60, 10).contains("line 0"));
+        app.scroll_down(3);
+        focus_agent(&mut app, "agent_b");
+        assert_eq!(app.viewport.pending_scroll_delta, 0);
+        assert!(app.agent_focus.as_ref().unwrap().scroll_top.is_none());
+        focus_agent(&mut app, "agent_a");
+        assert!(render(&mut app, 60, 10).contains("line 0"));
+        assert!(exit_focus(&mut app));
+        assert_eq!(app.viewport.transcript_scroll, main);
+        focus_agent(&mut app, "agent_a");
+        assert!(render(&mut app, 60, 10).contains("line 0"));
+        app.scroll_to_bottom();
+        assert!(exit_focus(&mut app));
+        assert_eq!(app.viewport.transcript_scroll, main);
+        focus_agent(&mut app, "agent_a");
+        assert!(render(&mut app, 60, 10).contains("line 39"));
+    }
+
+    #[test]
+    fn saved_scrolls_are_bounded_and_cleared_on_session_change() {
+        let tmp = tempdir().expect("tempdir");
+        let mut app = test_app(tmp.path().to_path_buf());
+        app.set_current_session_id(Some("first".into()));
+        for index in 0..=MAX_SAVED_AGENT_SCROLLS {
+            focus_agent(&mut app, &format!("agent_{index}"));
+            app.agent_focus.as_mut().unwrap().scroll_top = Some(index);
+        }
+        assert!(exit_focus(&mut app));
+        assert_eq!(app.agent_scroll_positions.len(), MAX_SAVED_AGENT_SCROLLS);
+        assert_eq!(app.agent_scroll_positions.front().unwrap().1, 1);
+        app.set_current_session_id(Some("second".into()));
+        assert!(app.agent_scroll_positions.is_empty());
+        focus_agent(&mut app, "agent_1");
         assert!(app.agent_focus.as_ref().unwrap().scroll_top.is_none());
     }
 

@@ -174,7 +174,17 @@ enum InputMode {
 }
 
 #[derive(Debug, Clone)]
+struct QuestionDraft {
+    selected: usize,
+    mode: InputMode,
+    other_input: String,
+    multi_pending: Vec<usize>,
+}
+
+#[derive(Debug, Clone)]
 pub struct UserInputView {
+    drafts: Vec<Option<QuestionDraft>>,
+    page_rows: Cell<usize>,
     tool_id: String,
     request: UserInputRequest,
     locale: Locale,
@@ -208,6 +218,8 @@ impl UserInputView {
             InputMode::Selecting
         };
         Self {
+            drafts: vec![None; request.questions.len()],
+            page_rows: Cell::new(1),
             tool_id: tool_id.into(),
             request,
             locale,
@@ -348,32 +360,41 @@ impl UserInputView {
                 response,
             });
         }
-        self.question_index += 1;
-        self.selected = 0;
-        self.mode = if self.current_question().options.is_empty() {
-            InputMode::OtherInput
-        } else {
-            InputMode::Selecting
-        };
-        self.other_input.clear();
-        self.multi_pending.clear();
-        ViewAction::None
+        self.change_question(self.question_index + 1)
     }
 
     fn go_back(&mut self) -> ViewAction {
-        if self.answered.is_empty() {
+        if self.answered.pop().is_none() {
             return ViewAction::None;
         }
-        self.answered.pop();
-        self.question_index = self.question_index.saturating_sub(1);
-        self.selected = 0;
-        self.mode = if self.current_question().options.is_empty() {
-            InputMode::OtherInput
+        self.change_question(self.question_index - 1)
+    }
+
+    fn change_question(&mut self, next: usize) -> ViewAction {
+        self.drafts[self.question_index] = Some(QuestionDraft {
+            selected: self.selected,
+            mode: self.mode,
+            other_input: std::mem::take(&mut self.other_input),
+            multi_pending: std::mem::take(&mut self.multi_pending),
+        });
+        self.question_index = next;
+        if let Some(draft) = self.drafts[next].take() {
+            self.selected = draft.selected;
+            self.mode = draft.mode;
+            self.other_input = draft.other_input;
+            self.multi_pending = draft.multi_pending;
         } else {
-            InputMode::Selecting
-        };
-        self.other_input.clear();
-        self.multi_pending.clear();
+            self.selected = 0;
+            self.mode = if self.current_question().options.is_empty() {
+                InputMode::OtherInput
+            } else {
+                InputMode::Selecting
+            };
+        }
+        self.manual_scroll = false;
+        self.scroll_offset.set(0);
+        self.max_scroll.set(0);
+        self.option_hitboxes.borrow_mut().clear();
         ViewAction::None
     }
 
@@ -574,6 +595,21 @@ impl ModalView for UserInputView {
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> ViewAction {
+        if matches!(key.code, KeyCode::PageUp | KeyCode::PageDown) {
+            let stride = self.page_rows.get().saturating_sub(1).max(1);
+            let offset = self.scroll_offset.get();
+            let next = if key.code == KeyCode::PageUp {
+                offset.saturating_sub(stride)
+            } else {
+                offset.saturating_add(stride).min(self.max_scroll.get())
+            };
+            self.manual_scroll = true;
+            self.scroll_offset.set(next);
+            return ViewAction::None;
+        }
+        if key.code == KeyCode::BackTab {
+            return self.go_back();
+        }
         self.manual_scroll = false;
         match self.mode {
             InputMode::Selecting => self.handle_selecting_key(key),
@@ -588,6 +624,7 @@ impl ModalView for UserInputView {
         if self.mode != InputMode::OtherInput {
             return false;
         }
+        self.manual_scroll = false;
         self.other_input.extend(
             text.chars()
                 .map(|ch| {
@@ -812,6 +849,7 @@ impl ModalView for UserInputView {
         } else {
             first
         };
+        self.page_rows.set(inner_h);
         let max_scroll = total_rows.saturating_sub(inner_h);
         let scroll = if self.manual_scroll {
             self.scroll_offset.get().min(max_scroll)
@@ -1324,6 +1362,60 @@ mod tests {
             }),
             ViewAction::None
         ));
+    }
+
+    #[test]
+    fn user_input_pages_browse_long_questions_without_changing_the_answer() {
+        let mut view = many_option_view();
+        view.request.questions[0].detail = Some("More details here. ".repeat(120));
+        render_view(&view, 40, 12);
+        for _ in 0..100 {
+            view.handle_key(KeyEvent::from(KeyCode::PageUp));
+        }
+        render_view(&view, 40, 12);
+        assert_eq!(view.scroll_offset.get(), 0);
+        view.handle_key(KeyEvent::from(KeyCode::PageDown));
+        render_view(&view, 40, 12);
+        assert!(view.scroll_offset.get() > 0);
+        assert_eq!(view.selected, 0);
+        assert_eq!(view.question_index, 0);
+        assert!(view.answered.is_empty());
+    }
+
+    #[test]
+    fn user_input_back_restores_choices_notes_and_later_drafts() {
+        let mut view = many_option_view();
+        view.request.questions[0].multi_select = true;
+        view.handle_key(KeyEvent::from(KeyCode::Char(' ')));
+        view.handle_key(KeyEvent::from(KeyCode::Down));
+        view.handle_key(KeyEvent::from(KeyCode::Char(' ')));
+        view.handle_key(KeyEvent::from(KeyCode::Char('9')));
+        assert!(view.handle_paste("add tests"));
+        view.handle_key(KeyEvent::from(KeyCode::Enter));
+        assert_eq!(view.question_index, 1);
+        view.handle_key(KeyEvent::from(KeyCode::Char('2')));
+        assert!(view.handle_paste("next draft"));
+        view.handle_key(KeyEvent::from(KeyCode::BackTab));
+        assert_eq!(view.question_index, 0);
+        assert_eq!(view.multi_pending, [0, 1]);
+        assert_eq!(view.other_input, "add tests");
+        assert_eq!(view.mode, InputMode::OtherInput);
+        view.handle_key(KeyEvent::from(KeyCode::Char('!')));
+        view.handle_key(KeyEvent::from(KeyCode::Enter));
+        assert_eq!(view.answered[0].len(), 3);
+        assert_eq!(view.answered[0][2].value, "add tests!");
+        assert_eq!(view.other_input, "next draft");
+        assert_eq!(view.mode, InputMode::OtherInput);
+    }
+
+    #[test]
+    fn user_input_back_restores_a_single_selection() {
+        let mut view = many_option_view();
+        view.handle_key(KeyEvent::from(KeyCode::Char('5')));
+        view.handle_key(KeyEvent::from(KeyCode::Left));
+        assert_eq!(view.selected, 4);
+        view.handle_key(KeyEvent::from(KeyCode::Enter));
+        assert_eq!(view.answered[0][0].value, "Option 5");
     }
 
     #[test]

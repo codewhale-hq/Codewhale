@@ -18189,6 +18189,41 @@ fn shell_job(
 }
 
 #[test]
+fn live_shell_previews_are_scoped_sanitized_and_quiet_when_unchanged() {
+    use super::task_projection::refresh_shell_previews;
+    use codewhale_engine::tools::shell::ShellStatus;
+    let mut app = create_test_app();
+    app.current_session_id = Some("active".into());
+    let mut job = shell_job("task", "build", ShellStatus::Running, None);
+    job.owner_session_id = "active".into();
+    job.stdout_tail = "old\n\u{1b}[32m12/19 passed\u{1b}[0m\n\n".into();
+    assert!(refresh_shell_previews(&mut app, std::slice::from_ref(&job)));
+    assert_eq!(app.live_shell_previews["task"], "12/19 passed");
+    job.elapsed_ms += 1_000;
+    assert!(!refresh_shell_previews(
+        &mut app,
+        std::slice::from_ref(&job)
+    ));
+    job.stdout_tail.clear();
+    job.stderr_tail = "api_key=sk-activity-secret-1234567890".into();
+    assert!(refresh_shell_previews(&mut app, std::slice::from_ref(&job)));
+    assert_eq!(app.live_shell_previews["task"], "api_key=[redacted]");
+    job.background = false;
+    assert!(refresh_shell_previews(&mut app, std::slice::from_ref(&job)));
+    assert!(app.live_shell_previews.is_empty());
+    job.background = true;
+    job.owner_session_id = "other".into();
+    assert!(!refresh_shell_previews(
+        &mut app,
+        std::slice::from_ref(&job)
+    ));
+    job.owner_session_id = "active".into();
+    job.status = ShellStatus::Completed;
+    assert!(!refresh_shell_previews(&mut app, &[job]));
+    assert!(app.live_shell_previews.is_empty());
+}
+
+#[test]
 fn every_terminal_shell_status_is_a_completion_with_its_exit_facts() {
     use crate::tui::background_finished::FinishedOutcome;
     use codewhale_engine::tools::shell::ShellStatus;
@@ -31817,8 +31852,8 @@ fn default_footer_excludes_provider_specific_diagnostic_chips() {
         "balance is an opt-in prepaid chip and should not crowd the default footer"
     );
     assert!(
-        items.contains(&codewhale_runtime::config::StatusItem::Cache),
-        "default footer should still include provider-reported cache hit rate"
+        !items.contains(&codewhale_runtime::config::StatusItem::Cache),
+        "provider-reported cache hit rate is available in /status and /statusline"
     );
     assert!(
         items.contains(&codewhale_runtime::config::StatusItem::ContextPercent),

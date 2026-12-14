@@ -520,12 +520,16 @@ mod tests {
     }
 
     #[test]
-    fn session_metrics_strip_is_on_by_default() {
-        assert!(
-            codewhale_runtime::config::StatusItem::default_footer()
-                .contains(&codewhale_runtime::config::StatusItem::Ttft)
-                && codewhale_runtime::config::StatusItem::default_footer()
-                    .contains(&codewhale_runtime::config::StatusItem::OutputRate)
+    fn footer_keeps_diagnostics_on_demand() {
+        use codewhale_runtime::config::StatusItem;
+        assert_eq!(
+            StatusItem::default_footer(),
+            vec![
+                StatusItem::Mode,
+                StatusItem::Model,
+                StatusItem::ContextPercent,
+                StatusItem::Cost
+            ]
         );
         assert_eq!(
             codewhale_runtime::config::StatusItem::from_key("session_metrics"),
@@ -1117,45 +1121,24 @@ pub(crate) fn tideline_footer_from_app(app: &mut App, width: u16) -> TidelineFoo
     // roster. Each hint retires once its binding has been used enough times
     // (`footer_hints::retired`): a taught binding renders the bare state,
     // never more chrome.
-    let hint = if matches!(phase, ShellPhase::Working | ShellPhase::Verifying) {
-        // #6502: when Esc closes, leaves or clears something else first (the
-        // workbar, a menu, agent focus, vim Insert), the turn keeps running,
-        // so the interrupt promise would be false.
-        crate::tui::composer_ui::esc_interrupts(app).then(|| {
-            (
-                tr(app.ui_locale, MessageId::FooterHintEscInterrupt).into_owned(),
-                ChromeInk::MetadataHint,
-                crate::tui::footer_hints::ESC_INTERRUPT,
-            )
-        })
-    } else if crate::tui::agent_focus::shell_shortcuts_available(app, false) {
+    let learned = |key| crate::tui::footer_hints::retired(&app.footer_hint_uses, key);
+    let hint = if matches!(phase, ShellPhase::Working | ShellPhase::Verifying)
+        && !learned(crate::tui::footer_hints::ESC_INTERRUPT)
+        && crate::tui::composer_ui::esc_interrupts(app)
+    {
+        Some((
+            tr(app.ui_locale, MessageId::FooterHintEscInterrupt).into_owned(),
+            ChromeInk::MetadataHint,
+        ))
+    } else if !learned(crate::tui::footer_hints::AGENT_ARROWS)
+        && crate::tui::agent_focus::shell_shortcuts_available(app, false)
+    {
         Some((
             crate::tui::agent_focus::footer_agent_hints(app),
             ChromeInk::MetadataHint,
-            crate::tui::footer_hints::AGENT_ARROWS,
         ))
     } else {
         None
-    };
-    let hint = hint
-        .filter(|(_, _, key)| !crate::tui::footer_hints::retired(&app.footer_hint_uses, key))
-        .map(|(text, ink, _)| (text, ink));
-    // While a turn runs, the arrow keys stay live beside Esc, so the row reads
-    // `Esc to interrupt · ← for agents · ↓ to manage` — the running agents and
-    // workflows are what a user wants to reach mid-turn.
-    let hint = if matches!(phase, ShellPhase::Working | ShellPhase::Verifying)
-        && crate::tui::agent_focus::shell_shortcuts_available(app, false)
-        && !crate::tui::footer_hints::retired(
-            &app.footer_hint_uses,
-            crate::tui::footer_hints::AGENT_ARROWS,
-        ) {
-        let arrows = crate::tui::agent_focus::footer_agent_hints(app);
-        Some(match hint {
-            Some((text, ink)) => (format!("{text} · {arrows}"), ink),
-            None => (arrows, ChromeInk::MetadataHint),
-        })
-    } else {
-        hint
     };
 
     // The right slot: the live status toast if one is owed, else the compact

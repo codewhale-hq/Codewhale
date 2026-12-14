@@ -3347,6 +3347,7 @@ impl Engine {
             .await;
         let pending_post_turn = self.reserve_post_turn_snapshot();
         let status = self.settle_turn_cancel_slot(status);
+        self.retain_terminal_transcript();
         terminal_permit.send(Event::TurnComplete {
             source_accounting: true,
 
@@ -3976,6 +3977,24 @@ impl Engine {
         // byte-stable; mode/runtime state is projected per request.
         self.session.system_prompt_override =
             system_prompt_override && self.session.system_prompt.is_some();
+    }
+
+    fn retain_terminal_transcript(&self) {
+        let mut controls = self
+            .turn_controls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(queue) = controls.transcripts.as_mut() {
+            if queue.len() >= 2 {
+                queue.pop_front();
+            }
+            queue.push_back(handle::TerminalTranscript {
+                source: self.session.snapshot_source.clone(),
+                session_id: self.session.id.clone(),
+                workspace: self.session.workspace.clone(),
+                messages: self.session.messages.snapshot(),
+            });
+        }
     }
 
     fn session_snapshot(&self) -> SessionSnapshot {
@@ -8242,6 +8261,7 @@ impl Engine {
                 .await;
             let status = self.settle_turn_cancel_slot(TurnOutcomeStatus::Failed);
             let error = (status == TurnOutcomeStatus::Failed).then_some(message.clone());
+            self.retain_terminal_transcript();
             terminal_permit.send(Event::TurnComplete {
                 source_accounting: true,
 
@@ -8715,6 +8735,7 @@ impl Engine {
         // never that the user saw model output. (#6184: the old `delivered`
         // name was read as user-visible delivery on Interrupted turns that
         // rendered nothing.)
+        self.retain_terminal_transcript();
         let completion_sender = terminal_permit.send(Event::TurnComplete {
             source_accounting: true,
 

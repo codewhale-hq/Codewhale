@@ -6,7 +6,7 @@
 //! Engine's facts to it: the ambient clock, the activity ink, the life
 //! presence, the semantic surfaces it must leave alone, and the kit theme for
 //! the painted water. It also owns the completion whale cameo, which draws the
-//! Engine's pet simulation and so stays here.
+//! same solid mark as the terminal whale view.
 //!
 //! Whether life runs at all is decided by
 //! `underwater::ambient_life_motion_enabled` (Underwater theme, full motion,
@@ -31,6 +31,8 @@ mod pet_cameo;
 pub mod pet_sim;
 #[path = "ambient_life/pet_widget.rs"]
 pub mod pet_widget;
+#[path = "ambient_life/solid_mark.rs"]
+pub(crate) mod solid_mark;
 
 /// Smallest field that earns ambient life. Keep in sync with
 /// [`crate::tui::ocean::AMBIENT_MIN_WIDTH`].

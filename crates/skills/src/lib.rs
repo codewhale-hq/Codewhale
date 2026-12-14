@@ -2738,14 +2738,15 @@ Skills are optional instruction packs. This index exposes routing metadata; bodi
                 .map(|row| row.render_name_with_source().chars().count())
                 .sum();
             let include_source = with_source_total <= shortened_budget;
+            let all_names_budget = shortened_budget + warning_slice;
             let names_budget = if include_source
                 || rows
                     .iter()
                     .map(|row| row.render_name_only().chars().count())
                     .sum::<usize>()
-                    <= shortened_budget
+                    <= all_names_budget
             {
-                shortened_budget
+                all_names_budget
             } else {
                 shortened_budget.saturating_sub(omitted_skills_line(rows.len()).chars().count())
             };

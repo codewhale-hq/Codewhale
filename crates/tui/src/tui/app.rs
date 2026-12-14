@@ -2232,6 +2232,7 @@ pub struct App {
     /// The child whose full transcript currently owns the main conversation
     /// area and whose fork the composer addresses (`None` = main session).
     pub agent_focus: Option<crate::tui::agent_focus::AgentFocus>,
+    pub(crate) agent_scroll_positions: VecDeque<(String, usize)>,
     /// Follow-ups a running child has not yet taken at its next round
     /// boundary (`agent_id` → count), from the latest `AgentList` refresh.
     pub agent_queued_follow_ups: HashMap<String, usize>,
@@ -2710,6 +2711,7 @@ pub struct App {
     pub workspace_notes: Vec<String>,
     /// Cached background tasks for sidebar rendering.
     pub task_panel: Vec<TaskPanelEntry>,
+    pub live_shell_previews: HashMap<String, String>,
     pub task_panel_session_id: Option<String>,
     pub task_panel_unavailable: bool,
     /// Live scheduled-work projection for the activity band
@@ -5991,6 +5993,8 @@ impl App {
             self.agent_counter = 0;
             self.agent_label_map.clear();
             self.agent_focus = None;
+            self.agent_scroll_positions.clear();
+            self.live_shell_previews.clear();
             self.agent_queued_follow_ups.clear();
             self.agent_roster.clear();
             self.agent_roster_session_id = None;
@@ -7458,7 +7462,9 @@ impl App {
         let delta = i32::try_from(amount).unwrap_or(i32::MAX);
         self.viewport.pending_scroll_delta =
             self.viewport.pending_scroll_delta.saturating_sub(delta);
-        self.user_scrolled_during_stream = true;
+        if self.agent_focus.is_none() {
+            self.user_scrolled_during_stream = true;
+        }
         self.needs_redraw = true;
     }
 
@@ -7466,15 +7472,15 @@ impl App {
         let delta = i32::try_from(amount).unwrap_or(i32::MAX);
         self.viewport.pending_scroll_delta =
             self.viewport.pending_scroll_delta.saturating_add(delta);
-        self.user_scrolled_during_stream = true;
+        if self.agent_focus.is_none() {
+            self.user_scrolled_during_stream = true;
+        }
         self.needs_redraw = true;
     }
 
     pub fn scroll_to_bottom(&mut self) {
-        self.viewport.transcript_scroll = TranscriptScroll::to_bottom();
         self.viewport.pending_scroll_delta = 0;
         self.viewport.jump_to_latest_button_area = None;
-        self.user_scrolled_during_stream = false;
         // While a worker's transcript owns the conversation area, the
         // jump-to-bottom affordances (Ctrl+End, Alt+G, the jump-to-latest
         // button, sending a follow-up) must release its pin too: the two
@@ -7482,6 +7488,9 @@ impl App {
         // to mean the tail the user is actually looking at.
         if let Some(focus) = self.agent_focus.as_mut() {
             focus.scroll_top = None;
+        } else {
+            self.viewport.transcript_scroll = TranscriptScroll::to_bottom();
+            self.user_scrolled_during_stream = false;
         }
         self.needs_redraw = true;
     }

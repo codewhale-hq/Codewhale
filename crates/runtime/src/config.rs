@@ -980,10 +980,6 @@ impl StatusItem {
             StatusItem::Model,
             StatusItem::ContextPercent,
             StatusItem::Cost,
-            StatusItem::Cache,
-            StatusItem::Tokens,
-            StatusItem::Ttft,
-            StatusItem::OutputRate,
         ]
     }
 

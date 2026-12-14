@@ -512,6 +512,7 @@ async fn spawn_tui_engine(
         mcp_handoff,
     )
     .await;
+    handle.enable_terminal_transcripts();
     app.mcp_snapshot_generation = 0;
     app.mcp_snapshot_generation_invalidated = false;
     // Prime durable agent + coordination state through the same engine event
