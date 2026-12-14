@@ -1111,8 +1111,8 @@ fn missing_tool_error_message_does_not_suggest_the_requested_tool() {
 
     let message = missing_tool_error_message("PruneContext", &catalog);
 
-    assert!(!message.contains("Did you mean:"), "{message}");
-    assert!(!message.contains("suggestions:"), "{message}");
+    assert!(message.contains("Did you mean: Run?"), "{message}");
+    assert!(!message.contains("prune_context"), "{message}");
 }
 
 #[test]
