@@ -1889,6 +1889,17 @@ pub async fn execute_search(
         deadline.saturating_duration_since(Instant::now()),
     )
     .await?;
+    if response.results.is_empty()
+        && matches!(
+            response.receipt.backend,
+            BackendId::Firecrawl | BackendId::Bing | BackendId::DuckDuckGo
+        )
+        && suggest_chinese_variants(&query)
+    {
+        response.message.push_str(
+            "\nFor Chinese sources, try separating keywords with spaces or switching between Simplified and Traditional Chinese.",
+        );
+    }
     register_search_citations(&mut response, context);
     cache::insert_search(
         &context.state_namespace,
@@ -3708,16 +3719,25 @@ fn query_contains_han(query: &str) -> bool {
 /// search and indistinguishable from Chinese — still takes the fallback,
 /// alongside unmarked Traditional Chinese (the accepted cost).
 fn query_contains_kana_or_hangul(query: &str) -> bool {
-    query.chars().any(|c| {
-        matches!(
-            c,
-            '\u{3040}'..='\u{30FF}' // hiragana + katakana
-                | '\u{31F0}'..='\u{31FF}' // katakana phonetic extensions
-                | '\u{AC00}'..='\u{D7AF}' // hangul syllables
-                | '\u{1100}'..='\u{11FF}' // hangul jamo
-                | '\u{3130}'..='\u{318F}' // hangul compatibility jamo
-        )
+    static VETO: OnceLock<Regex> = OnceLock::new();
+    VETO.get_or_init(|| {
+        Regex::new(r"[\p{Hiragana}\p{Katakana}\p{Hangul}\u{3040}-\u{30FF}\u{FF66}-\u{FF9F}]")
+            .expect("valid kana and hangul pattern")
     })
+    .is_match(query)
+}
+
+fn suggest_chinese_variants(query: &SearchQuery) -> bool {
+    query_contains_han(&query.query)
+        && !query_contains_kana_or_hangul(&query.query)
+        && query.locale.as_deref().is_none_or(|tag| {
+            let tag = tag.trim();
+            is_plausible_locale_tag(tag)
+                && tag
+                    .split(['-', '_'])
+                    .next()
+                    .is_some_and(|lang| lang.eq_ignore_ascii_case("zh"))
+        })
 }
 
 /// Market tag the scrape backends should request, or `None` to keep the
@@ -5594,6 +5614,31 @@ mod tests {
         let market = scrape_market(locale, "中国 的 首都");
         assert_eq!(market.as_deref(), Some("zh-CN"));
         assert!(ddg_locale_was_ignored(locale, market.as_deref()));
+    }
+
+    #[test]
+    fn han_fallback_handles_halfwidth_scripts_and_respects_explicit_markets() {
+        for text in ["東京ﾎﾃﾙ", "漢字한글", "漢字ﾡ", "東京𛀁"] {
+            assert_eq!(scrape_market(None, text), None, "{text}");
+            let mut query = filtered_query(None, None);
+            query.query = text.to_string();
+            assert!(!super::suggest_chinese_variants(&query), "{text}");
+        }
+        assert_eq!(
+            scrape_market(Some("ja-JP"), "東京ﾎﾃﾙ").as_deref(),
+            Some("ja-JP")
+        );
+        for (locale, expected) in [
+            (None, true),
+            (Some("zh-Hant-TW"), true),
+            (Some("ZH_cn"), true),
+            (Some("ja-JP"), false),
+            (Some("zh--CN"), false),
+        ] {
+            let mut query = filtered_query(None, locale);
+            query.query = "安装教程".into();
+            assert_eq!(super::suggest_chinese_variants(&query), expected);
+        }
     }
 
     #[test]

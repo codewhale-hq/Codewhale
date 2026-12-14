@@ -4003,6 +4003,19 @@ Codewhale ranks the returned rows by `score`, highest first, and applies
 `max_results` to that ranking; rows an instance reports without a usable score
 keep their original relative order.
 
+**Searching Chinese, Japanese and Korean sources.** If a keyless search
+misses a Chinese page, try separate searches for `安装教程`, `安装 教程` and
+`安裝教學`. The search backend decides how to split words. Codewhale keeps
+the original query and does not send extra requests for spelling variants.
+To try a different index, set `[search] provider` to `"baidu"`, `"bocha"` or
+`"metaso"` with a key for that service. The selected service receives the query.
+
+With Bing or DuckDuckGo, pass a region to `web_search` when it matters.
+For example, use `"locale": "ja-JP"` for `東京天気` or `"ko-KR"` for Korean
+results. A query containing common Han characters without kana, Hangul or
+an explicit locale defaults to `zh-CN`. For Taiwan or Hong Kong use `zh-TW`
+or `zh-HK`.
+
 **Metaso** ([metaso.cn](https://metaso.cn)) requires a user-supplied key. Set
 `METASO_API_KEY` or `[search] api_key`; Codewhale does not ship a shared key.
 
