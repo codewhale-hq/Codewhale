@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "03b6230aa828ccd7863c13ca2b78b2a3801d1ea0cc707f7267656646f3500424"
+    "sha256": "18e4b48db8fa98effdaf1bd52e3c75cbac1b76fd9ef8995a3739918a5bf5672f"
   },
   "features": [
     {
@@ -73,7 +73,7 @@
     {
       "id": "shell-tool",
       "name": "Shell tool",
-      "summary": "Runs commands under approval and sandbox rules, tracks skill companions and explains working directory errors. Disabling shell_tool removes shell tools from Agent, Plan and delegated sessions.",
+      "summary": "Runs commands under approval and sandbox rules. Disabling shell_tool removes it from delegated sessions too.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
