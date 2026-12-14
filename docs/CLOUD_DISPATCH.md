@@ -6,7 +6,7 @@ task running. Availability depends on your account and the deployed service.
 
 ## Start a conversation
 
-Sign in ([Account](ACCOUNT.md); new sign-ins are closed until accounts open),
+[Sign in](ACCOUNT.md) with an existing account,
 configure your model in Codewhale, and dispatch:
 
 ```sh

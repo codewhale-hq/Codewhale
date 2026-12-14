@@ -2196,14 +2196,14 @@ mod tests {
             Message {
                 role: Role::User,
                 content: vec![
-                    ContentBlock::ToolResult {
+                    ContentBlock::ToolResult { execution: None,
                         execution_id: None,
                         tool_use_id: "grep_1".to_string(),
                         content: r#"{"success":true,"touched_files":["src/noise.rs"]}"#.to_string(),
                         is_error: None,
                         content_blocks: None,
                     },
-                    ContentBlock::ToolResult {
+                    ContentBlock::ToolResult { execution: None,
                         execution_id: None,
                         tool_use_id: "patch_1".to_string(),
                         content: "{\"success\":true,\"touched_files\":[\"src/compaction.rs\"]}\n\n[hook context] src/noise.rs".to_string(),

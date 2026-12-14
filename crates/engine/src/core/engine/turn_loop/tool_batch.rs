@@ -92,6 +92,7 @@ impl Engine {
             Some(super::turn_heartbeat::TOOLS_PHASE_BOUND),
         );
         let PlannedToolCalls {
+            mut executions,
             plans,
             hook_contexts,
             batch_sandbox_policy,
@@ -126,6 +127,7 @@ impl Engine {
         let (outcomes, authority_changed_during_tools) = self
             .execute_planned_tools(
                 plans,
+                &mut executions,
                 &origin_turn_id,
                 &current_text_visible,
                 &mut progress.tool_catalog,
@@ -159,6 +161,7 @@ impl Engine {
                 client.as_ref(),
                 tool_policy,
                 outcomes,
+                executions,
                 turn,
                 &mut progress.tool_catalog,
                 &mut progress.active_tool_names,

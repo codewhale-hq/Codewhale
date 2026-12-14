@@ -1321,6 +1321,7 @@ mod harness_meter_tests {
             Message {
                 role: codewhale_models::Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     tool_use_id: "call_1".to_string(),
                     content: "ok".to_string(),
                     execution_id: None,

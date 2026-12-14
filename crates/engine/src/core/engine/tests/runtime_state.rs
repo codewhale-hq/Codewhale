@@ -248,6 +248,7 @@ async fn an_undeliverable_user_input_request_fails_fast() {
                 user_input_request(),
                 withdrawal.clone(),
                 Some(&invocation_clock),
+                None,
             );
             tokio::pin!(wait);
             assert!(
@@ -343,6 +344,7 @@ async fn an_open_user_input_question_is_not_charged_to_the_turn() {
                 user_input_request(),
                 withdrawal.clone(),
                 Some(&invocation_clock),
+                None,
             );
             tokio::pin!(wait);
             assert!(
@@ -421,6 +423,7 @@ async fn open_human_waits_pause_tools_phase_stall_watchdog() {
             "ask-paused",
             user_input_request(),
             withdrawal.clone(),
+            None,
             None,
         );
         tokio::pin!(wait);

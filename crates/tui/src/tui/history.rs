@@ -1045,9 +1045,13 @@ pub fn history_cells_from_message_in_workspace(
                         .flat_map(|message| &message.content)
                         .find_map(|candidate| match candidate {
                             ContentBlock::ToolResult {
-                                content, is_error, ..
+                                content,
+                                is_error,
+                                execution,
+                                ..
                             } if candidate.tool_call_key() == Some(key) => {
                                 Some(crate::tui::tool_routing::RestoredToolResult {
+                                    execution: execution.as_deref(),
                                     content: content.as_str(),
                                     is_error: *is_error,
                                 })
@@ -1055,8 +1059,23 @@ pub fn history_cells_from_message_in_workspace(
                             _ => None,
                         })
                 });
+                let execution = restored.and_then(|result| result.execution);
+                let resolved_name = execution.and_then(|record| record.resolved_name.as_deref());
+                let native_question = execution.is_some_and(|record| {
+                    record.native_user_input
+                        && resolved_name == Some(codewhale_tools::names::REQUEST_USER_INPUT_NAME)
+                        && matches!(key, Some(codewhale_models::ToolCallKey::Execution(_)))
+                });
+                let executed_input = execution
+                    .filter(|_| native_question)
+                    .and_then(|record| record.request.as_ref())
+                    .and_then(|request| serde_json::to_value(request).ok());
                 cells.push(crate::tui::tool_routing::restored_tool_cell(
-                    name, input, restored, workspace, locale,
+                    resolved_name.unwrap_or(name),
+                    executed_input.as_ref().unwrap_or(input),
+                    restored,
+                    workspace,
+                    locale,
                 ));
                 // A provider id is only unique within one request. Legacy
                 // history falls back to it, so two turns can carry the same
@@ -1064,7 +1083,7 @@ pub fn history_cells_from_message_in_workspace(
                 // choice as this person's words. Both halves have to be unique
                 // for this key: one call and one result. Counting only results
                 // still pairs a reused id when the later call has no result yet.
-                if !is_request_user_input(name) {
+                if !(native_question || (execution.is_none() && is_request_user_input(name))) {
                     continue;
                 }
                 let (Some(key), Some(result)) = (key, restored) else {
@@ -1091,9 +1110,15 @@ pub fn history_cells_from_message_in_workspace(
                 if calls != 1 || replies != 1 {
                     continue;
                 }
-                if let Some((request, response)) =
-                    crate::tui::user_input::restored_answer(input, result.content)
-                {
+                let answer = match execution {
+                    Some(record) => executed_input.zip(record.answers.as_deref()).and_then(
+                        |(request, answers)| {
+                            crate::tui::user_input::recorded_answer(request, answers)
+                        },
+                    ),
+                    None => crate::tui::user_input::restored_answer(input, result.content),
+                };
+                if let Some((request, response)) = answer {
                     if let Some(answer) =
                         crate::tui::user_input::answer_transcript_text(Some(&request), &response)
                     {
@@ -1121,23 +1146,8 @@ pub fn history_cells_from_message_in_workspace(
     cells
 }
 
-/// Whether a saved call asked the built-in `request_user_input`.
-///
-/// A case-insensitive match, and nothing looser.
-///
-/// `is_reserved_tool_name` compares with `eq_ignore_ascii_case`, which ignores
-/// case but not separators. So `request_user_input` and `REQUEST_USER_INPUT`
-/// both name the built-in — the engine resolves either, and no plugin can
-/// register it — while `RequestUserInput` (same letters, no underscore) and
-/// `request-user-input` are not reserved and can be owned by a plugin or
-/// dynamic tool that returns its own `{"answers": …}` shape. Normalising past
-/// that boundary would write a third party's text into the verbatim record as
-/// words the person said.
-///
-/// The cost is real and accepted: a model that writes `RequestUserInput` gets
-/// its call resolved by the engine, but the answer is not rebuilt on resume. The
-/// card and its result stay readable, which is a smaller loss than a message the
-/// person never wrote.
+/// Only legacy calls without an execution record use a reserved spelling.
+/// Case is reserved, but aliases with other separators may belong to plugins.
 fn is_request_user_input(name: &str) -> bool {
     name.eq_ignore_ascii_case(codewhale_tools::names::REQUEST_USER_INPUT_NAME)
 }

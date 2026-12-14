@@ -728,6 +728,7 @@
             let messages = vec![Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "tool-1".to_string(),
                     content: "ok".to_string(),
@@ -877,6 +878,7 @@
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "tool-1".to_string(),
                     content: "ok".to_string(),
@@ -923,6 +925,7 @@
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "tool-1".to_string(),
                     content: "ok".to_string(),
@@ -1020,6 +1023,7 @@
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "tool-ok".to_string(),
                     content: "files".to_string(),
@@ -1080,6 +1084,7 @@
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "t1".to_string(),
                     content: "content a".to_string(),
@@ -1090,6 +1095,7 @@
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "t2".to_string(),
                     content: "content b".to_string(),

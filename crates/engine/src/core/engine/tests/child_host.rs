@@ -260,6 +260,66 @@ async fn child_registry_rejects_context_override_identity_before_tool_effect() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn disabled_shell_tool_caps_agent_plan_and_worker_even_with_shell_allowed() {
+    use codewhale_agent_contract::worker_profile::ShellPolicy;
+    let dir = tempdir().unwrap();
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let api = Config::default().with_legacy_root(Some("shell-fixture".into()), None);
+    let (mut parent, _handle) = Engine::new(
+        EngineConfig {
+            workspace: dir.path().into(),
+            allow_shell: true,
+            ..Default::default()
+        },
+        &api,
+    );
+    for enabled in [true, false] {
+        if !enabled {
+            parent.config.features.disable(Feature::ShellTool);
+        }
+        for mode in [AppMode::Agent, AppMode::Plan] {
+            let mut context = parent.build_tool_context(mode, false);
+            let mut registry = parent
+                .build_turn_tool_registry_builder(mode, parent.config.todos.clone())
+                .build(context.clone());
+            assert_eq!(registry.contains("bash"), enabled);
+            assert!(registry.contains("read"));
+            if !enabled {
+                context.set_shell_policy(ShellPolicy::Full);
+                assert_eq!(context.shell_policy, ShellPolicy::None);
+                assert!(!registry.contains("terminal_run"));
+                assert!(!registry.contains("task_shell_wait"));
+                let overrides = HashMap::from([(
+                    "bash".into(),
+                    codewhale_runtime::config::ToolOverride::Command {
+                        command: "fixture".into(),
+                        args: None,
+                    },
+                )]);
+                let _ = registry.apply_overrides(&overrides, dir.path(), &Default::default());
+                assert!(!registry.contains("bash"));
+            }
+        }
+        let runtime = SubAgentRuntime::new(
+            parent.codewhale_client.clone().unwrap(),
+            DEFAULT_TEXT_MODEL.into(),
+            parent.build_tool_context(AppMode::Agent, false),
+            true,
+            None,
+            parent.subagent_manager.clone(),
+        );
+        let child = ChildAuthority::capture(
+            runtime,
+            FleetRole::Worker,
+            "worker".into(),
+            "inspect".into(),
+            None,
+        );
+        assert_eq!(child.grant.shell_policy() != ShellPolicy::None, enabled);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn child_shell_ceiling_survives_every_context_policy_setter() {
     let dir = tempdir().unwrap();
     let _home = crate::test_support::SealedHome::at(dir.path());
@@ -2731,6 +2791,13 @@ async fn child_engine_inherits_parent_tools_overrides_and_excludes_disabled_tool
         "tasks".to_string(),
         codewhale_runtime::config::ToolOverride::Disabled,
     );
+    assert!(baseline.surface.registry.names().contains(&"write"));
+    for name in ["write", "write_file"] {
+        overrides.insert(
+            name.into(),
+            codewhale_runtime::config::ToolOverride::Disabled,
+        );
+    }
     let plugin_dir_str = plugin_dir.to_string_lossy().into_owned();
     let tools_cfg = codewhale_runtime::config::ToolsConfig {
         plugin_dir: Some(plugin_dir_str.clone()),
@@ -2763,7 +2830,7 @@ async fn child_engine_inherits_parent_tools_overrides_and_excludes_disabled_tool
                 "",
             )
             .await;
-        for disabled in ["tui_help", "tasks"] {
+        for disabled in ["tui_help", "tasks", "write", "write_file"] {
             assert!(
                 !restricted.surface.registry.names().contains(&disabled),
                 "child registry must exclude disabled tool {disabled}"

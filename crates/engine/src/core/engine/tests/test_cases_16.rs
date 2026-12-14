@@ -1216,7 +1216,10 @@ fn missing_shell_scenario() {
                 message.contains("allow_shell = false"),
                 "{tool_name}: {message}"
             );
-            assert!(message.contains("allow_shell"), "{tool_name}: {message}");
+            assert!(
+                message.contains("shell_tool = false"),
+                "{tool_name}: {message}"
+            );
             assert!(
                 message.contains("/config allow_shell true"),
                 "{tool_name}: {message}"

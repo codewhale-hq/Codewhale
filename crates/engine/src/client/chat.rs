@@ -6018,6 +6018,7 @@ mod minimax_reasoning_replay_tests {
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "call_qwen38_001".to_string(),
                     content: "widget.rs: struct Widget { .. }".to_string(),
@@ -6170,6 +6171,7 @@ mod minimax_reasoning_replay_tests {
                     Message {
                         role: Role::User,
                         content: vec![ContentBlock::ToolResult {
+                            execution: None,
                             execution_id: None,
                             tool_use_id: "tool-1".to_string(),
                             content: "2026-04-23".to_string(),
@@ -7078,6 +7080,36 @@ mod alias_thinking_detection_tests {
         assert!(body.get("max_tokens").is_none());
         assert_eq!(body["max_completion_tokens"], json!(8192));
         assert_eq!(body["reasoning_effort"], json!("max"));
+    }
+
+    #[test]
+    fn gpt_63_astra_uses_documented_reasoning_ladder_and_completion_limit() {
+        for (requested, expected) in [
+            ("low", "low"),
+            ("medium", "medium"),
+            ("high", "high"),
+            ("xhigh", "xhigh"),
+            ("max", "max"),
+            ("minimal", "low"),
+        ] {
+            let mut body = json!({"model": "gpt-6.3-astra", "max_tokens": 8192});
+            apply_provider_token_limit(
+                &mut body,
+                ProviderKind::Openai,
+                "https://api.openai.com/v1",
+                "gpt-6.3-astra",
+                8192,
+            );
+            apply_openai_reasoning_effort(
+                &mut body,
+                ProviderKind::Openai,
+                "gpt-6.3-astra",
+                Some(requested),
+            );
+            assert!(body.get("max_tokens").is_none());
+            assert_eq!(body["max_completion_tokens"], json!(8192));
+            assert_eq!(body["reasoning_effort"], json!(expected));
+        }
     }
 
     #[test]
@@ -8447,6 +8479,7 @@ mod image_block_wire_tests {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: id.to_string(),
                 content: format!("result for {id}"),
@@ -9046,6 +9079,7 @@ mod image_block_wire_tests {
                 Message {
                     role: Role::User,
                     content: vec![ContentBlock::ToolResult {
+                        execution: None,
                         execution_id: None,
                         tool_use_id: "call-probe-1".to_string(),
                         content: "rendered".to_string(),
@@ -9070,6 +9104,7 @@ mod image_block_wire_tests {
                 Message {
                     role: Role::User,
                     content: vec![ContentBlock::ToolResult {
+                        execution: None,
                         execution_id: None,
                         tool_use_id: "call-probe-2".to_string(),
                         content: "rendered".to_string(),
@@ -9093,6 +9128,7 @@ mod image_block_wire_tests {
                 Message {
                     role: Role::User,
                     content: vec![ContentBlock::ToolResult {
+                        execution: None,
                         execution_id: None,
                         tool_use_id: "call-probe-3".to_string(),
                         content: "rendered".to_string(),
@@ -9497,6 +9533,7 @@ mod image_block_wire_tests {
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "call_image_1".to_string(),
                     content: "screenshot captured".to_string(),
@@ -9569,6 +9606,7 @@ mod image_block_wire_tests {
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "call_image_1".to_string(),
                     content: "first screenshot captured".to_string(),
@@ -9583,6 +9621,7 @@ mod image_block_wire_tests {
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "call_image_2".to_string(),
                     content: "second screenshot captured".to_string(),
@@ -9698,6 +9737,7 @@ mod image_block_wire_tests {
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "call_one".to_string(),
                     content: "first screenshot captured".to_string(),
@@ -9717,6 +9757,7 @@ mod image_block_wire_tests {
                         cache_control: None,
                     },
                     ContentBlock::ToolResult {
+                        execution: None,
                         execution_id: None,
                         tool_use_id: "call_two".to_string(),
                         content: "second screenshot captured".to_string(),
@@ -9783,6 +9824,7 @@ mod image_block_wire_tests {
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "duplicate".to_string(),
                     content: "one result for two calls".to_string(),
@@ -9857,6 +9899,7 @@ mod mistral_reasoning_tests {
                 Message {
                     role: Role::User,
                     content: vec![ContentBlock::ToolResult {
+                        execution: None,
                         execution_id: None,
                         tool_use_id: "call-1".to_string(),
                         content: "contents".to_string(),
@@ -10293,6 +10336,7 @@ mod google_thought_signature_tests {
             messages.push(Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "call-g-1".to_string(),
                     content: "key = \"value\"".to_string(),

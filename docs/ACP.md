@@ -67,9 +67,14 @@ command. The editor can see it but cannot widen it.
 
 Each approval is for that one call. The editor cannot grant a remembered
 permission. Plan stays read-only even under Full Access. Your typed permission
-rules, hooks and repository rules apply as they do in the terminal; see
+rules and repository rules apply as they do in the terminal. See
 [Modes and permissions](MODES.md) and
 [Authorization order](AUTHORIZATION_ORDER.md).
+
+**ACP turns do not run [hooks](HOOKS.md).** A blocking `tool_call_before`
+hook cannot prevent an editor tool call, even if it blocks the same call in
+the terminal. If your workflow requires that check, use the terminal with
+hooks enabled.
 
 At startup Codewhale writes one line to standard error naming the permission
 and sandbox it will run with. Look for it in the editor's agent log when a

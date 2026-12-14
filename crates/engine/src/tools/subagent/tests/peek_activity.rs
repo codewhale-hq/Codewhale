@@ -13,6 +13,7 @@ fn tool_use(id: &str, name: &str, input: Value) -> ContentBlock {
 
 fn tool_result(id: &str, content: &str, is_error: bool) -> ContentBlock {
     ContentBlock::ToolResult {
+        execution: None,
         tool_use_id: id.to_string(),
         content: content.to_string(),
         execution_id: None,

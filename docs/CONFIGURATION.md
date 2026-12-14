@@ -490,8 +490,8 @@ equivalent is unset.
 
 ### Account provider keys
 
-`/connect` offers Connect on this computer, and Continue with Codewhale once
-accounts open (see [Account](ACCOUNT.md)). The
+`/connect` offers Connect on this computer, and Continue with Codewhale
+in the 0.10.6 preview (see [Account](ACCOUNT.md)). The
 account path signs in and lists usable model connections reported by the
 account service. When none are ready, it offers retry or on-computer setup.
 Sign-in alone does not supply model access or change the selected model.
@@ -508,8 +508,7 @@ codewhale account keys remove deepseek   # remove the account's saved key
 Login never uploads local keys, and removing an account key does not change
 local copies or revoke the key at the provider.
 
-The account session is separate from provider keys. Starting a new sign-in is
-closed until accounts open; once they do, `/login` signs in inside
+The account session is separate from provider keys. In the 0.10.6 preview, `/login` signs in inside
 the TUI and `codewhale login` does so from the shell. `codewhale account status`
 inspects it. `/logout`, `codewhale logout` and `codewhale account logout` remove
 only the account session for the selected `--profile`. The explicit
@@ -1297,7 +1296,8 @@ rung:
 7. `fallback` — the static per-provider capability path when no catalog offering
    matches the resolved route (see
    [`MODELS_AND_PROVIDERS.md`](MODELS_AND_PROVIDERS.md)): 200,000 for
-   Anthropic-wire routes, 128,000 for `openai-codex`, 8,192 for Ollama,
+   Anthropic-wire routes, 272,000 for `gpt-6.3-astra` on `openai-codex`,
+   128,000 for other `openai-codex` models, 8,192 for Ollama,
    otherwise Codewhale's reviewed per-model limits
    (`codewhale_models::context_window_for_model`), and finally 128,000 when the
    model is unknown.

@@ -143,7 +143,12 @@ impl ChildAuthority {
         owner_agent_name: String,
         explicit_allowed_tools: Option<Vec<String>>,
     ) -> Arc<Self> {
-        let parent_shell = if tool_denied(Some(&runtime.context.disallowed_tools), "bash") {
+        let parent_shell = if !runtime
+            .context
+            .features
+            .enabled(codewhale_runtime::features::Feature::ShellTool)
+            || tool_denied(Some(&runtime.context.disallowed_tools), "bash")
+        {
             ShellPolicy::None
         } else {
             ShellPolicy::from_legacy_allow_shell(runtime.allow_shell)

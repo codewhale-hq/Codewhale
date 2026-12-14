@@ -1496,6 +1496,7 @@ mod tests {
             codewhale_models::Message {
                 role: Role::User,
                 content: vec![codewhale_models::ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "call_read_media".to_string(),
                     content: rich.content.clone(),

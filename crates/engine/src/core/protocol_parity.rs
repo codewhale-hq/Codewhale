@@ -340,7 +340,7 @@ fn roster_row_to_wire(row: &AgentRosterRow) -> wire::AgentRosterRow {
     }
 }
 
-fn user_input_to_wire(request: &UserInputRequest) -> wire::UserInputRequest {
+pub(crate) fn user_input_to_wire(request: &UserInputRequest) -> wire::UserInputRequest {
     wire::UserInputRequest {
         require_typed_answers: request.require_typed_answers,
         questions: request

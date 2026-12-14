@@ -542,6 +542,7 @@ mod tests {
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "toolu_01".to_string(),
                     content: "main.rs\nlib.rs".to_string(),

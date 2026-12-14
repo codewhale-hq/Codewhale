@@ -104,22 +104,21 @@ pub(crate) fn answer_transcript_text(
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
-/// Rebuild the message a saved `request_user_input` call recorded.
-///
-/// `/resume` replays the conversation from API messages, where the choice
-/// exists only as the call's tool result. Both halves must still decode: a
-/// result or a request that no longer parses yields no message rather than a
-/// guessed one, because a response without its request would lose the headers
-/// that say which question each answer belongs to. The card still shows the
-/// call.
-///
-/// A `tool_call_before` hook that returned `additionalContext` had it appended
-/// to the stored result as `[hook context]` text, so the answer JSON is read
-/// from what precedes that marker.
-///
-/// `input` is the request the model wrote, which is what the saved call holds.
-/// A hook that rewrote it through `updatedInput` executed a different request
-/// than the one recovered here; the engine does not persist the executed one.
+pub(crate) fn recorded_answer(
+    input: serde_json::Value,
+    answers: &[codewhale_protocol::UserInputAnswerEvent],
+) -> Option<(UserInputRequest, UserInputResponse)> {
+    let request: UserInputRequest = serde_json::from_value(input).ok()?;
+    request.validate_transport().ok()?;
+    let response = UserInputResponse {
+        answers: serde_json::from_value(serde_json::to_value(answers).ok()?).ok()?,
+    };
+    request.validate_response(&response).ok()?;
+    Some((request, response))
+}
+
+/// Legacy history only stores the original request and the result before
+/// any appended hook context. Both must decode and agree before replay.
 pub(crate) fn restored_answer(
     input: &serde_json::Value,
     result: &str,

@@ -52,7 +52,7 @@ const MIN_API_KEY_BYTES: usize = 8;
 const MAX_API_KEY_BYTES: u64 = 4096;
 const MAX_API_KEY_STDIN_BYTES: u64 = MAX_API_KEY_BYTES + 1024;
 const MAX_KEY_LABEL_CHARS: usize = 80;
-pub const ACCOUNT_SIGN_IN_OPEN: bool = false;
+pub const ACCOUNT_SIGN_IN_OPEN: bool = true;
 
 pub fn account_sign_in_closed_message() -> String {
     codewhale_localization::tr(
@@ -3157,8 +3157,6 @@ pub fn run(args: CloudArgs, profile: Option<&str>, config: &mut ConfigStore) -> 
     }
     let api_base = validate_api_base(&requested_base)?;
     let transport = ReqwestTransport::new(api_base.url.clone())?;
-    // Account refresh tokens require an OS credential manager. The ordinary
-    // provider backend remains independently configurable for `--from-local`.
     let cloud_secrets = cloud_session_secrets()?;
     let provider_secrets = Secrets::auto_detect();
     let profile = normalized_profile(profile);
@@ -3186,8 +3184,8 @@ pub fn run(args: CloudArgs, profile: Option<&str>, config: &mut ConfigStore) -> 
 }
 
 fn expired_session_message(sign_in_open: bool, api_base: &str) -> &'static str {
-    if sign_in_open {
-        "The Codewhale account session expired. Run `codewhale login` again."
+    if sign_in_open && api_base == DEFAULT_API_BASE {
+        "The Codewhale account session expired. Run `codewhale login` again or sign in under Settings > Account in Codewhale Desktop using the same profile."
     } else if api_base == DEFAULT_API_BASE {
         "The Codewhale account session expired. Terminal sign-in is unavailable. In Codewhale Desktop, open Settings > Account and sign in again using the same profile."
     } else {
@@ -3200,9 +3198,6 @@ fn account_command_is_closed(sign_in_open: bool, command: &CloudCommand) -> bool
 }
 
 fn cloud_session_secrets() -> Result<Secrets> {
-    // Codex-style storage contract: the OS credential manager is preferred
-    // but never required; without one, sessions live in the private 0600
-    // Codewhale secrets file. Only an unresolvable store path fails here.
     secure_account_session_secrets().map_err(|err| anyhow!(err.to_string()))
 }
 
@@ -3284,6 +3279,11 @@ fn run_with<T: CloudTransport, W: Write>(
             writeln!(out, "Code: {}", device.user_code)?;
             writeln!(out, "Open: {verification_uri_complete}")?;
             writeln!(out, "Profile: {}", printable(profile))?;
+            writeln!(
+                out,
+                "Approve only a sign-in you started. Check that the browser shows the same code."
+            )?;
+            out.flush()?;
             if !login.no_open && !opener(verification_uri_complete) {
                 writeln!(
                     out,
@@ -3298,6 +3298,12 @@ fn run_with<T: CloudTransport, W: Write>(
             )?;
             let user = client.me()?;
             write_account(out, "Signed in to Codewhale.", profile, api_base, &user)?;
+            if api_base == DEFAULT_API_BASE {
+                writeln!(
+                    out,
+                    "Codewhale Desktop shares this session on the same computer and profile."
+                )?;
+            }
             writeln!(
                 out,
                 "Keeping your configured {} route.",
@@ -4034,8 +4040,8 @@ mod sign_in_gate_tests {
     }
 
     #[test]
-    fn account_sign_in_defaults_to_hidden_with_one_plain_sentence() {
-        const { assert!(!ACCOUNT_SIGN_IN_OPEN) };
+    fn account_sign_in_is_open_with_a_local_fallback_message() {
+        const { assert!(ACCOUNT_SIGN_IN_OPEN) };
         let english = codewhale_localization::tr(
             codewhale_localization::Locale::En,
             codewhale_localization::MessageId::AccountSignInClosed,
@@ -4055,15 +4061,5 @@ mod sign_in_gate_tests {
             assert!(!account_command_is_closed(false, &command));
         }
         assert!(!account_command_is_closed(true, &login()));
-    }
-
-    #[test]
-    fn closed_login_fails_before_any_network_or_browser_work() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut config =
-            ConfigStore::load(Some(dir.path().join("config.toml"))).expect("config should load");
-        let error = run_account_login(true, 1, None, &mut config)
-            .expect_err("sign-in is closed until accounts open");
-        assert_eq!(error.to_string(), account_sign_in_closed_message());
     }
 }

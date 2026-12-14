@@ -951,6 +951,10 @@
         {
           "id": "gpt-6.2-sol",
           "canonical": "openai/gpt-6.2-sol"
+        },
+        {
+          "id": "gpt-6.3-astra",
+          "canonical": "openai/gpt-6.3-astra"
         }
       ],
       "transport": "chat-completions"

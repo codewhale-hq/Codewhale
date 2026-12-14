@@ -1019,6 +1019,12 @@
                 Message {
                     role: Role::User,
                     content: vec![ContentBlock::ToolResult {
+                        execution: Some(Box::new(codewhale_protocol::ToolExecutionRecord {
+                            resolved_name: Some("local-execution-sentinel".into()),
+                            native_user_input: false,
+                            request: None,
+                            answers: None,
+                        })),
                         tool_use_id: provider_id.to_string(),
                         execution_id: Some("local-execution-sentinel".to_string()),
                         content: "captured image".to_string(),
@@ -1036,8 +1042,11 @@
                 .flat_map(|message| &mut message.content)
             {
                 match block {
-                    ContentBlock::ToolUse { execution_id, .. }
-                    | ContentBlock::ToolResult { execution_id, .. } => *execution_id = None,
+                    ContentBlock::ToolUse { execution_id, .. } => *execution_id = None,
+                    ContentBlock::ToolResult { execution_id, execution, .. } => {
+                        *execution_id = None;
+                        *execution = None;
+                    }
                     _ => {}
                 }
             }

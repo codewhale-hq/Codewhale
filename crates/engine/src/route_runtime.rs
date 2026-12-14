@@ -1764,6 +1764,31 @@ mod tests {
     }
 
     #[test]
+    fn gpt_63_astra_context_follows_route_and_account_limits() {
+        let model = "gpt-6.3-astra";
+        use crate::route_budget::route_context_window_tokens;
+        assert_eq!(
+            route_context_window_tokens(ProviderKind::Openai, model, None),
+            1_050_000
+        );
+        assert_eq!(
+            route_context_window_tokens(ProviderKind::OpenaiCodex, model, None),
+            272_000
+        );
+        assert_eq!(
+            route_context_window_tokens(
+                ProviderKind::OpenaiCodex,
+                model,
+                Some(codewhale_config::route::RouteLimits {
+                    context_tokens: Some(872_000),
+                    ..Default::default()
+                })
+            ),
+            872_000
+        );
+    }
+
+    #[test]
     fn codex_switch_without_saved_model_prefers_fresh_roster_head() {
         // #5034: switching to openai-codex with no saved model must land on
         // the roster's current flagship, not the static seed constant.

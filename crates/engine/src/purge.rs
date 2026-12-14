@@ -1056,6 +1056,7 @@ mod tests {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: id.to_string(),
                 content: content.to_string(),
@@ -1850,6 +1851,7 @@ mod tests {
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     tool_use_id: "t_old".to_string(),
                     content: "hi".to_string(),
                     execution_id: None,

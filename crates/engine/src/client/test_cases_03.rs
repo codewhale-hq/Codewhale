@@ -681,6 +681,7 @@ fn request_with_tool_result(content: impl Into<String>) -> MessageRequest {
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "call-secret-test".to_string(),
                     content: content.into(),

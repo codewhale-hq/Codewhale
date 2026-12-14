@@ -948,6 +948,7 @@ pub async fn run_review_core(
         for (id, name, input) in calls {
             if tool_calls >= request.budget.max_tool_calls {
                 results.push(ContentBlock::ToolResult {
+                    execution: None,
                     tool_use_id: id,
                     content: "Review tool budget exhausted; no further tool calls are available."
                         .to_string(),
@@ -986,6 +987,7 @@ pub async fn run_review_core(
                 (Some(_), None) => format!("No tool named `{name}` is available to the reviewer."),
             };
             results.push(ContentBlock::ToolResult {
+                execution: None,
                 tool_use_id: id,
                 content,
                 execution_id: None,
@@ -1238,6 +1240,7 @@ async fn refute_claims(
                 None => format!("No tool named `{name}` is available."),
             };
             results.push(ContentBlock::ToolResult {
+                execution: None,
                 tool_use_id: id,
                 content,
                 execution_id: None,

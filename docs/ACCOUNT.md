@@ -11,13 +11,13 @@ service.
 
 ## Sign in
 
-In Codewhale 0.10.5, starting a new sign-in from the terminal is closed until
-accounts open: `codewhale login` and `/login` say that accounts are not open
-yet and point you to `/provider`, and `/login` is not listed in the command
-menu. A profile that is already signed in keeps working: `codewhale account
-status`, the other `codewhale account` commands, `/connect account` and
-`/logout` are unchanged, and so is a machine key in `CODEWHALE_API_KEY`. The
-rest of this section describes sign-in as it works when accounts are open.
+The 0.10.6 preview restores terminal sign-in for existing accounts. On
+0.10.5, sign in from Settings > Account in Codewhale Desktop instead.
+
+Desktop and the terminal share a session on the same computer when the
+profile and service match. The terminal uses `--profile` first, then
+`CODEWHALE_PROFILE`, then the legacy `DEEPSEEK_PROFILE`, then `default`.
+Signing out on either surface signs out that profile on both.
 
 In the terminal UI:
 
