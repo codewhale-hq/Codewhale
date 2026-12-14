@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Resuming or branching a session restores answers to the questions you actually saw, even after a hook rewrites a question or the tool output moves to an artifact. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7790](https://github.com/codewhale-hq/Codewhale/issues/7790)).
-- Setting `[features] shell_tool = false` now removes shell tools from Agent, Plan and delegated sessions even when shell access is allowed (#7795).
+- Setting `[features] shell_tool = false` now removes shell tools from Agent, Plan and delegated sessions even when shell access is allowed. Thanks [@Android-Login-Analysis](https://github.com/Android-Login-Analysis) ([#7795](https://github.com/codewhale-hq/Codewhale/issues/7795)).
 - Use `codewhale login` or `/login` to sign in again from the terminal. Desktop shares the session on the same computer and profile. Your selected model and local keys stay in place.
 - WeCom reply and timeout checks now run from Windows paths and folders containing spaces or a number sign.
 - The to-do reminder stays in the conversation once, even when a model request also shows the current step and usage.
