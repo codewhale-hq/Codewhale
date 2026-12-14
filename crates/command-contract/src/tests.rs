@@ -2357,6 +2357,7 @@ impl CommandSessionLifecycleContext for FakeLifecycle {
         &mut self,
         force: bool,
         conversation_mode: Option<&str>,
+        _role: Option<&str>,
     ) -> Result<SessionNewReceipt, String> {
         self.fresh.clone().ok_or_else(|| {
             format!("unexpected fresh_session({force}, {conversation_mode:?}) on empty fake")
@@ -2480,7 +2481,7 @@ fn lifecycle_facet_is_object_safe_and_transports_every_outcome() {
         explicit.sync.workspace,
         PathBuf::from("/workspace/lifecycle")
     );
-    let fresh = fake.fresh_session(true, None).expect("fresh ok");
+    let fresh = fake.fresh_session(true, None, None).expect("fresh ok");
     assert_eq!(fresh.truncated_id, "new-id");
     assert_eq!(fresh.sync.messages.len(), 1);
     let loaded = fake.load_session("loaded.json").expect("load ok");

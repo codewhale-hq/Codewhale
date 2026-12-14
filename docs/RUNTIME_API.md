@@ -1744,10 +1744,22 @@ accept an empty string to clear a previously-set value (#562):
   "mode": "agent",
   "title": "User-set thread title",
   "system_prompt": "You are a useful assistant.",
+  "role": "reviewer",
   "model_provider": "custom",
   "model_provider_id": "lm-studio"
 }
 ```
+
+`role` sets the thread's **session role** — the conversation's identity,
+injected into the cache-stable constitution prefix and fixed for the thread's
+life. It resolves a role id from `<workspace>/.codewhale/roles/<id>.md`,
+`<workspace>/.codewhale/agents/<id>.toml`, `$CODEWHALE_HOME/roles/<id>.md` or
+`$CODEWHALE_HOME/agents/<id>.toml`, most-specific first; `role_text` supplies
+the text inline and wins when both are present. `POST /v1/threads` accepts the same two fields at
+creation. A role is additive (it does not replace the system prompt), is
+accepted only before the thread's first turn, and cannot widen permissions,
+tools, paths, network, or approval policy. See
+[SESSION_ROLES.md](SESSION_ROLES.md).
 
 A `system_prompt` change applies from the next turn: a loaded engine is
 unloaded and rebuilt from the thread's history with the new prompt. Like a

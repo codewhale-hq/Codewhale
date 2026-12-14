@@ -9799,6 +9799,7 @@ fn saved_session_with_messages(messages: Vec<Message>) -> SavedSession {
         turn_outcomes: Vec::new(),
         delegated_writes: std::collections::BTreeMap::new(),
         agent_preset: None,
+        session_role: None,
     }
 }
 
