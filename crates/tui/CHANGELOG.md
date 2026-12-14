@@ -40,6 +40,8 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 
 ### Fixed
 
+- Sandbox rules cover nested environment files. Telemetry checks its destination before sending and refuses redirects.
+
 - The terminal can save a completed turn while the next goal step is already running, without waiting for the Engine to become idle. Thanks to @7jrxt42BxFZo4iAnN4CX for [#7357](https://github.com/codewhale-hq/Codewhale/issues/7357).
 - The Computer Use page now says that some actions on Windows and Linux use your real mouse and keyboard. In 16 languages it also no longer says the plugin supports only Mac, and it gives the Windows setup steps.
 - The website still reads public GitHub data when GitHub rejects its access token.

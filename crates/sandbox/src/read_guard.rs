@@ -449,11 +449,11 @@ pub(crate) fn is_env_placeholder_file(path: &Path) -> bool {
 /// coding agent has a legitimate, routine reason to read (they document which
 /// variables a project needs), and denying them would break ordinary
 /// development for no security gain — they contain no secrets by construction.
-fn is_env_file(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+pub(crate) fn is_env_file(path: &Path) -> bool {
+    let Some(name) = path.file_name() else {
         return false;
     };
-    let name = fold_case_str(name);
+    let name = fold_case_str(&name.to_string_lossy());
     if name == ".env" {
         return true;
     }

@@ -11,7 +11,8 @@
 //! appended to `dryrun.jsonl`, and no HTTP client is ever constructed. That is
 //! how you read your own payloads — by reading the file.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::buffer;
@@ -40,7 +41,99 @@ pub enum SendOutcome {
 /// a held or completed wipe is dropped before reaching the wire. Therefore no
 /// delivery can remain in flight after persistent opt-out returns.
 pub fn send(root: &Path, endpoint: Option<&str>, batch: &Batch) -> SendOutcome {
-    send_with_transport(root, endpoint, batch, post)
+    send_for_config(root, endpoint, batch, None)
+}
+
+pub(crate) fn send_for_config(
+    root: &Path,
+    endpoint: Option<&str>,
+    batch: &Batch,
+    config_path: Option<&Path>,
+) -> SendOutcome {
+    send_with_transport(root, endpoint, batch, |endpoint, version, body| {
+        let Ok(url) = crate::decision::endpoint_url(endpoint) else {
+            return SendOutcome::Dropped;
+        };
+        let Ok(store) = codewhale_config::ConfigStore::load(config_path.map(Path::to_path_buf))
+        else {
+            return SendOutcome::Dropped;
+        };
+        if !network_allows(&url, store.config.network.as_ref())
+            || !managed_network_allows(&url, &store.config).unwrap_or(false)
+        {
+            return SendOutcome::Dropped;
+        }
+        post(url, version, body)
+    })
+}
+
+fn managed_path(value: &str) -> Option<PathBuf> {
+    if let Some(rest) = value.strip_prefix('~')
+        && (rest.is_empty() || rest.starts_with(['/', '\\']))
+    {
+        return Some(codewhale_paths::user_home()?.join(rest.trim_start_matches(['/', '\\'])));
+    }
+    Some(PathBuf::from(value))
+}
+
+fn managed_network_allows(
+    url: &reqwest::Url,
+    config: &codewhale_config::ConfigToml,
+) -> Option<bool> {
+    let explicit = std::env::var_os("CODEWHALE_MANAGED_CONFIG_PATH")
+        .or_else(|| std::env::var_os("DEEPSEEK_MANAGED_CONFIG_PATH"));
+    let path = if let Some(path) = explicit {
+        managed_path(path.to_str()?)?
+    } else {
+        #[cfg(unix)]
+        let default = PathBuf::from("/etc/deepseek/managed_config.toml");
+        #[cfg(not(unix))]
+        let default = {
+            let home = codewhale_paths::user_home()?;
+            let primary = home.join(".codewhale/managed_config.toml");
+            if primary.try_exists().ok()? {
+                primary
+            } else {
+                home.join(".deepseek/managed_config.toml")
+            }
+        };
+        let configured = match config.extras.get("managed_config_path") {
+            Some(value) => value.as_str()?,
+            None => "",
+        };
+        match std::fs::symlink_metadata(&default) {
+            Ok(_) if configured.trim().is_empty() || managed_path(configured)? == default => {
+                default
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if configured.trim().is_empty() {
+                    return Some(true);
+                }
+                managed_path(configured)?
+            }
+            _ => return None,
+        }
+    };
+    let raw = codewhale_config::read_checked_config_file(&path).ok()?;
+    let managed = codewhale_config::parse_config_toml(&raw).ok()?;
+    Some(network_allows(url, managed.network.as_ref()))
+}
+
+pub(crate) fn network_allows(
+    url: &reqwest::Url,
+    policy: Option<&codewhale_config::NetworkPolicyToml>,
+) -> bool {
+    use codewhale_release::http_guard::{host_matches, normalize_host};
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let Some(policy) = policy else {
+        return true;
+    };
+    let host = normalize_host(host);
+    !policy.deny.iter().any(|rule| host_matches(rule, &host))
+        && (policy.default.trim().eq_ignore_ascii_case("allow")
+            || policy.allow.iter().any(|rule| host_matches(rule, &host)))
 }
 
 pub(crate) fn send_with_transport(
@@ -84,8 +177,12 @@ pub(crate) fn send_with_transport(
 /// No cookies, no redirects, no auth header, no custom headers. The response
 /// body is discarded and only the status class is read: this client must never
 /// be made to depend on a server response.
-fn post(endpoint: &str, app_version: &str, body: String) -> SendOutcome {
+fn post(endpoint: reqwest::Url, app_version: &str, body: String) -> SendOutcome {
     let client = codewhale_release::platform_blocking_http_client_builder()
+        .no_proxy()
+        .dns_resolver(Arc::new(
+            codewhale_release::http_guard::PublicAddressResolver,
+        ))
         .timeout(SEND_TIMEOUT)
         // No cookie store exists to disable: `reqwest` is pinned workspace-wide
         // without the `cookies` feature, so there is no jar to carry state

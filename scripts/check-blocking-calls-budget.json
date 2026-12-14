@@ -238,7 +238,7 @@
   "crates/engine/src/tools/shell.rs": {
     "path_canonicalize": 2,
     "std_fs": 2,
-    "thread_sleep": 2
+    "thread_sleep": 1
   },
   "crates/engine/src/tools/skill.rs": {
     "std_fs": 1
@@ -449,6 +449,9 @@
   "crates/telemetry/src/buffer.rs": {
     "thread_sleep": 1
   },
+  "crates/telemetry/src/client.rs": {
+    "std_fs": 1
+  },
   "crates/telemetry/src/envelope.rs": {
     "std_fs": 1
   },
@@ -584,9 +587,6 @@
   "crates/util/src/workspace_dir.rs": {
     "path_canonicalize": 2,
     "std_fs": 1
-  },
-  "crates/workflow/src/gates.rs": {
-    "std_fs": 3
   },
   "crates/workflow/src/named_fleet.rs": {
     "std_fs": 3

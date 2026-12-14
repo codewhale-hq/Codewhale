@@ -263,11 +263,8 @@ fn persist_local(context: &Context) -> FlushOutcome {
 /// otherwise never observe. If the answer is now `OptedOut`, `decide` has
 /// already wiped and left the tombstone, and the drained events go nowhere.
 fn flush(context: &Context) -> FlushOutcome {
-    match decision::re_decide(context.config_path.as_deref(), context.surface) {
-        TelemetryDecision::Enabled(_) => {}
-        TelemetryDecision::OptedOut | TelemetryDecision::ForcedOff => {
-            return FlushOutcome::Suppressed;
-        }
+    if !destination_still_enabled(context) {
+        return FlushOutcome::Suppressed;
     }
     if buffer::tombstone_present(&context.root) {
         return FlushOutcome::Suppressed;
@@ -293,18 +290,11 @@ fn flush(context: &Context) -> FlushOutcome {
     // attempts at most once per interval rather than on every launch.
     let _ = envelope::write_state(&context.root, &state);
 
-    deliver(
-        &context.root,
-        context.endpoint.as_deref(),
-        &context.header(),
-        install.install_id,
-        events,
-    )
+    deliver(context, &context.header(), install.install_id, events)
 }
 
 fn deliver(
-    root: &std::path::Path,
-    endpoint: Option<&str>,
+    context: &Context,
     header: &SpoolContext,
     install_id: String,
     events: Vec<Event>,
@@ -323,7 +313,12 @@ fn deliver(
         tty: header.tty,
         events,
     };
-    match client::send(root, endpoint, &batch) {
+    match client::send_for_config(
+        &context.root,
+        context.endpoint.as_deref(),
+        &batch,
+        context.config_path.as_deref(),
+    ) {
         SendOutcome::DryRun => FlushOutcome::DryRun,
         SendOutcome::Accepted => FlushOutcome::Sent,
         SendOutcome::Dropped => FlushOutcome::Dropped,
@@ -344,10 +339,17 @@ pub(crate) fn spawn_recovery(context: Context) {
         });
 }
 
+fn destination_still_enabled(context: &Context) -> bool {
+    matches!(
+        decision::re_decide(context.config_path.as_deref(), context.surface),
+        TelemetryDecision::Enabled(consent)
+            if consent.root() == context.root && consent.endpoint() == context.endpoint.as_deref()
+    )
+}
+
 pub(crate) fn recover(context: &Context) -> Vec<FlushOutcome> {
-    match decision::re_decide(context.config_path.as_deref(), context.surface) {
-        TelemetryDecision::Enabled(_) => {}
-        TelemetryDecision::OptedOut | TelemetryDecision::ForcedOff => return Vec::new(),
+    if !destination_still_enabled(context) {
+        return Vec::new();
     }
     send_dead(context)
 }
@@ -365,8 +367,7 @@ pub(crate) fn send_dead(context: &Context) -> Vec<FlushOutcome> {
             let events = parse_events(&recovered.lines);
             (!events.is_empty()).then(|| {
                 deliver(
-                    &context.root,
-                    context.endpoint.as_deref(),
+                    context,
                     &recovered.context,
                     install.install_id.clone(),
                     events,

@@ -1040,7 +1040,7 @@ fn plain_http_is_rejected_except_on_loopback() {
         Err(EndpointError::InsecureScheme)
     );
     assert!(validate_endpoint("http://127.0.0.1:9/x").is_ok());
-    assert!(validate_endpoint("http://localhost:9/x").is_ok());
+    assert!(validate_endpoint("http://localhost:9/x").is_err());
     assert!(validate_endpoint("http://[::1]:9/x").is_ok());
     assert_eq!(
         validate_endpoint("ftp://example.com/t"),
@@ -1050,6 +1050,69 @@ fn plain_http_is_rejected_except_on_loopback() {
         validate_endpoint("example.com"),
         Err(EndpointError::Unparseable)
     );
+}
+
+#[test]
+fn telemetry_endpoint_rejects_credentials_and_restricted_destinations() {
+    for url in [
+        "https://user:pass@example.com/",
+        "https://example.com/?token=value",
+        "https://example.com/#fragment",
+        "https://localhost./",
+        "https://foo.localhost/",
+        "http://127.1/",
+        "http://2130706433/",
+        "https://10.0.0.1/",
+        "https://169.254.169.254/",
+        "https://168.63.129.16/",
+        "https://[::ffff:127.0.0.1]/",
+        "https://[fc00::1]/",
+        "https://[64:ff9b::a9fe:a9fe]/",
+    ] {
+        assert!(validate_endpoint(url).is_err(), "{url}");
+        assert!(matches!(
+            decide_in_home(
+                Some(temp_home().path()),
+                &resolved(true, false, Some(url)),
+                &SetupState::default(),
+                Surface::Exec
+            ),
+            TelemetryDecision::ForcedOff
+        ));
+    }
+}
+
+#[test]
+fn telemetry_network_policy_covers_default_custom_and_local_routes() {
+    let allowed = |raw: &str, policy: &str| {
+        let config = codewhale_config::parse_config_toml(policy).unwrap();
+        let url = crate::decision::endpoint_url(raw).unwrap();
+        crate::client::network_allows(&url, config.network.as_ref())
+    };
+    let default = codewhale_config::DEFAULT_TELEMETRY_ENDPOINT;
+    assert!(allowed(default, ""));
+    assert!(!allowed(default, "[network]\ndefault = 'prompt'"));
+    assert!(!allowed(default, "[network]\ndefault = 'deny'"));
+    assert!(!allowed(
+        default,
+        "[network]\ndefault = 'allow'\ndeny = ['*.codewhale.net']"
+    ));
+    assert!(allowed(
+        default,
+        "[network]\nallow = ['telemetry.codewhale.net']"
+    ));
+    assert!(!allowed(
+        "https://a.example.com./",
+        "[network]\nallow = ['a.example.com']\ndeny = ['.example.com']"
+    ));
+    assert!(allowed(
+        "http://127.0.0.1:9/",
+        "[network]\nallow = ['127.0.0.1']"
+    ));
+    assert!(!allowed(
+        "http://[::1]:9/",
+        "[network]\ndefault = 'allow'\ndeny = ['::1']"
+    ));
 }
 
 #[test]
@@ -1674,7 +1737,7 @@ fn golden_payload_v4() {
     let mut rendered = serde_json::to_string_pretty(&batch).expect("serialize");
     rendered.push('\n');
 
-    if std::env::var("CODEWHALE_BLESS_TELEMETRY_GOLDEN").is_ok() {
+    if std::env::var("CODEWHALE_BLESS_TELEMETRY_GOLDEN").as_deref() == Ok("1") {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/v4.json");
         std::fs::create_dir_all(path.parent().expect("parent")).expect("create golden dir");
         std::fs::write(&path, &rendered).expect("write golden");

@@ -1353,6 +1353,12 @@ mod tests {
         std::fs::write(root.join(".env"), "SECRET=1").expect("write .env");
         std::fs::write(root.join(".env.local"), "LOCAL=1").expect("write .env.local");
 
+        let nested = root.join("apps/backend");
+        std::fs::create_dir_all(&nested).expect("mkdir backend");
+        for name in [".env", ".env.local", ".env.sample", ".envrc"] {
+            std::fs::write(nested.join(name), "fixture").expect("write fixture");
+        }
+
         let no_overlay = build_bwrap_command(
             &root,
             "true",
@@ -1373,6 +1379,18 @@ mod tests {
                 && args[1] == "/dev/null"
                 && args[2] == root.join(".env.local").to_string_lossy()
         }));
+
+        let masked = |name: &str| {
+            no_overlay.windows(3).any(|args| {
+                args[0] == "--ro-bind"
+                    && args[1] == "/dev/null"
+                    && args[2] == nested.join(name).to_string_lossy()
+            })
+        };
+        assert!(masked(".env"));
+        assert!(masked(".env.local"));
+        assert!(!masked(".env.sample"));
+        assert!(!masked(".envrc"));
 
         std::fs::create_dir_all(root.join(".codewhale")).expect("mkdir .codewhale");
         std::fs::write(

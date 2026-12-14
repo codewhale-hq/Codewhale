@@ -22,6 +22,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
+tokio.workspace = true
 toml.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
@@ -29,4 +30,3 @@ webpki-roots = "1"
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio.workspace = true

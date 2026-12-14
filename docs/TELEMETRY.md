@@ -175,11 +175,17 @@ redirects (refused outright), no `Authorization` header, no custom headers, and
 no query string. The response body is discarded unread; only the status class is
 looked at.
 
-`https://` is required. Plain `http://` is accepted only for a loopback host, so
-you can point the client at a recorder of your own and read the wire form
-directly; no environment variable overrides that refusal. An endpoint the client
-refuses turns telemetry off for the run rather than falling back to a different
-destination.
+`https://` is required for remote endpoints. For a local recorder, use a literal
+loopback address such as `http://127.0.0.1:8080/` or `http://[::1]:8080/`.
+Hostnames such as `localhost`, credentials in the URL, query strings and
+fragments are rejected. There is no fallback to another endpoint.
+
+The default and custom routes both bypass proxies. The client checks all DNS
+answers and connects only to the validated addresses. A private, loopback,
+link-local or metadata address in any answer blocks delivery. If a user or
+managed `[network]` policy is present, each applicable policy must allow the
+host. Deny rules take precedence. Telemetry cannot prompt for network access,
+so a prompt decision also stops the send.
 
 Any failure — DNS, connect, TLS, timeout, non-2xx — drops the batch. There is
 no retry, no backoff, and no re-queue. A permanently offline machine attempts at

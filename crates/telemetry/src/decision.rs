@@ -135,6 +135,10 @@ pub enum EndpointError {
     InsecureScheme,
     /// A scheme that is neither `http` nor `https`.
     UnsupportedScheme,
+    #[doc = "The destination is outside the permitted network policy."]
+    RestrictedDestination,
+    #[doc = "The URL contains unsupported components such as credentials."]
+    UnsupportedComponents,
 }
 
 impl EndpointError {
@@ -145,13 +149,17 @@ impl EndpointError {
             Self::Unparseable => "unparseable",
             Self::InsecureScheme => "plaintext http to a non-loopback host",
             Self::UnsupportedScheme => "scheme is neither https nor http",
+            Self::RestrictedDestination => "restricted network destination",
+            Self::UnsupportedComponents => {
+                "credentials, query strings and fragments are not supported"
+            }
         }
     }
 }
 
 /// Validate a configured endpoint.
 ///
-/// `https://` is required. Plaintext is permitted **only** for loopback hosts,
+/// `https://` is required. Plaintext is permitted **only** for literal loopback addresses,
 /// where a batch never reaches a wire — that is the staging and dogfood case.
 ///
 /// There is deliberately **no environment variable that overrides this**.
@@ -162,36 +170,57 @@ impl EndpointError {
 /// share one switch, least of all in the subsystem whose whole promise is that
 /// the user knows what leaves the machine.
 pub fn validate_endpoint(raw: &str) -> Result<String, EndpointError> {
-    let trimmed = raw.trim();
-    let url = reqwest::Url::parse(trimmed).map_err(|_| EndpointError::Unparseable)?;
-    match url.scheme() {
-        "https" => Ok(trimmed.to_string()),
-        "http" => {
-            if is_loopback_host(url.host_str()) {
-                Ok(trimmed.to_string())
-            } else {
-                Err(EndpointError::InsecureScheme)
-            }
-        }
-        _ => Err(EndpointError::UnsupportedScheme),
-    }
+    endpoint_url(raw).map(|_| raw.trim().to_owned())
 }
 
-/// Whether a host is one a packet can never leave the machine to reach.
-///
-/// `Url::host_str` returns an IPv6 literal in its bracketed form (`[::1]`), so
-/// the brackets come off before the address is parsed. Anything that parses as
-/// an IP is judged by `is_loopback` — 127.0.0.0/8 and `::1` — and the only
-/// accepted name is `localhost`.
-fn is_loopback_host(host: Option<&str>) -> bool {
-    let Some(host) = host else {
-        return false;
-    };
-    let bare = host.trim_start_matches('[').trim_end_matches(']');
-    match bare.parse::<std::net::IpAddr>() {
-        Ok(address) => address.is_loopback(),
-        Err(_) => bare.eq_ignore_ascii_case("localhost"),
+pub(crate) fn endpoint_url(raw: &str) -> Result<reqwest::Url, EndpointError> {
+    use codewhale_release::http_guard::{is_localhost_name, is_restricted_ip, normalize_host};
+
+    let url = reqwest::Url::parse(raw.trim()).map_err(|_| EndpointError::Unparseable)?;
+    if !matches!(url.scheme(), "https" | "http") {
+        return Err(EndpointError::UnsupportedScheme);
     }
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(EndpointError::UnsupportedComponents);
+    }
+    let host = normalize_host(url.host_str().ok_or(EndpointError::Unparseable)?);
+    let literal = host.parse::<std::net::IpAddr>().ok();
+    let loopback = literal.is_some_and(|ip| ip.is_loopback());
+    if url.scheme() == "http" && !loopback {
+        return Err(EndpointError::InsecureScheme);
+    }
+    if loopback {
+        let authority = raw
+            .trim()
+            .split_once("://")
+            .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or_default())
+            .unwrap_or_default();
+        let written = authority
+            .parse::<std::net::SocketAddr>()
+            .map(|addr| addr.ip())
+            .ok()
+            .or_else(|| {
+                authority
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .parse()
+                    .ok()
+            });
+        if written != literal {
+            return Err(EndpointError::RestrictedDestination);
+        }
+    }
+    if host.is_empty()
+        || is_localhost_name(&host)
+        || literal.is_some_and(|ip| is_restricted_ip(&ip) && !ip.is_loopback())
+    {
+        return Err(EndpointError::RestrictedDestination);
+    }
+    Ok(url)
 }
 
 /// Resolve the emit predicate, reading the Codewhale home from the environment.

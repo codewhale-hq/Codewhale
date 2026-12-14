@@ -675,13 +675,20 @@ pub fn glob_to_sbpl_regex(pattern: &str, cwd: &Path) -> Option<String> {
 }
 
 #[must_use]
-pub fn env_placeholder_sbpl_regex(cwd: &Path) -> String {
+pub(crate) fn env_sbpl_prefix(cwd: &Path) -> String {
     let base = canonical_or_self(cwd);
     let base_str = base.to_string_lossy();
     let trimmed_base = base_str.trim_end_matches(['/', '\\']);
     let mut regex = String::from("^");
     push_sbpl_regex_literal(&mut regex, trimmed_base);
-    regex.push_str("/\\.env\\.(");
+    regex.push_str(r"/(.*/)?\.[eE][nN][vV]");
+    regex
+}
+
+#[must_use]
+pub fn env_placeholder_sbpl_regex(cwd: &Path) -> String {
+    let mut regex = env_sbpl_prefix(cwd);
+    regex.push_str(r"\.(");
     for (idx, suffix) in crate::read_guard::ENV_PLACEHOLDER_SUFFIXES
         .iter()
         .enumerate()
@@ -742,16 +749,18 @@ pub fn expand_deny_globs_in_workspace(globs: &[String], cwd: &Path) -> Vec<PathB
             continue;
         }
         let mut visited = 0usize;
-        let exempt_env_placeholders = pattern == ".env.*";
-        walk_and_match_glob(
-            &search_root,
-            &base_dir,
-            rel_pattern,
-            exempt_env_placeholders,
-            0,
-            &mut visited,
-            &mut matched,
-        );
+        let default_env = pattern == ".env.*" && globs.iter().any(|g| g.trim() == ".env");
+        let matches = |path: &Path| {
+            if default_env {
+                return crate::read_guard::is_env_file(path);
+            }
+            path.strip_prefix(&base_dir).is_ok_and(|rel| {
+                let candidate = rel.to_string_lossy().replace('\\', "/");
+                glob_matches(rel_pattern, &candidate)
+                    && !(pattern == ".env.*" && crate::read_guard::is_env_placeholder_file(path))
+            })
+        };
+        walk_and_match_glob(&search_root, &matches, 0, &mut visited, &mut matched);
     }
     matched
 }
@@ -772,9 +781,7 @@ fn static_relative_glob_prefix(pattern: &str) -> PathBuf {
 
 fn walk_and_match_glob(
     dir: &Path,
-    base_dir: &Path,
-    pattern: &str,
-    exempt_env_placeholders: bool,
+    matches: &impl Fn(&Path) -> bool,
     depth: usize,
     visited: &mut usize,
     matched: &mut Vec<PathBuf>,
@@ -787,32 +794,18 @@ fn walk_and_match_glob(
     };
     for entry in entries.flatten() {
         if *visited >= MAX_GLOB_WALK_ENTRIES {
-            break;
+            return;
         }
         *visited += 1;
         let path = entry.path();
-        if let Ok(rel) = path.strip_prefix(base_dir) {
-            let candidate = rel.to_string_lossy().replace('\\', "/");
-            if glob_matches(pattern, &candidate)
-                && !(exempt_env_placeholders && crate::read_guard::is_env_placeholder_file(&path))
-                && !matched.contains(&path)
-            {
-                matched.push(path.clone());
-            }
+        if matches(&path) && !matched.contains(&path) {
+            matched.push(path.clone());
         }
-        if let Ok(ft) = entry.file_type()
-            && ft.is_dir()
-            && !ft.is_symlink()
+        if entry
+            .file_type()
+            .is_ok_and(|ft| ft.is_dir() && !ft.is_symlink())
         {
-            walk_and_match_glob(
-                &path,
-                base_dir,
-                pattern,
-                exempt_env_placeholders,
-                depth + 1,
-                visited,
-                matched,
-            );
+            walk_and_match_glob(&path, matches, depth + 1, visited, matched);
         }
     }
 }
@@ -1852,6 +1845,9 @@ deny = ["secrets/*.key", "**/*.pem"]
         std::fs::write(dir.path().join(".env.local"), "LOCAL=1").expect("write .env.local");
         std::fs::write(dir.path().join(".env.example"), "EXAMPLE=1").expect("write .env.example");
         std::fs::write(dir.path().join(".env.sample"), "SAMPLE=1").expect("write .env.sample");
+        for file in [".env", ".env.production", ".env.example"] {
+            std::fs::write(secrets.join(file), "").unwrap();
+        }
         std::fs::write(secrets.join("prod.key"), "KEY").expect("write prod.key");
         std::fs::write(secrets.join("readme.txt"), "ok").expect("write readme.txt");
 
@@ -1869,6 +1865,9 @@ deny = ["secrets/*.key", "**/*.pem"]
         let canonical = dir.path().canonicalize().expect("canonical");
         assert!(matched.contains(&canonical.join(".env")));
         assert!(matched.contains(&canonical.join(".env.local")));
+        assert!(matched.contains(&canonical.join("secrets/.env")));
+        assert!(matched.contains(&canonical.join("secrets/.env.production")));
+        assert!(!matched.contains(&canonical.join("secrets/.env.example")));
         assert!(!matched.contains(&canonical.join(".env.example")));
         assert!(!matched.contains(&canonical.join(".env.sample")));
         assert!(matched.contains(&canonical.join("secrets").join("prod.key")));
@@ -1888,7 +1887,31 @@ deny = ["secrets/*.key", "**/*.pem"]
         let placeholder_regex = env_placeholder_sbpl_regex(dir.path());
         assert!(placeholder_regex.starts_with('^'));
         assert!(placeholder_regex.ends_with('$'));
-        assert!(placeholder_regex.contains("/\\.env\\.("));
+        assert!(placeholder_regex.contains(r"/(.*/)?\.[eE][nN][vV]\.("));
+    }
+
+    #[test]
+    fn nested_dotenv_defaults_preserve_placeholders_and_explicit_denials() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical");
+        let nested = root.join("apps/backend");
+        std::fs::create_dir_all(&nested).expect("nested workspace");
+        let denied = [".env", ".env.local", ".env.example.local"];
+        let allowed = [".env.example", ".env.template", ".envrc", ".environment"];
+        for name in denied.into_iter().chain(allowed) {
+            std::fs::write(nested.join(name), "fixture").expect("write fixture");
+        }
+        let mut globs: Vec<_> = DEFAULT_DENY_GLOBS.iter().map(|g| g.to_string()).collect();
+        let matched = expand_deny_globs_in_workspace(&globs, &root);
+        for name in denied {
+            assert!(matched.contains(&nested.join(name)), "{name}");
+        }
+        for name in allowed {
+            assert!(!matched.contains(&nested.join(name)), "{name}");
+        }
+        globs.push("**/.env.*".to_string());
+        let explicit = expand_deny_globs_in_workspace(&globs, &root);
+        assert!(explicit.contains(&nested.join(".env.template")));
     }
 
     #[test]
