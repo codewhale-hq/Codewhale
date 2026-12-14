@@ -22,6 +22,7 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 ### Changed
 
 - The CLI preserves a provider’s literal `Auto` model name across route changes, resume and replay. Ollama discovery avoids duplicate probes.
+- The website’s desktop app page now opens with the app and the download for your computer, shows each part of the app at a size you can read, and lists each download file with its checksum. The install page uses the same download list.
 - The website and the docs now start you with the Codewhale desktop app on macOS and Linux x64, and with the terminal app on Windows. The install page has a section for each app, and the README, the install guide and the first-time guide give the desktop app’s first steps.
 
 ### Fixed

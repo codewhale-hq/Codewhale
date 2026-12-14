@@ -69,6 +69,7 @@ export const chrome: ChromeDict = {
   stateInSource: "已在源码中，尚未发布",
   numbersAsOf: "截至 {date}",
   downloadMacos: "下载 macOS 版",
+  downloadFile: "下载",
   downloadVersion: "版本 {version}",
   downloadSize: "大小 {size}",
   downloadChecksum: "SHA-256 校验和",

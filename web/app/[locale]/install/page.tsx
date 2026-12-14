@@ -1,14 +1,15 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { EnglishRegion } from "@/components/fallback-region";
-import { DesktopDownloadBlock, LinuxDownloadBlock } from "@/components/desktop-download";
+import { DesktopDownloads } from "@/components/desktop-download";
+import { DesktopFirstRun } from "@/components/desktop-first-run";
 import { HeroInstall } from "@/components/hero-install";
 import { Icon } from "@/components/icon";
 import { InstallCodeBlock } from "@/components/install-code-block";
 import { OnboardingCheck } from "@/components/onboarding-check";
 import { WhalePose } from "@/components/whale-pose";
 import { claimAvailability, runtimeCapabilityContext } from "@/lib/capabilities";
-import { DESKTOP_FIRST_STEPS, INSTALL_COMMANDS, INSTALL_COPY, INSTALL_PAGE_COMMANDS as C, installMeta } from "@/lib/content/install";
+import { INSTALL_COMMANDS, INSTALL_COPY, INSTALL_PAGE_COMMANDS as C, installMeta } from "@/lib/content/install";
 import { splitCode } from "@/lib/content/models";
 import type { LocalizedText } from "@/lib/content/vocabulary";
 import { DESKTOP_RELEASE, desktopDownloads, linuxDownloads } from "@/lib/desktop-release";
@@ -296,30 +297,25 @@ export default async function InstallPage({ params }: { params: Promise<{ locale
           <section id="desktop" className="install-lane" aria-labelledby="desktop-title">
             <div className="install-lane-head">
               <h2 className="section-title" id="desktop-title">{home.heroDesktopLink}</h2>
-              <DesktopDownloadBlock downloads={downloads} locale={locale} />
-              {linux ? (
-                <div id="desktop-linux">
-                  <LinuxDownloadBlock linux={linux} locale={locale} />
-                </div>
-              ) : null}
+              <DesktopDownloads
+                downloads={downloads}
+                linux={linux}
+                locale={locale}
+                linuxId="desktop-linux"
+                footer={
+                  <>
+                    <p>{home.heroWindowsNote}</p>
+                    <a href="#terminal" className="section-link">
+                      {home.installTerminalTitle}
+                      <Icon name="arrow-right" className="icon icon-flip" />
+                    </a>
+                  </>
+                }
+              />
             </div>
             <EnglishRegion when={english}>
-              <div lang={copyLocale} className="install-guide">
-                <h3 id="desktop-need">{t(INSTALL_COPY.desktopNeedTitle)}</h3>
-                {p(INSTALL_COPY.desktopNeed)}
-                <p>{t(INSTALL_COPY.desktopWindows)}</p>
-                <p>
-                  <a href="#terminal" className="section-link">
-                    {t(INSTALL_COPY.terminalTitle)}
-                    <Icon name="arrow-right" className="icon icon-flip" />
-                  </a>
-                </p>
-                <h3 id="desktop-first-task">{t(INSTALL_COPY.desktopFirstTitle)}</h3>
-                <ol>
-                  {DESKTOP_FIRST_STEPS.map((row) => (
-                    <li key={row.en}>{t(row)}</li>
-                  ))}
-                </ol>
+              <div lang={copyLocale} className="install-lane-head">
+                <DesktopFirstRun locale={locale} linux={linux !== null} headingLevel={3} id="desktop-first-task" />
               </div>
             </EnglishRegion>
           </section>

@@ -1,16 +1,162 @@
-/* /app: the desktop and browser app page. */
-.app-status { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); margin: 0; }
+/* /app: the desktop app's page. */
+.dapp {
+  --dapp-gap: clamp(4.5rem, 8vw, 7.5rem);
+  --dapp-stage: var(--gpui-water-light);
+  overflow-x: clip;
+}
+:root[data-theme="dark"] .dapp { --dapp-stage: var(--gpui-water-dark); }
+body:has(.dapp) { --ground: var(--home-sky); }
+body:has(.dapp) .site-nav { border-bottom-color: transparent; }
 
-.app-shots { display: grid; gap: var(--space-6); grid-template-columns: minmax(0, 1fr); }
-@media (min-width: 900px) {
-  .app-shots { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .app-shots .figure:first-child { grid-column: 1 / -1; }
+.dapp-hero,
+.dapp-features,
+.dapp-section { width: var(--container); margin-inline: auto; }
+
+.dapp-hero { padding-top: clamp(2.5rem, 6vw, 5rem); }
+.dapp-hero-text { display: grid; justify-items: center; text-align: center; }
+.dapp-title,
+.dapp-lede,
+.dapp-get-actions,
+.dapp-get-note { text-align: center; }
+:lang(zh) .dapp-lede { text-wrap: balance; }
+.dapp-title {
+  max-width: 21ch;
+  margin: 0;
+  font-size: clamp(2.25rem, 4.6vw, 4rem);
+  font-weight: 650;
+  line-height: 1.06;
+  letter-spacing: -0.03em;
+  text-wrap: balance;
+}
+:lang(zh) .dapp-title { max-width: 9.3em; line-height: 1.16; letter-spacing: -0.01em; line-break: strict; text-wrap: wrap; }
+.dapp-lede {
+  max-width: 41rem;
+  margin: 1.5rem 0 0;
+  color: var(--text);
+  font-size: clamp(1.0625rem, 1.39vw, 1.25rem);
+  line-height: 1.55;
+  text-wrap: pretty;
 }
 
-.app-note { color: var(--muted); font-size: var(--text-ui); line-height: 1.6; margin-top: var(--space-4); }
-.tile .ruled-list { margin-top: var(--space-3); }
+.dapp-get { display: grid; justify-items: center; gap: var(--space-3); margin-top: 2rem; }
+.dapp-get-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2); margin: 0; }
+.dapp-get-note { max-width: 34rem; margin: var(--space-1) 0 0; color: var(--muted); font-size: var(--text-label); line-height: 1.44; text-wrap: balance; }
+.dapp-more {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  color: var(--text);
+  font-size: var(--text-label);
+  font-weight: 550;
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 0.2em;
+}
+.dapp-more:hover { text-decoration-color: currentColor; }
+.dapp-status { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2) var(--space-5); margin: var(--space-4) 0 0; }
+.dapp-actions { margin-top: 2rem; }
+.dapp-hero .dapp-actions { justify-content: center; }
 
-@media (max-width: 640px) {
+.dapp-hero-shot { display: grid; gap: var(--space-3); min-width: 0; margin: clamp(2rem, 4vw, 3rem) 0 0; }
+.dapp-hero-shot .dapp-caption { justify-self: center; text-align: center; }
+.dapp-frame {
+  min-width: 0;
+  overflow: hidden;
+  background: var(--panel);
+  border-radius: var(--radius-surface);
+  box-shadow: 0 0 0 1px var(--line);
+}
+.dapp-frame-detail { border-radius: var(--radius-control); }
+.dapp-caption { max-width: 44em; margin: 0; color: var(--muted); font-size: var(--text-label); line-height: 1.44; }
+
+.dapp-features { display: grid; gap: var(--dapp-gap); padding-top: var(--dapp-gap); }
+.dapp-feature { display: grid; gap: 2rem; min-width: 0; }
+.dapp-h2 {
+  margin: 0;
+  font-size: clamp(1.75rem, 3vw, 2.625rem);
+  font-weight: 650;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+:lang(zh) .dapp-h2 { line-height: 1.2; letter-spacing: -0.01em; }
+.dapp-body {
+  max-width: 36em;
+  margin: 1.25rem 0 0;
+  color: var(--text);
+  font-size: 1.125rem;
+  line-height: 1.667;
+  text-wrap: pretty;
+}
+.dapp-feature-text .section-link { margin-top: var(--space-4); }
+.dapp-stage {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  padding: clamp(1rem, 3.2vw, 2.5rem);
+  background: var(--dapp-stage) top / 100% 240% no-repeat;
+  border-radius: var(--radius-surface);
+}
+.dapp-stage .dapp-frame { width: 100%; }
+
+.dapp-section { padding-top: var(--dapp-gap); scroll-margin-top: 2rem; }
+.dapp-section-head { max-width: 46rem; margin-bottom: 2.5rem; }
+.dapp-h3 { margin: 0; font-size: 1.25rem; font-weight: 650; line-height: 1.3; letter-spacing: -0.01em; }
+.dapp-ledgers { display: grid; gap: 2.5rem; }
+.dapp-ledger { margin: var(--space-4) 0 0; border-top: 1px solid var(--line-strong); }
+.dapp-ledger > div { display: grid; gap: var(--space-1); padding-block: var(--space-4); border-bottom: 1px solid var(--line); }
+.dapp-ledger dt { color: var(--text); font-size: 1rem; font-weight: 600; line-height: 1.4; }
+.dapp-ledger dd { margin: 0; color: var(--muted); font-size: 1rem; line-height: 1.55; }
+.dapp-note { max-width: 52rem; margin: var(--space-5) 0 0; color: var(--muted); font-size: var(--text-ui); line-height: 1.6; }
+.dapp-close { padding-bottom: var(--dapp-gap); }
+.dapp-close .dapp-actions { align-items: center; gap: var(--space-2) var(--space-5); }
+
+.dapp .first-run-title {
+  font-size: clamp(1.75rem, 3vw, 2.625rem);
+  font-weight: 650;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+.dapp .first-run-need { font-size: 1.125rem; line-height: 1.667; color: var(--text); }
+
+@media (min-width: 56rem) {
+  .dapp-ledgers { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: clamp(2.5rem, 6vw, 5rem); }
+  .app-table tbody th { white-space: nowrap; }
+}
+
+@media (min-width: 44rem) {
+  .dapp-feature:not(.dapp-feature-wide) {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    column-gap: 1.5rem;
+    align-items: center;
+  }
+  .dapp-feature:not(.dapp-feature-wide) .dapp-feature-text { grid-column: 1 / span 6; }
+  .dapp-feature:not(.dapp-feature-wide) .dapp-stage { grid-column: 8 / -1; padding-inline: clamp(1rem, 2.4vw, 2.5rem); }
+  .dapp-feature-flip:not(.dapp-feature-wide) .dapp-feature-text { grid-column: 7 / -1; grid-row: 1; }
+  .dapp-feature-flip:not(.dapp-feature-wide) .dapp-stage { grid-column: 1 / span 5; grid-row: 1; }
+}
+
+@media (min-width: 64rem) {
+  .dapp .first-run {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    column-gap: 1.5rem;
+  }
+  .dapp-feature-wide { grid-template-columns: repeat(12, minmax(0, 1fr)); column-gap: 1.5rem; align-items: center; }
+  .dapp-feature-wide .dapp-stage { grid-column: 5 / -1; min-height: 22rem; }
+  .dapp-feature-wide .dapp-feature-text { grid-column: 1 / span 4; }
+  .dapp-feature-wide.dapp-feature-flip .dapp-feature-text { grid-column: 9 / -1; grid-row: 1; }
+  .dapp-feature-wide.dapp-feature-flip .dapp-stage { grid-column: 1 / span 8; grid-row: 1; }
+  .dapp .first-run { align-items: start; }
+  .dapp .first-run-text { grid-column: 1 / span 5; }
+  .dapp .first-run-steps { grid-column: 7 / -1; }
+}
+
+@media (max-width: 40rem) {
+  .dapp-title { font-size: 2.25rem; line-height: 1.1; }
+  .dapp-body { font-size: 1.0625rem; line-height: 1.647; }
+  .dapp-get-actions .btn { flex: 1 1 100%; }
+  .dapp-close .dapp-actions { display: grid; justify-items: start; gap: var(--space-1); }
   .app-table thead { display: none; }
   .app-table tbody tr { display: grid; gap: var(--space-1); padding: var(--space-3) var(--space-4); }
   .app-table tbody tr + tr { border-top: 1px solid var(--line); }

@@ -50,6 +50,9 @@
   overflow-wrap: anywhere;
 }
 .install-lane-head h3 { color: var(--text); font-size: var(--text-heading); margin-top: var(--space-4); }
-.install-lane-head .desktop-download { display: grid; gap: var(--space-2); }
-.install-lane-head .desktop-download > p:not(:has(.btn)) { color: var(--muted); font-size: var(--text-ui); }
-.install-lane-head .desktop-download code { font-family: var(--font-mono); font-size: 0.875em; overflow-wrap: anywhere; }
+.install-lane-head .dl-name,
+.install-lane-head .first-run-title { margin-top: 0; }
+.install-lane-head .dl-name { font-size: 1.0625rem; }
+.install-lane-head .first-run { padding-top: var(--space-6); }
+.install-lane-head .first-run-title { font-size: var(--text-title); font-weight: 600; line-height: 1.25; letter-spacing: -0.01em; }
+.install-lane-head .dl-footer .section-link { margin-top: var(--space-2); }

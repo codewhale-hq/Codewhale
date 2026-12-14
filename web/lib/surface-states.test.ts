@@ -110,7 +110,7 @@ describe("every surface state has copy in every locale", () => {
     expect(chrome.numbersAsOf).toContain("{date}");
     expect(chrome.downloadVersion).toContain("{version}");
     expect(chrome.downloadSize).toContain("{size}");
-    for (const key of ["downloadMacos", "downloadChecksum", "downloadSigned", "downloadLinux", "downloadAptTitle", "downloadAptTrust", "downloadAppImage", "downloadAppImageTrust"] as const) expect(chrome[key]).toBeTruthy();
+    for (const key of ["downloadMacos", "downloadFile", "downloadChecksum", "downloadSigned", "downloadLinux", "downloadAptTitle", "downloadAptTrust", "downloadAppImage", "downloadAppImageTrust"] as const) expect(chrome[key]).toBeTruthy();
   });
 
   it("gives every state its own word within a locale", () => {
@@ -228,7 +228,7 @@ describe("the desktop download", () => {
     expect(view.status).toBe("Released");
     expect(view.detail).not.toMatch(/No public download/);
     const html = renderToStaticMarkup(DesktopDownloadBlock({ downloads: view.downloads, locale: "en" }));
-    expect(html).toContain("Download for macOS");
+    expect(html).toContain('aria-label="Download · macOS"');
     expect(html).not.toContain("Apple silicon");
     expect(html).toContain(fixture.assets[0].url);
     expect(html).toContain("Version 1.2.3");
@@ -247,6 +247,8 @@ describe("the desktop download", () => {
     expect(html.indexOf("Apple silicon")).toBeGreaterThan(-1);
     expect(html.indexOf("Intel")).toBeGreaterThan(html.indexOf("Apple silicon"));
     for (const expected of [arm.url, intel.url, SHA, intelSha, "123.5 MB", "234.6 MB"]) expect(html).toContain(expected);
+    const names = [...html.matchAll(/aria-label="([^"]*)"/g)].map((match) => match[1]);
+    expect(names).toEqual(["Download · macOS · Apple silicon", "Download · macOS · Intel"]);
   });
 
   it.each(["en", "zh"])("renders on /app in %s only when the release object is present", async (locale) => {
@@ -353,10 +355,55 @@ describe("the Linux desktop download", () => {
     expect(describeRow(row, "en", withLinux).detail).toContain("macOS and Linux");
     expect(describeRow(row, "zh", withLinux).detail).toContain("Linux");
     const { appHeaderCopy } = await import("./content/app-page");
-    expect(appHeaderCopy("en", fixture).lede).not.toContain("Linux");
-    expect(appHeaderCopy("en", fixture).description).not.toContain("Linux");
-    expect(appHeaderCopy("en", withLinux).lede).toContain("macOS and Linux");
-    expect(appHeaderCopy("en", withLinux).description).toContain("macOS and Linux");
+    const macOnly = appHeaderCopy("en", fixture);
+    expect(macOnly.notes.mac).toContain(`Version ${fixture.version} for macOS`);
+    expect(macOnly.notes.linux).toBe("");
+    expect(macOnly.notes.other).not.toContain("Linux");
+    expect(macOnly.description).not.toContain("Linux");
+    const both = appHeaderCopy("en", withLinux);
+    expect(both.notes.linux).toContain(`Version ${fixture.version} for Linux x64`);
+    expect(both.notes.other).toContain("Linux x64");
+    expect(both.description).toContain("macOS and Linux");
+    expect(appHeaderCopy("en", null).notes).toEqual({ mac: "", linux: "", other: appHeaderCopy("en", fixture).notes.other });
+  });
+
+  it.each(["en", "zh"])("leads /app in %s with the download when the record has one, and with the terminal when it has none", async (locale) => {
+    const { default: AppPage } = await import("../app/[locale]/app/page");
+    const { APP_COPY } = await import("./content/app-page");
+    const copy = locale === "zh" ? "zh" : "en";
+
+    holder.release = withLinux;
+    const released = await render(AppPage as Page, locale);
+    const hero = released.slice(released.indexOf("<header"), released.indexOf("</header>"));
+    expect(hero).toContain(`href="${fixture.assets[0].url}"`);
+    expect(hero).toContain('href="#download"');
+    expect(hero).toContain(APP_COPY.title[copy]);
+    expect(hero).toContain(APP_COPY.lede[copy]);
+    expect(hero).not.toContain(APP_COPY.actions.install[copy]);
+    expect(hero.match(/<img /g)).toHaveLength(2);
+    expect(released).toContain('id="download"');
+    expect(released).toContain('id="download-linux"');
+    expect(released).toContain('id="first-task"');
+    expect(released.indexOf('id="download"')).toBeLessThan(released.indexOf('id="app-runs"'));
+    expect(released).toContain(APP_COPY.closingDesktopTitle[copy]);
+    expect(released).not.toContain(APP_COPY.closingTitle[copy]);
+    const pageIds = [...released.matchAll(/ id="([^"]+)"/g)].map((match) => match[1]);
+    expect(new Set(pageIds).size).toBe(pageIds.length);
+    const table = released.slice(released.indexOf("<table"), released.indexOf("</table>"));
+    expect(table.match(/<tr/g)).toHaveLength(6);
+    expect(table).not.toContain('href="#download"');
+
+    holder.release = null;
+    const unreleased = await render(AppPage as Page, locale);
+    expect(unreleased).not.toContain('id="download"');
+    expect(unreleased).not.toContain('id="first-task"');
+    expect(unreleased).not.toContain('href="#download"');
+    expect(unreleased).toContain(APP_COPY.titleNoDownload[copy]);
+    expect(unreleased).toContain(APP_COPY.ledeNoDownload[copy]);
+    expect(unreleased).not.toContain(APP_COPY.title[copy]);
+    expect(unreleased).not.toContain(APP_COPY.lede[copy]);
+    expect(unreleased).toContain(APP_COPY.actions.install[copy]);
+    expect(unreleased).toContain(APP_COPY.closingTitle[copy]);
   });
 
   it.each(["en", "zh"])("renders on /app in %s only when Linux assets are present, and macOS-only output is unchanged", async (locale) => {
@@ -366,12 +413,14 @@ describe("the Linux desktop download", () => {
     expect(macOnly).toContain(SHA);
     expect(macOnly).not.toContain("apt install");
     expect(macOnly).not.toContain(APPIMAGE_SHA);
+    expect(macOnly).not.toMatch(/Linux x64 (computer|电脑)/);
     holder.release = withLinux;
     const both = await render(AppPage as Page, locale);
     expect(both).toContain(SHA);
     expect(both).toContain(APPIMAGE_SHA);
     expect(both).toContain(APT.keyUrl);
     expect(both).toContain(`sudo apt update &amp;&amp; sudo apt install ${APT.package}`);
+    expect(both).toMatch(/Linux x64 (computer|电脑)/);
     holder.release = { ...fixture, assets: [deb, appImage] } as DesktopReleaseFact;
     expect(await render(AppPage as Page, locale)).not.toContain(APPIMAGE_SHA);
   });

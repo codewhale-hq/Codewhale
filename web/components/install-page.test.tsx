@@ -76,6 +76,9 @@ describe("install page", () => {
       expect(desktopPart.includes('id="desktop-linux"'), locale).toBe(linux !== null);
       if (linux?.appImage) expect(desktopPart).toContain(`href="${linux.appImage.url}"`);
       expect(desktopPart).toContain('href="#terminal"');
+      expect(desktopPart).toContain('id="desktop-first-task"');
+      expect(desktopPart).toContain(locale === "zh" ? INSTALL_COPY.desktopWindows.zh : INSTALL_COPY.desktopWindows.en);
+      expect(desktopPart).toContain(locale === "zh" ? INSTALL_COPY.desktopFirstTitle.zh : INSTALL_COPY.desktopFirstTitle.en);
       expect(html).toContain(getHome(locale).sectionStartBody.split("`")[0]);
 
       const fallback = await renderWithoutDesktop(locale);

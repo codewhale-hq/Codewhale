@@ -121,6 +121,7 @@ export interface ChromeDict {
   stateInSource: string;
   numbersAsOf: string;
   downloadMacos: string;
+  downloadFile: string;
   downloadVersion: string;
   downloadSize: string;
   downloadChecksum: string;

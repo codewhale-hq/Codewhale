@@ -56,6 +56,10 @@ export const INSTALL_COPY = {
     en: "To start, you need a Mac with macOS 13 or later, or a Linux x64 computer, a project folder, and an API key from a model provider or Ollama running on your computer.",
     zh: "开始之前，你需要一台装有 macOS 13 或更高版本的 Mac，或一台 Linux x64 电脑，一个项目文件夹，以及模型提供商的 API 密钥或在你电脑上运行的 Ollama。",
   },
+  desktopNeedMac: {
+    en: "To start, you need a Mac with macOS 13 or later, a project folder, and an API key from a model provider or Ollama running on your computer.",
+    zh: "开始之前，你需要一台装有 macOS 13 或更高版本的 Mac，一个项目文件夹，以及模型提供商的 API 密钥或在你电脑上运行的 Ollama。",
+  },
   desktopWindows: {
     en: "Codewhale Desktop has no Windows download. On Windows, install the terminal app.",
     zh: "Codewhale Desktop 没有 Windows 版下载。在 Windows 上，请安装终端应用。",

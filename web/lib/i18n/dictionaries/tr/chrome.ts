@@ -78,6 +78,7 @@ export const chrome: ChromeDict = {
   stateInSource: "Kaynakta var, henüz yayımlanmadı",
   numbersAsOf: "{date} itibarıyla",
   downloadMacos: "macOS için indir",
+  downloadFile: "İndir",
   downloadVersion: "Sürüm {version}",
   downloadSize: "Boyut {size}",
   downloadChecksum: "SHA-256 sağlama toplamı",

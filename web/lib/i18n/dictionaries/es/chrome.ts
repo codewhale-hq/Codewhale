@@ -77,6 +77,7 @@ export const chrome: ChromeDict = {
   stateInSource: "En el código fuente, aún sin publicar",
   numbersAsOf: "A fecha de {date}",
   downloadMacos: "Descargar para macOS",
+  downloadFile: "Descargar",
   downloadVersion: "Versión {version}",
   downloadSize: "Tamaño {size}",
   downloadChecksum: "Suma de verificación SHA-256",
