@@ -318,6 +318,7 @@ async fn edit_last_turn_cuts_at_user_prompt_before_tool_results() {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "call_1".to_string(),
                 content: "unique-tool-output-marker".to_string(),

@@ -89,7 +89,7 @@ owner = "crates/account-cli/src/computer.rs"
 [[feature]]
 id = "shell-tool"
 name = "Shell tool"
-summary = "Runs commands under approval and sandbox rules, tracks skill companions and explains working directory errors."
+summary = "Runs commands under approval and sandbox rules, tracks skill companions and explains working directory errors. Disabling shell_tool removes shell tools from Agent, Plan and delegated sessions."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.1.0"
@@ -820,7 +820,7 @@ owner = "crates/tui/src/tui/ui/apply.rs"
 [[feature]]
 id = "account-login"
 name = "Account login"
-summary = "Renew expired sessions for the same profile in Desktop under Settings > Account while terminal sign-in is closed."
+summary = "Sign in with codewhale login or /login and share the session with Desktop on the same computer and profile."
 status = "stable"
 surfaces = { tui = "stable" }
 owner = "crates/tui/src/commands/groups/config/config.rs"

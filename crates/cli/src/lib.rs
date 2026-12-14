@@ -2591,6 +2591,11 @@ fn run() -> Result<()> {
             return Err(error);
         }
     }
+    let account_profile = cli
+        .profile
+        .clone()
+        .or_else(|| std::env::var("CODEWHALE_PROFILE").ok())
+        .or_else(|| std::env::var("DEEPSEEK_PROFILE").ok());
     let runtime_provider = top_level_provider_override(cli.provider.as_deref(), command.as_ref())?;
     let uses_raw_tui_provider = cli.provider.is_some() && runtime_provider.is_none();
     let runtime_overrides = CliRuntimeOverrides {
@@ -2836,16 +2841,16 @@ fn run() -> Result<()> {
             codewhale_account_cli::run_account_login(
                 args.no_open,
                 args.timeout_seconds,
-                cli.profile.as_deref(),
+                account_profile.as_deref(),
                 &mut store,
             )
         }
         Some(Commands::Logout(args)) => {
             if args.all {
                 confirm_logout(args.yes)?;
-                run_logout_command(&mut store, cli.profile.as_deref())
+                run_logout_command(&mut store, account_profile.as_deref())
             } else {
-                codewhale_account_cli::run_account_logout(cli.profile.as_deref(), &mut store)
+                codewhale_account_cli::run_account_logout(account_profile.as_deref(), &mut store)
             }
         }
         Some(Commands::Auth(args)) => match args.command {
@@ -2920,7 +2925,12 @@ fn run() -> Result<()> {
                 // telemetry session here would create
                 // `$CODEWHALE_HOME/telemetry` before the report could truthfully
                 // say the isolated home is missing.
-                run_auth_command_with_runtime(&mut store, command, &runtime_overrides)
+                run_auth_command_with_runtime(
+                    &mut store,
+                    command,
+                    &runtime_overrides,
+                    account_profile.as_deref(),
+                )
             }
             command => {
                 let resolved_runtime =
@@ -2930,19 +2940,23 @@ fn run() -> Result<()> {
                     Some(store.path().to_path_buf()),
                     Surface::Cli,
                 );
-                let outcome =
-                    run_auth_command_with_runtime(&mut store, command, &runtime_overrides);
+                let outcome = run_auth_command_with_runtime(
+                    &mut store,
+                    command,
+                    &runtime_overrides,
+                    account_profile.as_deref(),
+                );
                 finish_cli_telemetry(session, &outcome, cli.verbose);
                 outcome
             }
         },
         Some(Commands::Account(args)) => {
             codewhale_account_cli::reject_inline_api_key(cli.api_key.as_deref())?;
-            codewhale_account_cli::run(args, cli.profile.as_deref(), &mut store)
+            codewhale_account_cli::run(args, account_profile.as_deref(), &mut store)
         }
         Some(Commands::Dispatch(args)) => {
             codewhale_account_cli::reject_inline_api_key(cli.api_key.as_deref())?;
-            codewhale_account_cli::dispatch::run(args, cli.profile.as_deref(), &mut store)
+            codewhale_account_cli::dispatch::run(args, account_profile.as_deref(), &mut store)
         }
         Some(Commands::McpServer) => {
             let resolved_runtime = resolve_runtime_for_dispatch(&mut store, &runtime_overrides);
@@ -3531,16 +3545,10 @@ fn clear_legacy_sandbox_slot(secrets: &Secrets) -> Result<(), codewhale_secrets:
 }
 
 fn clear_account_session(profile: Option<&str>) -> Result<(), String> {
-    use codewhale_secrets::account::{
-        ACCOUNT_API_BASE_ENV, AccountSessionStore, DEFAULT_ACCOUNT_API_BASE,
-        secure_account_session_secrets,
-    };
+    use codewhale_secrets::account::{AccountSessionStore, secure_account_session_secrets};
     let secrets = secure_account_session_secrets().map_err(|error| error.to_string())?;
-    let api_base = std::env::var(ACCOUNT_API_BASE_ENV)
-        .ok()
-        .map(|value| value.trim().trim_end_matches('/').to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| DEFAULT_ACCOUNT_API_BASE.to_string());
+    let api_base =
+        codewhale_account_cli::account_api_base(None).map_err(|error| error.to_string())?;
     AccountSessionStore::new(secrets, profile, &api_base)
         .clear()
         .map_err(|error| error.to_string())
@@ -4442,17 +4450,18 @@ fn auth_get_line_with_runtime(
 
 #[cfg(test)]
 fn auth_status_all_providers(store: &ConfigStore, secrets: &Secrets) -> Vec<String> {
-    auth_status_all_providers_with_runtime(store, secrets, &CliRuntimeOverrides::default())
+    auth_status_all_providers_with_runtime(store, secrets, &CliRuntimeOverrides::default(), None)
 }
 
 fn auth_status_all_providers_with_runtime(
     store: &ConfigStore,
     secrets: &Secrets,
     runtime_overrides: &CliRuntimeOverrides,
+    profile: Option<&str>,
 ) -> Vec<String> {
     let active_provider = store.config.provider;
     let mut lines = Vec::new();
-    let account = account_status_line();
+    let account = account_status_line(profile);
     if codewhale_account_cli::ACCOUNT_SIGN_IN_OPEN
         || !(account.starts_with("account: not signed in")
             || account.starts_with("account: unavailable"))
@@ -4582,19 +4591,16 @@ fn auth_status_all_providers_with_runtime(
     lines
 }
 
-fn account_status_line() -> String {
+fn account_status_line(profile: Option<&str>) -> String {
     use codewhale_secrets::account::{
-        ACCOUNT_API_BASE_ENV, AccountSessionState, AccountSessionStore, DEFAULT_ACCOUNT_API_BASE,
-        secure_account_session_secrets,
+        AccountSessionState, AccountSessionStore, secure_account_session_secrets,
     };
-    let api_base = std::env::var(ACCOUNT_API_BASE_ENV)
-        .ok()
-        .map(|value| value.trim().trim_end_matches('/').to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| DEFAULT_ACCOUNT_API_BASE.to_string());
+    let Ok(api_base) = codewhale_account_cli::account_api_base(None) else {
+        return "account: unavailable (invalid API origin)".into();
+    };
     match secure_account_session_secrets() {
         Ok(secrets) => {
-            match AccountSessionStore::new(secrets, None, &api_base)
+            match AccountSessionStore::new(secrets, profile, &api_base)
                 .runtime_info_at(chrono::Utc::now())
             {
                 Ok(info) => {
@@ -5213,6 +5219,7 @@ fn run_auth_command_with_runtime(
     store: &mut ConfigStore,
     command: AuthCommand,
     runtime_overrides: &CliRuntimeOverrides,
+    profile: Option<&str>,
 ) -> Result<()> {
     let command = match command {
         AuthCommand::Status {
@@ -5232,6 +5239,7 @@ fn run_auth_command_with_runtime(
         command,
         &Secrets::auto_detect(),
         runtime_overrides,
+        profile,
     )
 }
 
@@ -5246,6 +5254,7 @@ fn run_auth_command_with_secrets(
         command,
         secrets,
         &CliRuntimeOverrides::default(),
+        None,
     )
 }
 
@@ -5254,6 +5263,7 @@ fn run_auth_command_with_secrets_and_runtime(
     command: AuthCommand,
     secrets: &Secrets,
     runtime_overrides: &CliRuntimeOverrides,
+    profile: Option<&str>,
 ) -> Result<()> {
     match command {
         AuthCommand::PluginLogin { .. } | AuthCommand::PluginLogout { .. } => {
@@ -5426,9 +5436,12 @@ fn run_auth_command_with_secrets_and_runtime(
                     }
                 }
                 None => {
-                    for line in
-                        auth_status_all_providers_with_runtime(store, secrets, runtime_overrides)
-                    {
+                    for line in auth_status_all_providers_with_runtime(
+                        store,
+                        secrets,
+                        runtime_overrides,
+                        profile,
+                    ) {
                         println!("{line}");
                     }
                 }
@@ -12104,7 +12117,7 @@ verbosity = "concise"
         let list = row(auth_list_lines_with_runtime(&store, &secrets, &swapped));
         assert!(list.ends_with("not-sent"), "{list}");
         let all = row(auth_status_all_providers_with_runtime(
-            &store, &secrets, &swapped,
+            &store, &secrets, &swapped, None,
         ));
         assert!(all.contains("not sent on this route"), "{all}");
         for text in [&get, &status, &list, &all] {
@@ -13809,7 +13822,8 @@ verbosity = "concise"
         }
 
         let all =
-            auth_status_all_providers_with_runtime(&store, &secrets, &runtime_overrides).join("\n");
+            auth_status_all_providers_with_runtime(&store, &secrets, &runtime_overrides, None)
+                .join("\n");
         let xai_row = all
             .lines()
             .find(|line| line.starts_with("xai"))
@@ -14763,6 +14777,8 @@ verbosity = "concise"
         };
 
         let _lock = env_lock();
+        let _api = ScopedEnvVar::remove("CODEWHALE_API_BASE");
+        let _cloud = ScopedEnvVar::remove("CODEWHALE_CLOUD_API_BASE");
         let dir = tempfile::TempDir::new().expect("tempdir");
         let home = dir
             .path()
@@ -14795,8 +14811,26 @@ verbosity = "concise"
             })
             .expect("seed account session");
 
+        let other = AccountSessionStore::new(
+            secure_account_session_secrets().unwrap(),
+            Some("work"),
+            DEFAULT_ACCOUNT_API_BASE,
+        );
+        let default = AccountSessionStore::new(
+            secure_account_session_secrets().unwrap(),
+            None,
+            DEFAULT_ACCOUNT_API_BASE,
+        );
+        assert!(account_status_line(Some("work")).contains("not signed in"));
+        other
+            .save(default.snapshot().unwrap().load().unwrap().unwrap().bundle)
+            .unwrap();
+        assert!(!account_status_line(Some("work")).contains("not signed in"));
+
         run_logout_command_with_secrets(&mut store, &secrets, None).expect("logout should succeed");
 
+        assert!(other.snapshot().unwrap().load().unwrap().is_some());
+        assert!(account_status_line(None).contains("not signed in"));
         assert!(
             secrets
                 .get(codewhale_secrets::LEGACY_SANDBOX_TOKEN_SLOT)

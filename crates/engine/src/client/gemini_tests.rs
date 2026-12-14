@@ -43,6 +43,7 @@ fn tool_use(id: &str, name: &str, input: Value, signature: Option<&str>) -> Cont
 
 fn tool_result(tool_use_id: &str, content: &str) -> ContentBlock {
     ContentBlock::ToolResult {
+        execution: None,
         tool_use_id: tool_use_id.to_string(),
         content: content.to_string(),
         execution_id: None,

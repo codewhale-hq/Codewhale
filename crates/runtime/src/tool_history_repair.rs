@@ -212,6 +212,7 @@ fn repair_tool_call_pairs_inner(
                 content: missing_after_message
                     .into_iter()
                     .map(|(tool_use_id, execution_id)| ContentBlock::ToolResult {
+                        execution: None,
                         execution_id,
                         tool_use_id,
                         content: CRASH_REPAIR_CONTENT.to_string(),
@@ -300,6 +301,7 @@ mod tests {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: id.to_string(),
                 content: content.to_string(),

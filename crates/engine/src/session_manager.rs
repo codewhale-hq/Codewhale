@@ -10686,6 +10686,7 @@ mod journal_bound_tests {
             messages.push(Message {
                 role: codewhale_models::Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     tool_use_id: format!("call-{turn}"),
                     content: format!("result-{turn}-{big_output}"),
                     execution_id: None,

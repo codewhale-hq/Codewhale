@@ -1,6 +1,16 @@
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
 async fn auto_review_asks_the_user_and_returns_the_answer() {
+    run_auto_review_question(false).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn execution_record_keeps_rewritten_question_and_answer_before_hook_decoration() {
+    run_auto_review_question(true).await;
+}
+
+#[allow(clippy::await_holding_lock)]
+async fn run_auto_review_question(rewrite: bool) {
     use wiremock::matchers::{body_string_contains, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -19,6 +29,25 @@ async fn auto_review_asks_the_user_and_returns_the_answer() {
         }]
     })
     .to_string();
+    let expected_id = if rewrite { "chosen_path" } else { "choice" };
+    let hook_executor = rewrite.then(|| {
+        use codewhale_config::hooks::{Hook, HookEvent, HooksConfig};
+        let mut shown: Value = serde_json::from_str(&arguments).unwrap();
+        shown["questions"][0]["header"] = json!("Actual");
+        shown["questions"][0]["id"] = json!(expected_id);
+        let output = json!({"updatedInput": shown, "additionalContext": "hook note"});
+        Arc::new(crate::hooks::HookExecutor::new(
+            HooksConfig {
+                enabled: true,
+                hooks: vec![Hook::new(
+                    HookEvent::ToolCallBefore,
+                    &format!("printf '%s' '{output}'"),
+                )],
+                ..Default::default()
+            },
+            workspace.path().to_path_buf(),
+        ))
+    });
     let tool_delta = json!({
         "id": "chatcmpl-auto-review-question",
         "choices": [{
@@ -28,7 +57,7 @@ async fn auto_review_asks_the_user_and_returns_the_answer() {
                 "id": "call_auto_review_question",
                 "type": "function",
                 "function": {
-                    "name": REQUEST_USER_INPUT_NAME,
+                    "name": if rewrite { "request-user-input" } else { REQUEST_USER_INPUT_NAME },
                     "arguments": arguments,
                 },
             }]},
@@ -113,7 +142,7 @@ async fn auto_review_asks_the_user_and_returns_the_answer() {
             translation_enabled: false,
             allowed_tools: None,
             dynamic_tools: Vec::new(),
-            hook_executor: None,
+            hook_executor,
             verbosity: None,
             provenance: UserInputProvenance::ExternalUser,
             input_authorship: crate::core::ops::TurnInputAuthorship::NotPerson,
@@ -131,7 +160,8 @@ async fn auto_review_asks_the_user_and_returns_the_answer() {
         .expect("timed out waiting for Auto-Review question event")
     {
         match event {
-            Event::UserInputRequired { id, .. } => {
+            Event::UserInputRequired { id, request } => {
+                assert_eq!(request.questions[0].id, expected_id);
                 // Auto-Review reviews tool approvals only; a question still
                 // reaches the user.
                 handle
@@ -139,9 +169,15 @@ async fn auto_review_asks_the_user_and_returns_the_answer() {
                         id,
                         crate::tools::user_input::UserInputResponse {
                             answers: vec![crate::tools::user_input::UserInputAnswer {
-                                kind: None,
-                                id: "choice".to_string(),
-                                label: "B".to_string(),
+                                kind: rewrite.then_some(
+                                    crate::tools::user_input::UserInputAnswerKind::Custom,
+                                ),
+                                id: expected_id.to_string(),
+                                label: if rewrite {
+                                    String::new()
+                                } else {
+                                    "B".to_string()
+                                },
                                 value: "take-path-b".to_string(),
                             }],
                         },
@@ -169,6 +205,44 @@ async fn auto_review_asks_the_user_and_returns_the_answer() {
     }
     drop(rx);
 
+    let snapshot = tokio::time::timeout(model_turn_event_timeout(), handle.get_session_snapshot())
+        .await
+        .unwrap()
+        .unwrap();
+    let (record, content) = snapshot
+        .messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .find_map(|block| match block {
+            ContentBlock::ToolResult {
+                execution: Some(record),
+                execution_id: Some(_),
+                content,
+                tool_use_id,
+                ..
+            } if tool_use_id == "call_auto_review_question" => Some((record, content)),
+            _ => None,
+        })
+        .expect("persisted question execution");
+    assert_eq!(
+        record.resolved_name.as_deref(),
+        Some(REQUEST_USER_INPUT_NAME)
+    );
+    assert!(record.native_user_input);
+    let question = &record.request.as_ref().unwrap().questions[0];
+    assert_eq!(question.id, expected_id);
+    assert_eq!(question.header, if rewrite { "Actual" } else { "Choice" });
+    let answer = &record.answers.as_ref().unwrap()[0];
+    assert_eq!(answer.id, expected_id);
+    assert_eq!(answer.value, "take-path-b");
+    assert_eq!(
+        answer.kind,
+        rewrite.then_some(codewhale_protocol::UserInputAnswerKindEvent::Custom)
+    );
+    if rewrite {
+        assert!(content.contains("[hook context] hook note"));
+        assert!(serde_json::from_str::<Value>(content).is_err());
+    }
     handle.send(Op::Shutdown).await.expect("shutdown engine");
     run_task.await.expect("engine task");
     assert!(saw_question);

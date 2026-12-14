@@ -981,6 +981,12 @@ impl ToolContext {
     }
 
     fn authority_clamped_shell_policy(&self, policy: ShellPolicy) -> ShellPolicy {
+        if !self
+            .features
+            .enabled(codewhale_runtime::features::Feature::ShellTool)
+        {
+            return ShellPolicy::None;
+        }
         let policy = match self.tool_authority.as_deref() {
             Some(cap) => policy.min_with(cap.shell.shell_policy()),
             None => policy,
@@ -1386,6 +1392,7 @@ impl ToolContext {
     /// Set feature flags for tool execution.
     pub fn with_features(mut self, features: Features) -> Self {
         self.features = features;
+        self.set_shell_policy(self.shell_policy);
         self
     }
 
@@ -1953,6 +1960,10 @@ pub fn resolve_home_path_with(
 /// The core trait that all tools must implement.
 #[async_trait]
 pub trait ToolSpec: Send + Sync {
+    fn native_user_input(&self) -> bool {
+        false
+    }
+
     fn delegated_mcp_read(&self) -> Option<Arc<crate::mcp::DelegatedMcpRead>> {
         None
     }

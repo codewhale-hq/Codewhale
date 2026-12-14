@@ -1237,6 +1237,7 @@ mod tests {
                 Message {
                     role: Role::User,
                     content: vec![ContentBlock::ToolResult {
+                        execution: None,
                         tool_use_id: "rlm-call".into(),
                         execution_id: Some("rlm-execution".into()),
                         content: result.content,

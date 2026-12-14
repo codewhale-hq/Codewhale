@@ -1,8 +1,8 @@
 {
   "source": {
     "url": "https://models.dev/catalog.json",
-    "fetched_at": "2026-12-08T23:27:18Z",
-    "sha256": "34f7a810d11a2a05b1b641dc3a594fcf6b06b5c2d059254811c86f97a3495d2e"
+    "fetched_at": "2026-12-14T00:53:20Z",
+    "sha256": "10b033bc40a1a30714893300dc86935ca4f2ad21cbac000d873dfee044ffc8a4"
   },
   "models": {
     "deepseek/deepseek-v4-pro-0813": {
@@ -4916,6 +4916,93 @@
               "provider": {
                 "body": {
                   "service_tier": "ultrafast"
+                }
+              }
+            }
+          }
+        }
+      },
+      "gpt-6.3-astra": {
+        "id": "gpt-6.3-astra",
+        "canonical_model_id": "openai/gpt-6.3-astra",
+        "name": "GPT-6.3 Astra",
+        "description": "OpenAI's flagship reasoning model for complex coding, visual design, research and professional work, with native audio understanding.",
+        "family": "gpt-astra",
+        "knowledge": "2026-05-18",
+        "release_date": "2026-12-11",
+        "last_updated": "2026-12-11",
+        "attachment": true,
+        "reasoning": true,
+        "reasoning_options": [
+          {
+            "type": "effort",
+            "values": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ]
+          }
+        ],
+        "tool_call": true,
+        "structured_output": true,
+        "temperature": false,
+        "open_weights": false,
+        "modalities": {
+          "input": [
+            "text",
+            "image",
+            "pdf",
+            "audio"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "limit": {
+          "context": 1050000,
+          "input": 922000,
+          "output": 128000
+        },
+        "cost": {
+          "input": 8,
+          "output": 40,
+          "cache_read": 0.4,
+          "cache_write": 10,
+          "input_audio": 8,
+          "tiers": [
+            {
+              "input": 16,
+              "output": 60,
+              "cache_read": 0.8,
+              "cache_write": 20,
+              "tier": {
+                "type": "context",
+                "size": 272000
+              }
+            }
+          ],
+          "context_over_200k": {
+            "input": 16,
+            "output": 60,
+            "cache_read": 0.8,
+            "cache_write": 20
+          }
+        },
+        "experimental": {
+          "modes": {
+            "fast": {
+              "cost": {
+                "input": 16,
+                "output": 80,
+                "cache_read": 0.8,
+                "cache_write": 20,
+                "input_audio": 16
+              },
+              "provider": {
+                "body": {
+                  "service_tier": "priority"
                 }
               }
             }

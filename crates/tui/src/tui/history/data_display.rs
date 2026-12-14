@@ -252,6 +252,7 @@ mod tests {
         let result = Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "chart-1".into(),
                 content: "Shown".into(),

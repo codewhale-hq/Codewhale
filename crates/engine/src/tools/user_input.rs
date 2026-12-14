@@ -411,6 +411,10 @@ can always type another answer. Blocks until answered.",
 
 #[async_trait]
 impl ToolSpec for RequestUserInputTool {
+    fn native_user_input(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &'static str {
         "request_user_input"
     }

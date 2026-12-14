@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added GPT-6.3 Astra (`gpt-6.3-astra`) to the OpenAI API catalog and ChatGPT/Codex fallback roster, with low/medium/high/xhigh/max reasoning. The API supports 1.05M context and 128K output. ChatGPT uses a 272K context fallback when account limits are unavailable.
 - Embedded hosts can inspect a model route’s output token ceiling and cancel a specific turn by ID without stopping a later turn. Thanks [@asto18089](https://github.com/asto18089) ([#7783](https://github.com/codewhale-hq/Codewhale/pull/7783), [#7784](https://github.com/codewhale-hq/Codewhale/pull/7784)).
 - `prune_context inspect` suggests up to four older tool-result groups to offload durably and estimates the context space each could free.
 - Lowercase `read` accepts `max_bytes` for a smaller numbered text window and provides the next line offset when more lines remain.
@@ -23,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Desktop page now offers 0.10.5 for Apple silicon and Intel Macs and Linux x64. Each platform shows the version available for download.
 - The website’s terminal frames and desktop screenshots now come from the released 0.10.5 terminal and desktop app, and their captions name the build and model they were recorded on. A terminal frame no longer shows a folder path from the recording machine, and frames keep emoji and other double-width characters on the character grid.
 - When a Codewhale account session expires while terminal sign-in is closed, the CLI and account guide point you to Settings > Account in Codewhale Desktop for the same profile.
+- Resuming or branching a session restores answers to the questions you actually saw, even after a hook rewrites a question or the tool output moves to an artifact. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7790](https://github.com/codewhale-hq/Codewhale/issues/7790)).
+- Setting `[features] shell_tool = false` now removes shell tools from Agent, Plan and delegated sessions even when shell access is allowed (#7795).
+- Use `codewhale login` or `/login` to sign in again from the terminal. Desktop shares the session on the same computer and profile. Your selected model and local keys stay in place.
 - WeCom reply and timeout checks now run from Windows paths and folders containing spaces or a number sign.
 - The to-do reminder stays in the conversation once, even when a model request also shows the current step and usage.
 - The website's home page now says what the released desktop app does and links it to its downloads, and the account guide, user guide and roadmap no longer describe the app as macOS-only or still in development.

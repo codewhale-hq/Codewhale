@@ -835,6 +835,7 @@
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "tool-1".to_string(),
                     content: "2026-04-23".to_string(),
@@ -892,6 +893,7 @@
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "tool-1".to_string(),
                     content: "2026-04-23".to_string(),
@@ -1067,6 +1069,7 @@
                 Message {
                     role: Role::User,
                     content: vec![ContentBlock::ToolResult {
+                        execution: None,
                         execution_id: None,
                         tool_use_id: "call-no-thinking".to_string(),
                         content: "workspace manifest".to_string(),

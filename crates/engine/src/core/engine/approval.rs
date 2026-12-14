@@ -598,12 +598,13 @@ impl Engine {
         }
     }
 
+    #[cfg(test)]
     pub(super) async fn await_user_input(
         &mut self,
         tool_id: &str,
         request: UserInputRequest,
     ) -> Result<UserInputResponse, ToolError> {
-        self.await_user_input_withdrawal(tool_id, request, CancellationToken::new(), None)
+        self.await_user_input_withdrawal(tool_id, request, CancellationToken::new(), None, None)
             .await
     }
 
@@ -613,6 +614,7 @@ impl Engine {
         request: UserInputRequest,
         withdrawal: CancellationToken,
         invocation_clock: Option<&std::sync::Mutex<crate::tools::codemode::PauseClock>>,
+        mut execution: Option<&mut codewhale_protocol::ToolExecutionRecord>,
     ) -> Result<UserInputResponse, ToolError> {
         if !self.config.user_input_responder
             || self.host_profile != super::EngineHostProfile::Normal
@@ -669,6 +671,9 @@ impl Engine {
             id: tool_id.to_string(),
             request: request.clone(),
         });
+        if let Some(record) = execution.as_deref_mut() {
+            record.request = Some(crate::core::protocol_parity::user_input_to_wire(&request));
+        }
         let response = guard
             .await_decision(
                 &request,
@@ -680,6 +685,26 @@ impl Engine {
                 deadline,
             )
             .await;
+        if let (Some(record), Ok(response)) = (execution, &response) {
+            use crate::tools::user_input::UserInputAnswerKind;
+            use codewhale_protocol::{UserInputAnswerEvent, UserInputAnswerKindEvent};
+            record.answers = Some(
+                response
+                    .answers
+                    .iter()
+                    .map(|answer| UserInputAnswerEvent {
+                        kind: answer.kind.map(|kind| match kind {
+                            UserInputAnswerKind::Choice => UserInputAnswerKindEvent::Choice,
+                            UserInputAnswerKind::Custom => UserInputAnswerKindEvent::Custom,
+                            UserInputAnswerKind::Skipped => UserInputAnswerKindEvent::Skipped,
+                        }),
+                        id: answer.id.clone(),
+                        label: answer.label.clone(),
+                        value: answer.value.clone(),
+                    })
+                    .collect(),
+            );
+        }
         guard.outcome = match &response {
             Ok(_) => UserInputClosedOutcome::Answered,
             Err(ToolError::Cancelled { .. }) => UserInputClosedOutcome::Cancelled,

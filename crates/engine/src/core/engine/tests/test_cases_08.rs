@@ -1845,6 +1845,7 @@ async fn s4_hostile_tool_result_and_user_role_tool_result_are_excluded_and_ssh_u
     engine.session.add_message(codewhale_models::Message {
         role: Role::User,
         content: vec![ContentBlock::ToolResult {
+            execution: None,
             tool_use_id: "prior-user-tool".to_string(),
             content: HOSTILE.to_string(),
             execution_id: None,

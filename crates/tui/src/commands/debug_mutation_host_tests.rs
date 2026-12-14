@@ -534,6 +534,7 @@ impl UndoFixture {
             messages.push(Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: Some(id),
                     tool_use_id: "reused-provider-call".to_string(),
                     content: "written".to_string(),
@@ -753,6 +754,7 @@ fn undo_range_counts_settled_subagent_writes_for_three_agents_and_refuses_foreig
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: Some(call_id.to_string()),
                     tool_use_id: call_id.to_string(),
                     content: "started".to_string(),
@@ -1389,6 +1391,7 @@ fn receipts_command_is_registered_and_reads_the_transcript() {
     app.api_messages_mut().push(Message {
         role: Role::User,
         content: vec![ContentBlock::ToolResult {
+            execution: None,
             execution_id: None,
             tool_use_id: "call-1".to_string(),
             content: "ok".to_string(),
@@ -1418,6 +1421,7 @@ fn receipts_command_is_registered_and_reads_the_transcript() {
     app.api_messages_mut().push(Message {
         role: Role::User,
         content: vec![ContentBlock::ToolResult {
+            execution: None,
             execution_id: None,
             tool_use_id: "call-2".to_string(),
             content: "ok".to_string(),

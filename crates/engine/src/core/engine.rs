@@ -980,8 +980,40 @@ pub fn redact_tool_blocks(message: &mut Message, redact: impl Fn(&str) -> String
             ContentBlock::ToolResult {
                 content,
                 content_blocks,
+                execution,
                 ..
             } => {
+                if let Some(record) = execution {
+                    if let Some(request) = &mut record.request {
+                        for question in &mut request.questions {
+                            question.header = redact(&question.header);
+                            question.id = redact(&question.id);
+                            question.question = redact(&question.question);
+                            if let Some(detail) = &mut question.detail {
+                                *detail = redact(detail);
+                            }
+                            if let Some(codewhale_protocol::UserInputIntentEvent::PlanReview {
+                                approve,
+                                call_id,
+                            }) = &mut question.intent
+                            {
+                                *approve = redact(approve);
+                                if let Some(id) = call_id {
+                                    *id = redact(id);
+                                }
+                            }
+                            for option in &mut question.options {
+                                option.label = redact(&option.label);
+                                option.description = redact(&option.description);
+                            }
+                        }
+                    }
+                    for answer in record.answers.iter_mut().flatten() {
+                        answer.id = redact(&answer.id);
+                        answer.label = redact(&answer.label);
+                        answer.value = redact(&answer.value);
+                    }
+                }
                 *content = redact(content);
                 for value in content_blocks.iter_mut().flatten() {
                     if value.get("type").and_then(serde_json::Value::as_str) == Some("text")

@@ -217,6 +217,8 @@ pub enum ContentBlock {
     },
     #[serde(rename = "tool_result")]
     ToolResult {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        execution: Option<Box<crate::ToolExecutionRecord>>,
         tool_use_id: String,
         content: String,
         /// The exact host execution that produced this result, when recorded.
@@ -535,6 +537,16 @@ mod tests {
                 _ => unreachable!(),
             }
         }
+        let ContentBlock::ToolResult { execution, .. } = &mut messages[1].content[0] else {
+            unreachable!()
+        };
+        assert!(execution.is_none());
+        *execution = Some(Box::new(crate::ToolExecutionRecord {
+            resolved_name: None,
+            native_user_input: false,
+            request: None,
+            answers: None,
+        }));
         let persisted = serde_json::to_vec(&messages).unwrap();
         let restored: Vec<Message> = serde_json::from_slice(&persisted).unwrap();
         assert_eq!(restored, messages);

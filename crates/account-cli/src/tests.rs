@@ -544,6 +544,8 @@ fn device_flow_handles_pending_then_authorized_without_printing_tokens() {
         );
         assert!(output.contains("ABCD-EFGH-JKLM"));
         assert!(output.contains("Account ID: acct-123"));
+        assert!(output.contains("Codewhale Desktop shares this session"));
+        assert!(output.contains("same code"));
         assert!(output.contains("Profile: work"));
         // No-brand invariant: login signs in the account; the internal
         // cloud-agent credential is never taught here.
@@ -1034,7 +1036,7 @@ fn terminal_refresh_auth_failures_clear_the_local_session() {
         .to_string();
     assert!(error.contains("session expired"));
     assert!(error.contains("Settings > Account"));
-    assert!(!error.contains("codewhale login"));
+    assert!(error.contains("codewhale login"));
     assert!(
         client.load_auth().unwrap().is_none(),
         "HTTP 401 must clear the terminal session"
@@ -1063,7 +1065,7 @@ fn rejected_retry_uses_the_same_desktop_recovery_as_a_failed_refresh() {
 
     let error = client.me().err().expect("retry should fail").to_string();
     assert!(error.contains("Settings > Account"));
-    assert!(!error.contains("codewhale login"));
+    assert!(error.contains("codewhale login"));
     assert!(client.load_auth().unwrap().is_none());
     assert_eq!(transport.requests().len(), 3);
 }

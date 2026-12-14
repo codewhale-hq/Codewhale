@@ -62,6 +62,18 @@ impl ToolRegistry {
 
     /// Register a tool in the registry.
     pub fn register(&mut self, tool: Arc<dyn ToolSpec>) {
+        self.try_register(tool);
+    }
+
+    fn try_register(&mut self, tool: Arc<dyn ToolSpec>) -> bool {
+        if !self
+            .context
+            .features
+            .enabled(codewhale_runtime::features::Feature::ShellTool)
+            && crate::core::engine::tool_catalog::is_shell_tool_name(tool.name())
+        {
+            return false;
+        }
         let name = tool.name().to_string();
         if let Some(previous) = self.tools.get(&name) {
             tracing::warn!(
@@ -72,6 +84,7 @@ impl ToolRegistry {
         }
         self.tools.insert(name, tool);
         self.invalidate_api_cache();
+        true
     }
 
     /// Register multiple tools at once.
@@ -543,8 +556,9 @@ impl ToolRegistry {
                         executor.clone(),
                     ) {
                         Some(replacement) => {
-                            self.register(replacement);
-                            tracing::info!("Tool '{}' replaced via config override", tool_name);
+                            if self.try_register(replacement) {
+                                tracing::info!("Tool '{}' replaced via config override", tool_name);
+                            }
                         }
                         None => {
                             if self.remove_tool(tool_name) {
@@ -614,8 +628,9 @@ impl ToolRegistry {
                 );
                 continue;
             }
-            self.register(tool);
-            count += 1;
+            if self.try_register(tool) {
+                count += 1;
+            }
         }
         if count > 0 {
             tracing::info!(

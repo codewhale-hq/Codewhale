@@ -194,7 +194,7 @@ pub async fn update_from_chatgpt(config: &Config) -> Result<CodexModelRoster, &'
                 missing_count = missing_context_windows.len(),
                 total_count = roster.models.len(),
                 models = ?missing_context_windows,
-                "ChatGPT model roster omitted context_window for one or more models; affected models will use the unverified 128000 fallback"
+                "ChatGPT omitted context_window for some models. Those models will use their offline context defaults."
             );
         }
     }

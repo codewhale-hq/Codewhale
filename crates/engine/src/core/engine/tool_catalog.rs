@@ -1895,11 +1895,10 @@ pub(super) fn missing_tool_error_message(tool_name: &str, catalog: &[Tool]) -> S
 }
 
 fn shell_tool_allow_shell_hint() -> &'static str {
-    "Shell tools are absent because this session or profile disabled shell access, \
-     commonly via top-level `allow_shell = false`. \
-     Work mode exposes shell by default with approval gating unless disabled. \
-     Run `/config allow_shell true` for this session or add `--save` for future sessions; \
-     the next turn will expose shell again"
+    "Work mode normally exposes shell tools with approval gating. \
+     Check for `shell_tool = false` under `[features]` or a profile restriction. \
+     If only top-level `allow_shell = false` blocks access, the user can run \
+     `/config allow_shell true` for this session or add `--save` for future sessions"
 }
 
 pub(crate) fn is_shell_tool_name(tool_name: &str) -> bool {

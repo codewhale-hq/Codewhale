@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "9ef303c6fe1f7796f3ccf36bde84e1f2a42ea392ba7618634c88eee4213ebfc5"
+    "sha256": "03b6230aa828ccd7863c13ca2b78b2a3801d1ea0cc707f7267656646f3500424"
   },
   "features": [
     {
@@ -73,7 +73,7 @@
     {
       "id": "shell-tool",
       "name": "Shell tool",
-      "summary": "Runs commands under approval and sandbox rules, tracks skill companions and explains working directory errors.",
+      "summary": "Runs commands under approval and sandbox rules, tracks skill companions and explains working directory errors. Disabling shell_tool removes shell tools from Agent, Plan and delegated sessions.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1090,7 +1090,7 @@
     {
       "id": "account-login",
       "name": "Account login",
-      "summary": "Renew expired sessions for the same profile in Desktop under Settings > Account while terminal sign-in is closed.",
+      "summary": "Sign in with codewhale login or /login and share the session with Desktop on the same computer and profile.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"

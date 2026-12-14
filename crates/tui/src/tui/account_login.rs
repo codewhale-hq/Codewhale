@@ -120,8 +120,10 @@ impl AccountLoginView {
                             .connect_models_with_cancel(&worker_cancelled)
                             .map(WorkerResult::Models)
                             .unwrap_or(WorkerResult::ModelsFailed))
-                    } else {
+                    } else if client.fresh_auth(None)?.is_some() {
                         Ok(WorkerResult::SignedIn)
+                    } else {
+                        Ok(WorkerResult::Failed)
                     }
                 } else if !ACCOUNT_SIGN_IN_ENABLED {
                     Ok(WorkerResult::SignInClosed)
@@ -385,7 +387,8 @@ impl ModalView for AccountLoginView {
             area,
             popup,
             buf,
-            SurfaceFrame::new(tr(self.locale, title)).padding(Padding::uniform(1)),
+            SurfaceFrame::new(tr(self.locale, title))
+                .padding(Padding::symmetric(1, u16::from(popup.height >= 13))),
         );
         let dismiss_id = if self.signing_out {
             MessageId::CtxInspActionClose
@@ -533,7 +536,15 @@ impl ModalView for AccountLoginView {
             .render(text_area, buf);
         let mut buttons = self.buttons.borrow_mut();
         buttons.clear();
-        for (row, (index, id, shortcut)) in options.iter().enumerate() {
+        let start = self
+            .selected
+            .saturating_sub(usize::from(options_height.saturating_sub(1)));
+        for (row, (index, id, shortcut)) in options
+            .iter()
+            .skip(start)
+            .take(usize::from(options_height))
+            .enumerate()
+        {
             let rect = Rect::new(
                 content.x,
                 content.bottom().saturating_sub(options_height) + row as u16,
@@ -742,7 +753,7 @@ impl ModalView for ConnectionSetupView {
             popup,
             buf,
             SurfaceFrame::new(tr(self.locale, MessageId::ConnectionSetupTitle))
-                .padding(Padding::uniform(1)),
+                .padding(Padding::symmetric(1, u16::from(popup.height >= 13))),
         );
         let content = render_modal_footer(
             inner,
@@ -780,14 +791,17 @@ impl ModalView for ConnectionSetupView {
             if !ACCOUNT_SIGN_IN_ENABLED && index == 0 {
                 continue;
             }
+            let is_selected = self.selected == index;
+            if height == 0 && !is_selected {
+                continue;
+            }
             let row = index - (2 - visible as usize);
             let rect = Rect::new(
                 content.x,
                 content.y + row as u16 * height,
                 content.width,
-                height,
+                height.max(1).min(content.height),
             );
-            let is_selected = self.selected == index;
             let pointer = codewhale_tui_kit::glyphs::selection_marker(is_selected);
             let style = if is_selected {
                 codewhale_tui_kit::menu_style::selected_row_style()
@@ -799,19 +813,22 @@ impl ModalView for ConnectionSetupView {
             } else {
                 Style::default().fg(palette::TEXT_MUTED)
             };
-            Paragraph::new(vec![
-                Line::from(Span::styled(
-                    format!(" {pointer} {}", tr(self.locale, label)),
-                    Style::default().add_modifier(Modifier::BOLD),
-                )),
-                Line::from(Span::styled(
-                    format!("   {}", tr(self.locale, detail)),
-                    detail_style,
-                )),
-            ])
-            .style(style)
-            .wrap(Wrap { trim: false })
-            .render(rect, buf);
+            let mut lines = vec![Line::from(Span::styled(
+                format!(" {pointer} {}", tr(self.locale, label)),
+                Style::default().add_modifier(Modifier::BOLD),
+            ))];
+            let detail = format!("   {}", tr(self.locale, detail));
+            if Paragraph::new(detail.as_str())
+                .wrap(Wrap { trim: false })
+                .line_count(rect.width.max(1))
+                < usize::from(rect.height)
+            {
+                lines.push(Line::from(Span::styled(detail, detail_style)));
+            }
+            Paragraph::new(lines)
+                .style(style)
+                .wrap(Wrap { trim: false })
+                .render(rect, buf);
             buttons.push((index, rect));
         }
     }
@@ -845,21 +862,66 @@ mod tests {
     }
 
     #[test]
-    fn hidden_account_sign_in_routes_connection_setup_to_local_model() {
-        const { assert!(!ACCOUNT_SIGN_IN_ENABLED) };
+    fn connection_setup_waits_for_an_explicit_account_or_local_choice() {
+        const { assert!(ACCOUNT_SIGN_IN_ENABLED) };
         let mut view = ConnectionSetupView::new(Locale::En);
-        let action = view.tick();
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        assert!(matches!(view.tick(), ViewAction::None));
         assert!(matches!(
-            action,
+            view.handle_key(key(KeyCode::Enter)),
+            ViewAction::EmitAndClose(ViewEvent::AccountConnectionChoice {
+                account: Some(true)
+            })
+        ));
+        assert!(matches!(
+            view.handle_key(key(KeyCode::Tab)),
+            ViewAction::Redraw
+        ));
+        assert!(matches!(
+            view.handle_key(key(KeyCode::Enter)),
             ViewAction::EmitAndClose(ViewEvent::AccountConnectionChoice {
                 account: Some(false)
             })
         ));
         assert!(matches!(
-            view.choose(Some(0)),
-            ViewAction::EmitAndClose(ViewEvent::AccountConnectionChoice {
-                account: Some(false)
-            })
+            view.handle_key(key(KeyCode::Esc)),
+            ViewAction::EmitAndClose(ViewEvent::AccountConnectionChoice { account: None })
         ));
+    }
+
+    #[test]
+    fn connection_setup_shows_two_clickable_routes_on_compact_and_wide_terminals() {
+        for (width, height) in [(40, 12), (60, 16), (80, 24), (140, 40)] {
+            let mut view = ConnectionSetupView::new(Locale::En);
+            let area = Rect::new(0, 0, width, height);
+            let mut buf = Buffer::empty(area);
+            view.render(area, &mut buf);
+            let rows = view.buttons.borrow().clone();
+            assert_eq!(rows.len(), 2);
+            for (index, rect) in rows {
+                assert!(rect.height > 0 && rect.bottom() <= area.bottom());
+                let line = (rect.left()..rect.right())
+                    .map(|x| buf[(x, rect.top())].symbol())
+                    .collect::<String>();
+                let label = if index == 0 {
+                    MessageId::ConnectionSetupAccount
+                } else {
+                    MessageId::ConnectionSetupLocal
+                };
+                assert!(
+                    line.contains(tr(Locale::En, label).as_ref()),
+                    "{width}×{height}: {line}"
+                );
+                let action = view.handle_mouse(MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: rect.x,
+                    row: rect.y,
+                    modifiers: KeyModifiers::NONE,
+                });
+                assert!(matches!(action, ViewAction::EmitAndClose(
+                    ViewEvent::AccountConnectionChoice { account: Some(account) }
+                ) if account == (index == 0)));
+            }
+        }
     }
 }

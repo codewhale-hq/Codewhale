@@ -2637,7 +2637,13 @@ pub fn provider_capability_with_wire(
         return ProviderCapability {
             provider,
             resolved_model: resolved_model.to_string(),
-            context_window: codewhale_runtime::config::OPENAI_CODEX_EFFECTIVE_CONTEXT_WINDOW_TOKENS,
+            context_window: if wire_id
+                == codewhale_config::catalog::reviewed::constants::OPENAI_GPT_6_3_ASTRA_MODEL
+            {
+                272_000
+            } else {
+                codewhale_runtime::config::OPENAI_CODEX_EFFECTIVE_CONTEXT_WINDOW_TOKENS
+            },
             max_output: Some(4096),
             thinking_supported: true,
             cache_telemetry_supported: false,

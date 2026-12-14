@@ -590,6 +590,7 @@ mod tests {
             messages.push(Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: id,
                     content: format!("{i}"),

@@ -635,6 +635,13 @@ mod tests {
         assert!(constants::completion_names("custom").is_empty());
         assert!(constants::completion_names("antigravity").is_empty());
         assert_eq!(
+            constants::completion_names("openai-codex"),
+            &[
+                crate::descriptors::defaults::DEFAULT_OPENAI_CODEX_MODEL,
+                constants::OPENAI_GPT_6_3_ASTRA_MODEL,
+            ]
+        );
+        assert_eq!(
             crate::descriptors::provider_model_alias(crate::ProviderKind::Zai, "glm-5.2"),
             Some("GLM-5.2")
         );
