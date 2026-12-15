@@ -6,7 +6,7 @@ minimatch preprocessing of
 [GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249): Next 16.4.6's
 `dist/compiled/@vercel/nft/index.js`, cf 1.0.0-beta.12's
 `dist/autoconfig-PfnbLuEO.mjs` and `dist/d1-MvAQMvvo.mjs`, and wrangler
-4.161.0's `wrangler-dist/cli.js`. The Next NFT bundle also contains the glob
+4.169.0's `wrangler-dist/cli.js`. The Next NFT bundle also contains the glob
 walkers of [GHSA-3g3m-2fjr-6pw4](https://github.com/advisories/GHSA-3g3m-2fjr-6pw4).
 Its original bytes match the
 [tagged upstream bundle](https://github.com/vercel/next.js/blob/v16.4.6/packages/next/src/compiled/@vercel/nft/index.js).

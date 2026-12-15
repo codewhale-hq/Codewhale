@@ -98,6 +98,7 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 - CodeMode keeps the original whitespace in multiline Python strings, including content passed to file tools.
 - CodeMode tracebacks point to the lines you entered and omit internal Python wrapper frames.
 - Editor sessions over ACP now honor foreground `tool_call_before` checks before running a tool. Background hooks and completion scripts stay off. Thanks [@Android-Login-Analysis](https://github.com/Android-Login-Analysis) ([#7795](https://github.com/codewhale-hq/Codewhale/issues/7795)).
+- Website builds now install updated translation and Cloudflare tools with the same integrity checks for bundled dependencies. Automated checks use updated checkout and Node.js installers.
 - WeCom reply and timeout checks now run from Windows paths and folders containing spaces or a number sign.
 - The to-do reminder stays in the conversation once, even when a model request also shows the current step and usage.
 - The website's home page now says what the released desktop app does and links it to its downloads, and the account guide, user guide and roadmap no longer describe the app as macOS-only or still in development.

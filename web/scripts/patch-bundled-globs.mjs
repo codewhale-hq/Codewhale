@@ -108,24 +108,24 @@ const reviewed = [
   },
   {
     "package": "wrangler",
-    "version": "4.161.0",
+    "version": "4.169.0",
     "file": "wrangler-dist/cli.js",
-    "original": "26835ab3b89181c37f97c99330ed17bbc7ec4d3ad3014175f6ffb2118c998f86",
-    "patched": "9a9fea2dcbdfba59d67006d55e413071ca53a22467782a67256eabdf2deb341b",
+    "original": "c695f459d5b998cf44f28874a4fe7878cee4d7263970ed90141ca0f2ce6d6ac3",
+    "patched": "3b21a8a73d0f4fc73cd0277fd90c889d6b2e9cfd1470732e9d09aba0e45974e7",
     "edits": [
       {
-        "before": "firstPhasePreProcess(globParts) {\n        let didSomething = false;",
-        "after": "firstPhasePreProcess(globParts) {\n        const { braceExpandMax = 100_000 } = this.options;\n        let didSomething = false;",
+        "before": "firstPhasePreProcess(globParts) {\n\t\t\tlet didSomething = false;",
+        "after": "firstPhasePreProcess(globParts) {\n\t\t\tconst { braceExpandMax = 100_000 } = this.options;\n\t\t\tlet didSomething = false;",
         "count": 1
       },
       {
-        "before": "if (!p8 || p8 === \".\" || p8 === \"..\" || !p22 || p22 === \".\" || p22 === \"..\") {",
-        "after": "if (!p8 || p8 === \".\" || p8 === \"..\" || !p22 || p22 === \".\" || p22 === \"..\" || globParts.length >= braceExpandMax) {",
+        "before": "if (!p || p === \".\" || p === \"..\" || !p2 || p2 === \".\" || p2 === \"..\") continue;",
+        "after": "if (!p || p === \".\" || p === \"..\" || !p2 || p2 === \".\" || p2 === \"..\" || globParts.length >= braceExpandMax) continue;",
         "count": 1
       },
       {
-        "before": "secondPhasePreProcess(globParts) {\n        for (let i8 = 0; i8 < globParts.length - 1; i8++) {",
-        "after": "secondPhasePreProcess(globParts) {\n        if (globParts.length > 1000) return globParts;\n        for (let i8 = 0; i8 < globParts.length - 1; i8++) {",
+        "before": "secondPhasePreProcess(globParts) {\n\t\t\tfor (let i = 0; i < globParts.length - 1; i++)",
+        "after": "secondPhasePreProcess(globParts) {\n\t\t\tif (globParts.length > 1000) return globParts;\n\t\t\tfor (let i = 0; i < globParts.length - 1; i++)",
         "count": 1
       }
     ]
