@@ -56,7 +56,7 @@ Plan 不向模型提供 shell 工具。`get_goal`、`update_goal` 和 `task_shel
 
 | 工具 | 输入 | 用途 |
 |---|---|---|
-| `read` | `path`、可选的 `offset`、可选的 `limit` | 读取一个有界的文件窗口，并给出明确的续读或截断提示。 |
+| `read` | `path`、可选的 `offset`、`limit`、`max_bytes`、`pages` | 读取一个有界的文件窗口，并给出明确的续读或截断提示。 |
 | `write` | `path`、`content` | 创建或替换文件。 |
 | `edit` | `path`、`edits` | 针对同一份原始快照应用一处或多处无歧义的文本替换。 |
 | `file_search` | `query`，以及可选的 `path`、`limit`、`extensions`、`exclude` | 按文件名、路径片段或 glob 查找文件，返回有界的排序结果。遵循忽略文件；`exclude` 会替换默认排除规则。 |
@@ -73,6 +73,17 @@ Plan 不向模型提供 shell 工具。`get_goal`、`update_goal` 和 `task_shel
 | `execute_tools` | `code` | 运行一个通过同一道门禁发现、加载并调用工具的 Python 程序（代码模式）。 |
 | `tool_search` | `query`、可选的匹配控制项 | 发现策略允许的延迟工具，并把选中的 schema 加入本次对话的工具箱。仅在 `execute_tools` 未预加载时提供。 |
 
+对于小写的 `read`，`max_bytes` 接受 64 到 2,097,152 之间的整数，可以缩小现有窗口。省略它或传入 `null` 时，
+使用现有的 51,200 字节上限或操作者设置的 `[workshop] read_result_max_bytes`。该上限涵盖带行号的文本、换行符和截断标记，
+不包含标题和续读提示。它适用于纯文本和从 PDF 提取的文本。内联图像使用现有的媒体限制。
+
+续读时，使用提示中从 1 开始计数的 `offset`，它指向第一个被省略的行。如果窗口的第一行放不下，`read` 会显示该行带标记的
+UTF-8 前缀，并从下一行继续。要查看同一行的更多内容，请在操作者的上限内增大 `max_bytes`。每行 2,000 个字符的现有限制仍然适用。
+
+如果 `apply_patch` 找不到某个 hunk 或找到多处匹配，请用 `read` 检查报告的行，并用唯一的上下文重新生成补丁。
+遇到 shell 工作目录错误时，请检查消息中的路径。对于明确指定的目录，直接更正即可。如果已保存会话的工作区不存在了，
+请恢复它，或用 `/workspace <path>` 切换。
+
 工具名称在各模式中保持一致。Plan 的模型请求、工具搜索和 `execute_tools` 的发现接口隐藏 `bash` 等 shell
 工具，执行时拒绝 shell 调用和文件修改。Work 仍会让这些调用通过审批（approval）、
 沙箱（sandbox）、受信任路径、仓库保护规则（repository law）和托管策略等门禁。
@@ -86,7 +97,7 @@ Full Access（完全访问）会改变常规审批行为，但不会绕过硬性
 没有描述的卡片改以 `$` 命令作标题。带标签的卡片（`show_tool_details = true` 且
 `calm_mode = false`）把命令保留在卡片头部，描述作为弱化的 `note:` 行。描述从不取代命令，
 也不参与执行、精确审批键和 Auto-Review 输入。原始描述保留在记录的工具输入和导出中。
-审批提示、`/jobs`、活动检查器、ACP 和其他 Runtime 客户端仍然显示命令；这项改动不会在
+审批提示、`/jobs`、活动检查器、ACP 和其他运行时客户端仍然显示命令；这项改动不会在
 这些界面上增加描述行。
 
 ## 本地代码执行
@@ -108,7 +119,7 @@ Full Access（完全访问）会改变常规审批行为，但不会绕过硬性
 它才能被发现（在 `execute_tools` 程序中用 `tools.search`、按名称直接调用，或在未预加载 `execute_tools` 时用 `tool_search`）。只读子智能体仍保留其只读的搜索/抓取证据路径；
 只读权限并不意味着“无法做研究”。
 
-需要发送到第三方搜索服务的搜索遵循 `[search] third_party`（见[第三方搜索授权](CONFIGURATION.md#网页搜索-provider)）：为 `"ask"` 时，交互回合会先显示**第三方网页搜索**卡片；为 `"off"` 时，搜索直接返回一条简短的“网页搜索已关闭”结果，不联系该服务。抓取 URL 不属于搜索，不受这项设置限制。
+需要发送到第三方搜索服务的搜索遵循 `[search] third_party`（见[第三方搜索授权](CONFIGURATION.md#网页搜索提供商)）：为 `"ask"` 时，交互回合会先显示**第三方网页搜索**卡片；为 `"off"` 时，搜索直接返回一条简短的“网页搜索已关闭”结果，不联系该服务。抓取 URL 不属于搜索，不受这项设置限制。
 
 可持久使用的 `github`、`automation` 和 `rlm` 动作族默认也是延迟的。
 `rlm` 掌管一个持久本地 Python 会话（经由与 `code_execution` 相同的启动器运行，沙箱策略与包装器同样适用）的
@@ -190,7 +201,13 @@ return await tools.describe(["prune_context"]) if matches else []
 恢复的会话中直接调用 `tool_search` 仍会执行。
 把 `code_mode = false`（或用 `--disable code_mode` 运行）设回去，
 `execute_tools` 就会被延迟，并改为提供 `tool_search`。该开关属于会话配置，
-因此提示词（prompt）前缀在一个会话内保持稳定。子智能体按相同条件获得
+因此提示词（prompt）前缀在一个会话内保持稳定。
+
+在根会话中，直接调用和 Python 程序都可以用 `prune_context` 检查较早的消息。Plan 模式只允许检查。在允许更改的模式中，
+每个工具批次请把所有编辑合并到一次 `apply` 调用。编辑后消息编号可能改变，因此下一批编辑之前请重新检查。当前回合始终受到保护，
+包括运行期间发送的后续指令。
+
+子智能体按相同条件获得
 `execute_tools`，除非其角色仅限只读证据工具，或显式工具列表未包含它。
 在没有引擎回合时（直接的单元调用），程序保持保守配置：只读、仅自动批准的原生调用，不使用 MCP。
 

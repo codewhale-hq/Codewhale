@@ -3,13 +3,13 @@
 > 英文原文：[SUBAGENTS.md](../SUBAGENTS.md)。
 > 最后与英文同步日期（last synced with English revision）：2026-10-02。
 
-Fleet 管理这些子智能体所用的已保存模型和角色分配。单项委派使用 `agent`；带有阶段、依赖和完成检查的工作使用 `workflow`。使用 Fleet 模型候选列表的计划，参见 [Workflow 编写指南](WORKFLOW_AUTHORING.md)。
+Fleet 管理这些子智能体所用的已保存模型和角色分配。单项委派使用 `agent`；带有阶段、依赖和完成检查的工作使用 `workflow`。使用 Fleet 模型候选列表的计划，参见 [工作流编写指南](WORKFLOW_AUTHORING.md)。
 
 Fleet 角色是委派工作面向用户的词汇：父智能体通过 `agent` 启动一个专注的 `general`、`explore`、`planner`、`reviewer`、`implement`、`test` 或 `advisor`，`worker` 运行期间会拿回 `agent_id`、声明的交付文件和有效限制。默认回执是紧凑的；需要转录句柄或账本时，再按 ID 请求详情。内部运行时类型是 `FleetRole`（以前叫 `SubAgentType`）；旧的角色拼写（`worker`、`scout`、`plan`、`review`、`builder`、`verifier`、`consultant`、`oracle` 等）在 v0.9.x 期间仅作为持久化/反序列化的兼容适配层继续被接受。新的提示词和配置应使用 Fleet 的规范名称。
 
 子任务与普通回合使用同一个 `Engine::run_turn` 规划器、执行器、Session 和审批收件箱。私有的已捕获 ChildGrant 在最终执行边界收窄工具动作、shell、工作区、网络和后代深度。原有 SubAgentManager 继续管理启动名额、协调、worker 检查点和终态交付，不再运行另一个模型/工具循环。工作回合与唯一的有界汇报回合共享这个已配置的子 Engine 和原始截止时间。
 
-提供商瞬态失败使用 Core 的分发与重试边界。中断的 worker 可通过 `agent` 的跟进操作从可延续的检查点恢复。预算耗尽会结束 worker。回执会标明截断的助手文本及显示的字符数。要检查保留的记录，请通过 `agent` 按 ID 查询状态，设置 `detail: true`，再用 `handle_read` 读取返回的 `transcript_handle`。每次实际分发的请求都携带原始会话、路由和来源标识：提供商用量只计费一次，然后投影到 worker 账本。成功但没有用量的响应与结果未知的请求分别保留覆盖缺口，均不会被标为零成本。需要经受进程重启、休眠或远程执行的工作请使用 Fleet 或由 Workflow 支撑的运行。
+提供商瞬态失败使用 Core 的分发与重试边界。中断的 worker 可通过 `agent` 的跟进操作从可延续的检查点恢复。预算耗尽会结束 worker。回执会标明截断的助手文本及显示的字符数。要检查保留的记录，请通过 `agent` 按 ID 查询状态，设置 `detail: true`，再用 `handle_read` 读取返回的 `transcript_handle`。每次实际分发的请求都携带原始会话、路由和来源标识：提供商用量只计费一次，然后投影到 worker 账本。成功但没有用量的响应与结果未知的请求分别保留覆盖缺口，均不会被标为零成本。需要经受进程重启、休眠或远程执行的工作请使用 Fleet 或由工作流支撑的运行。
 
 子智能体继承父智能体被允许使用的工具注册表，包括 `agent` 协调。生成遵守同一个绝对深度上限：根为深度 0，它的子智能体为深度 1，处于 `max_spawn_depth` 的子智能体不能再生成。默认不设置产品深度上限。操作者、角色及已保存的 profile 仍可收窄后代权限；模型请求不能自行选择上限。恢复和转录分叉会保留来源的位置和限制，不会多换来一代。已移除的 `agent_open`/`agent_eval`/`agent_close` 生命周期工具不会出现在任何注册表中。
 
@@ -42,7 +42,7 @@ Fleet 角色是委派工作面向用户的词汇：父智能体通过 `agent` �
 
 **委派转移的是工作，绝不是权限。** 只读的父智能体可以委派给 `implement`，但子智能体的有效写入、网络、shell 和工具权限仍在父智能体的实时姿态范围之内。检查类角色可以使用分类过的只读 shell 界面；在具备原生强制隔离的平台上，还可以使用下文所述的显式只读分析模式。换一个角色名，或加一个 `read_only` 标志，都不能授予调用方本来没有的 shell 工具。`fleet/exact.rs` 中的 `ChildAuthority::clamp` 让每个字段都与较窄的一方取交集。拒绝列表取并集，因此 `inherit_disallowed_tools: false` 无法丢掉任何操作者或祖先的拒绝规则。恢复已保存的 `worker` 时，会再次把它保存的姿态与当前调用方的姿态取交集。这一约束由 `crates/engine/src/fleet/exact.rs` 测试中的 `a_read_only_parents_delegation_never_widens_authority` 钉住。
 
-在进程内部，解析后的权限是一个对象——`crates/agent-contract/src/worker_profile.rs` 中的 `ChildGrant`：`files`（none/read/write）、`shell`（none/inspect/verify/full）、`network`、`desktop`（绝不授予子智能体）、具名工具 `surface`、调用方的显式 `scope`，以及剩余的 `spawn` 深度。角色是这个对象上的一组预设（`ChildGrant::for_role`）；`ChildGrant::resolve` 把它与由父智能体派生的 profile 取交集。子智能体的工具目录、分发时的拒绝和能力信封读取的是同一组字段——可见的工具就可以调用，被拒绝的工具永远不会出现。
+在进程内部，解析后的权限是一个对象——`crates/agent-contract/src/worker_profile.rs` 中的 `ChildGrant`：`files`（none/read/write）、`shell`（none/inspect/verify/full）、`network`、`desktop`（绝不授予子智能体）、已命名的工具 `surface`、调用方的显式 `scope`，以及剩余的 `spawn` 深度。角色是这个对象上的一组预设（`ChildGrant::for_role`）；`ChildGrant::resolve` 把它与由父智能体派生的 profile 取交集。子智能体的工具目录、分发时的拒绝和能力信封读取的是同一组字段——可见的工具就可以调用，被拒绝的工具永远不会出现。
 
 会话的**权限姿态**在每个子智能体内部的适用方式，与它在父回合上完全一致：在 Auto-Review 下，同一个确定性底线和一次性的模型守护者来裁决 `worker` 被扣留的调用（从不弹提示；守护者不可用时拒绝，即 fail closed），并在运行过工具调用的子智能体返回时对照根所有者请求对其纯调用动作列表做一次审查——发现风险或审查不可用时在返回报告顶部前置经过清洗的 `[Auto-Review warning: ...]` 提示，并将子智能体阻断同步到父会话的已阻断动作列表中（不授予重试许可）；在 Ask 下，角色无法代为决定的被扣留调用，会作为审批提示出现在父智能体的 UI 中，`worker` 显式地等待（`waiting for user`），在无法弹提示的主机上则带着原因被拒绝；Full Access 与父回合完全一致地生效，用户已授予的调用不会再被 Auto-Review 底线拦下。每一次无人被提示的裁决，都是该 `worker` 转录中的一行备注（聚焦它时可见）和一条审计日志记录。参见 `docs/MODES.md`。
 
@@ -60,19 +60,19 @@ Fleet 角色是委派工作面向用户的词汇：父智能体通过 `agent` �
 
 子智能体转录内卡片显示的正是这份私有列表。一张委派卡片渲染的是**它自己**那个智能体 To-do 的有界投影——已完成/总数计数、始终包含进行中的条目、最多三行，以及当界限省略其余部分时显式的 `… +N more`——由 `card_todo_projection` 用与面向模型的正文相同的快照、优先级顺序和清洗器构建。卡片只会消费 `agent_id` 与自己匹配的信封，因此父智能体的列表绝不会出现在子智能体名下，也没有兄弟智能体的列表会出现在另一个名下。没有陈述任何工作的智能体完全不显示 To-do 行，而不是显示占位任务；终态卡片保留它的智能体实际发布的最后一份快照。扇出（fanout）卡片保持为圆点网格，不显示子智能体的 To-do：一张卡片背后有许多 `worker` 时，没有一个能如实挂载单一列表的位置。只有当运行时已经把该子智能体表示为它自己的委派卡片时，才会出现子智能体的 To-do。
 
-持久化的 Runtime 账本（通过 Fleet 任务状态投影）仍然拥有生命周期状态。`update_plan` 已不再注册。以前放在那里的策略，现在放进响应正文；生命周期状态则放进 `todo_write`。
+持久化的运行时账本（通过 Fleet 任务状态投影）仍然拥有生命周期状态。`update_plan` 已不再注册。以前放在那里的策略，现在放进响应正文；生命周期状态则放进 `todo_write`。
 
 ## Worktree 隔离
 
 对于并行的编辑通道，用 `worktree: true` 启动子智能体。Codewhale 会为该子智能体创建一个全新的 git worktree 和分支，从隔离的检出中运行它，并在返回的会话投影和 `worker` 记录里报告得到的 workspace/分支。默认分支是 `codex/agent-<name>-<id>`，检出位于父仓库旁边的 `.codewhale-worktrees/` 之下，因此父检出保持干净。
 
-隔离不等于写入权限。没有指定角色/profile 或写入声明的纯提示词启动仍保持只读，而只读角色不需要写入作用域。显式选择的可写角色（如 `general` 和 `implement`）继承父智能体的写入上限，并在没有被收窄时默认作用于工作区（`write_roots: ["."]`）。并行工作应优先声明显式且互不相交的 `exact_files` 或 `write_roots`；`coordination_contracts` 可以预留具名的共享契约。如果写入者的作用域只由 `deliverables` 提供，这些文件就成为精确文件作用域。
+隔离不等于写入权限。没有指定角色/profile 或写入声明的纯提示词启动仍保持只读，而只读角色不需要写入作用域。显式选择的可写角色（如 `general` 和 `implement`）继承父智能体的写入上限，并在没有被收窄时默认作用于工作区（`write_roots: ["."]`）。并行工作应优先声明显式且互不相交的 `exact_files` 或 `write_roots`；`coordination_contracts` 可以预留已命名的共享契约。如果写入者的作用域只由 `deliverables` 提供，这些文件就成为精确文件作用域。
 
 `write_authority` 是可选的类型化收窄：`read_only` 不接受任何写入作用域，`workspace_write` 使用共享检出，`worktree_write` 要求实际的 worktree 隔离。不兼容的角色/作用域声明会在准入之前失败。处于活跃状态、相互重叠的共享声明会在变更之前失败；真正隔离的 worktree 可以并行进行。`custom` 角色需要显式的、具备写入能力的权限才能申领写入；否则它以只读方式启动。
 
 worktree 隔离沿委派链继承：worktree 子智能体在未指定自己的 `worktree` 时派发的下一级子智能体，运行在同一个 worktree 内，其写入声明也按同样的隔离方式登记（根路径相对于 worktree），而不是对照共享的协调根目录。显式 `cwd` 落在父 worktree 内时同样继承该口径；自行请求的 worktree 则以自身为键。声明键落在所属 worktree 上——即最近一个记录了该 worktree 的祖先声明（账本行被清扫或逐出后，则退回到派生时记录的启动清单）——而不是它自己的（可能经 `cwd` 收窄的）子目录。在同一个 worktree 内，账本仍然串行互不相关的写入者：声明可以与祖先链重叠（工作自上而下委派），但并行兄弟的范围重叠时照样争用，与共享根目录的规则一致；豁免只沿新声明方的祖先链生效。shell 工作沿同一前提多一道门：在同一 worktree 内有互不相关的活跃写入者持有声明时，无法证明有界的命令会被拒绝；祖先链仍然豁免，键在其他 worktree 的写入者不受影响。早于该字段出现的历史账本记录保持互不争用的旧口径。经 `cwd` 收窄的子智能体的作用域路径在账本帧（逐路径组件 NFC）中比较，因此即便操作系统以不同 Unicode 形式拼写 worktree 子目录，其在范围内的自然拼写也能通过校验。
 
-只读不等于只能读文件。一个通常具备写入能力、被 `write_authority: "read_only"` 收窄的智能体，只要其父智能体允许，就仍保有现有的、由分类器界定的检查 shell：Git 历史/状态、搜索，以及被允许的 `gh` 日志读取，而不是任意命令或测试程序。Workflow 的只读步骤同样使用有效角色的工具，而不是再强加一份仅限文件的列表；`test` 角色保留其有界的验证接口。显式的工具 allowlist、`deny_all_tools`、父智能体的拒绝、网络限制和变更检查依然适用。没有 shell 访问权的父智能体无法委派它。
+只读不等于只能读文件。一个通常具备写入能力、被 `write_authority: "read_only"` 收窄的智能体，只要其父智能体允许，就仍保有现有的、由分类器界定的检查 shell：Git 历史/状态、搜索，以及被允许的 `gh` 日志读取，而不是任意命令或测试程序。工作流的只读步骤同样使用有效角色的工具，而不是再强加一份仅限文件的列表；`test` 角色保留其有界的验证接口。显式的工具 allowlist、`deny_all_tools`、父智能体的拒绝、网络限制和变更检查依然适用。没有 shell 访问权的父智能体无法委派它。
 
 可选字段：
 
@@ -111,6 +111,8 @@ Scout、reviewer 和 planner 智能体、被 `write_authority: "read_only"` 收�
 - `git status`、`log`、`diff`、`show`、`ls-files`、`blame` 和 `grep`，可以在其前面带 `-C <dir>` 或 `--no-pager`；
 - 文本过滤器 `sort`、`uniq`、`cut`、`tr` 和 `comm`，以及字面量的 `echo`/`printf`；
 - 有网络授权时，`gh` 的 issue/pr/release/repo/run/workflow 的 view 或 list 读取。
+
+shell 拒绝某次探测时，如果智能体可以使用 `read` 或 `grep_files`，请改用它们。如果这次探测必不可少，请把被拦截的命令和目前的发现报告给父智能体。
 
 即使有网络授权，`npm view` 也会被拒绝：npm 配置可以选择可执行的辅助程序，因此包元数据读取不在这套有界语法之内。
 
@@ -216,7 +218,7 @@ OUTPUT: VERDICT, EVIDENCE, GAPS, NEXT.
 
 默认情况下，每个被准入的子智能体都可以立即启动——除了下面描述的限流调节器之外，没有任何人为的节流。请按工作实际需要的扇出来请求，让运行时排队并逐步消化；上面的上限是强制执行，不是预先拒绝合理工作的理由。如果想要更温和的扇出，请调低 `[subagents].launch_concurrency`（一次启动多少个直接子智能体）；超出该限制的子智能体会**排队**等待启动槽位，而不是一拥而上。`launch_concurrency` 默认为解析后的 `max_subagents` 上限。（v0.8.61 之前的 `interactive_max_launch` 键仍作为已弃用的别名被接受；两者同时设置时，新键生效。）
 
-高扇出的 Workflow 可以用 `[subagents] max_admitted`（别名：`max_total`、`admission_limit`）调节这个有界的数量。该总量上限同时计入**运行中**和**排队中**的智能体，而 `launch_concurrency` 让瞬时的执行数量保持有界。已完成/失败/已取消的记录会保留供检查，但不占用准入槽位。丢失了 `task_handle` 的智能体（例如跨进程重启之后）同样不计入该上限。
+高扇出的工作流可以用 `[subagents] max_admitted`（别名：`max_total`、`admission_limit`）调节这个有界的数量。该总量上限同时计入**运行中**和**排队中**的智能体，而 `launch_concurrency` 让瞬时的执行数量保持有界。已完成/失败/已取消的记录会保留供检查，但不占用准入槽位。丢失了 `task_handle` 的智能体（例如跨进程重启之后）同样不计入该上限。
 
 ### 限流调节器
 
@@ -272,7 +274,7 @@ max_admitted = 12
 
 用 `/config subagents status` 可以同时看到全局值和当前提供商解析后的扇出、深度和超时 profile。
 
-## 对外公布的 agent 工具字段
+## 对外公布的 `agent` 工具字段
 
 面向模型的 `agent` schema 公开以下控制项：
 
@@ -369,7 +371,7 @@ builder = "deepseek-v4-pro"
 model = "deepseek/deepseek-v4-pro"
 ```
 
-这些是针对直接启动和 Workflow `agent` 启动的手动固定选择。任务可以重申同一个模型或确切的 provider/model 组合，但不能用 `model` 或 `model_strength` 改变这个固定选择。显式保存的 profile 优先于手动的角色固定选择。在没有手动覆盖时，只指定类型的启动也会选中唯一的已保存角色固定选择；有歧义的已保存角色会失败，而不是随便选一个。持久化的 Fleet 运行保留所选成员冻结下来的路由。
+这些是针对直接启动和工作流 `agent` 启动的手动固定选择。任务可以重申同一个模型或确切的提供商/模型组合，但不能用 `model` 或 `model_strength` 改变这个固定选择。显式保存的 profile 优先于手动的角色固定选择。在没有手动覆盖时，只指定类型的启动也会选中唯一的已保存角色固定选择；有歧义的已保存角色会失败，而不是随便选一个。持久化的 Fleet 运行保留所选成员冻结下来的路由。
 
 结构化的角色固定选择可以列出获准的替换路由：
 

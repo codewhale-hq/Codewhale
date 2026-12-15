@@ -37,38 +37,25 @@ export const docsFleet: DocsFleetDict = {
       title: "Write a workflow",
       blocks: [
         {
-          p: "A saved Workflow describes a process the agents can repeat. Create a `workflows/` folder and save this declarative example as `workflows/docs_readiness.workflow.js`. It reviews two areas in parallel, then combines the findings. Replace `src` and `docs` with directories that exist in your project:",
+          p: "A saved Workflow describes a process the agents can repeat. Create a `workflows/` folder and save this Python example as `workflows/docs_readiness.workflow.py`. It reviews two areas in parallel, then combines the findings. Replace `src` and `docs` with directories that exist in your project:",
         },
         {
-          code: `export default workflow({
-  "id": "docs-readiness",
-  "goal": "Review the docs and code for gaps, then summarize the next edit",
-  "nodes": [
-    {
-      "branch": {
-        "id": "parallel-review",
-        "parallel": true,
-        "children": [
-          { "agent": { "id": "code-review", "prompt": "Inspect src/ for undocumented behavior.",
-                       "agent_type": "review", "mode": "read_only", "file_scope": ["src"] } },
-          { "agent": { "id": "docs-review", "prompt": "Inspect docs/ for stale or missing steps.",
-                       "agent_type": "review", "mode": "read_only", "file_scope": ["docs"] } }
-        ]
-      }
-    },
-    {
-      "reduce": {
-        "id": "summary",
-        "inputs": ["code-review", "docs-review"],
-        "prompt": "Combine the findings into the safest next edit."
-      }
-    }
-  ]
-});`,
-          lang: "workflows/docs_readiness.workflow.js",
+          code: `async def main(args):
+    code, docs = await parallel([
+        task(label="code-review", type="review",
+             prompt="Inspect src/ for undocumented behavior. Read-only."),
+        task(label="docs-review", type="review",
+             prompt="Inspect docs/ for stale or missing steps. Read-only."),
+    ])
+    return await task(
+        label="summary",
+        type="review",
+        prompt=f"Combine the findings into the safest next edit.\\n\\nCode:\\n{code}\\n\\nDocs:\\n{docs}",
+    )`,
+          lang: "workflows/docs_readiness.workflow.py",
         },
         {
-          p: "This declarative form supports `agent`, `branch`, `sequence`, and `reduce`. It compiles to a validated plan and rejects constructs such as `import`, `fetch`, `eval`, and `async`. Advanced imperative JavaScript can use asynchronous `task()` and `parallel()` in a sandbox, still without direct filesystem, shell or network access. Workers perform those actions under the active policy.",
+          p: "Workflow scripts are Python and use `await task()`, `await parallel()` and `await pipeline()` in a sandbox without direct filesystem, shell or network access. Workers perform those actions under the active policy.",
         },
         {
           note: "Workflow caps how many agents are live at once, and admitted work waits for a slot. There is no default cumulative child limit or structural depth limit. Set positive `[workflow] max_children` or `max_depth` values to limit them. Runtime agent admission and delegation limits apply separately.",
@@ -84,13 +71,13 @@ export const docsFleet: DocsFleetDict = {
           lang: "Terminal",
         },
         {
-          p: "This command finds `workflows/docs_readiness.workflow.js`, validates it and starts a model-backed run, so connect your provider first. `--runtime inline` waits in this terminal. The default backend requires `tmux` installed on the host and runs in a detached session. Add `--verify` to the launch command for the configured verifier gates after a successful finish. `--fleet <name>` selects an existing named Fleet.",
+          p: "This command finds `workflows/docs_readiness.workflow.py`, validates it and starts a model-backed run, so connect your provider first. `--runtime inline` waits in this terminal. The default backend requires `tmux` installed on the host and runs in a detached session. Add `--verify` to the launch command for the configured verifier gates after a successful finish. `--fleet <name>` selects an existing named Fleet.",
         },
         {
           p: "To keep the work off your checkout, add `--worktree-repo . --branch <name>`: the run gets its own git worktree and branch.",
         },
         {
-          p: "Inside a session, `/workflow <objective>` drafts a proposal without executing it. To review this saved file, use `/workflow run workflows/docs_readiness.workflow.js`. Wait for the review, then run `/workflow confirm` to start the reviewed draft. `/workflow status` reads run state, `/workflow cancel <run-id>` cancels, and `/workflows` opens the session run dashboard.",
+          p: "Inside a session, `/workflow <objective>` drafts a proposal without executing it. To review this saved file, use `/workflow run workflows/docs_readiness.workflow.py`. Wait for the review, then run `/workflow confirm` to start the reviewed draft. `/workflow status` reads run state, `/workflow cancel <run-id>` cancels, and `/workflows` opens the session run dashboard.",
         },
       ],
     },

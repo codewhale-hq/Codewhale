@@ -18,7 +18,7 @@ Claude Code 的技能（skill）目录如果只是普通的 `SKILL.md` 目录，
 
 ## 兼容的插件包
 
-自 v0.9.13 起，`/plugin install` 接受[安装插件](./PLUGINS.md)中描述的声明式子集：
+`/plugin install` 接受[安装插件](./PLUGINS.md)中描述的声明式子集：
 嵌套的 `.claude-plugin/plugin.json` 元数据，根目录下的技能、命令和
 智能体配置（agent profile），以及内联 MCP 声明或 `.mcp.json`。
 Claude 市场目录中的本地来源，会从仓库根目录（而不是 `.claude-plugin` 目录）解析。
