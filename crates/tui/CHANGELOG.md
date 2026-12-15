@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- DeepSeek now checks screen capture and URL approvals, keeps refused replies out of the interface, and supports bounded whole-file dictation and progressive read-aloud playback.
+
 ### Changed
 
 - Provider setup distinguishes saved keys from checked connections. In the model picker, an empty provider search can expand across providers with Esc while keeping your search text. The picker previews the session action and shows shorter price estimates.
@@ -20,12 +22,16 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 - After `codewhale login`, choose which saved API and supported plan keys to share with cloud sessions. Press Enter to skip. Browser sign-ins stay on the device.
 - Remove a provider key from all sessions on one running computer with `codewhale dispatch --thread ID --clear-key PROVIDER`.
 - Web dialogs accept plugin questions with free text, choices and explicit skips. Tool search recognizes requests for definitions and yesterday’s sessions.
+- Restoring an archived Whale home now brings back reports from work delegated while it was archived.
 - When a delegated session ends, its Whale home shows a single report with the result and any recorded pull request. You can open the session from the report.
 
+- Agent Teams shows each teammate’s model and asks you to save pending edits before returning to chat.
+- Review assignments and see each teammate’s progress in one place. Chat identifies teammates by name as they work.
 - Desktop can review and enable the bundled Agent Teams service on a fresh profile. Team activity follows the selected local conversation, and disabling or revoking the plugin retires the previous approval for live requests.
 - Approve an Agent Teams plan once. The team can handle follow-up work within its existing permissions, even after a host restart. Changing the running roster or resuming a stopped team requires your approval.
 - Preview a finished local Fleet mission with `codewhale fleet build <run-id>` or `/fleet build <run-id>`. Combine static web files from task folders, check for changes and keep the last working preview open while you edit.
 - Fleet shows the files an assignment changed on its current attempt, with separate completion and check results. Repeated failed file requests now stop with recovery guidance.
+- Fleet status separates finished work from passed, failed and missing checks. Preview errors point to the failed check, and task details list each log name once.
 - Unrecognized Fleet roles stay read-only even when the assignment lists a file editor and writable paths.
 - Fleet checks the selected project’s trust before agents can work, including when you resume a mission.
 - Fleet status names each agent’s assignment and file scope and shows whether it is starting, working, waiting or finished. A Fleet agent’s permissions are recovered from the mission record after a restart.
@@ -59,6 +65,8 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 
 ### Fixed
 
+- `codewhale account computers create NAME --eu-compute-opt-in` now lets members agree to EU compute without requesting a trial.
+- After an extension host restarts, the next turn waits for approved plugin tools to return before asking the model to continue.
 - OpenRouter refreshes no longer quote a flat price for models with time-based rates. Previously cached Flash 1214 rates are also withheld.
 - With no region selected, Bing and DuckDuckGo no longer default to China when a query mixes Han characters with half-width Japanese or Korean text. When a Chinese query returns no results, `web_search` can suggest alternate wording. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7791](https://github.com/codewhale-hq/Codewhale/issues/7791)).
 - If a Fleet worker restarts while Codewhale is cancelling its previous attempt, the replacement keeps running. Stopping an inactive worker reports a conflict.

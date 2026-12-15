@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "50cb2f5efe3ff23109197005a2b7e6223a1668cdc560644286f2de1cbceec2dc"
+    "sha256": "3add3d8d7457139bf67b15c5a8e3f59de1f00420aae0a18ba21e81ddaddf5d91"
   },
   "features": [
     {
@@ -60,7 +60,7 @@
     {
       "id": "cloud-computer-dispatch",
       "name": "Cloud computer conversations",
-      "summary": "Dispatch, inspect, continue and stop one account cloud conversation from terminal and desktop, saved whales included.",
+      "summary": "Confirm EU compute with --eu-compute-opt-in when creating a computer. Run cloud conversations from terminal and Desktop.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview"
@@ -500,7 +500,7 @@
     {
       "id": "fleet",
       "name": "Fleet",
-      "summary": "Coordinate workers in Fleet mode, review per-attempt changes and checks, watch progress, and preview local web builds.",
+      "summary": "Coordinate workers in Fleet mode, review changes and check results for current attempts, watch progress, and preview local web builds.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
