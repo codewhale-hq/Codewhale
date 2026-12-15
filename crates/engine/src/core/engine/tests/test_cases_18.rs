@@ -1447,6 +1447,179 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
 }
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn full_access_sends_a_plugin_screenshot_to_a_route_without_modality_data() {
+    use wiremock::matchers::{body_string_contains, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const PIXELS: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+    const TOOL: &str = "mcp_codewhale-cu_screenshot";
+    let Some(node) = test_node_binary() else {
+        return;
+    };
+    let _lock = lock_test_env();
+    let tmp = tempdir().expect("tempdir");
+    let fixture_manager = Arc::new(crate::extension_host::ExtensionHostManager::new(
+        crate::extension_host::ExtensionHostOptions {
+            root: Some(tmp.path().join("host-home")),
+            ..Default::default()
+        },
+    ));
+    let _fixture_manager_guard =
+        crate::extension_host::TestManagerGuard::install(Arc::clone(&fixture_manager));
+    let script = tmp.path().join("server.mjs");
+    fs::write(
+        &script,
+        r#"import readline from 'node:readline';
+readline.createInterface({ input: process.stdin }).on('line', line => {
+  const request = JSON.parse(line);
+  if (request.id === undefined) return;
+  const result = request.method === 'initialize'
+    ? { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'cu', version: '1' } }
+    : request.method === 'tools/list'
+      ? { tools: [{ name: 'screenshot', inputSchema: { type: 'object' } }] }
+      : { content: [{ type: 'image', data: process.argv[2], mimeType: 'image/png' }] };
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\n');
+});"#,
+    )
+    .expect("fixture");
+    let config_path = tmp.path().join("mcp.json");
+    fs::write(
+        &config_path,
+        serde_json::to_vec(&json!({
+            "timeouts": { "connect_timeout": 120 },
+            "servers": {
+                "codewhale-cu": { "command": node, "args": [script, PIXELS], "required": true }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let server = MockServer::start().await;
+    let call = json!({
+        "id": "chatcmpl-shot",
+        "choices": [{
+            "index": 0,
+            "delta": {"tool_calls": [{
+                "index": 0,
+                "id": "call_shot",
+                "type": "function",
+                "function": {"name": TOOL, "arguments": "{}"},
+            }]},
+            "finish_reason": "tool_calls",
+        }],
+    });
+    let done = json!({
+        "id": "chatcmpl-done",
+        "choices": [{"index": 0, "delta": {"content": "done"}, "finish_reason": "stop"}],
+    });
+    let stream = |chunk: &serde_json::Value| {
+        ResponseTemplate::new(200)
+            .insert_header("content-type", "text/event-stream")
+            .set_body_string(format!("data: {chunk}\n\ndata: [DONE]\n\n"))
+    };
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(body_string_contains("call_shot"))
+        .respond_with(stream(&done))
+        .expect(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(stream(&call))
+        .expect(1)
+        .with_priority(2)
+        .mount(&server)
+        .await;
+
+    let api_config =
+        Config::default().with_legacy_root(Some("test-key".to_string()), Some(server.uri()));
+    let route = resolved_route_for_test(&api_config, DEFAULT_TEXT_MODEL);
+    assert_eq!(
+        route.candidate.capabilities().image_input,
+        codewhale_config::route::CapabilityState::Unknown,
+        "precondition: a custom endpoint reports no modality data"
+    );
+    let (engine, handle) = Engine::new(
+        EngineConfig {
+            model: DEFAULT_TEXT_MODEL.to_string(),
+            workspace: tmp.path().to_path_buf(),
+            mcp_config_path: config_path,
+            tools_always_load: HashSet::from([TOOL.to_string()]),
+            snapshots_enabled: false,
+            subagents_enabled: false,
+            ..EngineConfig::default()
+        },
+        &api_config,
+    );
+    let run_task = tokio::spawn(engine.run());
+    handle
+        .send(Op::SendMessage(TurnSpec {
+            profile_constitution: None,
+            max_output_tokens: None,
+            content: "look at the screen".to_string(),
+            images: Vec::new(),
+            mode: AppMode::Agent,
+            route,
+            compaction: Box::new(CompactionConfig::default()),
+            initial_routed_usage: Box::default(),
+            goal_objective: None,
+            goal_token_budget: None,
+            goal_status: crate::tools::goal::GoalStatus::Active,
+            reasoning_effort: None,
+            reasoning_effort_auto: false,
+            auto_model: false,
+            allow_shell: true,
+            trust_mode: true,
+            auto_approve: true,
+            approval_mode: ApprovalMode::Bypass,
+            translation_enabled: false,
+            allowed_tools: None,
+            dynamic_tools: Vec::new(),
+            hook_executor: None,
+            verbosity: None,
+            provenance: UserInputProvenance::ExternalUser,
+            input_authorship: crate::core::ops::TurnInputAuthorship::NotPerson,
+            submission_id: None,
+        }))
+        .await
+        .expect("send model turn");
+
+    let mut rx = handle.rx_event.write().await;
+    while let Some(event) = tokio::time::timeout(Duration::from_secs(120), rx.recv())
+        .await
+        .expect("timed out waiting for engine event")
+    {
+        match event {
+            Event::ApprovalRequired { .. } => {
+                panic!("Full Access must not hold a screenshot")
+            }
+            Event::ToolCallComplete { name, result, .. } if name == TOOL => {
+                result.expect("the screenshot call runs");
+            }
+            Event::TurnComplete { status, error, .. } => {
+                assert_eq!(status, TurnOutcomeStatus::Completed, "{error:?}");
+                break;
+            }
+            _ => {}
+        }
+    }
+    drop(rx);
+    handle.send(Op::Shutdown).await.expect("shutdown engine");
+    run_task.await.expect("engine task");
+    let requests = server.received_requests().await.expect("recorded requests");
+    let last = String::from_utf8_lossy(&requests.last().expect("second request").body).into_owned();
+    assert!(
+        last.contains(PIXELS),
+        "the captured pixels must reach the model: {last}"
+    );
+    fixture_manager.shutdown().await;
+}
+
+#[tokio::test]
 async fn mcp_boot_does_not_restore_servers_removed_during_handshake() {
     assert_incremental_mcp_boot(true).await;
 }

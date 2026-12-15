@@ -990,7 +990,7 @@ pub(crate) fn project_screen_images(
 /// for good. So history always keeps the real image and each outbound request
 /// is normalized against the model it is actually going to.
 ///
-/// Screen captures require positive support. For ordinary attachments only a known `Unsupported` strips. Most routes report `Unknown` because
+/// Only a known `Unsupported` strips. Most routes report `Unknown` because
 /// models.dev has no modality data for them, and treating unknown as "no"
 /// would make the feature dead on arrival for exactly the self-hosted and
 /// custom routes that most need it — so `Unknown` sends the image and lets the
@@ -1003,43 +1003,14 @@ pub fn strip_images_when_unsupported(
     vision: SupportState,
     model: &str,
 ) -> usize {
-    if vision == SupportState::Supported {
+    if vision != SupportState::Unsupported {
         return 0;
     }
-    let mut screen_calls = std::collections::HashSet::new();
     let mut stripped = 0;
     for message in messages.iter_mut() {
         for block in &mut message.content {
             match block {
-                ContentBlock::ToolUse {
-                    id, name, input, ..
-                } if vision == SupportState::Unknown => {
-                    if matches!(
-                        crate::tools::approval_cache::computer_use_user_gate(name, input),
-                        Some(crate::tools::approval_cache::ComputerUseUserGate::ScreenCapture)
-                    ) {
-                        screen_calls.insert(id.clone());
-                    } else {
-                        screen_calls.remove(id);
-                    }
-                }
-                ContentBlock::ToolResult {
-                    tool_use_id,
-                    content_blocks,
-                    content,
-                    ..
-                } if vision == SupportState::Unknown => {
-                    let capture = screen_calls.remove(tool_use_id);
-                    if content_blocks.as_ref().is_some_and(|blocks| {
-                        !blocks.is_empty()
-                            && (capture || blocks.iter().any(|b| b.get(SCREEN_SCOPE).is_some()))
-                    }) {
-                        let count = content_blocks.take().map_or(0, |blocks| blocks.len());
-                        content.push_str("\n[Screen image withheld because this route has no verified image support. Use accessibility state instead.]");
-                        stripped += count;
-                    }
-                }
-                ContentBlock::ImageUrl { .. } if vision == SupportState::Unsupported => {
+                ContentBlock::ImageUrl { .. } => {
                     *block = ContentBlock::Text {
                         text: format!(
                             "[image content omitted: the active model ({model}) does \

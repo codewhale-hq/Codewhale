@@ -1063,7 +1063,7 @@ fn a_message_that_only_mentions_an_image_is_left_alone() {
 }
 
 #[test]
-fn computer_screenshot_needs_verified_vision_without_affecting_ordinary_attachments() {
+fn computer_screenshots_are_withheld_only_from_routes_known_to_refuse_images() {
     let mut messages = image_blocks_fixture();
     messages.insert(
         1,
@@ -1079,22 +1079,21 @@ fn computer_screenshot_needs_verified_vision_without_affecting_ordinary_attachme
             }],
         },
     );
-    assert_eq!(
-        strip_images_when_unsupported(
-            &mut messages.clone(),
-            SupportState::Supported,
-            "deepseek-flash"
-        ),
-        0
-    );
-    assert_eq!(
-        strip_images_when_unsupported(&mut messages, SupportState::Unknown, "custom"),
-        1
-    );
-    assert!(matches!(
-        messages[0].content[1],
-        ContentBlock::ImageUrl { .. }
-    ));
+    for vision in [SupportState::Supported, SupportState::Unknown] {
+        let mut outbound = messages.clone();
+        assert_eq!(
+            strip_images_when_unsupported(&mut outbound, vision, "custom"),
+            0
+        );
+        assert!(matches!(
+            &outbound[2].content[0],
+            ContentBlock::ToolResult {
+                content_blocks: Some(images),
+                ..
+            } if !images.is_empty()
+        ));
+    }
+    assert!(strip_images_when_unsupported(&mut messages, SupportState::Unsupported, "text") > 0);
     assert!(matches!(
         messages[2].content[0],
         ContentBlock::ToolResult {

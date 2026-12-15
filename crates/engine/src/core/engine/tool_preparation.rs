@@ -87,7 +87,7 @@ pub(super) fn prepare_tool_call(
         // could never be authorized at all.
         if let Some(inner) = computer_use_batch_hidden_gate(name, &input) {
             return Err(ToolError::permission_denied(format!(
-                "Computer Use {inner} cannot run inside {name}: screen captures, consent and scripts need their own approval card. Call it on its own so the user can decide."
+                "Computer Use {inner} cannot run inside {name}: consent and scripts need their own approval card. Call it on its own so the user can decide."
             )));
         }
         if computer_use_user_gate(name, &input).is_some() {
@@ -114,7 +114,7 @@ pub(super) fn prepare_tool_call(
                     }
                 });
                 return Err(ToolError::permission_denied(format!(
-                    "Computer Use call {name} needs your own approval, and the current {label} posture has no one to ask: a model cannot approve its own screen capture, consent or script. Switch to Ask or Full Access to review it."
+                    "Computer Use call {name} needs your own approval, and the current {label} posture has no one to ask: consent and scripts cannot be granted by a model tool call. Switch to Ask or Full Access to review it."
                 )));
             }
             return Ok(PreparedToolPolicy {

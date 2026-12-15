@@ -6510,18 +6510,16 @@ impl Engine {
                         .filter_map(|block| serde_json::to_value(block).ok())
                         .collect::<Vec<_>>();
                     if !content_blocks.is_empty()
-                        && matches!(
-                            crate::tools::approval_cache::computer_use_user_gate(
-                                &outcome.name,
-                                &tool_input
-                            ),
-                            Some(crate::tools::approval_cache::ComputerUseUserGate::ScreenCapture)
+                        && crate::tools::approval_cache::computer_use_screen_capture(
+                            &outcome.name,
+                            &tool_input,
                         )
+                        && let Some(client) = self.codewhale_client.as_ref()
                     {
                         crate::image_attach::bind_screen_images(
                             &mut content_blocks,
                             self.api_provider.as_str(),
-                            &self.api_config.active_route_base_url(),
+                            client.base_url(),
                             &self.session.model,
                         );
                     }

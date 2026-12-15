@@ -7,7 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- DeepSeek now checks screen capture and URL approvals, keeps refused replies out of the interface, and supports bounded whole-file dictation and progressive read-aloud playback.
+- DeepSeek asks before it shares a page address for Markdown extraction, keeps refused replies out of the interface, and supports bounded whole-file dictation and progressive read-aloud playback.
+- After you switch models, screenshots a tool captured earlier are not sent to the new one. Ask for a new capture to share one.
 
 ### Changed
 
