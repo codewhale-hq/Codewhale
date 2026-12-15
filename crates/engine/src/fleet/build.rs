@@ -107,6 +107,14 @@ fn layer_root(value: &str) -> Result<&Path> {
     Ok(root)
 }
 
+type ExpectedFile = (
+    Option<chrono::DateTime<chrono::Utc>>,
+    u64,
+    usize,
+    String,
+    Option<String>,
+);
+
 #[derive(Default)]
 struct Bundle {
     files: BTreeMap<String, Vec<u8>>,
@@ -150,15 +158,15 @@ impl Bundle {
             let bytes = read(workspace, &root.join(&relative), MAX_BYTES - self.bytes)?
                 .context("A build input disappeared. Try again")?;
             self.bytes += bytes.len();
-            if let Some(task) = owner {
-                if let Some(other) = self.owners.insert(relative.clone(), task.to_owned()) {
-                    bail!(
-                        "Both {} and {} supply {}. Resolve ownership before building",
-                        sanitize_line(&other),
-                        sanitize_line(task),
-                        sanitize_line(&relative)
-                    );
-                }
+            if let Some(task) = owner
+                && let Some(other) = self.owners.insert(relative.clone(), task.to_owned())
+            {
+                bail!(
+                    "Both {} and {} supply {}. Resolve ownership before building",
+                    sanitize_line(&other),
+                    sanitize_line(task),
+                    sanitize_line(&relative)
+                );
             }
             if media_type(&relative).is_some_and(|mime| mime.starts_with("text/")) {
                 let text = std::str::from_utf8(&bytes).context("Web sources must be UTF-8")?;
@@ -237,16 +245,7 @@ fn snapshot(workspace: &Path, run_id: &str) -> Result<Build> {
     let mut tasks = BTreeSet::new();
     let mut attempts = BTreeMap::new();
     let mut unscored = Vec::new();
-    let mut expected_files: BTreeMap<
-        String,
-        (
-            Option<chrono::DateTime<chrono::Utc>>,
-            u64,
-            usize,
-            String,
-            Option<String>,
-        ),
-    > = BTreeMap::new();
+    let mut expected_files = BTreeMap::<String, ExpectedFile>::new();
     let mut hash = Sha256::new();
     hash_part(&mut hash, b"codewhale/fleet/web/1");
     hash_part(&mut hash, workspace.as_os_str().as_encoded_bytes());
