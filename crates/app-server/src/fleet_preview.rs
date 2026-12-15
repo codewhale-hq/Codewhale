@@ -470,7 +470,7 @@ mod tests {
         let running = prepare(root.clone(), "demo".to_owned(), None, true).await?;
         let url = running.url.clone().unwrap();
         crate::install_test_crypto_provider();
-        let client = reqwest::Client::builder()
+        let client = codewhale_release::tls::reqwest_client_builder()
             .no_proxy()
             .timeout(Duration::from_secs(5))
             .build()?;
@@ -504,7 +504,7 @@ mod tests {
         assert!(url.starts_with("http://127.0.0.1:"));
         assert_eq!(build(None, true).await?.url, running.url);
         crate::install_test_crypto_provider();
-        let client = reqwest::Client::builder()
+        let client = codewhale_release::tls::reqwest_client_builder()
             .no_proxy()
             .timeout(Duration::from_secs(5))
             .build()?;

@@ -8035,9 +8035,7 @@ pub fn is_workspace_trusted(workspace: &Path) -> bool {
     let recorded = fs::read_to_string(config_path)
         .ok()
         .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok())
-        .and_then(|doc| {
-            workspace_trust_level_from_doc(&doc, workspace).map(|level| is_trusted_level(level))
-        });
+        .and_then(|doc| workspace_trust_level_from_doc(&doc, workspace).map(is_trusted_level));
     #[cfg(any(test, all(feature = "test-thread-scoped-state", debug_assertions)))]
     if recorded.is_none() {
         return crate::test_support::unsealed_workspace_trust(&workspace_config_key(workspace));
