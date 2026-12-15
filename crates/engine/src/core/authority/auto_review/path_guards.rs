@@ -1603,69 +1603,6 @@ pub(super) fn command_reads_credential_file_with_home(
     )
 }
 
-pub(crate) fn shell_targets_denied_read(
-    tool_name: &str,
-    params: &Value,
-    workspace: &Path,
-    deny: &codewhale_sandbox::read_guard::ReadDenylist,
-) -> bool {
-    if deny.is_empty()
-        || !matches!(
-            codewhale_execpolicy::canonical_action::canonical_action_alias(tool_name, params),
-            "exec_shell" | "task_shell_start" | "task_gate_run" | "terminal_run"
-        )
-    {
-        return false;
-    }
-    let Some(command) = shell_command_param(params) else {
-        return false;
-    };
-    let windows_mode = cfg!(windows);
-    let user_home = dirs::home_dir();
-    let home = user_home.as_deref();
-    let scope = CriticalPathScope {
-        workspace: Some(workspace),
-        home,
-        windows_mode,
-        dotglob: false,
-    };
-    let initial = shell_tool_initial_cwd(tool_name, params, Some(workspace), home, windows_mode);
-    walk_shell_statements(
-        command,
-        initial,
-        Vec::new(),
-        scope,
-        0,
-        &mut |raw, words, cwd, links| {
-            let check = |word: &str| {
-                let token = expand_raw_token(word);
-                let target = token
-                    .split_once('=')
-                    .map_or(token.as_str(), |(_, value)| value);
-                if target.is_empty() || is_url_like(target) || target.starts_with('-') {
-                    return false;
-                }
-                match resolve_via_virtual_links(target, links, scope).or_else(|| {
-                    resolve_shell_path_target(
-                        target,
-                        cwd_path(cwd).or(Some(workspace)),
-                        home,
-                        windows_mode,
-                    )
-                }) {
-                    Some(ResolvedTarget::Concrete(path)) => deny.check(&path).is_err(),
-                    Some(ResolvedTarget::HomeRoot) => home.is_some_and(|p| deny.check(p).is_err()),
-                    _ => false,
-                }
-            };
-            words.iter().skip(1).any(|word| check(word))
-                || extract_shell_input_redirects(raw, windows_mode)
-                    .iter()
-                    .any(|path| check(path))
-        },
-    )
-}
-
 pub(super) fn outside_workspace_shell_read_with_home(
     tool_name: &str,
     params: &Value,
@@ -1728,28 +1665,4 @@ pub(super) fn outside_workspace_shell_read_with_home(
                 )
         },
     )
-}
-
-#[test]
-fn shell_targets_denied_read_checks_explicit_inputs_and_placeholders() {
-    let workspace = tempfile::tempdir().unwrap();
-    let deny = codewhale_sandbox::read_guard::ReadDenylist::build(true, &[], &[]);
-    for (command, expected) in [
-        ("cat .env", true),
-        ("cat sub/.env.dev", true),
-        ("cat < .env", true),
-        ("cat .env.example", false),
-        ("cat README.md", false),
-    ] {
-        assert_eq!(
-            shell_targets_denied_read(
-                "bash",
-                &serde_json::json!({"command":command}),
-                workspace.path(),
-                &deny
-            ),
-            expected,
-            "{command}"
-        );
-    }
 }

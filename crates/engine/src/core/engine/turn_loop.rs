@@ -3561,31 +3561,6 @@ impl Engine {
                 }
             }
 
-            if blocked_error.is_none()
-                && matches!(
-                    batch_sandbox_policy,
-                    codewhale_sandbox::SandboxPolicy::DangerFullAccess
-                )
-                && crate::core::authority::auto_review::shell_targets_denied_read(
-                    &tool_name,
-                    &tool_input,
-                    &self.session.workspace,
-                    &codewhale_sandbox::read_guard::active(),
-                )
-            {
-                if owner_can_prompt {
-                    approval_required = true;
-                    approval_force_prompt = true;
-                    approval_description = format!(
-                        "{approval_description} — this command targets a protected file. Allow this call once?"
-                    );
-                } else {
-                    blocked_error = Some(ToolError::permission_denied(
-                        "This command targets a protected file and requires interactive confirmation.",
-                    ));
-                }
-            }
-
             // #5170: a call stopped by any admission gate above never
             // executes, so hand its debited budget slot back. Only the
             // budget gate's own rejection leaves nothing to refund —

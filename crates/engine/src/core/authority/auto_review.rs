@@ -3259,7 +3259,6 @@ fn reviewer_reply_body(text: &str) -> &str {
 
 #[path = "auto_review/path_guards.rs"]
 mod path_guards;
-pub(crate) use path_guards::shell_targets_denied_read;
 #[path = "auto_review/protected_instructions.rs"]
 mod protected_instructions;
 
