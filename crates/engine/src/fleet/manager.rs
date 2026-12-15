@@ -21,7 +21,8 @@ use super::executor::{
 };
 use super::host::FleetHostErrorKind;
 use super::ledger::{
-    FleetEventReplayError, FleetLedger, FleetLedgerState, FleetTaskLedgerStatus, FleetTaskState,
+    FleetEventReplayError, FleetLedger, FleetLedgerState, FleetReviveLease, FleetTaskLedgerStatus,
+    FleetTaskState,
 };
 use super::scheduler::{FleetScheduler, FleetSchedulerPolicy};
 use super::task_spec::{
@@ -1764,7 +1765,7 @@ impl FleetManager {
         self.inspect_worker(worker_id)
     }
 
-    pub fn revive_native_worker(&self, worker_id: &str) -> Result<FleetWorkerInspection> {
+    pub fn begin_native_revive(&self, worker_id: &str) -> Result<FleetReviveLease> {
         Self::require_workspace_trust(&self.workspace)?;
         let state = self.ledger.rebuild_state()?;
         if state.workers.get(worker_id) == Some(&FleetWorkerStatus::Retired) {
@@ -1775,16 +1776,35 @@ impl FleetManager {
         else {
             bail!("Fleet worker '{worker_id}' has no Fleet task to revive");
         };
-        let now = timestamp();
-        if !self.ledger.revive_worker_lease(
-            &task.entry.run_id,
-            &task.entry.task_id,
-            worker_id,
-            &now,
-        )? {
-            bail!("Fleet worker '{worker_id}' cannot be revived in ledger");
+        self.ledger
+            .revive_worker_lease(
+                &task.entry.run_id,
+                &task.entry.task_id,
+                worker_id,
+                &timestamp(),
+            )?
+            .ok_or_else(|| anyhow!("Fleet worker '{worker_id}' cannot be revived in ledger"))
+    }
+
+    pub fn confirm_native_revive(&self, lease: &FleetReviveLease) -> Result<FleetWorkerInspection> {
+        self.ledger.append_event_if_leased(
+            &lease.run_id,
+            &lease.worker_id,
+            &lease.task_id,
+            lease.attempt,
+            &timestamp(),
+            FleetWorkerEventPayload::Running,
+        )?;
+        self.refresh_run_status(&lease.run_id)?;
+        self.inspect_worker(&lease.worker_id)
+    }
+
+    pub fn withdraw_native_revive(&self, lease: &FleetReviveLease) -> Result<bool> {
+        let withdrawn = self.ledger.withdraw_unstarted_revive(lease)?;
+        if withdrawn {
+            self.refresh_run_status(&lease.run_id)?;
         }
-        self.inspect_worker(worker_id)
+        Ok(withdrawn)
     }
 
     pub fn restart_worker(&self, worker_id: &str) -> Result<FleetRestartReport> {
@@ -3560,7 +3580,7 @@ mod tests {
         assert!(manager.schedule_run(&report.run_id, 1).is_err());
         assert!(manager.resume_run(&report.run_id).is_err());
         assert!(manager.restart_worker(&report.worker_ids[0]).is_err());
-        assert!(manager.revive_native_worker(&report.worker_ids[0]).is_err());
+        assert!(manager.begin_native_revive(&report.worker_ids[0]).is_err());
         assert_eq!(std::fs::read(manager.ledger_path())?, before);
         let status = manager.run_status(&report.run_id)?;
         assert_eq!(status.queued, 1);

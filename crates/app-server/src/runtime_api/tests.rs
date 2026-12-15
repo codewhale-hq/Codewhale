@@ -34110,6 +34110,142 @@ async fn fleet_native_worker_revive_keeps_ids_restores_ledger_and_refuses_retire
 }
 
 #[tokio::test]
+async fn fleet_revive_that_cannot_start_keeps_the_finished_result() -> Result<()> {
+    use codewhale_engine::fleet::ledger::{FleetLedger, FleetTaskLedgerStatus};
+    use codewhale_engine::llm_client::mock::{MockLlmClient, canned};
+
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("workspace");
+    codewhale_engine::test_support::trust_workspace(&workspace);
+    let Some((addr, threads, handle)) = spawn_test_server_with_root_token_mobile_workspace(
+        root.path().to_owned(),
+        root.path().join("sessions"),
+        None,
+        false,
+        workspace.clone(),
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    threads.set_test_model_client(Arc::new(MockLlmClient::new(vec![
+        canned::simple_text_turn("worker finished turn"),
+        canned::simple_text_turn("worker revived turn"),
+    ])));
+
+    let client = codewhale_release::tls::reqwest_client();
+    let url = |path: &str| format!("http://{addr}{path}");
+    let created: Value = client
+        .post(url("/v1/fleet/runs"))
+        .json(&json!({
+            "name": "Revive Refusal Mission",
+            "target": "this_computer",
+            "roles": [{"name": "reviewer"}],
+            "workflow": {
+                "id": "review",
+                "kind": "parallel",
+                "tasks": [{
+                    "id": "review-1",
+                    "name": "Review 1",
+                    "instructions": "Review the fixture",
+                    "worker": {"role": "reviewer"}
+                }]
+            }
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let run_id = created["run"]["id"].as_str().context("run id")?.to_string();
+    client
+        .post(url(&format!("/v1/fleet/runs/{run_id}/start")))
+        .send()
+        .await?
+        .error_for_status()?;
+
+    let receipt_url = url(&format!("/v1/fleet/runs/{run_id}/receipts/review-1"));
+    let deadline = tokio::time::Instant::now() + ci_scaled(Duration::from_secs(20));
+    let finished: Value = loop {
+        let response = client.get(&receipt_url).send().await?;
+        if response.status().is_success() {
+            break response.json().await?;
+        }
+        let body = response.text().await?;
+        anyhow::ensure!(
+            tokio::time::Instant::now() < deadline,
+            "the worker never finished: {body}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let run_loop = fs::File::open(
+        workspace
+            .join(".codewhale")
+            .join("fleet")
+            .join(format!("manager-{run_id}.lock")),
+    )?;
+    while !codewhale_util::lock::try_lock_file_exclusive(&run_loop)? {
+        anyhow::ensure!(
+            tokio::time::Instant::now() < deadline,
+            "the run loop never exited"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    drop(run_loop);
+
+    let worker_id = finished["worker_id"]
+        .as_str()
+        .context("worker id")?
+        .to_string();
+    let revive_url = url(&format!("/v1/fleet/workers/{worker_id}/revive"));
+    let ledger = FleetLedger::open(&workspace)?;
+    let before = ledger.rebuild_state()?;
+    let run = before.runs.get(&run_id).context("finished run")?;
+    let mut detached = run.clone();
+    detached.coordinator_thread_id = Some("thr_replaced".to_string());
+    ledger.create_run(&detached)?;
+    let refused = client
+        .post(&revive_url)
+        .json(&json!({ "prompt": "Continue from checkpoint" }))
+        .send()
+        .await?;
+    assert!(!refused.status().is_success(), "{}", refused.text().await?);
+    ledger.create_run(run)?;
+
+    let after: Value = client
+        .get(&receipt_url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(after, finished);
+    let state = ledger.rebuild_state()?;
+    let key = format!("{run_id}:review-1");
+    let (task, earlier) = (&state.tasks[&key], &before.tasks[&key]);
+    assert_ne!(task.status, FleetTaskLedgerStatus::Leased);
+    assert_eq!(task.status, earlier.status);
+    assert_eq!(task.entry.attempts, earlier.entry.attempts);
+    assert_eq!(task.leased_at, earlier.leased_at);
+    assert_eq!(task.completed_at, earlier.completed_at);
+    assert_eq!(
+        state.run_status_overrides.get(&run_id),
+        before.run_status_overrides.get(&run_id)
+    );
+
+    let revived = client
+        .post(&revive_url)
+        .json(&json!({ "prompt": "Continue from checkpoint" }))
+        .send()
+        .await?;
+    let status = revived.status();
+    assert!(status.is_success(), "{}", revived.text().await?);
+
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn fleet_native_worker_idle_mail_auto_wakes_once_and_reads_never_wake() -> Result<()> {
     let root = tempfile::tempdir()?;
     let workspace = root.path().join("workspace");

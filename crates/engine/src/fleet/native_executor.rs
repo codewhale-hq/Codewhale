@@ -885,7 +885,8 @@ mod tests {
             crate::fleet::ledger::FleetTaskLedgerStatus::Cancelled
         );
 
-        let revived = manager.revive_native_worker("w-1")?;
+        let lease = manager.begin_native_revive("w-1")?;
+        let revived = manager.confirm_native_revive(&lease)?;
         assert_eq!(revived.worker_id, "w-1");
         assert_eq!(
             revived.status,

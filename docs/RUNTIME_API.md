@@ -4474,7 +4474,8 @@ Fleet helpers cover this HTTP surface:
 `reviveWorker` resumes a stopped, failed, or interrupted native Fleet worker from
 its saved checkpoint while keeping `worker_id` and `runtime_thread_id` unchanged
 and recording `"continued from checkpoint"` as the turn input source; retired or
-unprovable workers return `409 Conflict`. `PATCH /v1/fleet/workers/{worker_id}`
+unprovable workers return `409 Conflict`. If the turn cannot start, the worker
+keeps its earlier result and attempt number. `PATCH /v1/fleet/workers/{worker_id}`
 (capability `fleet_worker_model_hotswitch`) validates `WorkerModelPool` and
 model/route preflight before saving, defers mid-turn switches to the next turn
 boundary, emits `thread.model_changed`, and refuses external/remote workers.

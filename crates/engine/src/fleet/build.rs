@@ -582,6 +582,73 @@ mod tests {
     }
 
     #[test]
+    fn an_unstarted_revive_gives_back_the_result_and_the_same_build() -> Result<()> {
+        let dir = project("pass", true, 1)?;
+        let root = dir.path();
+        record_completion(root, "demo")?;
+        let before = prepare(root, "demo")?;
+        let run = FleetRunId::from("demo");
+        let manager = crate::fleet::manager::FleetManager::open(root)?;
+
+        let lease = manager.begin_native_revive("page")?;
+        assert_eq!(lease.attempt, 2);
+        assert!(manager.rebuild_state()?.task_result(&run, "page").is_none());
+        assert!(prepare(root, "demo").is_err());
+        assert!(manager.withdraw_native_revive(&lease)?);
+        assert!(!manager.withdraw_native_revive(&lease)?);
+
+        let ledger = FleetLedger::open(root)?;
+        for compacted in [false, true] {
+            if compacted {
+                ledger.compact()?;
+            }
+            let state = ledger.rebuild_state()?;
+            let result = state
+                .task_result(&run, "page")
+                .context("the earlier result is current again")?;
+            assert_eq!(result.attempt, Some(1));
+            let after = prepare(root, "demo")?;
+            assert_eq!(after.id, before.id);
+            assert_eq!(after.source, "completion");
+        }
+
+        fs::write(root.join("app.js"), "two")?;
+        let again = manager.begin_native_revive("page")?;
+        assert!(manager.withdraw_native_revive(&again)?);
+        assert_eq!(prepare(root, "demo")?.source, "edited");
+        Ok(())
+    }
+
+    #[test]
+    fn a_stop_a_started_turn_or_another_revive_is_never_withdrawn() -> Result<()> {
+        for stopped in [true, false] {
+            let dir = project("pass", true, 1)?;
+            let manager = crate::fleet::manager::FleetManager::open(dir.path())?;
+            let lease = manager.begin_native_revive("page")?;
+            let expected = if stopped {
+                manager.interrupt_worker("page")?;
+                FleetTaskLedgerStatus::Cancelled
+            } else {
+                manager.confirm_native_revive(&lease)?;
+                FleetTaskLedgerStatus::Leased
+            };
+            assert!(!manager.withdraw_native_revive(&lease)?);
+            let state = manager.rebuild_state()?;
+            assert_eq!(state.tasks["demo:page"].status, expected);
+            assert_eq!(state.tasks["demo:page"].entry.attempts, 2);
+        }
+
+        let dir = project("pass", true, 1)?;
+        let manager = crate::fleet::manager::FleetManager::open(dir.path())?;
+        let first = manager.begin_native_revive("page")?;
+        let second = manager.begin_native_revive("page")?;
+        assert_eq!(second.attempt, first.attempt);
+        assert!(!manager.withdraw_native_revive(&second)?);
+        assert!(manager.withdraw_native_revive(&first)?);
+        Ok(())
+    }
+
+    #[test]
     fn combines_local_folders_and_marks_unchecked_tasks() -> Result<()> {
         let dir = project("partial", false, 1)?;
         let root = dir.path();

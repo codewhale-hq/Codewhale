@@ -288,6 +288,25 @@ impl RuntimeThreadManager {
         .map(|(turn, _)| turn)
     }
 
+    pub async fn fleet_attempt_has_active_turn(
+        &self,
+        thread_id: &str,
+        task_id: &str,
+        attempt: u32,
+    ) -> bool {
+        let active = self.active.lock().await;
+        active
+            .engines
+            .get(thread_id)
+            .is_some_and(|state| state.active_turn.is_some())
+            && active
+                .fleet_assignments
+                .get(thread_id)
+                .is_some_and(|assignment| {
+                    assignment.attempt.task_id == task_id && assignment.attempt.attempt == attempt
+                })
+    }
+
     pub(super) async fn derive_native_worker_for_source(
         &self,
         thread_id: &str,

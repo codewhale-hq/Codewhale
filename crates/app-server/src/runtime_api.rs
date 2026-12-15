@@ -6827,61 +6827,85 @@ async fn revive_fleet_worker(
         .runtime_threads
         .ensure_checkpoint_continuable(&thread_id)
         .await
-        .map_err(|err| {
-            if err.is::<codewhale_engine::runtime_threads::manager::CheckpointThreadRetiredError>()
-            {
-                ApiError::conflict(err.to_string()).with_code("worker_retired")
-            } else if err
-                .is::<codewhale_engine::runtime_threads::manager::CheckpointWorkerUnprovableError>()
-            {
-                ApiError::conflict(err.to_string()).with_code("worker_unprovable")
-            } else {
-                map_thread_err(err)
+        .map_err(map_fleet_revive_err)?;
+    tokio::spawn(async move {
+        let revive_state = state.clone();
+        let revive_worker_id = worker_id.clone();
+        let (manager, lease) = codewhale_runtime::runtime_control::owner_work(move || {
+            let manager =
+                open_fleet_manager(&revive_state).map_err(|err| anyhow::anyhow!(err.message))?;
+            let lease = manager.begin_native_revive(&revive_worker_id)?;
+            Ok((manager, lease))
+        })
+        .await
+        .map_err(|err| ApiError::conflict(err.to_string()).with_code("worker_unprovable"))?;
+        let started = state
+            .runtime_threads
+            .continue_thread_from_checkpoint(
+                &thread_id,
+                codewhale_engine::runtime_threads::manager::StartTurnRequest {
+                    prompt,
+                    ..Default::default()
+                },
+            )
+            .await;
+        let turn = match started {
+            Ok(turn) => turn,
+            Err(err) => {
+                if !state
+                    .runtime_threads
+                    .fleet_attempt_has_active_turn(&thread_id, &lease.task_id, lease.attempt)
+                    .await
+                    && let Err(error) = codewhale_runtime::runtime_control::owner_work(move || {
+                        manager.withdraw_native_revive(&lease)
+                    })
+                    .await
+                {
+                    tracing::error!(
+                        %worker_id,
+                        %error,
+                        "Fleet revive did not start and its earlier result could not be restored"
+                    );
+                }
+                return Err(map_fleet_revive_err(err));
             }
-        })?;
-    let revive_state = state.clone();
-    let revive_worker_id = worker_id.clone();
-    let (inspection, ledger_state) = codewhale_runtime::runtime_control::owner_work(move || {
-        let manager =
-            open_fleet_manager(&revive_state).map_err(|err| anyhow::anyhow!(err.message))?;
-        let inspection = manager.revive_native_worker(&revive_worker_id)?;
-        let ledger_state = manager.rebuild_state().ok();
-        Ok::<_, anyhow::Error>((inspection, ledger_state))
-    })
-    .await
-    .map_err(|err| ApiError::conflict(err.to_string()).with_code("worker_unprovable"))?;
-    let turn = state
-        .runtime_threads
-        .continue_thread_from_checkpoint(
-            &thread_id,
-            codewhale_engine::runtime_threads::manager::StartTurnRequest {
-                prompt,
-                ..Default::default()
-            },
-        )
+        };
+        let (inspection, ledger_state) = codewhale_runtime::runtime_control::owner_work(move || {
+            let inspection = manager.confirm_native_revive(&lease)?;
+            let ledger_state = manager.rebuild_state().ok();
+            Ok((inspection, ledger_state))
+        })
         .await
         .map_err(|err| {
-            if err.is::<codewhale_engine::runtime_threads::manager::CheckpointThreadRetiredError>()
-            {
-                ApiError::conflict(err.to_string()).with_code("worker_retired")
-            } else if err
-                .is::<codewhale_engine::runtime_threads::manager::CheckpointWorkerUnprovableError>()
-            {
-                ApiError::conflict(err.to_string()).with_code("worker_unprovable")
-            } else {
-                map_thread_err(err)
-            }
+            ApiError::internal(format!(
+                "Fleet worker '{worker_id}' started a turn, but its status could not be saved: {err}"
+            ))
         })?;
-    let worker = fleet_worker_json(&inspection, ledger_state.as_ref());
-    Ok(Json(json!({
-        "action": "revive",
-        "worker_id": worker_id,
-        "thread_id": thread_id,
-        "runtime_thread_id": thread_id,
-        "input_source": turn.input_source,
-        "turn": turn,
-        "worker": worker,
-    })))
+        let worker = fleet_worker_json(&inspection, ledger_state.as_ref());
+        Ok::<_, ApiError>(Json(json!({
+            "action": "revive",
+            "worker_id": worker_id,
+            "thread_id": thread_id,
+            "runtime_thread_id": thread_id,
+            "input_source": turn.input_source,
+            "turn": turn,
+            "worker": worker,
+        })))
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("Fleet worker revive task failed: {error}")))?
+}
+
+fn map_fleet_revive_err(err: anyhow::Error) -> ApiError {
+    if err.is::<codewhale_engine::runtime_threads::manager::CheckpointThreadRetiredError>() {
+        ApiError::conflict(err.to_string()).with_code("worker_retired")
+    } else if err
+        .is::<codewhale_engine::runtime_threads::manager::CheckpointWorkerUnprovableError>()
+    {
+        ApiError::conflict(err.to_string()).with_code("worker_unprovable")
+    } else {
+        map_thread_err(err)
+    }
 }
 
 async fn patch_fleet_worker(

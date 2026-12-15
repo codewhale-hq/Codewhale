@@ -137,6 +137,8 @@ pub enum FleetLedgerRecord {
         timestamp: String,
         #[serde(default = "default_terminal_task_status")]
         status: FleetTaskLedgerStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        restored: Option<FleetRestoredAttempt>,
     },
     /// Exact owner lifecycle high-water mark retained across compaction. Raw
     /// lifecycle records remain the normal source; this checkpoint prevents a
@@ -320,6 +322,24 @@ pub enum FleetTaskLedgerStatus {
 
 fn default_terminal_task_status() -> FleetTaskLedgerStatus {
     FleetTaskLedgerStatus::Completed
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FleetRestoredAttempt {
+    pub attempts: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leased_at: Option<String>,
+}
+
+#[must_use]
+#[derive(Debug, Clone)]
+pub struct FleetReviveLease {
+    pub run_id: FleetRunId,
+    pub task_id: String,
+    pub worker_id: String,
+    pub attempt: u32,
+    latest_seq: u64,
+    previous: Option<FleetTaskState>,
 }
 
 #[derive(Debug, Clone)]
@@ -645,45 +665,88 @@ impl FleetLedger {
         task_id: &str,
         worker_id: &str,
         timestamp: &str,
-    ) -> Result<bool> {
+    ) -> Result<Option<FleetReviveLease>> {
         self.with_write_lock(|| {
             let state = self.rebuild_state_unlocked()?;
             if state.workers.get(worker_id) == Some(&FleetWorkerStatus::Retired) {
-                return Ok(false);
+                return Ok(None);
             }
-            let key = task_key(&run_id.0, task_id);
-            let Some(task) = state.tasks.get(&key) else {
-                return Ok(false);
+            let Some(task) = state.tasks.get(&task_key(&run_id.0, task_id)) else {
+                return Ok(None);
             };
-            let mut records = Vec::with_capacity(3);
-            if task.status != FleetTaskLedgerStatus::Leased {
-                records.push(FleetLedgerRecord::TaskLeased {
+            let already_leased = match task.status {
+                FleetTaskLedgerStatus::Enqueued => return Ok(None),
+                FleetTaskLedgerStatus::Leased => true,
+                FleetTaskLedgerStatus::Completed
+                | FleetTaskLedgerStatus::Failed
+                | FleetTaskLedgerStatus::Cancelled => false,
+            };
+            if already_leased && task.leased_to.as_deref() != Some(worker_id) {
+                return Ok(None);
+            }
+            if !already_leased {
+                self.append_record_unlocked(&FleetLedgerRecord::TaskLeased {
                     run_id: run_id.clone(),
                     task_id: task_id.to_string(),
                     worker_id: worker_id.to_string(),
                     leased_at: timestamp.to_string(),
                     lease_expires_at: None,
-                });
+                })?;
             }
-            let ev_key = event_key(worker_id, &run_id.0, task_id);
-            let next_seq = state.latest_seq.get(&ev_key).copied().unwrap_or(0) + 1;
-            records.push(FleetLedgerRecord::EventAppended {
-                event: FleetWorkerEvent {
-                    seq: next_seq,
-                    run_id: run_id.clone(),
-                    worker_id: worker_id.to_string(),
-                    task_id: task_id.to_string(),
-                    timestamp: timestamp.to_string(),
-                    payload: FleetWorkerEventPayload::Running,
-                    extra: BTreeMap::new(),
-                },
-            });
-            records.push(FleetLedgerRecord::RunStatusChanged {
+            Ok(Some(FleetReviveLease {
                 run_id: run_id.clone(),
-                status: FleetRunStatus::Running,
-                timestamp: timestamp.to_string(),
-            });
-            self.append_records_unlocked(&records)?;
+                task_id: task_id.to_string(),
+                worker_id: worker_id.to_string(),
+                attempt: task
+                    .entry
+                    .attempts
+                    .saturating_add(u32::from(!already_leased)),
+                latest_seq: state
+                    .latest_seq
+                    .get(&event_key(worker_id, &run_id.0, task_id))
+                    .copied()
+                    .unwrap_or(0),
+                previous: (!already_leased).then(|| task.clone()),
+            }))
+        })
+    }
+
+    pub fn withdraw_unstarted_revive(&self, lease: &FleetReviveLease) -> Result<bool> {
+        let Some(previous) = &lease.previous else {
+            return Ok(false);
+        };
+        self.with_write_lock(|| {
+            let state = self.rebuild_state_unlocked()?;
+            let Some(task) = state.tasks.get(&task_key(&lease.run_id.0, &lease.task_id)) else {
+                return Ok(false);
+            };
+            let latest_seq = state
+                .latest_seq
+                .get(&event_key(
+                    &lease.worker_id,
+                    &lease.run_id.0,
+                    &lease.task_id,
+                ))
+                .copied()
+                .unwrap_or(0);
+            if task.status != FleetTaskLedgerStatus::Leased
+                || task.leased_to.as_deref() != Some(lease.worker_id.as_str())
+                || task.entry.attempts != lease.attempt
+                || latest_seq != lease.latest_seq
+            {
+                return Ok(false);
+            }
+            self.append_record_unlocked(&FleetLedgerRecord::TaskCompletedOrFailed {
+                run_id: lease.run_id.clone(),
+                task_id: lease.task_id.clone(),
+                worker_id: previous.leased_to.clone().unwrap_or_default(),
+                timestamp: previous.completed_at.clone().unwrap_or_default(),
+                status: previous.status,
+                restored: Some(FleetRestoredAttempt {
+                    attempts: previous.entry.attempts,
+                    leased_at: previous.leased_at.clone(),
+                }),
+            })?;
             Ok(true)
         })
     }
@@ -858,6 +921,7 @@ impl FleetLedger {
             worker_id: worker_id.unwrap_or_default().to_string(),
             timestamp: timestamp.to_string(),
             status,
+            restored: None,
         })
     }
 
@@ -902,6 +966,7 @@ impl FleetLedger {
                 worker_id: worker_id.to_string(),
                 timestamp: timestamp.to_string(),
                 status,
+                restored: None,
             })?;
             Ok(true)
         })
@@ -1579,6 +1644,7 @@ impl FleetLedger {
                     worker_id: String::new(),
                     timestamp: timestamp.to_string(),
                     status: FleetTaskLedgerStatus::Cancelled,
+                    restored: None,
                 })?;
             }
             Ok(true)
@@ -1989,6 +2055,7 @@ impl FleetLedger {
                             worker_id: task.leased_to.clone().unwrap_or_default(),
                             timestamp: task.completed_at.clone().unwrap_or_default(),
                             status: task.status,
+                            restored: None,
                         },
                     )?);
                 }
@@ -2169,6 +2236,7 @@ fn runtime_events_from_record(
             worker_id,
             timestamp,
             status,
+            ..
         } => vec![FleetRuntimeEvent {
             cursor: fleet_runtime_cursor(run_id, "task_terminal", ledger_ordinal, replay_epoch),
             event: "fleet.task.terminal".to_string(),
@@ -2609,8 +2677,15 @@ pub fn apply_record(state: &mut FleetLedgerState, record: FleetLedgerRecord) {
             worker_id,
             timestamp,
             status,
+            restored,
         } => {
             mark_task_terminal(state, &run_id, &task_id, &worker_id, &timestamp, status);
+            if let Some(restored) = restored
+                && let Some(task) = state.tasks.get_mut(&task_key(&run_id.0, &task_id))
+            {
+                task.entry.attempts = restored.attempts;
+                task.leased_at = restored.leased_at;
+            }
         }
         FleetLedgerRecord::TaskLifecycleCheckpoint {
             run_id,
