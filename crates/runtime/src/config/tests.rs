@@ -2456,12 +2456,14 @@ fn deepseek_search_provider_switch_drops_only_the_old_session_key() {
     let _lock = lock_test_env();
     let _code = EnvVarGuard::remove("CODEWHALE_SEARCH_PROVIDER");
     let _legacy = EnvVarGuard::remove("DEEPSEEK_SEARCH_PROVIDER");
-    let mut config = Config::default();
-    config.search = Some(SearchConfig {
-        provider: Some(SearchProvider::DeepSeek),
-        api_key: Some("synthetic".into()),
-        ..SearchConfig::default()
-    });
+    let mut config = Config {
+        search: Some(SearchConfig {
+            provider: Some(SearchProvider::DeepSeek),
+            api_key: Some("synthetic".into()),
+            ..SearchConfig::default()
+        }),
+        ..Config::default()
+    };
     config.set_search_provider(SearchProvider::DeepSeek);
     assert!(config.search.as_ref().unwrap().api_key.is_some());
     assert_eq!(
@@ -2513,12 +2515,14 @@ fn search_environment_pair_works_for_every_listed_provider() {
             Some(SearchProvider::Tavily),
             Some(SearchProvider::Firecrawl),
         ] {
-            let mut config = Config::default();
-            config.search = saved.map(|owner| SearchConfig {
-                provider: Some(owner),
-                api_key: Some("synthetic-saved".into()),
-                ..SearchConfig::default()
-            });
+            let mut config = Config {
+                search: saved.map(|owner| SearchConfig {
+                    provider: Some(owner),
+                    api_key: Some("synthetic-saved".into()),
+                    ..SearchConfig::default()
+                }),
+                ..Config::default()
+            };
             apply_env_overrides(&mut config, ConfigEnvironmentPolicy::Runtime);
             assert_eq!(config.search_provider(), provider, "{name}");
             assert_eq!(config.active_search_key(), Some("synthetic-env"), "{name}");
@@ -2536,11 +2540,13 @@ fn search_environment_key_is_not_handed_to_another_provider() {
     let _legacy_provider = EnvVarGuard::remove("DEEPSEEK_SEARCH_PROVIDER");
     let _legacy_key = EnvVarGuard::remove("DEEPSEEK_SEARCH_API_KEY");
     let with_saved_provider = |provider| {
-        let mut config = Config::default();
-        config.search = Some(SearchConfig {
-            provider: Some(provider),
-            ..SearchConfig::default()
-        });
+        let mut config = Config {
+            search: Some(SearchConfig {
+                provider: Some(provider),
+                ..SearchConfig::default()
+            }),
+            ..Config::default()
+        };
         apply_env_overrides(&mut config, ConfigEnvironmentPolicy::Runtime);
         config
     };
