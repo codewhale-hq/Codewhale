@@ -249,25 +249,25 @@ fn parses_cloud_command_matrix_and_rejects_inline_keys() {
             command: CloudGithubCommand::Bindings { json: false }
         })
     ));
-    assert!(matches!(
-        command(&[
-            "codewhale",
-            "account",
-            "computers",
-            "create",
-            "Trial",
-            "--computer-trial",
-            "--eu-compute-opt-in"
-        ]),
-        CloudCommand::Computers(CloudComputersArgs {
-            command: CloudComputersCommand::Create {
-                computer_trial: true,
-                eu_compute_opt_in: true,
-                ..
-            }
-        })
-    ));
-    for lone_flag in ["--computer-trial", "--eu-compute-opt-in"] {
+    for trial_flag in ["--computer-trial", "--boat-trial"] {
+        assert!(matches!(
+            command(&[
+                "codewhale",
+                "account",
+                "computers",
+                "create",
+                "Trial",
+                trial_flag,
+                "--eu-compute-opt-in"
+            ]),
+            CloudCommand::Computers(CloudComputersArgs {
+                command: CloudComputersCommand::Create {
+                    computer_trial: true,
+                    eu_compute_opt_in: true,
+                    ..
+                }
+            })
+        ));
         assert!(
             Cli::try_parse_from([
                 "codewhale",
@@ -275,7 +275,7 @@ fn parses_cloud_command_matrix_and_rejects_inline_keys() {
                 "computers",
                 "create",
                 "Trial",
-                lone_flag
+                trial_flag
             ])
             .is_err()
         );
@@ -2259,7 +2259,6 @@ fn account_computers_refuse_unsafe_ids_machine_keys_and_unconfirmed_delete() {
     assert!(client.delete_computer("id?other").is_err());
     assert!(client.create_computer("un\nsafe", false, false).is_err());
     assert!(client.create_computer("Trial", true, false).is_err());
-    assert!(client.create_computer("Trial", false, true).is_err());
     assert!(client.computer_usage("../other").is_err());
     let error = run_computers(
         CloudComputersCommand::List { json: false },
@@ -2347,6 +2346,51 @@ fn account_computers_json_preserves_server_metering_and_entitlement() {
             expected
         );
     }
+}
+
+#[test]
+fn account_computers_explicit_eu_consent_omits_legacy_trial_fields() {
+    const ID: &str = "123e4567-e89b-42d3-a456-426614174000";
+    let (secrets, _) = test_secrets();
+    AccountSessionStore::new(secrets.clone(), Some("default"), DEFAULT_API_BASE)
+        .save(auth("access-secret", "refresh-secret", "acct-123"))
+        .unwrap();
+    let transport = FakeTransport::new(vec![
+        response(
+            422,
+            json!({"code":"computer_vm_eu_opt_in_required", "message":"untrusted server text"}),
+        ),
+        response(201, json!({"computer": computer(ID, "suspended")})),
+    ]);
+    let machine = machine::MachineKeyEnv::default();
+    let mut argv = vec!["codewhale", "account", "computers", "create", "Member"];
+    let (result, _) = run_account(&argv, &machine, &secrets, &transport);
+    let error = result.unwrap_err();
+    assert!(!outcome_unknown(&error));
+    let message = error.to_string();
+    assert!(message.contains("--eu-compute-opt-in"));
+    assert!(!message.contains("untrusted server text"));
+    assert_eq!(transport.requests().len(), 1);
+
+    argv.push("--eu-compute-opt-in");
+    let (result, output) = run_account(&argv, &machine, &secrets, &transport);
+    result.unwrap();
+    assert!(output.contains("Saved Computer identity"));
+    assert!(output.contains("Workspace data region:"));
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 2);
+    for request in requests.iter() {
+        assert_eq!(request.method, HttpMethod::Post);
+        assert_eq!(request.path, "/api/computers");
+    }
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(requests[0].body.as_ref().unwrap()).unwrap(),
+        json!({"name": "Member"})
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(requests[1].body.as_ref().unwrap()).unwrap(),
+        json!({"name": "Member", "euComputeOptIn": true})
+    );
 }
 
 #[test]

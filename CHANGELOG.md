@@ -58,6 +58,7 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 
 ### Fixed
 
+- `codewhale account computers create NAME --eu-compute-opt-in` now lets members agree to EU compute without requesting a trial.
 - After an extension host restarts, the next turn waits for approved plugin tools to return before asking the model to continue.
 - OpenRouter refreshes no longer quote a flat price for models with time-based rates. Previously cached Flash 1214 rates are also withheld.
 - With no region selected, Bing and DuckDuckGo no longer default to China when a query mixes Han characters with half-width Japanese or Korean text. When a Chinese query returns no results, `web_search` can suggest alternate wording. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7791](https://github.com/codewhale-hq/Codewhale/issues/7791)).

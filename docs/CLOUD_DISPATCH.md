@@ -17,10 +17,19 @@ printf 'Review the failing checks' | codewhale dispatch
 
 Dispatch selects your only running account computer and the configured model.
 When several computers are running, use `--computer COMPUTER_ID`. List them with
-`codewhale account computers list`. Start and create operations use the account's existing
-compute allowance, consent and admission checks. To create a computer, use
-`codewhale account computers create --help` or Manage cloud computers in desktop.
-Dispatch does not allocate or start a computer implicitly.
+`codewhale account computers list`. Dispatch does not allocate or start a computer implicitly.
+
+## Create a cloud computer
+
+If you agree to run your code and files in the EU, use
+`codewhale account computers create NAME --eu-compute-opt-in`. Without the
+opt-in flag, the CLI sends no consent and the service may decline the request.
+The older `--computer-trial` option also requires explicit consent. Your account
+determines trial eligibility and usage charges.
+
+Creation saves the computer. To start it, use `codewhale account computers start COMPUTER_ID`.
+Your account's compute allowance and the service's capacity limits still apply.
+You can also manage cloud computers in Desktop.
 
 ## Continue, inspect and stop
 

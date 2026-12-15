@@ -416,11 +416,14 @@ enum CloudComputersCommand {
     /// Save a Computer identity; compute is allocated only when it starts.
     Create {
         name: String,
-        /// Try cloud compute in the EU for this Computer.
-        #[arg(long, alias = "boat-trial", requires = "eu_compute_opt_in")]
+        #[arg(
+            long,
+            alias = "boat-trial",
+            requires = "eu_compute_opt_in",
+            help = "Use the legacy trial request. Your account determines eligibility"
+        )]
         computer_trial: bool,
-        /// Confirm that trial code and files run on EU compute.
-        #[arg(long, requires = "computer_trial")]
+        #[arg(long, help = "Agree to run this computer's code and files in the EU")]
         eu_compute_opt_in: bool,
     },
     /// Show one Computer; --json includes allowance and meter data.
@@ -650,6 +653,8 @@ struct ComputerCreateRequest<'a> {
     name: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     provider: Option<&'static str>,
+    #[serde(rename = "euComputeOptIn", skip_serializing_if = "Option::is_none")]
+    eu_compute_opt_in: Option<bool>,
     #[serde(rename = "boatEuComputeOptIn", skip_serializing_if = "Option::is_none")]
     boat_eu_compute_opt_in: Option<bool>,
 }
@@ -1501,7 +1506,7 @@ impl<'a, T: CloudTransport> CloudClient<'a, T> {
         computer_trial: bool,
         eu_compute_opt_in: bool,
     ) -> Result<AccountComputer> {
-        if computer_trial != eu_compute_opt_in {
+        if computer_trial && !eu_compute_opt_in {
             bail!("A computer trial requires both --computer-trial and --eu-compute-opt-in");
         }
         let name = validate_computer_name(name)?;
@@ -1511,6 +1516,7 @@ impl<'a, T: CloudTransport> CloudClient<'a, T> {
             Some(json_body(&ComputerCreateRequest {
                 name: &name,
                 provider: computer_trial.then_some("boat"),
+                eu_compute_opt_in: (eu_compute_opt_in && !computer_trial).then_some(true),
                 boat_eu_compute_opt_in: computer_trial.then_some(true),
             })?),
         )?;
@@ -2902,7 +2908,11 @@ fn write_computer<W: Write>(out: &mut W, computer: &AccountComputer) -> Result<(
     writeln!(out, "ID: {}", computer.id)?;
     writeln!(out, "Account ID: {}", printable(&computer.owner_id))?;
     writeln!(out, "Status: {}", printable(&computer.status))?;
-    writeln!(out, "Region: {}", printable(&computer.region))?;
+    writeln!(
+        out,
+        "Workspace data region: {}",
+        printable(&computer.region)
+    )?;
     Ok(())
 }
 
@@ -3901,6 +3911,9 @@ fn is_vendor_code(code: &str) -> bool {
 
 fn neutral_error_text(code: &str) -> Option<&'static str> {
     Some(match code {
+        "computer_vm_eu_opt_in_required" => {
+            "This computer runs code and files in the EU. If you agree, add --eu-compute-opt-in to account computers create"
+        }
         "boat_task_replay_expired" | "work_task_replay_expired" => {
             "The earlier request can no longer be replayed and needs operator reconciliation"
         }
