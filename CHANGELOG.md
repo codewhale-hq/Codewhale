@@ -31,6 +31,7 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 - Approve an Agent Teams plan once. The team can handle follow-up work within its existing permissions, even after a host restart. Changing the running roster or resuming a stopped team requires your approval.
 - Preview a finished local Fleet mission with `codewhale fleet build <run-id>` or `/fleet build <run-id>`. Combine static web files from task folders, check for changes and keep the last working preview open while you edit.
 - Fleet shows the files an assignment changed on its current attempt, with separate completion and check results. Repeated failed file requests now stop with recovery guidance.
+- Fleet status separates finished work from passed, failed and missing checks. Preview errors point to the failed check, and task details list each log name once.
 - Unrecognized Fleet roles stay read-only even when the assignment lists a file editor and writable paths.
 - Fleet checks the selected project’s trust before agents can work, including when you resume a mission.
 - Fleet status names each agent’s assignment and file scope and shows whether it is starting, working, waiting or finished. A Fleet agent’s permissions are recovered from the mission record after a restart.

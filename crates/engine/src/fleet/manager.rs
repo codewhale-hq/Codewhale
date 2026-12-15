@@ -262,8 +262,29 @@ pub enum FleetControlError {
     UnknownRun { run_id: String },
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FleetCheckCounts {
+    pub passed: usize,
+    pub failed: usize,
+    pub unchecked: usize,
+}
+
+impl FleetCheckCounts {
+    pub fn record(&mut self, receipt: &FleetReceipt) {
+        if receipt.completion() != FleetCompletion::Finished {
+            return;
+        }
+        match receipt.verification() {
+            FleetVerification::Passed => self.passed += 1,
+            FleetVerification::Failed => self.failed += 1,
+            FleetVerification::Unchecked => self.unchecked += 1,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct FleetStatusSnapshot {
+    pub checks: FleetCheckCounts,
     pub runs: usize,
     pub queued: usize,
     pub running: usize,
@@ -2938,6 +2959,11 @@ impl FleetManager {
         for task in state.tasks.values() {
             if run_filter.is_some_and(|run_id| task.entry.run_id != *run_id) {
                 continue;
+            }
+            if let Some(receipt) = state.task_result(&task.entry.run_id, &task.entry.task_id) {
+                snapshot.checks.record(receipt);
+            } else if task.status == FleetTaskLedgerStatus::Completed {
+                snapshot.checks.unchecked += 1;
             }
             match task.status {
                 FleetTaskLedgerStatus::Enqueued => snapshot.queued += 1,
@@ -6038,6 +6064,10 @@ exit 0
 
         assert_eq!(status.completed, 1);
         assert_eq!(status.partial, 1);
+        assert_eq!(status.checks.unchecked, 1);
+        let lines = super::super::control::status_lines(&status);
+        assert_eq!(lines[1], "checks: passed=0 failed=0 unchecked=1");
+        assert!(!lines[0].contains("partial="));
         assert_eq!(status.failed, 0);
         let state = manager.ledger.rebuild_state().unwrap();
         let receipt = &state.receipts[&format!("{}:task-a", report.run_id.0)];
@@ -6082,6 +6112,7 @@ exit 7
 
         assert_eq!(status.completed, 0);
         assert_eq!(status.partial, 0);
+        assert_eq!(status.checks, FleetCheckCounts::default());
         assert_eq!(status.failed, 1);
         assert_eq!(status.task_failed, 1);
         let state = manager.ledger.rebuild_state().unwrap();

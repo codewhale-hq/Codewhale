@@ -264,6 +264,12 @@ fn snapshot(workspace: &Path, run_id: &str) -> Result<Build> {
                 sanitize_line(id)
             )
         })?;
+        if receipt.verification() == codewhale_protocol::fleet::FleetVerification::Failed {
+            bail!(
+                "{} failed its check. Review the result in Fleet checks before retrying this assignment",
+                sanitize_line(id)
+            );
+        }
         ensure!(
             receipt.attempt.is_some() && receipt.failure_kind.is_none(),
             "{} has no reliable successful attempt",
@@ -613,6 +619,19 @@ mod tests {
             let dir = project(result, scored, attempt)?;
             assert!(prepare(dir.path(), "demo").is_err(), "{result}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn failed_check_points_to_the_assignment_before_preview() -> Result<()> {
+        let dir = project("fail", true, 1)?;
+        let ledger = FleetLedger::open(dir.path())?;
+        let mut receipt = ledger.rebuild_state()?.receipts["demo:page"].clone();
+        receipt.failure_kind = Some(codewhale_protocol::fleet::FleetTaskFailureKind::Verifier);
+        ledger.record_receipt(receipt)?;
+        let error = prepare(dir.path(), "demo").err().unwrap().to_string();
+        assert!(error.contains("page failed its check"), "{error}");
+        assert!(error.contains("Fleet checks"), "{error}");
         Ok(())
     }
 
