@@ -8714,7 +8714,6 @@ async fn whale_name_and_colour_survive_a_restart_and_follow_another_writer() {
         settings.set("whale_color", "#0a141e")
     })
     .unwrap();
-    restored.pet_watch.detach_for_test();
     restored.pet_watch.enabled = true;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let mut now = std::time::Instant::now() + std::time::Duration::from_secs(3);

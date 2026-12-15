@@ -109,7 +109,7 @@ owner = "crates/engine/src/core/engine/tool_catalog.rs"
 [[feature]]
 id = "subagents"
 name = "Sub-agents"
-summary = "Delegates work to child agents with separate budgets, suggests file tools after read-only shell refusals and reports child outcomes to Whale homes."
+summary = "Child agents have their own budgets, get file-tool hints after read-only shell refusals and report back to Whale homes."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 since = "0.1.0"
@@ -411,7 +411,7 @@ owner = "crates/tui/src/commands/traits.rs"
 [[feature]]
 id = "fleet"
 name = "Fleet"
-summary = "Coordinate workers in Fleet mode, review changes and check results for current attempts, watch progress, and preview local web builds."
+summary = "Coordinate workers in Fleet mode, review changes and check results, watch progress, and preview local web builds."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/FLEET.md"
@@ -660,7 +660,7 @@ owner = "crates/lsp/src"
 [[feature]]
 id = "runtime-api"
 name = "Runtime API"
-summary = "Local API with replay-safe threads, child outcomes, pull request references, events, approvals, trust, leases, Fleet route receipts, revision checks and sockets."
+summary = "Local API: replay-safe threads, events, approvals, trust, leases, child outcomes, PR links, Fleet receipts, sockets."
 status = "stable"
 surfaces = { api = "stable" }
 docs = "docs/RUNTIME_API.md"
@@ -669,7 +669,7 @@ owner = "crates/app-server/src/runtime_api.rs"
 [[feature]]
 id = "runtime-watch-events"
 name = "Attested watch events"
-summary = "Watch turns require the master bearer and retain typed non-person provenance, exact event replay and read-only operation recovery."
+summary = "Watch turns need the master bearer and keep typed non-person provenance, exact replay and read-only recovery."
 status = "experimental"
 surfaces = { api = "preview" }
 since = "0.10.3"

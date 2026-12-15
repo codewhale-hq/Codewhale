@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "3add3d8d7457139bf67b15c5a8e3f59de1f00420aae0a18ba21e81ddaddf5d91"
+    "sha256": "65d20845caadc328b7e4b5a2392c505e585634f155778b73b83ee97456351bc5"
   },
   "features": [
     {
@@ -99,7 +99,7 @@
     {
       "id": "subagents",
       "name": "Sub-agents",
-      "summary": "Delegates work to child agents with separate budgets, suggests file tools after read-only shell refusals and reports child outcomes to Whale homes.",
+      "summary": "Child agents have their own budgets, get file-tool hints after read-only shell refusals and report back to Whale homes.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -500,7 +500,7 @@
     {
       "id": "fleet",
       "name": "Fleet",
-      "summary": "Coordinate workers in Fleet mode, review changes and check results for current attempts, watch progress, and preview local web builds.",
+      "summary": "Coordinate workers in Fleet mode, review changes and check results, watch progress, and preview local web builds.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -868,7 +868,7 @@
     {
       "id": "runtime-api",
       "name": "Runtime API",
-      "summary": "Local API with replay-safe threads, child outcomes, pull request references, events, approvals, trust, leases, Fleet route receipts, revision checks and sockets.",
+      "summary": "Local API: replay-safe threads, events, approvals, trust, leases, child outcomes, PR links, Fleet receipts, sockets.",
       "status": "stable",
       "surfaces": {
         "api": "stable"
@@ -881,7 +881,7 @@
     {
       "id": "runtime-watch-events",
       "name": "Attested watch events",
-      "summary": "Watch turns require the master bearer and retain typed non-person provenance, exact event replay and read-only operation recovery.",
+      "summary": "Watch turns need the master bearer and keep typed non-person provenance, exact replay and read-only recovery.",
       "status": "experimental",
       "surfaces": {
         "api": "preview"

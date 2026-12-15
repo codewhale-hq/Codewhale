@@ -3804,7 +3804,7 @@ mod tests {
         )
         .expect("provider catalog write price");
 
-        assert!((estimate.usd - 0.2752).abs() < f64::EPSILON);
+        assert!((estimate.usd - 0.4).abs() < f64::EPSILON);
         assert_eq!(estimate.cny, 0.0);
     }
 

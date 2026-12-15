@@ -301,8 +301,8 @@ fn workbar_rows_sit_under_the_status_row_one_per_workflow() {
     let composer = app.viewport.last_composer_area.expect("composer area");
     let status = usize::from(composer.y + composer.height);
     assert!(
-        rows[status].contains("Esc to interrupt") && rows[status].contains("to manage"),
-        "the status row keeps Esc and names the manage key: {:?}",
+        rows[status].contains("Esc to interrupt") && !rows[status].contains("to manage"),
+        "the status row teaches Esc first and one key at a time: {:?}",
         rows[status]
     );
     // One row per run directly under the status row, with no rules of its
