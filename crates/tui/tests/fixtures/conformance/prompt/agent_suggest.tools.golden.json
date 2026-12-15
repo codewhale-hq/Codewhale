@@ -108,6 +108,10 @@
     "input_schema": {
       "additionalProperties": false,
       "properties": {
+        "dry_run": {
+          "description": "Preview the change as a diff without writing; reports the current content_hash.",
+          "type": "boolean"
+        },
         "edits": {
           "description": "One or more disjoint replacements, all matched against the original file.",
           "items": {
@@ -129,6 +133,10 @@
             "type": "object"
           },
           "type": "array"
+        },
+        "expected_hash": {
+          "description": "Use content_hash from read metadata or a dry_run preview to refuse a stale write.",
+          "type": "string"
         },
         "path": {
           "description": "Path to the file to edit (relative or absolute).",
@@ -335,6 +343,10 @@
     "input_schema": {
       "additionalProperties": false,
       "properties": {
+        "column": {
+          "description": "Start character (1-based) within each line, for continuing a truncated long line.",
+          "type": "number"
+        },
         "limit": {
           "description": "Maximum lines, default 2000.",
           "type": "number"
@@ -421,6 +433,14 @@
           "description": "Content to write to the file.",
           "type": "string"
         },
+        "dry_run": {
+          "description": "Preview the change as a diff without writing; reports the current content_hash.",
+          "type": "boolean"
+        },
+        "expected_hash": {
+          "description": "Use content_hash from read metadata or a dry_run preview to refuse a stale write.",
+          "type": "string"
+        },
         "line_ending": {
           "description": "Default: preserve existing endings. Explicit lf/crlf converts CRLF and lone CR.",
           "enum": [
@@ -449,13 +469,13 @@
   {
     "type": "execute_tools_20260918",
     "name": "execute_tools",
-    "description": "Run a Python program over tools; only its return value comes back. Use it for MCP tools, tools not in your list, and dependent or batched calls. `await tools.search(query)`, `await tools.list(namespace?)` and `await tools.describe(names)` return names, signatures and summaries; `await tools.call(name, args)` or `await tools.<server>.<op>(args)` runs one (use `await gather(..., return_exceptions=True)` for independent parallel batches). Entries marked direct_only cannot run in a program: `await tools.load(names)` adds their schemas to your next step. Every nested call passes the same permission checks as a direct call; an approval pauses the program and a denial raises an exception. Results are {'content', 'metadata', 'truncated'}; when truncated is set, content is partial: page the rest with retrieve_tool_result {'ref': truncated['ref'], 'mode': 'json'}. 4 calls run at once; the return value is capped at 16 KiB.",
+    "description": "Run a Python program over tools; only its return value comes back. Each call starts fresh. Write Python statements at the top level: no wrapper function, no `const`/`let`, no braced blocks. Top-level `await` and `return` work, e.g. `found = await tools.search(\"prune_context\")` then `return found`. Use it for MCP tools, tools not in your list, and dependent or batched calls. `await tools.list()` lists names and summaries. Use `await tools.search(query)` or `await tools.describe(names)` for Python signatures. `await tools.call(name, args)` or `await tools.<server>.<op>(args)` runs one (use `await gather(..., return_exceptions=True)` for independent parallel batches). Entries marked direct_only cannot run in a program: `await tools.load(names)` adds their schemas to your next step. Every nested call passes the same permission checks as a direct call; an approval pauses the program and a denial raises an exception. Results are {'content', 'metadata', 'truncated'}; when truncated is set, content is partial: page the rest with retrieve_tool_result {'ref': truncated['ref'], 'mode': 'json'}. 4 calls run at once; the return value is capped at 16 KiB.",
     "input_schema": {
       "type": "object",
       "properties": {
         "code": {
           "type": "string",
-          "description": "Python program (top-level await and return are supported). The return value (or raised exception) becomes the result; use await tools.list/tools.search/tools.describe for discovery and await tools.call(name, args_dict) or await tools.<namespace>.<op>(args_dict) for tool calls."
+          "description": "Python statements run top to bottom (top-level await and return are supported), e.g. found = await tools.search(\"prune_context\")\nreturn found. The return value (or raised exception) becomes the result; use await tools.list/tools.search/tools.describe for discovery and await tools.call(name, args_dict) or await tools.<namespace>.<op>(args_dict) for tool calls."
         }
       },
       "required": [
