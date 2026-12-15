@@ -2935,6 +2935,9 @@ async fn apply_command_result_inner(
                 if app.view_stack.top_kind() != Some(ModalKind::ModelPicker) {
                     app.clear_input();
                     app.paste_burst.clear_after_explicit_paste();
+                    let progress = format!("{}…", app.tr(MessageId::PickerActionModels));
+                    app.push_status_toast(progress, StatusToastLevel::Info, Some(900));
+                    draw_app_frame_inner(terminal, app, config, FrameRepaint::Diff)?;
                     crate::tui::external_agent::start_external_agent_discovery(app);
                     app.view_stack
                         .push(crate::tui::model_picker::ModelPickerView::new(app, config));

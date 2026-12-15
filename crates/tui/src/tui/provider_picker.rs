@@ -1245,17 +1245,30 @@ impl ProviderDashboardRow {
                 palette::STATUS_ERROR,
             )
         } else if matches!(
-            self.credential_state,
-            CredentialState::Saved
-                | CredentialState::ImportedToken
-                | CredentialState::NoAuth
-                | CredentialState::Local
-                | CredentialState::Legacy
+            self.readiness,
+            ResolvedProviderReadiness::SavedUnchecked
+                | ResolvedProviderReadiness::ImportedTokenUnchecked
+        ) {
+            (
+                codewhale_tui_kit::glyphs::AVAILABLE,
+                MessageId::ConfigFactSaved,
+                palette::TEXT_MUTED,
+            )
+        } else if matches!(
+            self.readiness,
+            ResolvedProviderReadiness::Ready
+                | ResolvedProviderReadiness::ConnectionCheckedModelUnchecked
         ) {
             (
                 codewhale_tui_kit::glyphs::CURRENT,
                 MessageId::ExtensionsStateConnected,
                 palette::STATUS_SUCCESS,
+            )
+        } else if self.is_configured {
+            (
+                codewhale_tui_kit::glyphs::AVAILABLE,
+                MessageId::ProviderTabConfigured,
+                palette::TEXT_MUTED,
             )
         } else {
             (
@@ -3611,7 +3624,16 @@ impl ProviderPickerView {
                 stacked: false,
             }
         } else {
-            ListDetailLayout::split(content, 34)
+            let mut panes = ListDetailLayout::split(content, 34);
+            if !panes.stacked {
+                let extra = (content.width / 2)
+                    .saturating_sub(panes.list.width)
+                    .min(panes.detail.width.saturating_sub(42));
+                panes.list.width += extra;
+                panes.detail.x += extra;
+                panes.detail.width -= extra;
+            }
+            panes
         };
 
         enum DisplayRow<'a> {
@@ -3743,6 +3765,7 @@ impl ProviderPickerView {
                     let is_hovered = self.hovered_list_idx == Some(*idx);
                     let label_style = if is_selected {
                         menu_style::selected_row_style_with_fg(palette::SELECTION_TEXT)
+                            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
                     } else if is_hovered {
                         menu_style::hovered_row_style().fg(palette::TEXT_PRIMARY)
                     } else {
@@ -3787,7 +3810,17 @@ impl ProviderPickerView {
                     } else {
                         Style::default().fg(palette::STATUS_WARNING)
                     };
-                    let full_hint = row.list_row_hint(self.view);
+                    let full_hint = if self.view == ProviderListView::Catalog
+                        && !self.onboarding_mode
+                        && !is_selected
+                        && !is_hovered
+                        && !row.is_active
+                        && matches!(row.readiness, ResolvedProviderReadiness::MissingKey)
+                    {
+                        String::new()
+                    } else {
+                        row.list_row_hint(self.view)
+                    };
                     let unpadded_prefix = format!(" {arrow} {badge_glyph} {}  ", row.display_name);
                     let spare = usize::from(list_area.width).saturating_sub(
                         codewhale_tui_kit::ui_text::text_display_width(&unpadded_prefix)
@@ -7710,6 +7743,9 @@ api_key = "fixture-moonshot-key"
             configured_row.readiness,
             ResolvedProviderReadiness::SavedUnchecked
         );
+        let mut inactive = configured_row.clone();
+        inactive.is_active = false;
+        assert_eq!(inactive.connection_badge().1, MessageId::ConfigFactSaved);
 
         let mut invalid = configured;
         invalid
