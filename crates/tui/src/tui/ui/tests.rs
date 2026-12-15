@@ -9975,7 +9975,6 @@ fn same_session_persisted_draft_restores_exact_composer_text() {
     let state = OfflineQueueState {
         session_id: Some("session-with-draft".to_string()),
         draft: Some(QueuedSessionMessage {
-            submit_original_sha256: None,
             display: "real unsent draft\nwith a second line".to_string(),
             skill_instruction: Some("review this draft".to_string()),
             fleet_coordination: false,
@@ -14313,7 +14312,8 @@ printf '%s\n' '{"text":"off-loop replacement"}'
     assert!(matches!(
         &app.api_messages[0].content[0],
         ContentBlock::Text { text, .. }
-            if text.starts_with("[Runtime notice") && text.ends_with("\n\noff-loop replacement")
+            if codewhale_models::turn_classify::submit_rewrite_text(text)
+                == Some("off-loop replacement")
     ));
 }
 
@@ -14683,7 +14683,6 @@ async fn live_steer_crosses_message_submit_transform_exactly_once() {
     let mut rewritten = QueuedMessage::new("original steer".to_string(), None);
     rewritten.apply_submit_rewrite("transformed steer".to_string());
     let framed = frame_submit_rewrite(&rewritten, "transformed steer".to_string());
-    assert!(framed.contains(&codewhale_runtime::hashing::sha256_hex("original steer")));
     assert!(!framed.contains("original steer"));
     assert_eq!(
         engine.rx_steer.recv().await.as_deref(),
@@ -14727,6 +14726,7 @@ async fn live_steer_crosses_message_submit_transform_exactly_once() {
         Some(HistoryCell::System { content })
             if content.starts_with(SUBMIT_REWRITE_NOTICE) && content.ends_with("\ntransformed steer")
     ));
+    assert_eq!(super::backtrack_api_cut_index(&app, 0), Some(0));
 }
 
 /// `turn_loop` commits a steer as `pending.commit().trim()`. The UI used to
@@ -15852,8 +15852,10 @@ printf '%s\n' '{"text":"after timeout"}'
     );
     match engine.rx_op.recv().await.expect("send message op") {
         codewhale_engine::core::ops::Op::SendMessage(TurnSpec { content, .. }) => {
-            assert!(content.starts_with("[Runtime notice"), "{content}");
-            assert!(content.ends_with("\n\nafter timeout"), "{content}");
+            assert_eq!(
+                codewhale_models::turn_classify::submit_rewrite_text(&content),
+                Some("after timeout")
+            );
         }
         other => panic!("expected SendMessage, got {other:?}"),
     }
@@ -15897,8 +15899,10 @@ printf '%s\n' '{"text":"after soft failure"}'
         && notice.level == StatusToastLevel::Warning));
     match engine.rx_op.recv().await.expect("send message op") {
         codewhale_engine::core::ops::Op::SendMessage(TurnSpec { content, .. }) => {
-            assert!(content.starts_with("[Runtime notice"), "{content}");
-            assert!(content.ends_with("\n\nafter soft failure"), "{content}");
+            assert_eq!(
+                codewhale_models::turn_classify::submit_rewrite_text(&content),
+                Some("after soft failure")
+            );
         }
         other => panic!("expected SendMessage, got {other:?}"),
     }
@@ -15990,8 +15994,8 @@ printf '%s\n' '{"text":"[hooked] hello"}'
     let mut rewritten = QueuedMessage::new(original.to_string(), None);
     rewritten.apply_submit_rewrite("[hooked] hello".to_string());
     let framed = frame_submit_rewrite(&rewritten, "[hooked] hello".to_string());
-    assert!(framed.contains(&digest));
-    assert!(framed.ends_with("\n\n[hooked] hello"));
+    assert!(framed.starts_with("[hooked] hello\n\n[Runtime notice"));
+    assert!(!framed.contains(&digest));
     assert!(!framed.contains("sk-live-SECRET-42"));
 
     assert_eq!(app.last_submitted_prompt.as_deref(), Some("[hooked] hello"));
@@ -16017,16 +16021,96 @@ printf '%s\n' '{"text":"[hooked] hello"}'
     match engine.rx_op.recv().await.expect("send message op") {
         codewhale_engine::core::ops::Op::SendMessage(TurnSpec {
             content,
+            provenance,
             input_authorship,
             ..
         }) => {
             assert_eq!(content, framed);
+            assert_eq!(provenance, UserInputProvenance::ExternalUser);
             assert!(matches!(
                 input_authorship,
                 codewhale_engine::core::ops::TurnInputAuthorship::NotPerson
             ));
         }
         other => panic!("expected SendMessage, got {other:?}"),
+    }
+}
+
+#[cfg(not(windows))]
+#[tokio::test]
+async fn hook_rewritten_turn_undoes_one_exchange_live_and_after_resume() {
+    fn assert_undo_keeps_the_first_exchange(app: &mut App) {
+        assert_eq!(super::backtrack_api_cut_index(app, 1), Some(0));
+        assert_eq!(super::backtrack_api_cut_index(app, 0), Some(2));
+        assert!(crate::commands::undo_range_input(app, 2).is_ok());
+        let sync = crate::commands::staged_conversation_undo(app).expect("undo is available");
+        assert_eq!(sync.messages.as_slice(), &app.api_messages[..2]);
+    }
+
+    let dir = TempDir::new().expect("tempdir");
+    let command = write_message_submit_hook(
+        &dir,
+        "replace.sh",
+        r#"#!/bin/sh
+printf '%s\n' '{"text":"[hooked] second"}'
+"#,
+    );
+    let mut app = create_test_app();
+    let engine = codewhale_engine::core::engine::mock_engine_handle();
+    let config = Config::default();
+    for (typed, answer) in [("first", "kept answer"), ("second", "undone answer")] {
+        if typed == "second" {
+            configure_single_message_submit_hook(&mut app, &dir, command.clone());
+        }
+        dispatch_user_message(
+            &mut app,
+            &config,
+            &engine.handle,
+            QueuedMessage::new(typed.to_string(), None),
+        )
+        .await
+        .expect("dispatch user message");
+        app.is_loading = false;
+        app.push_api_message(text_message("assistant", answer));
+        app.add_message(HistoryCell::Assistant {
+            content: answer.to_string(),
+            streaming: false,
+        });
+    }
+    assert_eq!(app.api_messages.len(), 4);
+
+    let mut resumed = create_test_app();
+    for message in app.api_messages.iter() {
+        for cell in history_cells_from_message(message) {
+            resumed.add_message(cell);
+        }
+    }
+    resumed.set_api_messages(app.api_messages.clone());
+    assert!(
+        resumed.history.iter().any(
+            |cell| matches!(cell, HistoryCell::User { content } if content == "[hooked] second")
+        )
+    );
+    assert!(resumed.history.iter().any(
+        |cell| matches!(cell, HistoryCell::System { content } if content == SUBMIT_REWRITE_NOTICE)
+    ));
+
+    assert_undo_keeps_the_first_exchange(&mut app);
+    assert_undo_keeps_the_first_exchange(&mut resumed);
+
+    for (app, returned) in [(&mut app, "second"), (&mut resumed, "[hooked] second")] {
+        super::apply_backtrack(app, 0);
+        assert_eq!(app.input, returned);
+        let answers: Vec<&str> = app
+            .history
+            .iter()
+            .filter_map(|cell| match cell {
+                HistoryCell::Assistant { content, .. } => Some(content.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(answers, ["kept answer"]);
+        assert!(app.submit_rewrites_by_cell.is_empty());
     }
 }
 
@@ -22769,24 +22853,38 @@ fn prepare_skips_user_echo_when_history_echoed() {
 }
 
 #[test]
-fn submit_rewrite_queue_roundtrip_preserves_attribution_without_original() {
-    let mut message = QueuedMessage::new("original private text".into(), None);
-    message.apply_submit_rewrite("replacement".into());
+fn hook_rewritten_message_returns_to_the_queue_and_composer_as_typed() {
     let mut app = create_test_app();
+    let mut message = QueuedMessage::new("typed text".into(), None);
     echo_queued_user_turn(&mut app, &mut message);
-    assert!(matches!(
-        app.history.last(),
-        Some(HistoryCell::User { content }) if content == "original private text"
-    ));
-    let queued = queued_ui_to_session(&message).unwrap();
-    let bytes = serde_json::to_string(&queued).unwrap();
-    assert!(!bytes.contains("original private text"));
-    let restored = queued_session_to_ui(serde_json::from_str(&bytes).unwrap());
-    assert!(!restored.owner_input);
-    assert_eq!(
-        frame_submit_rewrite(&message, message.display.clone()),
-        frame_submit_rewrite(&restored, restored.display.clone())
-    );
+    message.apply_submit_rewrite("first replacement".into());
+    message.apply_submit_rewrite("second replacement".into());
+    assert_eq!(message.display, "second replacement");
+    assert_eq!(message.authored_text(), "typed text");
+    assert!(!message.owner_input);
+
+    restore_queued_message(&mut app, Some(0), false, message.clone());
+    let queued = app
+        .queued_messages
+        .front()
+        .expect("message is queued again");
+    assert_eq!(queued.display, "typed text");
+    assert!(queued.owner_input);
+    assert!(queued.submit_rewrite.is_none());
+    assert_eq!(queued_ui_to_session(queued).unwrap().display, "typed text");
+
+    app.restore_unsent_message(message);
+    assert_eq!(app.input, "typed text");
+
+    let mut remote = QueuedMessage::new("remote text".into(), None).without_owner_input();
+    remote.apply_submit_rewrite("remote replacement".into());
+    restore_queued_message(&mut app, Some(0), false, remote);
+    let queued = app
+        .queued_messages
+        .front()
+        .expect("remote message is queued");
+    assert_eq!(queued.display, "remote text");
+    assert!(!queued.owner_input);
 }
 
 #[test]
@@ -36470,7 +36568,6 @@ async fn offline_queue_lifecycle_preserves_edits_and_explicit_reset() {
             .save_offline_queue_state(
                 &OfflineQueueState {
                     messages: vec![QueuedSessionMessage {
-                        submit_original_sha256: None,
                         display: text.into(),
                         skill_instruction: None,
                         fleet_coordination: false,
@@ -36560,7 +36657,6 @@ async fn offline_queue_lifecycle_preserves_edits_and_explicit_reset() {
     install_offline_queue_transition(&mut contender, transition);
     contender.input = "keep this composer".into();
     contender.queue_message(queued_session_to_ui(QueuedSessionMessage {
-        submit_original_sha256: None,
         display: "keep C queue".into(),
         skill_instruction: None,
         fleet_coordination: false,

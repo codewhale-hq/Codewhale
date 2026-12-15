@@ -5034,6 +5034,20 @@ fn expanded_tool_scenario() {
 }
 
 #[test]
+fn a_rewritten_prompt_follows_the_cells_folding_removes() {
+    let mut app = App::new(test_options(false), &Config::default());
+    app.submit_rewrites_by_cell =
+        std::collections::HashMap::from([(2, "folded".to_string()), (6, "kept".to_string())]);
+
+    app.shift_history_maps_down(3);
+
+    assert_eq!(
+        app.submit_rewrites_by_cell,
+        std::collections::HashMap::from([(4, "kept".to_string())])
+    );
+}
+
+#[test]
 fn a_pinned_prompt_follows_the_cells_folding_removes() {
     let mut app = App::new(test_options(false), &Config::default());
     app.viewport.pinned_prompt_message = Some(6);

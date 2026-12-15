@@ -1083,6 +1083,7 @@ pub(crate) fn restore_queued_message(
     was_held: bool,
     message: QueuedMessage,
 ) {
+    let message = message.into_authored();
     if message.extension_command.is_some() {
         app.restore_unsent_message(message);
         return;
@@ -1104,6 +1105,7 @@ pub(crate) fn restore_queued_or_draft_message(
     recovery: DispatchRecovery,
     message: QueuedMessage,
 ) {
+    let message = message.into_authored();
     if message.extension_command.is_some() {
         app.restore_unsent_message(message);
         return;
@@ -1111,7 +1113,7 @@ pub(crate) fn restore_queued_or_draft_message(
     match recovery {
         DispatchRecovery::Draft => {
             app.stash_typed_draft_before_restore();
-            app.input = message.authored_text().to_owned();
+            app.input.clone_from(&message.display);
             app.cursor_position = app.input.chars().count();
             app.active_skill = message.skill_instruction.clone();
             app.active_skill_provenance = message.skill_provenance.clone();

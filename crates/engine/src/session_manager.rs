@@ -1098,8 +1098,6 @@ fn validate_private_regular_file(file: &fs::File, path: &Path) -> io::Result<()>
 /// Persisted queued message for offline/degraded mode.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueuedSessionMessage {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub submit_original_sha256: Option<String>,
     pub display: String,
     #[serde(default)]
     pub skill_instruction: Option<String>,

@@ -903,6 +903,7 @@ pub fn history_cells_from_message_in_workspace(
     // and saying so beats leaving a gap where a jump target used to be.
     let mut unrebuildable_answers = 0usize;
     let runtime_owned = codewhale_models::turn_classify::is_runtime_owned_user_message(msg);
+    let mut submit_rewritten = false;
 
     for (block_index, block) in msg.content.iter().enumerate() {
         match block {
@@ -936,6 +937,9 @@ pub fn history_cells_from_message_in_workspace(
                         }
                     }
                     "user" => {
+                        let recorded = codewhale_models::turn_classify::submit_rewrite_text(text);
+                        submit_rewritten |= recorded.is_some();
+                        let text = recorded.unwrap_or(text);
                         if let Some(HistoryCell::User { content }) = cells.last_mut() {
                             if !content.is_empty() {
                                 content.push('\n');
@@ -943,7 +947,7 @@ pub fn history_cells_from_message_in_workspace(
                             content.push_str(text);
                         } else {
                             cells.push(HistoryCell::User {
-                                content: text.clone(),
+                                content: text.to_string(),
                             });
                         }
                     }
@@ -1135,6 +1139,11 @@ pub fn history_cells_from_message_in_workspace(
         }
     }
 
+    if submit_rewritten {
+        cells.push(HistoryCell::System {
+            content: crate::tui::ui::SUBMIT_REWRITE_NOTICE.to_string(),
+        });
+    }
     cells.extend(
         deferred_answers
             .into_iter()

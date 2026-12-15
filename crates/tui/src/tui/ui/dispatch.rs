@@ -53,10 +53,6 @@ pub(crate) fn queued_ui_to_session(msg: &QueuedMessage) -> Result<QueuedSessionM
         "Plugin command prompts cannot be persisted as user input"
     );
     Ok(QueuedSessionMessage {
-        submit_original_sha256: msg
-            .submit_rewrite
-            .as_ref()
-            .map(|r| r.original_sha256.clone()),
         display: msg.display.clone(),
         skill_instruction: msg.skill_instruction.clone(),
         fleet_coordination: msg.fleet_coordination,
@@ -76,7 +72,7 @@ pub(crate) fn queued_session_to_ui(msg: QueuedSessionMessage) -> QueuedMessage {
         // Persistence does not carry this flag; restore may re-echo or rely on
         // pending preview. Live Queue path sets true after painting.
         history_echoed: false,
-        submit_rewrite: QueuedMessage::restored_rewrite(msg.submit_original_sha256),
+        submit_rewrite: None,
     }
 }
 
@@ -132,13 +128,12 @@ pub(crate) fn paint_user_turn_cell(
 pub(crate) const SUBMIT_REWRITE_NOTICE: &str = "A message_submit hook replaced your message.";
 
 pub(crate) fn frame_submit_rewrite(message: &QueuedMessage, content: String) -> String {
-    let Some(rewrite) = message.submit_rewrite.as_ref() else {
+    if message.submit_rewrite.is_none() {
         return content;
-    };
+    }
     format!(
-        "[Runtime notice: a configured message_submit hook replaced the user's submitted message \
-         (original sha256: {}). The text below is hook output, not the user's own words.]\n\n{content}",
-        rewrite.original_sha256
+        "{content}\n\n{}",
+        codewhale_models::turn_classify::SUBMIT_REWRITE_NOTE
     )
 }
 
@@ -1008,8 +1003,7 @@ pub(crate) fn prepare_user_dispatch(
             }
         }
     });
-    let runtime_input = extension_command || message.submit_rewrite.is_some();
-    let input_authorship = if runtime_input {
+    let input_authorship = if extension_command {
         codewhale_engine::core::ops::TurnInputAuthorship::NotPerson
     } else if let Some(plan) = message.approved_plan.as_ref() {
         codewhale_engine::core::ops::TurnInputAuthorship::ApprovedPlan(plan.clone())
@@ -1043,7 +1037,7 @@ pub(crate) fn prepare_user_dispatch(
         allowed_tools,
         hook_executor: app.runtime_services.hook_executor.clone(),
         verbosity: app.verbosity.clone(),
-        provenance: if runtime_input {
+        provenance: if extension_command {
             UserInputProvenance::Runtime
         } else {
             UserInputProvenance::ExternalUser
@@ -1470,6 +1464,7 @@ pub(crate) fn build_dispatch_success_closure(
                 app.goal.objective.as_deref(),
             ));
             let message_index = app.api_messages.len();
+            app.record_submit_rewrite(prepare.history_cell, &prepare.content);
             if prepare.message.extension_command.is_none() {
                 app.push_api_message(Message {
                     role: Role::User,
@@ -1983,15 +1978,15 @@ fn commit_prepared_steer(
     app: &mut App,
     engine_handle: &EngineHandle,
     message: QueuedMessage,
-    content: String,
+    mut content: String,
     references: Vec<ContextReference>,
     permit: SteerPermit,
 ) {
-    let mut content = frame_submit_rewrite(&message, content);
     let paused_dispatch = plan_paused_command_message(app, message.authored_text());
     if let Some(note) = paused_dispatch.note() {
         content.push_str(note);
     }
+    let content = frame_submit_rewrite(&message, content);
     // Send exactly what the engine will store. `turn_loop` commits a steer as
     // `pending.commit().trim()`, so a composer newline or an appended note
     // left the held copy differing from the record by whitespace alone --
@@ -2067,6 +2062,7 @@ pub(crate) fn settle_accepted_steers(app: &mut App) {
         app.flush_active_cell();
         let display = format!("+ {}", steer.message.authored_text());
         let history_cell = paint_user_turn_cell(app, &steer.message, display);
+        app.record_submit_rewrite(history_cell, &steer.content);
         app.record_context_references(history_cell, index, steer.references);
         app.needs_redraw = true;
     }
@@ -2104,8 +2100,11 @@ pub(crate) fn settle_unaccepted_steers_at_turn_end(app: &mut App) {
             restore_queued_message(app, Some(0), false, steer.message);
         }
     } else {
-        app.queued_messages
-            .extend(deferred.into_iter().map(|steer| steer.message));
+        app.queued_messages.extend(
+            deferred
+                .into_iter()
+                .map(|steer| steer.message.into_authored()),
+        );
     }
     app.claimed_steer_indices.clear();
     app.needs_redraw = true;

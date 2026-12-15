@@ -1820,6 +1820,7 @@ impl App {
     /// Restore unsent user input to the composer; keep command-generated prompts
     /// as receipts that require invoking their original command again.
     pub fn restore_unsent_message(&mut self, message: QueuedMessage) {
+        let message = message.into_authored();
         if let Some((command, _)) = message.extension_command.as_ref() {
             self.add_message(crate::tui::history::HistoryCell::System {
                 content: format!(

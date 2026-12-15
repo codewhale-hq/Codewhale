@@ -281,14 +281,14 @@ pub struct QueuedMessage {
 #[derive(Clone, PartialEq, Eq)]
 pub struct SubmitRewrite {
     pub original: String,
-    pub original_sha256: String,
+    pub owner_input: bool,
 }
 
 impl std::fmt::Debug for SubmitRewrite {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SubmitRewrite")
             .field("original", &"<redacted>")
-            .field("original_sha256", &self.original_sha256)
+            .field("owner_input", &self.owner_input)
             .finish()
     }
 }
@@ -418,26 +418,24 @@ impl QueuedMessage {
             .map_or(self.display.as_str(), |rewrite| rewrite.original.as_str())
     }
 
-    pub(crate) fn restored_rewrite(digest: Option<String>) -> Option<SubmitRewrite> {
-        digest.map(|hash| SubmitRewrite {
-            original: "[Original message omitted after restart]".to_string(),
-            original_sha256: if hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-                hash
-            } else {
-                "unavailable".into()
-            },
-        })
-    }
-
     pub fn apply_submit_rewrite(&mut self, replacement: String) {
         let original = std::mem::replace(&mut self.display, replacement);
+        let owner_input = std::mem::replace(&mut self.owner_input, false);
         if self.submit_rewrite.is_none() {
             self.submit_rewrite = Some(SubmitRewrite {
-                original_sha256: codewhale_runtime::hashing::sha256_hex(&original),
                 original,
+                owner_input,
             });
         }
-        self.owner_input = false;
+    }
+
+    #[must_use]
+    pub(crate) fn into_authored(mut self) -> Self {
+        if let Some(rewrite) = self.submit_rewrite.take() {
+            self.display = rewrite.original;
+            self.owner_input = rewrite.owner_input;
+        }
+        self
     }
 
     #[must_use]

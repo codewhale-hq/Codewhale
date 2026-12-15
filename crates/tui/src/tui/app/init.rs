@@ -1182,6 +1182,7 @@ impl App {
             tool_cells: HashMap::new(),
             tool_details_by_cell: HashMap::new(),
             context_references_by_cell: HashMap::new(),
+            submit_rewrites_by_cell: HashMap::new(),
             session_context_references: Vec::new(),
             active_cell: None,
             active_cell_revision: 0,

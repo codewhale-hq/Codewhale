@@ -2500,6 +2500,7 @@ pub struct App {
     /// Linked context references keyed by the visible user history cell that
     /// introduced them.
     pub context_references_by_cell: HashMap<usize, Vec<SessionContextReference>>,
+    pub(crate) submit_rewrites_by_cell: HashMap<usize, String>,
     /// Session-wide context references persisted with saved sessions.
     pub session_context_references: Vec<SessionContextReference>,
     /// In-flight tool/exec group for the current turn. Mutated in place as
@@ -5596,6 +5597,10 @@ impl App {
             .into_iter()
             .filter_map(|(idx, refs)| remap(idx).map(|idx| (idx, refs)))
             .collect();
+        self.submit_rewrites_by_cell = std::mem::take(&mut self.submit_rewrites_by_cell)
+            .into_iter()
+            .filter_map(|(idx, recorded)| remap(idx).map(|idx| (idx, recorded)))
+            .collect();
         self.rebuild_session_context_references();
         self.subagent_card_index.retain(|_, idx| match remap(*idx) {
             Some(new) => {
@@ -6213,6 +6218,7 @@ impl App {
         self.pending_thinking_translation_cells
             .retain(|_, idx| *idx < len);
         self.collapsed_cells.retain(|idx| *idx < len);
+        self.submit_rewrites_by_cell.retain(|idx, _| *idx < len);
         self.cell_folds.retain(|idx, _| *idx < len);
         self.expanded_tool_runs.retain(|idx| *idx < len);
         self.turn_work_durations.retain(|idx, _| *idx < len);
@@ -6684,6 +6690,13 @@ impl App {
             .insert(history_cell, records.clone());
         self.rebuild_session_context_references();
         self.needs_redraw = true;
+    }
+
+    pub(crate) fn record_submit_rewrite(&mut self, history_cell: usize, content: &str) {
+        if let Some(recorded) = codewhale_models::turn_classify::submit_rewrite_text(content) {
+            self.submit_rewrites_by_cell
+                .insert(history_cell, recorded.to_string());
+        }
     }
 
     pub fn sync_context_references_from_session(

@@ -4489,6 +4489,43 @@ mod tests {
     }
 
     #[test]
+    fn compaction_keeps_a_hook_rewritten_prompt_and_its_notice() {
+        let text = format!(
+            "Build a focus timer\n\n{}",
+            codewhale_models::turn_classify::SUBMIT_REWRITE_NOTE
+        );
+        let mut rewritten = msg("user", &text);
+        rewritten.content.push(ContentBlock::Text {
+            text: "<turn_meta>\nInput provenance: external_user\nInput authority: external_current_turn\n</turn_meta>".to_string(),
+            cache_control: None,
+        });
+        let history = [rewritten.clone(), msg("assistant", "Building the timer.")];
+
+        assert_eq!(
+            codewhale_models::turn_classify::classify_user_turn_prompt(&rewritten),
+            codewhale_models::turn_classify::UserTurnPromptKind::Editable,
+        );
+        assert_eq!(retained_user_messages(&history, 3_000), vec![rewritten]);
+        assert_eq!(
+            codewhale_models::turn_classify::submit_rewrite_text(&text),
+            Some("Build a focus timer")
+        );
+        assert_eq!(
+            crate::core::turn::snapshot_label_prompt_snippet(&text).as_deref(),
+            Some("Build a focus timer")
+        );
+        let saved = crate::session_manager::create_saved_session_with_mode(
+            &history,
+            "test-model",
+            std::path::Path::new("."),
+            0,
+            None,
+            None,
+        );
+        assert_eq!(saved.metadata.title, "Build a focus timer");
+    }
+
+    #[test]
     fn retained_literal_runtime_xml_remains_user_authored() {
         let runtime = crate::runtime_handoff::operate_contract_runtime_message();
         // A user may paste the exact bytes, including a metadata example, in

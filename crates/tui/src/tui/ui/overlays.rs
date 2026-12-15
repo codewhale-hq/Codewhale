@@ -663,24 +663,29 @@ pub(crate) fn update_backtrack_overlay_selection(app: &mut App, selected_idx: us
 
 pub(crate) fn backtrack_api_cut_index(app: &App, depth: usize) -> Option<usize> {
     let selected = find_user_cell_index_from_tail(app, depth)?;
-    let HistoryCell::User { content: target } = &app.history[selected] else {
-        return None;
+    let prompt_at = |index: usize| match &app.history[index] {
+        HistoryCell::User { content } => Some(
+            app.submit_rewrites_by_cell
+                .get(&index)
+                .unwrap_or(content)
+                .as_str(),
+        ),
+        _ => None,
     };
-    let same_prompt =
-        |cell: &HistoryCell| matches!(cell, HistoryCell::User { content } if content == target);
-    let earlier = app.history[..selected]
-        .iter()
-        .filter(|cell| same_prompt(cell))
+    let target = prompt_at(selected)?;
+    let earlier = (0..selected)
+        .filter(|index| prompt_at(*index) == Some(target))
         .count();
-    let later = app.history[selected + 1..]
-        .iter()
-        .filter(|cell| same_prompt(cell))
+    let later = (selected + 1..app.history.len())
+        .filter(|index| prompt_at(*index) == Some(target))
         .count();
     let mut recorded = app.api_messages.iter().enumerate().filter(|(_, message)| {
         !matches!(
             codewhale_models::turn_classify::classify_user_turn_prompt(message),
             codewhale_models::turn_classify::UserTurnPromptKind::NotPrompt
-        ) && history_cells_from_message(message).iter().any(same_prompt)
+        ) && history_cells_from_message(message)
+            .iter()
+            .any(|cell| matches!(cell, HistoryCell::User { content } if content == target))
     });
     let (cut, _) = recorded.nth(earlier)?;
     (recorded.count() == later).then_some(cut)

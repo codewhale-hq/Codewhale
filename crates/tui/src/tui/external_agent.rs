@@ -274,6 +274,7 @@ pub(crate) async fn switch_to_external_agent(
     app.suppress_stream_events_until_turn_complete = false;
     if !app.history.is_empty() {
         app.history.clear();
+        app.submit_rewrites_by_cell.clear();
         app.streaming_message_index = None;
         app.streaming_thinking_active_entry = None;
         app.current_session_id = None;
