@@ -7212,20 +7212,23 @@ fn run_model_command(
             if trimmed.is_empty() {
                 bail!("Model name cannot be empty");
             }
-            // The short names are DeepSeek's. They expand wherever a DeepSeek
-            // id is servable (DeepSeek itself and the hosts that serve its
-            // models, such as OpenRouter or Together). On a vendor that only
-            // serves its own family (OpenAI, Anthropic, ...) `pro` is that
-            // vendor's own name, so it is stored as typed.
+            // The short names are DeepSeek's, so they expand only on DeepSeek's
+            // own endpoints. Any other host names its models itself and applies
+            // its own aliases to the name as typed.
             let expanded = canonical_model_for_set(trimmed);
-            let canonical = if expanded != trimmed
-                && model_set_route(store, resolved_runtime)?.is_some_and(|(provider, base_url)| {
-                    codewhale_config::known_foreign_model_owner(provider, expanded, &base_url)
-                        .is_some()
+            let canonical = if expanded == trimmed
+                || expanded == "auto"
+                || model_set_route(store, resolved_runtime)?.is_some_and(|(provider, base_url)| {
+                    matches!(
+                        provider,
+                        ProviderKind::Deepseek | ProviderKind::DeepseekAnthropic
+                    ) && !codewhale_config::provider_preserves_custom_base_url_model(
+                        provider, &base_url,
+                    )
                 }) {
-                trimmed
-            } else {
                 expanded
+            } else {
+                trimmed
             };
             codewhale_engine::route_preferences::set(store.path(), "model", canonical)?;
             store.reload()?;
@@ -9886,21 +9889,43 @@ verbosity = "concise"
         let _config_path = ScopedEnvVar::remove("CODEWHALE_CONFIG_PATH");
         let _legacy_config_path = ScopedEnvVar::remove("DEEPSEEK_CONFIG_PATH");
         let path = home.path().join("config.toml");
-        for (provider, expected) in [
-            (ProviderKind::Openai, "pro"),
-            (ProviderKind::Anthropic, "pro"),
-            (ProviderKind::Deepseek, "deepseek-v4-pro"),
-            // Hosts that serve DeepSeek but do not resolve `pro` themselves.
-            (ProviderKind::Openrouter, "deepseek-v4-pro"),
-            (ProviderKind::Together, "deepseek-v4-pro"),
+        let dated = "deepseek-v4.1-flash-1214";
+        for (provider, base_url, typed, expected) in [
+            (ProviderKind::Openai, None, "pro", "pro"),
+            (ProviderKind::Anthropic, None, "pro", "pro"),
+            (ProviderKind::Openrouter, None, "pro", "pro"),
+            (ProviderKind::Openrouter, None, dated, dated),
+            (ProviderKind::Openrouter, None, "AUTO", "auto"),
+            (ProviderKind::Together, None, "pro", "pro"),
+            (ProviderKind::Together, None, dated, dated),
+            (ProviderKind::Deepseek, None, "pro", "deepseek-v4-pro"),
+            (ProviderKind::Deepseek, None, dated, "deepseek-flash"),
+            (
+                ProviderKind::DeepseekAnthropic,
+                None,
+                "pro",
+                "deepseek-v4-pro",
+            ),
+            (
+                ProviderKind::Deepseek,
+                Some("http://127.0.0.1:8000/v1"),
+                "pro",
+                "pro",
+            ),
         ] {
-            std::fs::write(&path, format!("provider = \"{}\"\n", provider.as_str())).unwrap();
+            let mut config = format!("provider = \"{}\"\n", provider.as_str());
+            if let Some(base_url) = base_url {
+                config.push_str(&format!(
+                    "\n[providers.deepseek]\nbase_url = \"{base_url}\"\n"
+                ));
+            }
+            std::fs::write(&path, config).unwrap();
             let mut store = ConfigStore::load(Some(path.clone())).unwrap();
             let runtime = resolved_runtime_for_test(provider, ProviderSource::Config);
             run_model_command(
                 &mut store,
                 ModelCommand::Set {
-                    model: "pro".into(),
+                    model: typed.into(),
                 },
                 None,
                 &runtime,
@@ -9916,7 +9941,22 @@ verbosity = "concise"
                     .model
                     .as_deref(),
                 Some(expected),
-                "{provider:?}"
+                "{provider:?} {typed}"
+            );
+        }
+    }
+
+    #[test]
+    fn hosts_with_deepseek_models_resolve_a_stored_short_name_themselves() {
+        for provider in [ProviderKind::Openrouter, ProviderKind::Together] {
+            let resolved = codewhale_config::route::resolve_model(provider, "pro", None).unwrap();
+            assert!(
+                resolved
+                    .wire_id
+                    .to_ascii_lowercase()
+                    .ends_with("deepseek-v4-pro"),
+                "{provider:?}: {}",
+                resolved.wire_id
             );
         }
     }
