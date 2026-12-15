@@ -628,6 +628,66 @@ async fn child_outcome_waits_for_a_readable_unarchived_home() -> Result<()> {
 }
 
 #[tokio::test]
+async fn child_started_while_archived_reports_once_after_restart_and_restore() -> Result<()> {
+    let root = test_runtime_dir();
+    let state_root = root.join("ledger");
+    std::fs::create_dir_all(&state_root)?;
+    let manager = test_manager(root.clone())?;
+    let (mut home, turn_id) = home_thread(&manager, true).await?;
+    home.archived = true;
+    manager.store.save_thread(&home)?;
+    let workers = ledger_workers(&home.workspace, &state_root);
+    let eligible = manager.thread_reports_child_outcomes(&home.id)?;
+    assert!(eligible);
+    {
+        let mut workers = workers.write().await;
+        workers.register_worker_for_session_with_origin(
+            child_spec("child_late", &home.workspace),
+            &home.id,
+            None,
+            Some(turn_id),
+        );
+        workers.settle_test_worker_for_parent_outcome(
+            "child_late",
+            eligible.then_some(home.id.as_str()),
+            AgentWorkerStatus::Running,
+            "Starting",
+        )?;
+    }
+    drop(workers);
+    let workers = ledger_workers(&home.workspace, &state_root);
+    let manager = Arc::new(manager);
+    manager.attach_subagent_manager(workers.clone()).await?;
+    assert_eq!(
+        manager
+            .reconcile_child_outcomes_for_thread(&home, workers.clone())
+            .await?,
+        0
+    );
+    assert!(outcome_items(&manager, &home.id)?.is_empty());
+    manager
+        .update_thread(
+            &home.id,
+            UpdateThreadRequest {
+                archived: Some(false),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let items = outcome_items(&manager, &home.id)?;
+    assert_eq!(items.len(), 1);
+    assert_eq!(outcome(&items[0])["state"], "interrupted");
+    let restored = manager.store.load_thread(&home.id)?;
+    assert_eq!(
+        manager
+            .reconcile_child_outcomes_for_thread(&restored, workers)
+            .await?,
+        0
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn child_interrupted_by_restart_reports_once_as_continuable() -> Result<()> {
     let root = test_runtime_dir();
     let state_root = root.join("ledger");

@@ -16,6 +16,7 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 - After `codewhale login`, choose which saved API and supported plan keys to share with cloud sessions. Press Enter to skip. Browser sign-ins stay on the device.
 - Remove a provider key from all sessions on one running computer with `codewhale dispatch --thread ID --clear-key PROVIDER`.
 - Web dialogs accept plugin questions with free text, choices and explicit skips. Tool search recognizes requests for definitions and yesterday’s sessions.
+- Restoring an archived Whale home now brings back reports from work delegated while it was archived.
 - When a delegated session ends, its Whale home shows a single report with the result and any recorded pull request. You can open the session from the report.
 
 - Agent Teams shows each teammate’s model and asks you to save pending edits before returning to chat.

@@ -280,7 +280,7 @@ impl RuntimeWorkerEventSink {
 impl RuntimeThreadManager {
     pub(crate) fn thread_reports_child_outcomes(&self, thread_id: &str) -> Result<bool> {
         match self.store.load_thread(thread_id) {
-            Ok(thread) => Ok(thread.whale_id.is_some() && !thread.archived),
+            Ok(thread) => Ok(thread.whale_id.is_some()),
             Err(error) if store_record_missing(&error) => Ok(false),
             Err(error) => Err(error),
         }
