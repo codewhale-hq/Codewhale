@@ -130,10 +130,10 @@ impl Engine {
             })
             .map(Arc::from);
         let shell = authority.allow_shell
+            && self.shell_tool_enabled()
             && self.turn_acp_shell_ceiling.unwrap_or(authority.allow_shell)
             && authority.mode != AppMode::Plan
             && self.api_config.allow_shell()
-            && self.config.features.enabled(Feature::ShellTool)
             && (!requested || backend.is_some());
         context = context.with_shell_policy(if shell {
             codewhale_agent_contract::worker_profile::ShellPolicy::Full

@@ -48,6 +48,23 @@ pub fn override_refusal_notice(tool_name: &str) -> String {
     )
 }
 
+fn disabled_tool_aliases(tool_name: &str) -> Vec<&str> {
+    let lower = tool_name.to_ascii_lowercase();
+    match lower.as_str() {
+        "read" | "read_file" => vec!["read", "read_file"],
+        "write" | "write_file" => vec!["write", "write_file"],
+        "edit" | "edit_file" => vec!["edit", "edit_file"],
+        "bash" | "exec_shell" => vec!["bash", "exec_shell"],
+        _ => {
+            let canonical = crate::conversation_modes::CREATOR_TOOL_NAMES
+                .iter()
+                .copied()
+                .find(|reserved| reserved.eq_ignore_ascii_case(tool_name));
+            canonical.map_or_else(|| vec![tool_name], |name| vec![tool_name, name])
+        }
+    }
+}
+
 impl ToolRegistry {
     /// Create a new empty registry with the given context.
     #[must_use]
@@ -526,12 +543,11 @@ impl ToolRegistry {
         for (tool_name, override_cfg) in overrides {
             match override_cfg {
                 codewhale_runtime::config::ToolOverride::Disabled => {
-                    let canonical = crate::conversation_modes::CREATOR_TOOL_NAMES
-                        .iter()
-                        .copied()
-                        .find(|reserved| reserved.eq_ignore_ascii_case(tool_name));
-                    let removed = self.remove_tool(tool_name)
-                        || canonical.is_some_and(|reserved| self.remove_tool(reserved));
+                    let names = disabled_tool_aliases(tool_name);
+                    let mut removed = false;
+                    for alias in names {
+                        removed |= self.remove_tool(alias);
+                    }
                     if removed {
                         tracing::info!("Tool '{}' disabled via config override", tool_name);
                     } else {
@@ -715,6 +731,15 @@ pub fn enforce_tool_authority(
     context: &ToolContext,
 ) -> Result<(), ToolError> {
     crate::tools::execution_envelope::enforce_tool_denial(context, name, input)?;
+    if crate::core::engine::tool_catalog::is_shell_tool_name(name)
+        && !context
+            .features
+            .enabled(codewhale_runtime::features::Feature::ShellTool)
+    {
+        return Err(ToolError::not_available(format!(
+            "Tool '{name}' is disabled by feature flag"
+        )));
+    }
     if let Some(mode) = context.acp_host {
         let canonical = codewhale_execpolicy::canonical_action::canonical_action_alias(name, input);
         if matches!(name, "bash" | "Bash" | "exec_shell") || canonical.starts_with("exec_shell") {

@@ -9174,12 +9174,20 @@ impl Engine {
             .or_else(|| self.config.runtime_services.accounting_origin.clone())
     }
 
+    pub(super) fn shell_tool_enabled(&self) -> bool {
+        self.config.features.enabled(Feature::ShellTool)
+    }
+
     fn child_tool_context(&self, mut context: ToolContext) -> ToolContext {
         if let (Some(limit), Some(live)) =
             (self.config.child_posture, context.live_posture.as_mut())
         {
             live.ceiling = Some(live.ceiling.map_or(limit, |prior| prior.capped_at(limit)));
             context.refresh_live_posture();
+        }
+        context.features = self.config.features.clone();
+        if !self.shell_tool_enabled() {
+            context.shell_policy = codewhale_agent_contract::worker_profile::ShellPolicy::None;
         }
         context
     }
@@ -9221,7 +9229,7 @@ impl Engine {
         let client = self.codewhale_client.clone()?;
         let mode = self.current_mode;
         let allow_shell = self.session.allow_shell && !matches!(mode, AppMode::Plan);
-        let shell_policy = shell_policy_for_mode(mode, allow_shell);
+        let shell_policy = shell_policy_for_mode(mode, allow_shell && self.shell_tool_enabled());
         let mut tool_context = self.build_tool_context(mode, self.session.auto_approve);
         if tool_context.accounting_origin.is_none() {
             let scope = crate::cost_status::scope_token();
@@ -9445,6 +9453,10 @@ impl Engine {
                 .with_cancel_token(self.cancel_token.clone())
                 .with_origin_turn_id(self.turn_counter.to_string());
             context.route_capabilities = route.capabilities;
+            context.features = self.config.features.clone();
+            if !self.shell_tool_enabled() {
+                context.shell_policy = codewhale_agent_contract::worker_profile::ShellPolicy::None;
+            }
             context.provider_native_search =
                 if route.capabilities.server_side_web_search.is_supported()
                     && self.config.search_native != Some(false)
