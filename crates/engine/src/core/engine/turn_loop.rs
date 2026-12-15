@@ -607,7 +607,7 @@ pub(super) fn call_forces_prompt(
     requirement: ApprovalRequirement,
 ) -> bool {
     registered_tool_forces_prompt(tool_name, requirement)
-        || crate::tools::approval_cache::computer_use_user_gate(tool_name, input).is_some()
+        || crate::tools::approval_cache::needs_person(tool_name, input)
 }
 
 /// Repo-law `ask` rules require a human decision. Ask, Accept Edits, and
@@ -3127,11 +3127,7 @@ impl Engine {
                             .as_ref()
                             .is_some_and(|gate| !gate.in_agent_scope || gate.unseen_network_fetch);
                         let forced_human_prompt = approval_force_prompt
-                            || crate::tools::approval_cache::computer_use_user_gate(
-                                &tool_name,
-                                &tool_input,
-                            )
-                            .is_some()
+                            || crate::tools::approval_cache::needs_person(&tool_name, &tool_input)
                             || creator_outside_scope
                             || extension_forces_prompt;
                         let hard_auto_review_block = audit_event
@@ -3485,8 +3481,7 @@ impl Engine {
             // Consent is an exact human decision, never a standing grant or
             // autonomous approval. Keep existing hard blocks authoritative.
             if blocked_error.is_none()
-                && crate::tools::approval_cache::computer_use_user_gate(&tool_name, &tool_input)
-                    .is_some()
+                && crate::tools::approval_cache::needs_person(&tool_name, &tool_input)
             {
                 if matches!(
                     batch_approval_mode,
@@ -3495,11 +3490,14 @@ impl Engine {
                 {
                     approval_required = true;
                     approval_force_prompt = true;
+                    if crate::tools::approval_cache::deepseek_fetch(&tool_name, &tool_input) {
+                        approval_description = "Share this exact public URL with DeepSeek for Markdown extraction. Only approve if the URL contains no private data.".into();
+                    }
                 } else {
                     approval_required = false;
                     approval_force_prompt = false;
                     blocked_error = Some(ToolError::permission_denied(format!(
-                        "Computer Use consent, scripting and registration need the user's own answer, and the current {} posture has no one to ask. Switch to Ask or Full Access to review it.",
+                        "This action needs the user's own answer, and the current {} posture has no one to ask. Switch to Ask or Full Access to review it.",
                         batch_approval_mode.permission_chip_label()
                     )));
                 }
@@ -4673,11 +4671,10 @@ impl Engine {
                                     )
                                 } else if by == crate::approval_log::ApprovalDecider::User
                                     && plan.approval_force_prompt
-                                    && crate::tools::approval_cache::computer_use_user_gate(
+                                    && crate::tools::approval_cache::needs_person(
                                         &tool_name,
                                         &tool_input,
                                     )
-                                    .is_some()
                                 {
                                     // The person just approved this exact
                                     // Computer Use call on its card: that
@@ -6508,10 +6505,26 @@ impl Engine {
                     };
 
                     let content_blocks = outcome.content_blocks;
-                    let content_blocks = content_blocks
+                    let mut content_blocks = content_blocks
                         .iter()
                         .filter_map(|block| serde_json::to_value(block).ok())
                         .collect::<Vec<_>>();
+                    if !content_blocks.is_empty()
+                        && matches!(
+                            crate::tools::approval_cache::computer_use_user_gate(
+                                &outcome.name,
+                                &tool_input
+                            ),
+                            Some(crate::tools::approval_cache::ComputerUseUserGate::ScreenCapture)
+                        )
+                    {
+                        crate::image_attach::bind_screen_images(
+                            &mut content_blocks,
+                            self.api_provider.as_str(),
+                            &self.api_config.active_route_base_url(),
+                            &self.session.model,
+                        );
+                    }
                     if let Some(model_call) = outcome.model_call {
                         self.add_session_message(Message {
                             role: Role::User,

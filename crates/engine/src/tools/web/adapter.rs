@@ -124,7 +124,7 @@ pub async fn read_response(
 }
 
 pub async fn read_response_with_limit(
-    mut response: reqwest::Response,
+    response: reqwest::Response,
     context: &ToolContext,
     maximum: usize,
 ) -> AdapterResult<String> {
@@ -133,6 +133,14 @@ pub async fn read_response_with_limit(
             ToolError::execution_failed(format!("Failed to read search response: {error}")).into()
         });
     }
+    read_bounded_response(response, context, maximum).await
+}
+
+pub(super) async fn read_bounded_response(
+    mut response: reqwest::Response,
+    context: &ToolContext,
+    maximum: usize,
+) -> AdapterResult<String> {
     let content_type = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)

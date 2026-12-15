@@ -1279,7 +1279,7 @@ pub(crate) fn build_engine_config(app: &App, config: &Config) -> EngineConfig {
             config.workshop.clone()
         },
         search_provider: config.search_provider(),
-        search_api_key: config.search.as_ref().and_then(|s| s.api_key.clone()),
+        search_api_key: config.active_search_key().map(str::to_owned),
         search_base_url: config.search.as_ref().and_then(|s| s.base_url.clone()),
         search_native: config.search_native(),
         search_third_party: config.search.as_ref().and_then(|search| search.third_party),

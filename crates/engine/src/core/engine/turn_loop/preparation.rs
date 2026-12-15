@@ -662,10 +662,16 @@ impl Engine {
         );
         if stripped_images > 0 {
             codewhale_runtime::logging::warn(format!(
-                "{stripped_images} image block(s) replaced with text: model {} does not accept image input",
+                "{stripped_images} image block(s) withheld by the image policy for {}",
                 self.session.model
             ));
-            if fresh_images > 0 && !progress.image_omission_notified {
+            let fresh_images = fresh_images.saturating_sub(
+                crate::image_attach::images_since_last_user_prompt(&request.messages),
+            );
+            if image_input == codewhale_config::route::CapabilityState::Unsupported
+                && fresh_images > 0
+                && !progress.image_omission_notified
+            {
                 progress.image_omission_notified = true;
                 let status = codewhale_localization::tr(
                     codewhale_localization::resolve_locale(&self.config.locale_tag),

@@ -215,6 +215,49 @@ pub(crate) fn write_config_toml_atomic(path: &Path, body: &str) -> anyhow::Resul
     codewhale_config::create_config_document(path, body)
 }
 
+fn guard_search_provider_switch(
+    doc: &toml_edit::DocumentMut,
+    next: Option<&str>,
+) -> anyhow::Result<()> {
+    use crate::config::{SearchProvider, looks_like_tavily_key};
+
+    let Some(search) = doc.get("search").and_then(toml_edit::Item::as_table_like) else {
+        return Ok(());
+    };
+    let Some(key) = search
+        .get("api_key")
+        .and_then(toml_edit::Item::as_str)
+        .filter(|key| !key.trim().is_empty())
+    else {
+        return Ok(());
+    };
+    let implicit = if looks_like_tavily_key(key) {
+        SearchProvider::Tavily
+    } else {
+        SearchProvider::Firecrawl
+    };
+    let current = search
+        .get("provider")
+        .and_then(toml_edit::Item::as_str)
+        .and_then(SearchProvider::parse)
+        .unwrap_or(implicit);
+    let target = match next {
+        Some(raw) => SearchProvider::parse(raw).context("Invalid search provider")?,
+        None => implicit,
+    };
+    if current != target
+        && !matches!(
+            target,
+            SearchProvider::Bing | SearchProvider::DuckDuckGo | SearchProvider::Searxng
+        )
+    {
+        anyhow::bail!(
+            "Cannot save a different search provider while [search].api_key belongs to the previous provider. Use a session-only switch or configure the new provider and its key together."
+        );
+    }
+    Ok(())
+}
+
 /// Set the value at `segments` (parent tables plus the final key), creating
 /// missing intermediate tables. Replacing an existing value keeps its decor,
 /// so comments above the key and trailing same-line comments survive.
@@ -226,6 +269,13 @@ pub fn set_document_value(
     segments: &[&str],
     value: impl Into<toml_edit::Value>,
 ) -> anyhow::Result<()> {
+    let value = value.into();
+    if segments == ["search", "provider"] {
+        guard_search_provider_switch(
+            doc,
+            Some(value.as_str().context("Invalid search provider")?),
+        )?;
+    }
     codewhale_config::set_config_document_value(doc, segments, value)
 }
 
@@ -235,6 +285,9 @@ pub fn unset_document_value(
     doc: &mut toml_edit::DocumentMut,
     segments: &[&str],
 ) -> anyhow::Result<bool> {
+    if segments == ["search", "provider"] {
+        guard_search_provider_switch(doc, None)?;
+    }
     codewhale_config::unset_config_document_value(doc, segments)
 }
 
@@ -1065,6 +1118,32 @@ mod tests {
             body.contains("allow_shell = true"),
             "new key not written: {body}"
         );
+    }
+
+    #[test]
+    fn deepseek_search_provider_switch_preserves_disk_key_on_save_reset_and_consent() {
+        let temp_root = temp_root("codewhale-search-switch");
+        fs::create_dir_all(&temp_root).unwrap();
+        let _guard = EnvGuard::new(&temp_root);
+        let path = temp_root.join("config.toml");
+        let original = "[search]\nprovider = \"deepseek\"\napi_key = \"synthetic\"\n";
+        fs::write(&path, original).unwrap();
+        let error =
+            persist_table_string_key(Some(&path), "search", "provider", "firecrawl").unwrap_err();
+        assert!(!error.to_string().contains("synthetic"));
+        assert!(persist_unset_table_key(Some(&path), "search", "provider").is_err());
+        assert!(
+            persist_table_string_key_undoable(Some(&path), "search", "provider", "bocha").is_err()
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        persist_table_string_key(Some(&path), "search", "provider", "deepseek").unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("synthetic"));
+        let autodetected = "search = { api_key = \"tvly-synthetic\" }\n";
+        fs::write(&path, autodetected).unwrap();
+        assert!(persist_table_string_key(Some(&path), "search", "provider", "deepseek").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), autodetected);
+        fs::write(&path, "[search]\nprovider = \"tavily\"\n").unwrap();
+        persist_table_string_key(Some(&path), "search", "provider", "deepseek").unwrap();
     }
 
     #[test]

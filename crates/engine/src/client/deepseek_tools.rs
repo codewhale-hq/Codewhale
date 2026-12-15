@@ -62,8 +62,7 @@ pub struct DeepseekUploadedFile {
 }
 
 pub(super) fn deepseek_web_tool_kind(tool: &Tool) -> Option<&'static str> {
-    let raw = tool.tool_type.as_deref().unwrap_or(tool.name.as_str());
-    match raw {
+    match tool.tool_type.as_deref()? {
         DEEPSEEK_WEB_SEARCH_TOOL => Some(DEEPSEEK_WEB_SEARCH_TOOL),
         DEEPSEEK_READ_URL_TOOL => Some(DEEPSEEK_READ_URL_TOOL),
         _ => None,
@@ -124,6 +123,10 @@ pub(super) fn validate_deepseek_web_tool_choice(
     tool_choice: &Value,
     has_deepseek_web_tools: bool,
 ) -> Result<()> {
+    if !has_deepseek_web_tools && matches!(tool_choice["type"].as_str(), Some("function" | "tool"))
+    {
+        return Ok(());
+    }
     let targeted_name = tool_choice
         .as_str()
         .filter(|s| !matches!(*s, "auto" | "none" | "any" | "required"))
@@ -358,6 +361,22 @@ mod tests {
     use super::*;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[test]
+    fn deepseek_web_tools_require_explicit_type_even_with_a_matching_function_name() {
+        for name in [DEEPSEEK_WEB_SEARCH_TOOL, DEEPSEEK_READ_URL_TOOL] {
+            let mut tool: Tool = serde_json::from_value(json!({
+                "name":name, "description":"local function", "input_schema":{}
+            }))
+            .unwrap();
+            assert_eq!(deepseek_web_tool_kind(&tool), None);
+            let choice = json!({"type":"function", "function":{"name":name}});
+            assert!(validate_deepseek_web_tool_choice(&choice, false).is_ok());
+            tool.tool_type = Some(name.to_string());
+            assert_eq!(deepseek_web_tool_kind(&tool), Some(name));
+            assert!(validate_deepseek_web_tool_choice(&choice, true).is_err());
+        }
+    }
 
     fn deepseek_test_client(base_url: &str) -> CodewhaleClient {
         let _ = rustls::crypto::ring::default_provider().install_default();

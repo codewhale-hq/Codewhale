@@ -2208,6 +2208,11 @@ impl Engine {
             .get(&(provider.to_string(), model.to_string()))
         {
             Some(0) => (CapabilityState::Unsupported, None),
+            cap if matches!(provider, "deepseek" | "deepseek-anthropic")
+                && route_image_input == CapabilityState::Supported =>
+            {
+                (route_image_input, Some(cap.copied().unwrap_or(14).min(14)))
+            }
             cap => (route_image_input, cap.copied()),
         }
     }
@@ -5561,10 +5566,7 @@ impl Engine {
                             tracing::info!(target: "advisor", "advisor watcher {state}");
                         }
                         Op::SetSearchProvider { provider } => {
-                            self.config.search_provider = provider;
-                            // A provider picked in-session is a pin; only an
-                            // explicit `[search] native = true` still leads.
-                            self.config.search_native.get_or_insert(false);
+                            self.config.pin_search_provider(provider);
                             self.config.search_consent_implied = true;
                             if self.third_party_search.chosen().is_some() {
                                 self.third_party_search.choose(Some(
@@ -9326,7 +9328,10 @@ impl Engine {
         context.turn_deadline = self.nested_work_deadline();
         context.third_party_search = self.refreshed_third_party_search();
         if self.child_host.is_none() {
-            context.search_provider = self.config.search_provider;
+            crate::tools::web::consent::select_search_provider(
+                &mut context,
+                self.config.search_provider,
+            );
             if self.config.search_native == Some(false) {
                 context.provider_native_search = None;
             }

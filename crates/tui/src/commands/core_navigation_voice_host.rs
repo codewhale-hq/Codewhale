@@ -8,7 +8,6 @@ use codewhale_engine::voice::{
 };
 use codewhale_localization::{MessageId, tr};
 use codewhale_runtime::config::Config;
-use std::time::Duration;
 
 pub fn voice(app: &mut App) -> CommandResult {
     super::core_navigation_host::dispatch(app, VOICE_INFO.name, None)
@@ -38,7 +37,7 @@ fn recording_status(locale: codewhale_localization::Locale, interim: Option<&str
     }
 }
 
-/// Perform a complete record + transcribe cycle with live interim display.
+/// Perform a complete record + transcribe cycle.
 ///
 /// Runs in the UI event loop (see [`crate::tui::app::AppAction::VoiceCapture`]) so provider
 /// credentials come from the live [`Config`] rather than state cached on
@@ -64,6 +63,9 @@ pub async fn capture_and_transcribe(
             .map_err(|_| tr(locale, MessageId::VoiceErrNoAuth).to_string())
     };
     let (asr_kind, _asr_model) = resolve_asr_choice(config);
+    if asr_kind == "unsupported" {
+        return Err(tr(locale, MessageId::VoiceErrNoAuth).to_string());
+    }
     if asr_kind == "provider" {
         provider_key()?;
     } else if asr_kind == "deepseek"
@@ -71,94 +73,18 @@ pub async fn capture_and_transcribe(
     {
         return Err(tr(locale, MessageId::VoiceErrNoAuth).to_string());
     }
-    // Show the localized recording status plus the live interim in the composer.
     let original_input = app.composer.input.clone();
-    let original_cursor = app.composer.cursor_position;
     app.replace_progress_notice(
         StatusToastKind::VoiceCapture,
         recording_status(locale, None),
     );
 
-    // Streaming interim: poll every 700ms and show partial transcript like Grok Build's
-    // VoiceEvent::Interim → VoiceState::Recording{interim}. We re-transcribe the
-    // growing buffer (local-whisper is cheap; Groq is ~300ms; provider falls back).
-    let interim_enabled = true; // always show partials — feels alive like Spark
-
-    // Spawn recorder on blocking thread with a shared buffer for interim polling.
-    let shared_buf: std::sync::Arc<parking_lot::Mutex<Vec<i16>>> =
-        std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
-    let shared_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let shared_buf_clone = std::sync::Arc::clone(&shared_buf);
-    let shared_done_clone = std::sync::Arc::clone(&shared_done);
-    let recorder_handle = tokio::task::spawn_blocking(move || {
-        // Bridge to existing record_audio but copy into shared buffer incrementally.
-        // For now we reuse the blocking recorder and then publish; interim will
-        // poll the final buffer. A true streaming recorder (cpal/pw-record) is
-        // the next step — see grokbuild's xai-grok-voice::audio for the subprocess
-        // isolation pattern we should mirror.
-        let result = record_audio();
-        if let Some((samples, dur)) = result {
-            *shared_buf_clone.lock() = samples.clone();
-            shared_done_clone.store(true, std::sync::atomic::Ordering::SeqCst);
-            Some((samples, dur))
-        } else {
-            shared_done_clone.store(true, std::sync::atomic::Ordering::SeqCst);
-            None
-        }
-    });
-
-    // Interim polling loop — updates composer with "original + interim ▍" so text
-    // appears as you talk, just like Spark's live transcript.
-    let mut last_interim = String::new();
-    let mut ticks: u32 = 0;
-    loop {
-        tokio::time::sleep(Duration::from_millis(700)).await;
-        ticks += 1;
-        if shared_done.load(std::sync::atomic::Ordering::SeqCst) {
-            break;
-        }
-        if !interim_enabled || ticks < 2 {
-            continue; // let a little audio accumulate before first interim
-        }
-        let snapshot = { shared_buf.lock().clone() };
-        if snapshot.len() < 8000 {
-            // <0.5s of audio — not enough for meaningful ASR
-            continue;
-        }
-        // Try cheapest free ASR for interim; don't fail the whole capture on interim error.
-        let interim = transcribe_selected(config, &asr_kind, &snapshot, None)
-            .await
-            .unwrap_or_default();
-        let trimmed = interim.trim();
-        if !trimmed.is_empty() && trimmed != last_interim {
-            last_interim = trimmed.to_string();
-            // Show interim inline — preserve cursor at original position, append interim with a block cursor
-            let display = if original_input.trim().is_empty() {
-                format!("{trimmed} ▍")
-            } else {
-                format!("{} {} ▍", original_input.trim_end(), trimmed)
-            };
-            app.composer.input = display;
-            app.composer.cursor_position = original_cursor;
-            app.replace_progress_notice(
-                StatusToastKind::VoiceCapture,
-                recording_status(locale, Some(trimmed)),
-            );
-        }
-        if ticks > 40 {
-            break; // safety: ~28s max interim polling
-        }
-    }
-
-    let (samples, _duration) = recorder_handle
+    let (samples, _duration) = tokio::task::spawn_blocking(record_audio)
         .await
         .ok()
         .flatten()
         .ok_or_else(|| tr(locale, MessageId::VoiceErrTooShort).to_string())?;
 
-    // Restore composer to original before final insert (interim was preview only)
-    app.composer.input = original_input.clone();
-    app.composer.cursor_position = original_cursor;
     app.replace_progress_notice(
         StatusToastKind::VoiceCapture,
         tr(locale, MessageId::VoiceProcessing).to_string(),

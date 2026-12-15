@@ -878,10 +878,7 @@ pub async fn run_exec_agent(
             config.workshop.clone()
         },
         search_provider: execution_config.search_provider(),
-        search_api_key: execution_config
-            .search
-            .as_ref()
-            .and_then(|s| s.api_key.clone()),
+        search_api_key: execution_config.active_search_key().map(str::to_owned),
         search_native: execution_config.search_native(),
         search_third_party: execution_config
             .search

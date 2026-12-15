@@ -38932,6 +38932,17 @@ fn server_title_and_refusal_strip_ansi_and_control_sequences() {
         panic!("expected HistoryCell::System");
     };
     assert_eq!(content, "Content filtered: Blocked\nLine2");
+    let index = app.history.len();
+    app.add_message(HistoryCell::Assistant {
+        content: "provisional".into(),
+        streaming: true,
+    });
+    app.streaming_message_index = Some(index);
+    super::event_loop::apply_content_filter_refusal(&mut app, "content_filter", None);
+    assert!(
+        matches!(&app.history[index], HistoryCell::System { content } if content == "Content filtered: content_filter")
+    );
+    assert!(app.streaming_message_index.is_none());
 }
 
 #[tokio::test]

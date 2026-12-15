@@ -3632,23 +3632,45 @@ impl Config {
         )
     }
 
+    fn search_key_owner(&self) -> SearchProvider {
+        let search = self.search.as_ref();
+        search.and_then(|s| s.provider).unwrap_or_else(|| {
+            if search
+                .and_then(|s| s.api_key.as_deref())
+                .is_some_and(looks_like_tavily_key)
+            {
+                SearchProvider::Tavily
+            } else {
+                SearchProvider::Firecrawl
+            }
+        })
+    }
+
+    #[must_use]
+    pub fn active_search_key(&self) -> Option<&str> {
+        let key = self.search.as_ref()?.api_key.as_deref()?;
+        (self.search_provider() == self.search_key_owner()).then_some(key)
+    }
+
     #[must_use]
     pub fn search_provider_options(&self) -> Vec<SearchProviderOption> {
-        search_provider_options(
-            self.search_provider(),
-            self.search
-                .as_ref()
-                .and_then(|search| search.api_key.as_deref()),
-        )
+        search_provider_options(self.search_provider(), self.active_search_key())
     }
 
     /// Store a session/config provider choice and return the effective runtime
     /// provider after applying the documented environment precedence.
     pub fn set_search_provider(&mut self, provider: SearchProvider) -> SearchProvider {
+        let previous = self.search_key_owner();
         self.search
             .get_or_insert_with(SearchConfig::default)
             .provider = Some(provider);
-        self.search_provider()
+        let selected = self.search_provider();
+        if provider != previous
+            && let Some(search) = self.search.as_mut()
+        {
+            search.api_key = None;
+        }
+        selected
     }
 
     /// Return `true` if the `[auto] cost_saving = true` opt-in is set

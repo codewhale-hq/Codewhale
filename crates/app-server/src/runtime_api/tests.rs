@@ -27294,7 +27294,11 @@ async fn voice_routes_report_capability_and_fail_closed_without_a_recorder() -> 
     assert_eq!(outcome["ok"], false);
     assert_eq!(outcome["reason"], "no_recorder");
 
-    for path in ["/v1/voice/transcribe", "/v1/voice/tts"] {
+    for path in [
+        "/v1/voice/transcribe",
+        "/v1/voice/tts",
+        "/v1/voice/tts/stream",
+    ] {
         let unauthorized = client.post(format!("{base}{path}")).send().await?.status();
         assert_eq!(unauthorized, StatusCode::UNAUTHORIZED, "POST {path}");
     }
@@ -27323,6 +27327,15 @@ async fn voice_upload_transcribe_and_tts_use_deepseek_even_when_host_mic_disable
             "text": "ship the branch send it",
             "duration_ms": 880
         })))
+        .mount(&upstream)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/tools/tts"))
+        .and(wiremock::matchers::body_partial_json(
+            json!({"format":"pcm","voice_id":"tide"}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(vec![1, 2, 3, 4], "audio/pcm"))
+        .expect(1)
         .mount(&upstream)
         .await;
     Mock::given(method("POST"))
@@ -27380,6 +27393,24 @@ async fn voice_upload_transcribe_and_tts_use_deepseek_even_when_host_mic_disable
     assert_eq!(status["available"], false);
     assert_eq!(status["upload_available"], true);
     assert_eq!(status["tts_available"], true);
+    assert_eq!(status["tts_stream_available"], true);
+    let response = client
+        .post(format!("{base}/v1/voice/tts/stream"))
+        .bearer_auth("voice-ds-token")
+        .json(&json!({"text":"synthetic","voice":"tide","format":"pcm"}))
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let events = response.text().await?;
+    assert!(
+        events.contains("event: speech.pcm") && events.contains("AQIDBA=="),
+        "{events}"
+    );
+    assert!(
+        events.contains("event: speech.done") && !events.contains("synthetic"),
+        "{events}"
+    );
     assert_eq!(status["asr"]["kind"], "deepseek");
     assert_eq!(status["tts_voices"], json!(["stella", "tide"]));
 

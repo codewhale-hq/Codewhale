@@ -2452,6 +2452,52 @@ fn searchapi_search_provider_parses_aliases_and_round_trips() {
 }
 
 #[test]
+fn deepseek_search_provider_switch_drops_only_the_old_session_key() {
+    let _lock = lock_test_env();
+    let _code = EnvVarGuard::remove("CODEWHALE_SEARCH_PROVIDER");
+    let _legacy = EnvVarGuard::remove("DEEPSEEK_SEARCH_PROVIDER");
+    let mut config = Config::default();
+    config.search = Some(SearchConfig {
+        provider: Some(SearchProvider::DeepSeek),
+        api_key: Some("synthetic".into()),
+        ..SearchConfig::default()
+    });
+    config.set_search_provider(SearchProvider::DeepSeek);
+    assert!(config.search.as_ref().unwrap().api_key.is_some());
+    assert_eq!(
+        config.set_search_provider(SearchProvider::Firecrawl),
+        SearchProvider::Firecrawl
+    );
+    assert!(config.search.as_ref().unwrap().api_key.is_none());
+}
+
+#[test]
+fn deepseek_search_provider_switch_by_environment_cannot_relabel_a_generic_key() {
+    let _lock = lock_test_env();
+    let _code = EnvVarGuard::set("CODEWHALE_SEARCH_PROVIDER", "deepseek");
+    let mut config = Config::default();
+    for owner in [
+        None,
+        Some(SearchProvider::Tavily),
+        Some(SearchProvider::Firecrawl),
+    ] {
+        config.search = Some(SearchConfig {
+            provider: owner,
+            api_key: Some("synthetic".into()),
+            ..SearchConfig::default()
+        });
+        assert_eq!(config.search_provider(), SearchProvider::DeepSeek);
+        assert_eq!(config.active_search_key(), None);
+        config.set_search_provider(SearchProvider::DeepSeek);
+        assert_eq!(config.active_search_key(), None);
+    }
+    config.search.as_mut().unwrap().api_key = Some("synthetic-new".into());
+    assert_eq!(config.active_search_key(), Some("synthetic-new"));
+    let _override = EnvVarGuard::set("CODEWHALE_SEARCH_PROVIDER", "firecrawl");
+    assert_eq!(config.active_search_key(), None);
+}
+
+#[test]
 fn live_search_provider_update_preserves_environment_precedence() {
     let _guard = lock_test_env();
     let previous_codewhale = env::var_os("CODEWHALE_SEARCH_PROVIDER");

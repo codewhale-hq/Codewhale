@@ -460,6 +460,11 @@ impl SearchBackend for ProviderNativeSearchBackend<'_> {
             })
             .await
             .map_err(|error| {
+                if error.is::<crate::client::SearchRefused>() {
+                    return ToolError::permission_denied(
+                        "The provider declined this search. No other search backend was contacted.",
+                    );
+                }
                 ToolError::execution_failed(format!(
                     "{} provider-native web search failed: {error}",
                     client.provider().as_str()

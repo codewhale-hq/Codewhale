@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- DeepSeek now checks screen capture and URL approvals, keeps refused replies out of the interface, and supports bounded whole-file dictation and progressive read-aloud playback.
+
 ### Changed
 
 - Provider setup distinguishes saved keys from checked connections. In the model picker, an empty provider search can expand across providers with Esc while keeping your search text. The picker previews the session action and shows shorter price estimates.

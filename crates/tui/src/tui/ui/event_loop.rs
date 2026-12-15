@@ -4524,7 +4524,10 @@ pub(crate) async fn run_event_loop(
                         apply_conversation_title(app, &title);
                     }
                     EngineEvent::ContentFilterRefusal { reason, refusal } => {
+                        current_streaming_text.clear();
+                        stream_display_clock.reset();
                         apply_content_filter_refusal(app, &reason, refusal.as_deref());
+                        transcript_batch_updated = true;
                     }
                     EngineEvent::PluginChanged {
                         plugin,
@@ -10341,9 +10344,25 @@ pub(super) fn apply_conversation_title(app: &mut App, title: &str) {
 
 pub(super) fn apply_content_filter_refusal(app: &mut App, reason: &str, refusal: Option<&str>) {
     let detail = sanitize_server_ui_text(refusal.unwrap_or(reason), false);
-    app.add_message(HistoryCell::System {
+    app.streaming_state.reset();
+    app.streaming_output_token_estimate = 0;
+    app.last_reasoning = None;
+    app.reasoning_buffer.clear();
+    let notice = HistoryCell::System {
         content: format!("Content filtered: {detail}"),
-    });
+    };
+    if let Some(index) = app.streaming_message_index.take()
+        && let Some(
+            cell @ HistoryCell::Assistant {
+                streaming: true, ..
+            },
+        ) = app.history.get_mut(index)
+    {
+        *cell = notice;
+        app.bump_history_cell(index);
+        return;
+    }
+    app.add_message(notice);
 }
 
 fn sanitize_plugin_change_field(raw: &str, max_chars: usize) -> String {
