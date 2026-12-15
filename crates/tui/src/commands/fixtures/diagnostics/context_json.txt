@@ -134,6 +134,16 @@ message:
       "truncation_reason": "no tool catalog has been sent yet"
     },
     {
+      "source_kind": "skills_block",
+      "label": "Skills context history",
+      "source_path": null,
+      "activation_reason": "omitted",
+      "estimated_tokens": 0,
+      "counting_confidence": "high",
+      "authority_tier": null,
+      "truncation_reason": "no active parent skills_context history event is present in the live session"
+    },
+    {
       "source_kind": "conversation_history",
       "label": "Conversation history",
       "source_path": null,
@@ -151,6 +161,6 @@ message:
   "context_window_source": "catalog",
   "budget_used_percent": 0.0048000000000000004,
   "generated_at": "<timestamp>",
-  "note": "Diagnostic source map. The headline is the pressure estimate the context meter and auto-compaction gate use; per-source counts are conservative estimates. All counts may differ from provider billing."
+  "note": "Diagnostic source map. The headline is the pressure estimate the context meter and auto-compaction gate use; per-source counts are conservative estimates. The Available skills catalog is a zero-static-token preview, not static prompt content. All counts may differ from provider billing."
 }
 action: <none>

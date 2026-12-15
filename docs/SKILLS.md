@@ -368,6 +368,12 @@ For a large catalog, tune both settings together. Raising only the description c
 
 The preview favors trigger clauses (`Use when:` and localized markers such as `Триггеры:` or `触发条件：`) and shortens descriptions before falling back to names; the names-only tier keeps a skill's path when it fits. When descriptions are shortened, the context report includes a count in the preview detail. Descriptions exceeding the configured cap without a recognized trigger produce a load warning. `/skills inspect` shows a localized note with the same effective cap.
 
+### Reading skills context diagnostics
+
+`/context` lists **Available skills** as an omitted, zero-static-token preview. It is not part of the static system prompt. When the current parent session contains a `<codewhale:runtime_event kind="skills_context">` history message, `/context` separately identifies its active contribution as **Skills context history** and estimates its history tokens. This can include preloaded skill bodies as well as the catalog. If no such event is present, the report says so.
+
+`codewhale doctor --context-json` uses the same discovery settings to preview **Available skills**, still with zero static-prompt tokens, but doctor has no live session history. It does not inspect an active parent `skills_context` event; the **Skills context history** entry says that contribution is unavailable. The preview describes current files and configuration, not what a running session sent.
+
 `load_skill name="list"` shows concise descriptions for project and Codewhale skills and counts global compatible skills by source. Use `name="list-all"` or `include_external=true` to list those skills individually. A multi-word `query` searches names, aliases, and full descriptions across both groups. Loading an exact name returns the full skill body. `listing_max_description_chars` also caps the descriptions in this list, keeping a recognized trigger clause when it shortens one. For filesystem skills, the companion list includes regular files beside `SKILL.md` and in subdirectories up to 4 levels deep, at most 128 files (32 per directory), keeping shallower files first when it is cut off. It skips hidden entries, symlinks, `__pycache__` and `node_modules`, says how many more files exist when it is cut off, and is empty for plugin skills. Companions of a global skill outside the workspace are opened with a shell read, because `read` is workspace-scoped.
 
 ```toml
