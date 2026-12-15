@@ -71,6 +71,10 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 - OpenRouter refreshes no longer quote a flat price for models with time-based rates. Previously cached Flash 1214 rates are also withheld.
 - With no region selected, Bing and DuckDuckGo no longer default to China when a query mixes Han characters with half-width Japanese or Korean text. When a Chinese query returns no results, `web_search` can suggest alternate wording. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7791](https://github.com/codewhale-hq/Codewhale/issues/7791)).
 - If a Fleet worker restarts while Codewhale is cancelling its previous attempt, the replacement keeps running. Stopping an inactive worker reports a conflict.
+- If a Fleet worker cannot be revived, its finished result and build stay as they were.
+- `codewhale model set` saves the name you type on hosts other than DeepSeek. Short names such as `pro` expand only on DeepSeek’s own endpoints. OpenRouter, Together and similar hosts look them up in their own lists.
+- A saved search key is used only with the provider it was saved for. `CODEWHALE_SEARCH_PROVIDER` and `CODEWHALE_SEARCH_API_KEY` still work together for every provider.
+- `/voice` says when speech recognition is not available with your provider and names the setting to check.
 - The catalog audit now respects the Z.ai default of GLM-5.3 and still detects an accidental change to that default.
 - Restarting a Fleet worker now reports a conflict if its task changed or the worker is busy, so clients can distinguish a retry from an invalid request.
 
@@ -82,7 +86,7 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 - Model setup now shows the terminal’s sign-in instructions when your account session expires.
 - A plugin cannot replace a reserved tool name. Reopened conversations keep the original names of retired tools.
 
-- Replayed tool calls now show the arguments a hook changed. When a hook replaces a submitted message, the conversation identifies the replacement and the model receives a notice.
+- Replayed tool calls now show the arguments a hook changed. When a hook rewrites a message you submit, the conversation shows the replacement and tells the model a hook wrote it. The message still counts as yours: `/undo` and compaction treat it like any other, and a message that could not be sent comes back as you typed it.
 - Sandbox rules cover nested environment files. Telemetry checks its destination before sending and refuses redirects.
 - Truncated worker summaries point to the saved report when available. Invalid handle options and unknown actions now explain how to retry.
 
