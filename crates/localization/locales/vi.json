@@ -1349,6 +1349,7 @@
   "VoiceControlEnabled": "Đã bật điều khiển giọng nói.",
   "VoiceControlDisabled": "Đã tắt điều khiển giọng nói.",
   "VoiceErrNoAuth": "Giọng nói: nhà cung cấp hiện tại chưa có khóa API",
+  "VoiceErrUnsupported": "Giọng nói: nhận dạng giọng nói không khả dụng với nhà cung cấp hiện tại. Hãy kiểm tra CODEWHALE_ASR_MODEL.",
   "VoiceErrNoRecorder": "Giọng nói: không tìm thấy công cụ ghi âm. Hãy cài sox, arecord hoặc rec.",
   "VoiceErrNetwork": "Giọng nói: yêu cầu chuyển giọng nói thất bại",
   "VoiceErrEmptySend": "Giọng nói: không có nội dung để gửi",

@@ -1330,6 +1330,7 @@
   "VoiceControlEnabled": "वॉइस कंट्रोल चालू।",
   "VoiceControlDisabled": "वॉइस कंट्रोल बंद।",
   "VoiceErrNoAuth": "वॉइस: सक्रिय प्रोवाइडर के लिए कोई API कुंजी कॉन्फ़िगर नहीं",
+  "VoiceErrUnsupported": "वॉइस: सक्रिय प्रोवाइडर के साथ वाक् पहचान उपलब्ध नहीं है। CODEWHALE_ASR_MODEL जाँचें।",
   "VoiceErrNoRecorder": "वॉइस: कोई रिकॉर्डिंग टूल नहीं मिला। sox, arecord या rec इंस्टॉल करें।",
   "VoiceErrNetwork": "वॉइस: ट्रांसक्रिप्शन अनुरोध विफल",
   "VoiceErrEmptySend": "वॉइस: भेजने के लिए कुछ नहीं",

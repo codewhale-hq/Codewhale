@@ -1347,6 +1347,7 @@
   "VoiceControlEnabled": "語音控制已開啟",
   "VoiceControlDisabled": "語音控制已關閉",
   "VoiceErrNoAuth": "語音：目前供應商未設定 API 金鑰",
+  "VoiceErrUnsupported": "語音：目前供應商不支援語音辨識，請檢查 CODEWHALE_ASR_MODEL",
   "VoiceErrNoRecorder": "語音：未找到錄音工具，請安裝 sox、arecord 或 rec",
   "VoiceErrNetwork": "語音：轉錄請求失敗",
   "VoiceErrEmptySend": "語音：沒有可傳送的內容",

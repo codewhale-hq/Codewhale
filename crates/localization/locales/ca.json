@@ -1330,6 +1330,7 @@
   "VoiceControlEnabled": "Control per veu activat.",
   "VoiceControlDisabled": "Control per veu desactivat.",
   "VoiceErrNoAuth": "Veu: no hi ha cap clau d'API configurada per al proveïdor actiu",
+  "VoiceErrUnsupported": "Veu: el reconeixement de veu no està disponible amb el proveïdor actiu. Revisa CODEWHALE_ASR_MODEL.",
   "VoiceErrNoRecorder": "Veu: no s'ha trobat cap eina de gravació. Instal·la sox, arecord o rec.",
   "VoiceErrNetwork": "Veu: la petició de transcripció ha fallat",
   "VoiceErrEmptySend": "Veu: no hi ha res a enviar",

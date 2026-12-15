@@ -1330,6 +1330,7 @@
   "VoiceControlEnabled": "Contrôle vocal activé.",
   "VoiceControlDisabled": "Contrôle vocal désactivé.",
   "VoiceErrNoAuth": "Voix : aucune clé API configurée pour le fournisseur actif",
+  "VoiceErrUnsupported": "Voix : la reconnaissance vocale n'est pas disponible avec le fournisseur actif. Vérifiez CODEWHALE_ASR_MODEL.",
   "VoiceErrNoRecorder": "Voix : aucun outil d'enregistrement trouvé. Installez sox, arecord ou rec.",
   "VoiceErrNetwork": "Voix : échec de la requête de transcription",
   "VoiceErrEmptySend": "Voix : rien à envoyer",

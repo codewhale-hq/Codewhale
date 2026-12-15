@@ -4054,12 +4054,12 @@ add a SearchApi model provider.
 `POST https://api.deepseek.com/v1/tools/search`. Set `provider = "deepseek"`
 (`deep-seek` and `deepseek-search` are also accepted) and supply `[search] api_key`
 or the `DEEPSEEK_API_KEY` env var, in that order. The saved DeepSeek model-provider
-key is not reused by this search backend. Queries are truncated to 128 Unicode
-characters. The backend clamps counts to 1–50; the shared search tool currently
-caps requests at 10 results. Query operators such as `site:`, `lang:`,
-`after:`, and `before:` are passed through; the `recency` and `locale` knobs are
-ignored. Results include title, URL, and snippet, falling back to summary when a
-snippet is empty.
+key is not reused by this search backend. A query longer than 128 Unicode
+characters is refused, not shortened. The backend clamps counts to 1–50; the
+shared search tool currently caps requests at 10 results. Query operators such
+as `site:`, `lang:`, `after:`, and `before:` are passed through; the `recency`
+and `locale` knobs are ignored. Results include title, URL, and snippet, falling
+back to summary when a snippet is empty.
 
 **Tavily** ([tavily.com](https://tavily.com)) is selected automatically when a
 Tavily key is present and no provider is pinned: `TAVILY_API_KEY` set, or

@@ -1349,6 +1349,7 @@
   "VoiceControlEnabled": "Voice control enabled.",
   "VoiceControlDisabled": "Voice control disabled.",
   "VoiceErrNoAuth": "Voice: no API key configured for the active provider",
+  "VoiceErrUnsupported": "Voice: speech recognition is not available with the active provider. Check CODEWHALE_ASR_MODEL.",
   "VoiceErrNoRecorder": "Voice: no recording tool found. Install sox, arecord, or rec.",
   "VoiceErrNetwork": "Voice: transcription request failed",
   "VoiceErrEmptySend": "Voice: nothing to send",

@@ -1349,6 +1349,7 @@
   "VoiceControlEnabled": "음성 제어가 활성화되었습니다.",
   "VoiceControlDisabled": "음성 제어가 비활성화되었습니다.",
   "VoiceErrNoAuth": "음성: 현재 프로바이더에 설정된 API 키가 없습니다",
+  "VoiceErrUnsupported": "음성: 현재 프로바이더에서는 음성 인식을 사용할 수 없습니다. CODEWHALE_ASR_MODEL을 확인하세요.",
   "VoiceErrNoRecorder": "음성: 녹음 도구를 찾을 수 없습니다. sox, arecord, rec 중 하나를 설치하세요.",
   "VoiceErrNetwork": "음성: 받아쓰기 요청이 실패했습니다",
   "VoiceErrEmptySend": "음성: 전송할 내용이 없습니다",

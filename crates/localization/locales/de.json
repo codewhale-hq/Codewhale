@@ -1330,6 +1330,7 @@
   "VoiceControlEnabled": "Sprachsteuerung aktiviert.",
   "VoiceControlDisabled": "Sprachsteuerung deaktiviert.",
   "VoiceErrNoAuth": "Sprache: kein API-Schlüssel für den aktiven Provider konfiguriert",
+  "VoiceErrUnsupported": "Sprache: Spracherkennung ist mit dem aktiven Provider nicht verfügbar. CODEWHALE_ASR_MODEL prüfen.",
   "VoiceErrNoRecorder": "Sprache: kein Aufnahme-Tool gefunden. sox, arecord oder rec installieren.",
   "VoiceErrNetwork": "Sprache: Transkriptionsanfrage fehlgeschlagen",
   "VoiceErrEmptySend": "Sprache: nichts zu senden",

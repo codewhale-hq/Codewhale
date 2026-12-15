@@ -37,10 +37,10 @@ The hotbar action `voice.toggle` runs `/voice`.
 ### Dictate
 
 Run `/voice` and speak. The status line shows `Recording... speak now · pause to
-finish`, and a preview of the words appears in the composer while you talk.
-Recording stops after one second of silence or after 10 seconds, whichever
-comes first. No key stops it early. The final text replaces the preview and
-you can edit it before you send.
+finish`. Recording stops after one second of silence or after 10 seconds,
+whichever comes first. No key stops it early. The words are not shown while you
+talk: the text appears in the composer after the recording has been
+transcribed, and you can edit it before you send.
 
 Each `/voice` is one recording. Run it again for the next sentence.
 

@@ -1330,6 +1330,7 @@
   "VoiceControlEnabled": "Голосовое управление включено.",
   "VoiceControlDisabled": "Голосовое управление выключено.",
   "VoiceErrNoAuth": "Голос: для активного провайдера не настроен API-ключ",
+  "VoiceErrUnsupported": "Голос: распознавание речи недоступно для активного провайдера. Проверьте CODEWHALE_ASR_MODEL.",
   "VoiceErrNoRecorder": "Голос: инструмент записи не найден. Установите sox, arecord или rec.",
   "VoiceErrNetwork": "Голос: запрос транскрибации не удался",
   "VoiceErrEmptySend": "Голос: нечего отправлять",

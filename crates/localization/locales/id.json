@@ -1330,6 +1330,7 @@
   "VoiceControlEnabled": "Kontrol suara aktif.",
   "VoiceControlDisabled": "Kontrol suara nonaktif.",
   "VoiceErrNoAuth": "Suara: tidak ada API key yang dikonfigurasi untuk provider aktif",
+  "VoiceErrUnsupported": "Suara: pengenalan suara tidak tersedia dengan provider aktif. Periksa CODEWHALE_ASR_MODEL.",
   "VoiceErrNoRecorder": "Suara: tidak ada tool perekam. Instal sox, arecord, atau rec.",
   "VoiceErrNetwork": "Suara: permintaan transkripsi gagal",
   "VoiceErrEmptySend": "Suara: tidak ada yang dikirim",

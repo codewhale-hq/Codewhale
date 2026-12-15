@@ -37,6 +37,19 @@ fn recording_status(locale: codewhale_localization::Locale, interim: Option<&str
     }
 }
 
+fn asr_refusal(asr_kind: &str, config: &Config) -> Option<MessageId> {
+    match asr_kind {
+        "unsupported" => Some(MessageId::VoiceErrUnsupported),
+        "provider" if config.active_route_api_key().is_err() => Some(MessageId::VoiceErrNoAuth),
+        "deepseek"
+            if codewhale_engine::deepseek_media::resolve_deepseek_config_auth(config).is_none() =>
+        {
+            Some(MessageId::VoiceErrNoAuth)
+        }
+        _ => None,
+    }
+}
+
 /// Perform a complete record + transcribe cycle.
 ///
 /// Runs in the UI event loop (see [`crate::tui::app::AppAction::VoiceCapture`]) so provider
@@ -57,21 +70,9 @@ pub async fn capture_and_transcribe(
     // not the chat provider. Local Whisper and Groq need no provider key, so
     // resolve it lazily — the same contract as `codewhale_engine::voice::dictate_once`
     // — and only refuse before recording when provider ASR is the backend.
-    let provider_key = || {
-        config
-            .active_route_api_key()
-            .map_err(|_| tr(locale, MessageId::VoiceErrNoAuth).to_string())
-    };
     let (asr_kind, _asr_model) = resolve_asr_choice(config);
-    if asr_kind == "unsupported" {
-        return Err(tr(locale, MessageId::VoiceErrNoAuth).to_string());
-    }
-    if asr_kind == "provider" {
-        provider_key()?;
-    } else if asr_kind == "deepseek"
-        && codewhale_engine::deepseek_media::resolve_deepseek_config_auth(config).is_none()
-    {
-        return Err(tr(locale, MessageId::VoiceErrNoAuth).to_string());
+    if let Some(refusal) = asr_refusal(&asr_kind, config) {
+        return Err(tr(locale, refusal).to_string());
     }
     let original_input = app.composer.input.clone();
     app.replace_progress_notice(
@@ -128,6 +129,17 @@ pub async fn capture_and_transcribe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unsupported_recogniser_is_not_reported_as_a_missing_key() {
+        let config = Config::default();
+        assert_eq!(
+            asr_refusal("unsupported", &config),
+            Some(MessageId::VoiceErrUnsupported)
+        );
+        assert_eq!(asr_refusal("local-whisper", &config), None);
+        assert_eq!(asr_refusal("groq", &config), None);
+    }
 
     #[test]
     fn recording_status_is_localized_and_keeps_the_interim() {

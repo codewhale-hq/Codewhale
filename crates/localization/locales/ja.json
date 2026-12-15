@@ -1349,6 +1349,7 @@
   "VoiceControlEnabled": "音声コントロールを有効にしました。",
   "VoiceControlDisabled": "音声コントロールを無効にしました。",
   "VoiceErrNoAuth": "音声：アクティブなプロバイダーに API キーが設定されていません",
+  "VoiceErrUnsupported": "音声：アクティブなプロバイダーでは音声認識を利用できません。CODEWHALE_ASR_MODEL を確認してください",
   "VoiceErrNoRecorder": "音声：録音ツールが見つかりません。sox、arecord、rec のいずれかをインストールしてください",
   "VoiceErrNetwork": "音声：文字起こしリクエストに失敗しました",
   "VoiceErrEmptySend": "音声：送信する内容がありません",

@@ -1349,6 +1349,7 @@
   "VoiceControlEnabled": "语音控制已开启",
   "VoiceControlDisabled": "语音控制已关闭",
   "VoiceErrNoAuth": "语音：当前提供商未配置 API 密钥",
+  "VoiceErrUnsupported": "语音：当前提供商不支持语音识别，请检查 CODEWHALE_ASR_MODEL",
   "VoiceErrNoRecorder": "语音：未找到录音工具，请安装 sox、arecord 或 rec",
   "VoiceErrNetwork": "语音：转录请求失败",
   "VoiceErrEmptySend": "语音：没有可发送的内容",
