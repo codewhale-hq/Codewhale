@@ -2472,8 +2472,10 @@ fn deepseek_search_provider_switch_drops_only_the_old_session_key() {
 }
 
 #[test]
-fn deepseek_search_provider_switch_by_environment_cannot_relabel_a_generic_key() {
+fn deepseek_search_provider_switch_by_environment_cannot_relabel_a_saved_key() {
     let _lock = lock_test_env();
+    let _env_key = EnvVarGuard::remove("CODEWHALE_SEARCH_API_KEY");
+    let _legacy_env_key = EnvVarGuard::remove("DEEPSEEK_SEARCH_API_KEY");
     let _code = EnvVarGuard::set("CODEWHALE_SEARCH_PROVIDER", "deepseek");
     let mut config = Config::default();
     for owner in [
@@ -2495,6 +2497,70 @@ fn deepseek_search_provider_switch_by_environment_cannot_relabel_a_generic_key()
     assert_eq!(config.active_search_key(), Some("synthetic-new"));
     let _override = EnvVarGuard::set("CODEWHALE_SEARCH_PROVIDER", "firecrawl");
     assert_eq!(config.active_search_key(), None);
+}
+
+#[test]
+fn search_environment_pair_works_for_every_listed_provider() {
+    let _lock = lock_test_env();
+    let _legacy_provider = EnvVarGuard::remove("DEEPSEEK_SEARCH_PROVIDER");
+    let _legacy_key = EnvVarGuard::remove("DEEPSEEK_SEARCH_API_KEY");
+    let _key = EnvVarGuard::set("CODEWHALE_SEARCH_API_KEY", "synthetic-env");
+    for name in SearchProvider::names_hint().split(", ") {
+        let provider = SearchProvider::parse(name).expect("listed provider");
+        let _provider = EnvVarGuard::set("CODEWHALE_SEARCH_PROVIDER", name);
+        for saved in [
+            None,
+            Some(SearchProvider::Tavily),
+            Some(SearchProvider::Firecrawl),
+        ] {
+            let mut config = Config::default();
+            config.search = saved.map(|owner| SearchConfig {
+                provider: Some(owner),
+                api_key: Some("synthetic-saved".into()),
+                ..SearchConfig::default()
+            });
+            apply_env_overrides(&mut config, ConfigEnvironmentPolicy::Runtime);
+            assert_eq!(config.search_provider(), provider, "{name}");
+            assert_eq!(config.active_search_key(), Some("synthetic-env"), "{name}");
+            assert_eq!(config.set_search_provider(SearchProvider::Bocha), provider);
+            assert_eq!(config.active_search_key(), Some("synthetic-env"), "{name}");
+        }
+    }
+}
+
+#[test]
+fn search_environment_key_is_not_handed_to_another_provider() {
+    let _lock = lock_test_env();
+    let _tavily = EnvVarGuard::remove("TAVILY_API_KEY");
+    let _provider = EnvVarGuard::remove("CODEWHALE_SEARCH_PROVIDER");
+    let _legacy_provider = EnvVarGuard::remove("DEEPSEEK_SEARCH_PROVIDER");
+    let _legacy_key = EnvVarGuard::remove("DEEPSEEK_SEARCH_API_KEY");
+    let with_saved_provider = |provider| {
+        let mut config = Config::default();
+        config.search = Some(SearchConfig {
+            provider: Some(provider),
+            ..SearchConfig::default()
+        });
+        apply_env_overrides(&mut config, ConfigEnvironmentPolicy::Runtime);
+        config
+    };
+
+    let _key = EnvVarGuard::set("CODEWHALE_SEARCH_API_KEY", "synthetic-env");
+    let mut config = with_saved_provider(SearchProvider::Serply);
+    assert_eq!(config.active_search_key(), Some("synthetic-env"));
+    config.set_search_provider(SearchProvider::Bocha);
+    assert_eq!(config.active_search_key(), None);
+
+    let _tavily_shaped = EnvVarGuard::set("CODEWHALE_SEARCH_API_KEY", "tvly-env");
+    for (name, expected) in [
+        ("tavily", Some("tvly-env")),
+        ("firecrawl", None),
+        ("baidu", None),
+    ] {
+        let _selected = EnvVarGuard::set("CODEWHALE_SEARCH_PROVIDER", name);
+        let config = with_saved_provider(SearchProvider::Bocha);
+        assert_eq!(config.active_search_key(), expected, "{name}");
+    }
 }
 
 #[test]

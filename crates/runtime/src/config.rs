@@ -3548,10 +3548,7 @@ impl Config {
 
     #[must_use]
     pub fn search_provider_resolution(&self) -> SearchProviderResolution {
-        if let Ok(raw) = std::env::var("CODEWHALE_SEARCH_PROVIDER")
-            .or_else(|_| std::env::var("DEEPSEEK_SEARCH_PROVIDER"))
-            && let Some(provider) = SearchProvider::parse(&raw)
-        {
+        if let Some(provider) = search::search_env_provider() {
             return SearchProviderResolution {
                 provider,
                 source: SearchProviderSource::EnvOverride,
@@ -3634,15 +3631,22 @@ impl Config {
 
     fn search_key_owner(&self) -> SearchProvider {
         let search = self.search.as_ref();
-        search.and_then(|s| s.provider).unwrap_or_else(|| {
-            if search
-                .and_then(|s| s.api_key.as_deref())
-                .is_some_and(looks_like_tavily_key)
-            {
+        let key = search.and_then(|s| s.api_key.as_deref());
+        let tavily_key = key.is_some_and(looks_like_tavily_key);
+        if let Some(provider) = search::search_env_provider()
+            && key.is_some()
+            && key == search::search_env_key().as_deref()
+        {
+            return if tavily_key {
                 SearchProvider::Tavily
             } else {
-                SearchProvider::Firecrawl
-            }
+                provider
+            };
+        }
+        search.and_then(|s| s.provider).unwrap_or(if tavily_key {
+            SearchProvider::Tavily
+        } else {
+            SearchProvider::Firecrawl
         })
     }
 
@@ -3665,7 +3669,7 @@ impl Config {
             .get_or_insert_with(SearchConfig::default)
             .provider = Some(provider);
         let selected = self.search_provider();
-        if provider != previous
+        if self.search_key_owner() != previous
             && let Some(search) = self.search.as_mut()
         {
             search.api_key = None;
@@ -9095,9 +9099,7 @@ fn apply_env_overrides_unlocked(config: &mut Config, policy: ConfigEnvironmentPo
         config.managed_config_path = Some(value);
     }
     if policy.permits_secret_bearing_values()
-        && let Ok(value) = std::env::var("CODEWHALE_SEARCH_API_KEY")
-            .or_else(|_| std::env::var("DEEPSEEK_SEARCH_API_KEY"))
-        && !value.trim().is_empty()
+        && let Some(value) = search::search_env_key()
     {
         config
             .search
