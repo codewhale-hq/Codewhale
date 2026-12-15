@@ -1318,10 +1318,7 @@ mod tests {
         };
         for attempt in 1..=2 {
             ledger.lease_task(&run.id, "t", "w", at, None).unwrap();
-            assert_eq!(
-                row().text,
-                format!("Layout · Running · Unchecked · Attempt {attempt}")
-            );
+            assert_eq!(row().text, format!("Layout · Running · Attempt {attempt}"));
             assert_eq!(row().session, None);
             assert!(session(1).await.is_err());
             ledger

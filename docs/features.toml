@@ -411,7 +411,7 @@ owner = "crates/tui/src/commands/traits.rs"
 [[feature]]
 id = "fleet"
 name = "Fleet"
-summary = "Coordinate workers in Fleet mode, review per-attempt changes and checks, watch progress, and preview local web builds."
+summary = "Coordinate workers in Fleet mode, review changes and check results for current attempts, watch progress, and preview local web builds."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/FLEET.md"

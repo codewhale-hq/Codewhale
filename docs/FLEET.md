@@ -871,8 +871,14 @@ PagerDuty routing keys are shown as `<redacted:env:...>`.
 ## Status Surfaces
 
 `codewhale fleet status` shows compact counts for queued, running, completed,
-partial, failed, restarted, escalated, cancelled, stale, and verifier/transport
-failure sources. `inspect` shows the worker state plus the current task
+failed, restarted, escalated, cancelled, stale, and verifier/transport
+failure sources. A separate line counts passed, failed and unchecked results
+for finished attempts. A worker can finish even when its check fails.
+A queued retry no longer contributes its previous check. The Runtime API exposes these counts as `status.checks.passed`,
+`status.checks.failed` and `status.checks.unchecked`. The legacy `partial`
+count is preserved for older clients.
+
+`inspect` shows the worker state plus the current task
 objective, role, host, heartbeat, latest event, artifact refs, latest error, and
 alert state. `logs` prints bounded log artifact contents, and `artifacts` lists
 artifact refs without embedding large payloads.

@@ -8,6 +8,7 @@ use codewhale_command_contract::fleet_lane::{FleetHistory, FleetReview, FleetRev
 use codewhale_config::private_directory::PrivateDirectory;
 use codewhale_engine::fleet::build::history::BuildRecord;
 use codewhale_engine::fleet::ledger::{FleetLedger, FleetLedgerState, FleetTaskLedgerStatus};
+use codewhale_engine::fleet::manager::FleetCheckCounts;
 use codewhale_lane::control::{MAX_DETAIL_LINE_CHARS, sanitize_label};
 use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_protocol::fleet::{
@@ -219,12 +220,10 @@ fn task_result<'a>(
 
 impl TaskResult<'_> {
     fn summary(&self, task: &FleetTaskSpec, locale: Locale) -> String {
-        let mut summary = format!(
-            "{} · {} · {}",
-            safe(&task.name),
-            tr(locale, self.completion),
-            tr(locale, self.verification)
-        );
+        let mut summary = format!("{} · {}", safe(&task.name), tr(locale, self.completion));
+        if self.completion == MessageId::FleetResultFinished {
+            summary.push_str(&format!(" · {}", tr(locale, self.verification)));
+        }
         if let Some(receipt) = self.receipt {
             let files = file_list(receipt);
             if let Some(first) = files.first() {
@@ -284,14 +283,16 @@ pub(crate) fn task_rows(
     locale: Locale,
 ) -> (String, Vec<TaskRow>) {
     let mut finished = 0;
-    let mut passed = 0;
-    let mut failed = 0;
+    let mut checks = FleetCheckCounts::default();
     let mut rows = Vec::new();
     for task in &run.task_specs {
         let result = task_result(state, run, task);
         finished += usize::from(result.completion == MessageId::FleetResultFinished);
-        passed += usize::from(result.verification == MessageId::FleetResultPassed);
-        failed += usize::from(result.verification == MessageId::SubagentsStatusFailed);
+        if let Some(receipt) = result.receipt {
+            checks.record(receipt);
+        } else if result.completion == MessageId::FleetResultFinished {
+            checks.unchecked += 1;
+        }
         rows.push(TaskRow {
             id: task.id.clone(),
             text: result.summary(task, locale),
@@ -304,7 +305,11 @@ pub(crate) fn task_rows(
         });
     }
     let total = rows.len();
-    let unchecked = total - passed - failed;
+    let FleetCheckCounts {
+        passed,
+        failed,
+        unchecked,
+    } = checks;
     let mut summary = format!(
         "{finished}/{total} {} · {} {passed}",
         tr(locale, MessageId::FleetResultFinished),
@@ -428,15 +433,17 @@ fn task_details(task: &FleetTaskSpec, result: &TaskResult<'_>, locale: Locale) -
             ));
         }
         if r.attempt == Some(1) {
-            for log in r
+            let mut names = std::collections::BTreeSet::new();
+            for name in r
                 .artifacts
                 .iter()
                 .filter(|a| a.kind == FleetArtifactKind::Log)
+                .filter_map(|a| a.path.file_name())
+                .map(|name| safe(&name.to_string_lossy()))
+                .filter(|name| !name.is_empty() && names.insert(name.clone()))
                 .take(3)
             {
-                if let Some(name) = log.path.file_name() {
-                    lines.push(format!("  log · {}", safe(&name.to_string_lossy())));
-                }
+                lines.push(format!("  log · {name}"));
             }
         }
     }
@@ -1140,6 +1147,40 @@ mod tests {
         query.task = Some("absent".into());
         assert!(render(&state, &run, &query, Locale::En).is_err());
         assert!(report_json(&state, &run, &query, Locale::En).is_err());
+    }
+
+    #[test]
+    fn fleet_pending_retry_has_no_check_count_or_previous_result() {
+        let (run, mut state, _) = data();
+        let (summary, _) = task_rows(&state, &run, Locale::En);
+        assert!(summary.contains("Unchecked 1"));
+        let task = state.tasks.values_mut().next().unwrap();
+        task.entry.attempts = 3;
+        task.status = FleetTaskLedgerStatus::Leased;
+        let (summary, rows) = task_rows(&state, &run, Locale::En);
+        assert!(summary.contains("0/1 Finished"));
+        assert!(!summary.contains("Unchecked"));
+        assert!(!rows[0].text.contains("Unchecked"));
+        assert!(!rows[0].text.contains("ui/theme.css"));
+        assert!(rows[0].session.is_none());
+    }
+
+    #[test]
+    fn fleet_details_show_a_log_name_once_without_losing_other_logs() {
+        let (run, mut state, mut query) = data();
+        query.details = true;
+        state.tasks.values_mut().next().unwrap().entry.attempts = 1;
+        let receipt = state.receipts.values_mut().next().unwrap();
+        receipt.attempt = Some(1);
+        for path in ["worker/old.log", "output/next.log", "output/last.log"] {
+            receipt
+                .artifacts
+                .push(serde_json::from_value(json!({"kind":"log","path":path})).unwrap());
+        }
+        let text = render(&state, &run, &query, Locale::En).unwrap();
+        assert_eq!(text.matches("log · old.log").count(), 1, "{text}");
+        assert!(text.contains("log · next.log"));
+        assert!(text.contains("log · last.log"));
     }
 
     #[test]

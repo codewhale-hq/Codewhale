@@ -162,13 +162,12 @@ pub fn event_label(payload: &FleetWorkerEventPayload) -> String {
 #[must_use]
 pub fn status_lines(status: &FleetStatusSnapshot) -> Vec<String> {
     let mut lines = vec![format!(
-        "fleet: runs={} queued={} running={} completed={} partial={} failed={} restarted={} \
+        "fleet: runs={} queued={} running={} completed={} failed={} restarted={} \
          escalated={} transport_failed={} task_failed={} verifier_failed={} cancelled={} stale={}",
         status.runs,
         status.queued,
         status.running,
         status.completed,
-        status.partial,
         status.failed,
         status.restarted,
         status.escalated,
@@ -178,6 +177,13 @@ pub fn status_lines(status: &FleetStatusSnapshot) -> Vec<String> {
         status.cancelled,
         status.stale
     )];
+    let checks = status.checks;
+    if checks != Default::default() {
+        lines.push(format!(
+            "checks: passed={} failed={} unchecked={}",
+            checks.passed, checks.failed, checks.unchecked
+        ));
+    }
     if !status.workers.is_empty() {
         lines.push("workers:".to_string());
         for (worker_id, worker_status) in status.workers.iter().take(MAX_STATUS_WORKER_ROWS) {
@@ -1173,6 +1179,8 @@ mod tests {
                 execute_fleet_control(*surface, dir.path(), ControlOperation::FleetStatus, None)
                     .detail;
             assert!(lines[0].starts_with("fleet: runs=1"));
+            assert!(!lines[0].contains("partial="));
+            assert_eq!(lines[1], "checks: passed=6 failed=0 unchecked=2");
             let rows: Vec<_> = lines
                 .iter()
                 .filter(|line| line.contains("· demo"))
@@ -1248,7 +1256,7 @@ mod tests {
         assert_eq!(
             receipt.detail.get(1).map(String::as_str),
             Some(
-                "fleet: runs=1 queued=0 running=0 completed=0 partial=0 failed=0 restarted=0 \
+                "fleet: runs=1 queued=0 running=0 completed=0 failed=0 restarted=0 \
                  escalated=0 transport_failed=0 task_failed=0 verifier_failed=0 cancelled=0 stale=0"
             )
         );
@@ -1380,7 +1388,7 @@ mod tests {
         assert_eq!(
             lines.first().map(String::as_str),
             Some(
-                "fleet: runs=0 queued=0 running=0 completed=0 partial=0 failed=0 restarted=0 \
+                "fleet: runs=0 queued=0 running=0 completed=0 failed=0 restarted=0 \
                  escalated=0 transport_failed=0 task_failed=0 verifier_failed=0 cancelled=0 stale=0"
             )
         );

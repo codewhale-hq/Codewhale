@@ -7273,6 +7273,11 @@ fn fleet_status_json(status: &FleetStatusSnapshot) -> Value {
         "queued": status.queued,
         "running": status.running,
         "completed": status.completed,
+        "checks": {
+            "passed": status.checks.passed,
+            "failed": status.checks.failed,
+            "unchecked": status.checks.unchecked,
+        },
         "partial": status.partial,
         "failed": status.failed,
         "restarted": status.restarted,
