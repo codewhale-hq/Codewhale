@@ -539,11 +539,14 @@ pub fn refusal_before_gate(name: &str, input: &Value) -> Option<String> {
             "`{name}` requests a sandbox escalation, which needs its own exact-call approval; call it directly"
         ));
     }
+    if crate::tools::approval_cache::deepseek_fetch(name, input) {
+        return Some("DeepSeek URL sharing requires a direct call for approval".to_string());
+    }
     if crate::tools::approval_cache::computer_use_user_gate(name, input).is_some()
         || crate::tools::approval_cache::computer_use_batch_hidden_gate(name, input).is_some()
     {
         return Some(format!(
-            "Computer Use call `{name}` grants consent or runs a script; it needs its own approval card, so call it directly and let the user decide"
+            "Computer Use call `{name}` requires human review; it needs its own approval card, so call it directly and let the user decide"
         ));
     }
     if crate::extension_host::creator_policy::is_creator_plugin_manager_name(&lower)

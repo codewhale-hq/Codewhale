@@ -77,6 +77,31 @@ impl Run {
     }
 }
 
+#[test]
+fn deepseek_search_provider_switch_clears_live_and_prepared_keys() {
+    for (from, to) in [
+        (SearchProvider::Tavily, SearchProvider::DeepSeek),
+        (SearchProvider::DeepSeek, SearchProvider::Firecrawl),
+    ] {
+        let mut config = EngineConfig {
+            search_provider: from,
+            search_api_key: Some("synthetic".into()),
+            ..EngineConfig::default()
+        };
+        let mut context = crate::tools::ToolContext::new(".");
+        context.search_provider = from;
+        context.search_api_key = config.search_api_key.clone();
+        config.pin_search_provider(from);
+        assert!(config.search_api_key.is_some());
+        config.pin_search_provider(to);
+        assert_eq!(config.search_provider, to);
+        assert!(config.search_api_key.is_none());
+        crate::tools::web::consent::select_search_provider(&mut context, config.search_provider);
+        assert_eq!(context.search_provider, to);
+        assert!(context.search_api_key.is_none());
+    }
+}
+
 fn deny_all_network() -> NetworkPolicyDecider {
     NetworkPolicyDecider::new(
         NetworkPolicy {

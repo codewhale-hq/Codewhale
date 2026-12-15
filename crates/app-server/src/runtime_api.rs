@@ -3536,6 +3536,10 @@ pub fn build_router(state: RuntimeApiState) -> Router {
             post(voice::voice_transcribe).layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
         )
         .route(
+            "/v1/voice/tts/stream",
+            post(voice::voice_tts_stream).layer(DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route(
             "/v1/voice/tts",
             post(voice::voice_tts).layer(DefaultBodyLimit::max(64 * 1024)),
         )

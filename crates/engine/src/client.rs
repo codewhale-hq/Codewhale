@@ -2815,7 +2815,10 @@ impl CodewhaleClient {
             .http2_keep_alive_timeout(config.http2_keep_alive_timeout())
             .min_tls_version(reqwest::tls::Version::TLS_1_2)
             .retry(reqwest::retry::never());
-        if api_provider == ProviderKind::OpenaiCodex {
+        if matches!(
+            api_provider,
+            ProviderKind::OpenaiCodex | ProviderKind::Deepseek | ProviderKind::DeepseekAnthropic
+        ) {
             builder = builder.redirect(reqwest::redirect::Policy::none());
         }
         if force_http1 {
@@ -3447,6 +3450,13 @@ impl CodewhaleClient {
         request: MessageRequest,
         stream: bool,
     ) -> Result<PreparedOutboundRequest> {
+        let mut request = request;
+        crate::image_attach::project_screen_images(
+            &mut request.messages,
+            self.api_provider.as_str(),
+            &self.base_url,
+            &request.model,
+        );
         let mut prepared = self.prepare_outbound_request_body(request.clone(), stream)?;
         let original_bytes = prepared.serialized_body_bytes()?;
         if original_bytes <= prepared::REQUEST_BODY_BYTE_TRIGGER {
@@ -8566,6 +8576,9 @@ impl CodewhaleClient {
                 self.wire_format
             );
         }
+        if self.api_provider == ProviderKind::Deepseek && !(1..=4096).contains(&max_tokens) {
+            bail!("DeepSeek FIM accepts 1 to 4096 output tokens");
+        }
         let url = api_url_with_suffix(&self.base_url, "beta/completions", None);
         let model = self.wire_model_for_route(model);
         let max_tokens = self.bounded_output_tokens(
@@ -8682,6 +8695,7 @@ pub use prepared::{
     CallerStreamMode, EndpointIdentity, PreparedOutboundRequest, RouteShape, WireBodyView,
     WireDialect,
 };
+pub(crate) use provider_native_search::SearchRefused;
 pub use provider_native_search::{ProviderNativeSearchClient, ProviderNativeSearchRequest};
 
 /// Whether a route speaks ordinary `/chat/completions` (not Messages or Responses).

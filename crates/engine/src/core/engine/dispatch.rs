@@ -885,6 +885,11 @@ pub(super) fn mcp_tool_approval_description(name: &str, input: &serde_json::Valu
     // person is granting. Generic "may have side effects" text is how a
     // model-issued consent used to read as routine.
     match computer_use_user_gate(name, input) {
+        Some(ComputerUseUserGate::ScreenCapture) => {
+            return format!(
+                "Capture the screen with {name} and share the image with the active model provider. The image may contain private information and remain in session history. Review the capture area before approving."
+            );
+        }
         Some(ComputerUseUserGate::Consent {
             action,
             app,

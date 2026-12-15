@@ -497,7 +497,11 @@ fn resolver_routes_only_official_deepseek_flash_over_responses() {
 fn resolver_sources_deepseek_files_api_only_on_exact_official_flash_routes() {
     let resolver = RouteResolver::new();
 
-    for model in ["deepseek-flash", "deepseek-v4-flash"] {
+    for model in [
+        "deepseek-flash",
+        "deepseek-v4-flash",
+        "deepseek-v4-flash-vision-exp",
+    ] {
         let route = resolver
             .resolve(&req(Some(ProviderKind::Deepseek), Some(model)))
             .expect("official Flash route resolves");
@@ -508,11 +512,7 @@ fn resolver_sources_deepseek_files_api_only_on_exact_official_flash_routes() {
         );
     }
 
-    for model in [
-        "deepseek-v4-pro",
-        "deepseek-v4-flash-vision-exp",
-        "deepseek-v5-future",
-    ] {
+    for model in ["deepseek-v4-pro", "deepseek-v5-future"] {
         let route = resolver
             .resolve(&req(Some(ProviderKind::Deepseek), Some(model)))
             .expect("direct DeepSeek route resolves");

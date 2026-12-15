@@ -50,6 +50,15 @@ impl SpeechTool {
     pub fn new(client: Option<CodewhaleClient>, output_dir: Option<PathBuf>) -> Self {
         Self { client, output_dir }
     }
+
+    fn uses_deepseek(&self) -> bool {
+        self.client.as_ref().is_some_and(|client| {
+            matches!(
+                client.api_provider(),
+                ProviderKind::Deepseek | ProviderKind::DeepseekAnthropic
+            )
+        })
+    }
 }
 
 #[async_trait]
@@ -59,6 +68,9 @@ impl ToolSpec for SpeechTool {
     }
 
     fn description(&self) -> &str {
+        if self.uses_deepseek() {
+            return "Generate speech (TTS) with DeepSeek for narration or read-aloud. Sends the supplied text to DeepSeek and writes WAV or raw PCM audio to the workspace.";
+        }
         if self
             .client
             .as_ref()
@@ -114,6 +126,29 @@ impl ToolSpec for SpeechTool {
             },
             "required": ["text"]
         });
+        if self.uses_deepseek() {
+            let properties = schema["properties"].as_object_mut().expect("schema object");
+            properties.insert("text".into(), json!({
+                "type": "string",
+                "description": "Text to read. Chinese characters count twice toward the limit of 10,000 billed characters.",
+                "minLength": 1,
+                "maxLength": crate::deepseek_media::DEEPSEEK_TTS_MAX_CHARS
+            }));
+            properties.insert(
+                "model".into(),
+                json!({"type":"string","enum":[crate::deepseek_media::DEEPSEEK_TTS_MODEL]}),
+            );
+            properties.insert("voice".into(), json!({"type":"string","enum":crate::deepseek_media::DEEPSEEK_TTS_VOICES,"default":"stella"}));
+            properties.insert(
+                "format".into(),
+                json!({"type":"string","enum":["wav","pcm"],"default":DEFAULT_FORMAT}),
+            );
+            for key in ["clone_voice", "voice_prompt", "instruction"] {
+                properties.remove(key);
+            }
+            schema["additionalProperties"] = json!(false);
+            return schema;
+        }
         if self
             .client
             .as_ref()
@@ -162,10 +197,7 @@ impl ToolSpec for SpeechTool {
             )
         })?;
         let is_minimax = client.uses_minimax_speech();
-        let is_deepseek = matches!(
-            client.api_provider(),
-            ProviderKind::Deepseek | ProviderKind::DeepseekAnthropic
-        );
+        let is_deepseek = self.uses_deepseek();
 
         let requested_format_raw = optional_str(&input, "format")?
             .map(str::trim)
@@ -217,12 +249,31 @@ impl ToolSpec for SpeechTool {
             .filter(|value| !value.is_empty())
             .map(str::to_string);
 
+        let model = optional_str(&input, "model")?;
+        let model = if is_deepseek {
+            if clone_voice.is_some() || voice_prompt.is_some() {
+                return Err(ToolError::invalid_input(
+                    "DeepSeek TTS does not support voice cloning or voice design",
+                ));
+            }
+            crate::deepseek_media::validate_deepseek_tts_inputs(
+                model,
+                &text,
+                raw_instruction.as_deref(),
+                raw_voice.as_deref(),
+                &requested_format,
+            )
+            .map_err(ToolError::invalid_input)?;
+            Some(crate::deepseek_media::DEEPSEEK_TTS_MODEL)
+        } else {
+            model
+        };
         let plan = prepare_speech_options_for_route(
             SpeechPreparation {
-                model: optional_str(&input, "model")?,
+                model,
                 voice: raw_voice.as_deref(),
-                instruction: raw_instruction.clone(),
-                voice_prompt: voice_prompt.clone(),
+                instruction: raw_instruction,
+                voice_prompt,
                 has_clone_path: clone_voice.is_some(),
                 surface: SpeechSurface::Tool,
             },
@@ -230,23 +281,9 @@ impl ToolSpec for SpeechTool {
             is_minimax,
         )
         .await?;
-        let mut model = plan.model;
+        let model = plan.model;
         let instruction = plan.instruction;
         let voice = if is_deepseek {
-            if clone_voice.is_some()
-                || raw_instruction.is_some()
-                || voice_prompt.is_some()
-                || instruction.is_some()
-                || model.contains("voiceclone")
-                || model.contains("voicedesign")
-            {
-                return Err(ToolError::invalid_input(
-                    "DeepSeek TTS does not support voice cloning, voice design, or style instructions",
-                ));
-            }
-            if model == "mimo-v2.5-tts" || model == "mimo-v2-tts" {
-                model = crate::deepseek_media::DEEPSEEK_TTS_MODEL.to_string();
-            }
             let selected_voice = match plan.voice {
                 SpeechVoice::Clone => {
                     return Err(ToolError::invalid_input(
@@ -278,13 +315,6 @@ impl ToolSpec for SpeechTool {
                 SpeechVoice::Default => Some(DEFAULT_VOICE.to_string()),
             }
         };
-
-        if is_deepseek && text.chars().count() > crate::deepseek_media::DEEPSEEK_TTS_MAX_CHARS {
-            return Err(ToolError::invalid_input(format!(
-                "speech text exceeds DeepSeek TTS limit of {} characters",
-                crate::deepseek_media::DEEPSEEK_TTS_MAX_CHARS
-            )));
-        }
 
         let policy_base_url = if is_deepseek {
             crate::deepseek_media::deepseek_root_url(client.base_url())
@@ -1087,9 +1117,35 @@ mod tests {
         let ctx = ToolContext::new(tmp.path().to_path_buf());
         let tool = SpeechTool::new(Some(client), None);
 
+        let schema = tool.input_schema();
+        assert!(tool.description().contains("DeepSeek"));
+        assert_eq!(
+            schema["properties"]["model"]["enum"],
+            json!(["deepseek-tts"])
+        );
+        assert_eq!(
+            schema["properties"]["voice"]["enum"],
+            json!(["stella", "tide"])
+        );
+        assert_eq!(
+            schema["properties"]["format"]["enum"],
+            json!(["wav", "pcm"])
+        );
+        for bad_key in ["voice_prompt", "instruction", "clone_voice"] {
+            assert!(schema["properties"].get(bad_key).is_none());
+        }
+        assert!(!schema.to_string().contains("mimo"));
+        for bad_input in [
+            json!({"text":"Hi", "model":"mimo-v2-tts"}),
+            json!({"text":"Hi", "clone_voice":"private.wav"}),
+            json!({"text":"中".repeat(5_001)}),
+        ] {
+            assert!(tool.execute(bad_input, &ctx).await.is_err());
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
         let result = tool
             .execute(
-                json!({"text": "Hello from DeepSeek", "voice": "tide"}),
+                json!({"text": "Hello from DeepSeek", "voice": "tide", "model": "deepseek-tts"}),
                 &ctx,
             )
             .await

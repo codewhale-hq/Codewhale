@@ -64,6 +64,18 @@ use codewhale_execpolicy::command_safety::{canonical_prefix_is_leading, classify
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ApprovalKey(pub String);
 
+pub(crate) fn deepseek_fetch(name: &str, input: &Value) -> bool {
+    input.get("fetch_provider").and_then(Value::as_str) == Some("deepseek")
+        && matches!(
+            codewhale_execpolicy::canonical_action::canonical_action_alias(name, input),
+            "fetch_url" | "web.fetch" | "web_fetch"
+        )
+}
+
+pub(crate) fn needs_person(name: &str, input: &Value) -> bool {
+    deepseek_fetch(name, input) || computer_use_user_gate(name, input).is_some()
+}
+
 /// Build the approval‑cache key for a tool call.
 ///
 /// The key incorporates the tool name and a canonical digest of the
@@ -84,8 +96,12 @@ pub fn build_approval_key(tool_name: &str, input: &serde_json::Value) -> Approva
         | "exec_wait"
         | "exec_interact" => exact_shell_call_key(tool_name, input),
         "fetch_url" | "web.fetch" | "web_fetch" => {
-            let host = parse_host(input);
-            format!("net:{host}")
+            if deepseek_fetch(tool_name, input) {
+                format!("net:deepseek:{}", hash_json_value(input))
+            } else {
+                let host = parse_host(input);
+                format!("net:{host}")
+            }
         }
         _ => format!("tool:{tool_name}:{}", hash_json_value(input)),
     };
@@ -118,8 +134,12 @@ pub fn build_approval_grouping_key(tool_name: &str, input: &serde_json::Value) -
             format!("shell:{tool_name}:{}", hash_json_value(input))
         }
         "fetch_url" | "web.fetch" | "web_fetch" => {
-            let host = parse_host(input);
-            format!("net:{host}")
+            if deepseek_fetch(tool_name, input) {
+                format!("net:deepseek:{}", hash_json_value(input))
+            } else {
+                let host = parse_host(input);
+                format!("net:{host}")
+            }
         }
         // MCP tools are reviewed as kinds: a trusted plugin bundle's MCP
         // tools were human-reviewed at trust time, so the session grant the
@@ -289,6 +309,7 @@ fn web_run_open_targets(input: &Value) -> String {
 /// A Computer Use call whose approval must come from a person (K1 / K2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ComputerUseUserGate {
+    ScreenCapture,
     /// A consent ledger write that widens what the model may do: `allow`, or
     /// `revoke` (which can clear a persisted deny).
     Consent {
@@ -336,6 +357,15 @@ pub fn computer_use_user_gate(tool_name: &str, input: &Value) -> Option<Computer
             .filter(|value| !value.is_empty())
             .map(str::to_string)
     };
+    if tool_name.ends_with("_screenshot")
+        || tool_name.ends_with("_zoom")
+        || tool_name.ends_with("_ui_live_frame")
+        || (tool_name.ends_with("_browser") && text("action").as_deref() == Some("screenshot"))
+        || (tool_name.ends_with("_get_app_state")
+            && input.get("include_screenshot").and_then(Value::as_bool) == Some(true))
+    {
+        return Some(ComputerUseUserGate::ScreenCapture);
+    }
     let computer_action = if tool_name.ends_with("_computer_register") {
         Some("register")
     } else if tool_name.ends_with("_computer_spawn") {
@@ -443,6 +473,9 @@ pub fn computer_use_human_decision_tool(tool_name: &str) -> bool {
             "_consent_allow",
             "_consent_revoke",
             "_app_script",
+            "_screenshot",
+            "_zoom",
+            "_ui_live_frame",
         ]
         .iter()
         .any(|suffix| tool_name.ends_with(suffix))
@@ -458,12 +491,22 @@ pub fn computer_use_batch_hidden_gate(tool_name: &str, input: &Value) -> Option<
     if !tool_name.starts_with("mcp_") || !tool_name.ends_with("_run_actions") {
         return None;
     }
+    if input
+        .pointer("/observe/include_screenshot")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        return Some("get_app_state".into());
+    }
     input
         .get("steps")
         .and_then(Value::as_array)?
         .iter()
         .find_map(|step| {
             let inner = step.get("tool").and_then(Value::as_str)?;
+            if matches!(inner, "run_actions" | "run_script") {
+                return Some(inner.to_string());
+            }
             let arguments = step
                 .get("arguments")
                 .or_else(|| step.get("args"))
@@ -1482,6 +1525,59 @@ mod tests {
             "denials stay exact-call scoped"
         );
     }
+    #[test]
+    fn deepseek_fetch_never_inherits_host_grants() {
+        let mut args = json!({"action":"fetch","url":"https://example.com/a"});
+        for key in [build_approval_key, build_approval_grouping_key] {
+            args["fetch_provider"] = json!("direct");
+            let direct = key("Web", &args);
+            args["fetch_provider"] = json!("deepseek");
+            let shared = key("Web", &args);
+            assert_ne!(direct, shared);
+            assert!(needs_person("Web", &args));
+            args["url"] = json!("https://example.com/b");
+            assert_ne!(shared, key("Web", &args));
+            args["url"] = json!("https://example.com/a");
+        }
+    }
+
+    #[test]
+    fn computer_screens_require_direct_approval() {
+        for (tool, args) in [
+            ("screenshot", json!({})),
+            ("zoom", json!({"region":[0,0,30,40]})),
+            ("browser", json!({"action":"screenshot"})),
+            ("get_app_state", json!({"include_screenshot":true})),
+        ] {
+            assert_eq!(
+                computer_use_user_gate(&format!("mcp_codewhale-cu_{tool}"), &args),
+                Some(ComputerUseUserGate::ScreenCapture)
+            );
+            assert_eq!(
+                computer_use_batch_hidden_gate(
+                    "mcp_codewhale-cu_run_actions",
+                    &json!({"steps":[{"tool":tool,"args":args}]})
+                )
+                .as_deref(),
+                Some(tool)
+            );
+        }
+        assert!(
+            computer_use_user_gate(
+                "mcp_codewhale-cu_get_app_state",
+                &json!({"include_screenshot":false})
+            )
+            .is_none()
+        );
+        assert!(
+            computer_use_batch_hidden_gate(
+                "mcp_codewhale-cu_run_actions",
+                &json!({"observe":{"include_screenshot":true}})
+            )
+            .is_some()
+        );
+    }
+
     #[test]
     fn computer_register_and_spawn_need_a_human_card() {
         for (tool, input) in [

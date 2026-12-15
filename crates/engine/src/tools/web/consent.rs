@@ -95,6 +95,13 @@ impl ThirdPartySearchPermit {
     }
 }
 
+pub(crate) fn select_search_provider(context: &mut ToolContext, provider: SearchProvider) {
+    if context.search_provider != provider {
+        context.search_api_key = None;
+        context.search_provider = provider;
+    }
+}
+
 #[must_use]
 pub fn with_chosen_search(context: &ToolContext) -> Option<ToolContext> {
     let chosen = context.third_party_search.chosen()?;
@@ -103,7 +110,7 @@ pub fn with_chosen_search(context: &ToolContext) -> Option<ToolContext> {
         return None;
     }
     let mut adjusted = context.clone();
-    adjusted.search_provider = chosen.provider;
+    select_search_provider(&mut adjusted, chosen.provider);
     if chosen.native_off {
         adjusted.provider_native_search = None;
     }

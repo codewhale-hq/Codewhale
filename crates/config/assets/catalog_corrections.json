@@ -5356,7 +5356,8 @@
     "route_model_sets": {
       "deepseek_files": [
         "deepseek-flash",
-        "deepseek-v4-flash"
+        "deepseek-v4-flash",
+        "deepseek-v4-flash-vision-exp"
       ],
       "deepseek_image": [
         "deepseek-flash",

@@ -25,6 +25,9 @@ use super::web::contract::{
     HonoredQueryCapabilities, MAX_SEARCH_RESULTS, MAX_SEARCH_TIMEOUT_MS, QueryKnob, Recency,
     SearchQuery, SearchReceipt, SearchResponse, SearchResult,
 };
+use super::web::deepseek::{
+    self, SEARCH_ENDPOINT as DEEPSEEK_ENDPOINT, search_key as deepseek_search_key,
+};
 use super::web::scrape::{
     BROWSER_USER_AGENT as USER_AGENT, ScrapedSearchResult, is_duckduckgo_challenge,
     parse_bing_results as scrape_bing_results,
@@ -42,7 +45,6 @@ const BAIDU_ENDPOINT: &str = "https://qianfan.baidubce.com/v2/ai_search/web_sear
 const VOLCENGINE_RESPONSES_ENDPOINT: &str = "https://ark.cn-beijing.volces.com/api/v3/responses";
 const SOFYA_ENDPOINT: &str = "https://sofya.co/v1/search";
 const SERPLY_ENDPOINT: &str = "https://api.serply.io/v1/search";
-const DEEPSEEK_ENDPOINT: &str = "https://api.deepseek.com/v1/tools/search";
 const SEARCHAPI_ENDPOINT: &str = "https://www.searchapi.io/api/v1/search";
 const ERROR_BODY_PREVIEW_BYTES: usize = 512;
 const PROVIDER_NATIVE_MIN_TIMEOUT_MS: u64 = 45_000;
@@ -1296,56 +1298,9 @@ impl WebSearchTool {
         timeout_ms: u64,
         context: &ToolContext,
     ) -> AdapterResult<Vec<SearchResult>> {
-        let api_key = deepseek_search_key(context).ok_or_else(|| {
-            ToolError::invalid_input(
-                "DeepSeek search requires an API key. Set `[search] api_key` in config.toml or the DEEPSEEK_API_KEY env var.",
-            )
-        })?;
-        let client = crate::platform_client_builder()
-            .timeout(Duration::from_millis(timeout_ms))
-            .build()
-            .map_err(|e| {
-                ToolError::execution_failed(format!("Failed to build HTTP client: {e}"))
-            })?;
         let count = max_results.clamp(1, 50);
-        let payload = json!({
-            "query": query.chars().take(128).collect::<String>(),
-            "count": count,
-        });
-        let resp = client
-            .post(DEEPSEEK_ENDPOINT)
-            .header("Content-Type", "application/json")
-            .bearer_auth(&api_key)
-            .json(&payload)
-            .send()
-            .await
-            .map_err(|e| {
-                ToolError::execution_failed(format!("DeepSeek search request failed: {e}"))
-            })?;
-        let status = resp.status();
-        let body = if adapter::search_selected(context) {
-            adapter::read_response(resp, context).await?
-        } else {
-            resp.text().await.map_err(|e| {
-                ToolError::execution_failed(format!("Failed to read DeepSeek response: {e}"))
-            })?
-        };
-        if !status.is_success() {
-            let message = if status.as_u16() == 402 {
-                "DeepSeek search failed: HTTP 402 — top up your DeepSeek account to continue."
-                    .to_string()
-            } else {
-                let truncated = truncate_error_body(&body.replace(&api_key, "[REDACTED]"));
-                format!(
-                    "DeepSeek search failed: HTTP {}: {truncated}",
-                    status.as_u16()
-                )
-            };
-            return Err(ToolError::execution_failed(message).into());
-        }
-        let parsed: Value = serde_json::from_str(&body).map_err(|e| {
-            ToolError::execution_failed(format!("Failed to parse DeepSeek response: {e}"))
-        })?;
+        let parsed =
+            deepseek::search(query, count, Duration::from_millis(timeout_ms), context).await?;
         Ok(parse_deepseek_results(&parsed, count))
     }
 
@@ -2000,21 +1955,6 @@ fn register_search_citations(response: &mut SearchResponse, context: &ToolContex
     }
 }
 
-fn deepseek_search_key(context: &ToolContext) -> Option<String> {
-    context
-        .search_api_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|key| !key.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            std::env::var("DEEPSEEK_API_KEY")
-                .ok()
-                .map(|key| key.trim().to_string())
-                .filter(|key| !key.is_empty())
-        })
-}
-
 /// Reject misconfiguration before cache lookup or network access.
 fn preflight_search_provider(context: &ToolContext) -> Result<(), ToolError> {
     let configured_key = context
@@ -2580,19 +2520,16 @@ pub async fn run_backend_search(
                     .await?,
             ))
         }
-        SearchProvider::DeepSeek => {
-            check_policy(context.network_policy.as_ref(), "api.deepseek.com")?;
-            Ok(BackendSearch {
-                backend: BackendId::DeepSeek,
-                source: "deepseek".to_string(),
-                backend_detail: None,
-                results: tool
-                    .run_deepseek_search(&query.query, max_results, timeout_ms, context)
-                    .await?,
-                degraded: Vec::new(),
-                note: None,
-            })
-        }
+        SearchProvider::DeepSeek => Ok(BackendSearch {
+            backend: BackendId::DeepSeek,
+            source: "deepseek".to_string(),
+            backend_detail: None,
+            results: tool
+                .run_deepseek_search(&query.query, max_results, timeout_ms, context)
+                .await?,
+            degraded: Vec::new(),
+            note: None,
+        }),
         SearchProvider::Bing | SearchProvider::DuckDuckGo => {
             run_scrape_search(provider, query, timeout_ms, context).await
         }

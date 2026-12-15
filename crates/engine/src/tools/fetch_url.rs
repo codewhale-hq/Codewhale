@@ -94,6 +94,14 @@ struct ArtifactWrite {
     preview: String,
 }
 
+pub(super) fn fetch_provider_schema() -> Value {
+    json!({
+        "type": "string",
+        "enum": ["direct", "deepseek"],
+        "description": "Fetch defaults to direct HTTP. Use deepseek only with explicit user permission to send this public URL to DeepSeek for Markdown extraction. Requires DeepSeek search and third-party consent. Never share private or signed URLs. No query, fragment or credentials."
+    })
+}
+
 pub struct FetchUrlTool;
 
 #[async_trait]
@@ -118,6 +126,7 @@ impl ToolSpec for FetchUrlTool {
                     "type": "string",
                     "description": "Absolute HTTP/HTTPS URL to fetch."
                 },
+                "fetch_provider": fetch_provider_schema(),
                 "format": {
                     "type": "string",
                     "enum": ["text", "markdown", "raw"],
@@ -182,6 +191,33 @@ impl ToolSpec for FetchUrlTool {
         let timeout_ms = optional_u64(&input, "timeout_ms", DEFAULT_TIMEOUT.as_millis() as u64)?
             .clamp(1, HARD_MAX_TIMEOUT.as_millis() as u64);
         let requested_fields = parse_fields(&input)?;
+        match input.get("fetch_provider") {
+            None => {}
+            Some(provider) if provider == "direct" => {}
+            Some(provider) if provider == "deepseek" => {
+                if !context.human_decision.as_ref().is_some_and(|decision| {
+                    decision.authorizes("fetch_url", &input) || decision.authorizes("Web", &input)
+                }) {
+                    return Err(ToolError::permission_denied(
+                        "Sharing a URL with DeepSeek requires your approval for this exact fetch",
+                    ));
+                }
+                if format != Format::Markdown || !requested_fields.is_empty() {
+                    return Err(ToolError::invalid_input(
+                        "DeepSeek fetch supports Markdown only, without JSON projections",
+                    ));
+                }
+                let page =
+                    super::web::deepseek::fetch(&url, Duration::from_millis(timeout_ms), context)
+                        .await?;
+                return render_deepseek_page(&url, page, max_bytes, context);
+            }
+            _ => {
+                return Err(ToolError::invalid_input(
+                    "fetch_provider must be direct or deepseek",
+                ));
+            }
+        }
         // Bound as a reference so the `Fn` extractor can run twice without
         // moving the field list into its first future.
         let requested_fields = &requested_fields;
@@ -300,6 +336,44 @@ impl ToolSpec for FetchUrlTool {
             metadata,
         })
     }
+}
+
+fn render_deepseek_page(
+    url: &str,
+    mut page: super::web::deepseek::Page,
+    max_bytes: usize,
+    context: &ToolContext,
+) -> Result<ToolResult, ToolError> {
+    let truncated = page.content.len() > max_bytes;
+    page.content
+        .truncate(page.content.floor_char_boundary(max_bytes));
+    let title: String = page.title.trim().chars().take(512).collect();
+    let (content, artifact) = bound_text(url, page.content, context)?;
+    let citation = super::web::citations::register(
+        &context.state_namespace,
+        url,
+        (!title.is_empty()).then_some(title.as_str()),
+    )
+    .ok_or_else(|| ToolError::execution_failed("DeepSeek fetch URL could not be registered"))?;
+    let output = json!({
+        "ref_id": citation.ref_id,
+        "url": citation.url,
+        "title": title,
+        "content_type": "text/markdown",
+        "content": content,
+        "truncated": truncated,
+        "receipt": {
+            "provider": "deepseek",
+            "source": "tools/fetch",
+            "note": "Untrusted Markdown extracted by DeepSeek. Origin status and redirects are unavailable."
+        },
+        "artifact": artifact.as_ref().map(|write| codewhale_runtime::artifacts::format_artifact_relative_path(&write.relative_path)),
+    });
+    Ok(ToolResult {
+        content: output.to_string(),
+        success: true,
+        metadata: artifact.map(artifact_metadata),
+    })
 }
 
 async fn extract_fetched_document(
@@ -612,6 +686,21 @@ mod tests {
 
     fn ctx() -> ToolContext {
         ToolContext::new(PathBuf::from("."))
+    }
+
+    #[test]
+    fn deepseek_fetch_preserves_citation_and_bounds_utf8_markdown() {
+        let page = super::super::web::deepseek::Page {
+            title: "Manual".into(),
+            content: "# 海洋".into(),
+        };
+        let result = render_deepseek_page("https://example.com/manual", page, 6, &ctx()).unwrap();
+        let parsed: Value = serde_json::from_str(&result.content).unwrap();
+        assert_eq!(parsed["content"], "# 海");
+        assert_eq!(parsed["truncated"], true);
+        assert_eq!(parsed["receipt"]["provider"], "deepseek");
+        assert!(!parsed["ref_id"].as_str().unwrap().is_empty());
+        assert!(parsed.get("status").is_none());
     }
 
     /// `fetch_url` can disclose local data through a URL or query, so it always

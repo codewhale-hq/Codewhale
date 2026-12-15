@@ -9808,9 +9808,7 @@ fn doctor_search_provider_line(config: &Config) -> String {
 fn search_provider_has_firecrawl_key(config: &Config) -> bool {
     let env_key = std::env::var("FIRECRAWL_API_KEY").ok();
     config
-        .search
-        .as_ref()
-        .and_then(|search| search.api_key.as_deref())
+        .active_search_key()
         .or(env_key.as_deref())
         .is_some_and(|key| !key.trim().is_empty())
 }
@@ -9821,9 +9819,7 @@ fn search_provider_has_firecrawl_key(config: &Config) -> bool {
 fn search_provider_has_tavily_key(config: &Config) -> bool {
     codewhale_runtime::config::tavily_env_key().is_some()
         || config
-            .search
-            .as_ref()
-            .and_then(|search| search.api_key.as_deref())
+            .active_search_key()
             .is_some_and(|key| !key.trim().is_empty())
 }
 
@@ -17708,10 +17704,7 @@ async fn build_direct_workflow_tool(
         context.memory_path = Some(config.memory_path());
     }
     context.search_provider = config.search_provider();
-    context.search_api_key = config
-        .search
-        .as_ref()
-        .and_then(|search| search.api_key.clone());
+    context.search_api_key = config.active_search_key().map(str::to_owned);
     context.search_base_url = config
         .search
         .as_ref()

@@ -14,7 +14,7 @@ static DICTATE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 pub(super) async fn voice_status(
     State(state): State<RuntimeApiState>,
 ) -> Result<Json<Value>, ApiError> {
-    let (asr_kind, asr_model, upload_available, tts_available, tts_voices) = {
+    let (asr_kind, asr_model, upload_available, tts_available, tts_stream_available, tts_voices) = {
         let config = state.config.read();
         let (asr_kind, asr_model) = voice_core::asr_choice(&config);
         let upload_available = voice_core::upload_available(&config);
@@ -25,6 +25,7 @@ pub(super) async fn voice_status(
             asr_model,
             upload_available,
             tts_available,
+            voice_core::deepseek_tts_stream_available(&config),
             tts_voices,
         )
     };
@@ -32,6 +33,7 @@ pub(super) async fn voice_status(
         "available": voice_core::is_available(),
         "upload_available": upload_available,
         "tts_available": tts_available,
+        "tts_stream_available": tts_stream_available,
         "recorder": voice_core::recorder_command(),
         "asr": { "kind": asr_kind, "model": asr_model },
         "modes": ["insert", "send", "control"],
@@ -213,4 +215,43 @@ pub(super) async fn voice_tts(
         }))),
         Err(err) => Ok(tts_failure(err.reason(), err.to_string())),
     }
+}
+
+pub(super) async fn voice_tts_stream(
+    State(state): State<RuntimeApiState>,
+    Json(request): Json<VoiceTtsRequest>,
+) -> impl axum::response::IntoResponse {
+    use axum::response::sse::{Event, Sse};
+    use futures_util::StreamExt;
+    use std::convert::Infallible;
+
+    let config = state.config.read().clone();
+    let events = async_stream::stream! {
+        let voice = request.voice.as_deref().or(request.voice_id.as_deref());
+        if request.format.as_deref().is_some_and(|f| f != "pcm") {
+            yield Ok::<_, Infallible>(Event::default().event("speech.error").data("{}"));
+            return;
+        }
+        let Ok(mut stream) = voice_core::stream_deepseek_tts_pcm(
+            &config, &request.text, voice, request.filter_markdown.unwrap_or(true),
+        ).await else {
+            yield Ok(Event::default().event("speech.error").data("{}"));
+            return;
+        };
+        while let Some(chunk) = stream.next().await {
+            let Ok(bytes) = chunk else {
+                yield Ok(Event::default().event("speech.error").data("{}"));
+                return;
+            };
+            for frame in bytes.chunks(24 * 1024) {
+                let pcm = base64::engine::general_purpose::STANDARD.encode(frame);
+                yield Ok(Event::default().event("speech.pcm").data(json!({"pcm":pcm}).to_string()));
+            }
+        }
+        yield Ok(Event::default().event("speech.done").data("{}"));
+    };
+    (
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Sse::new(events),
+    )
 }

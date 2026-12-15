@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- DeepSeek now checks screen capture and URL approvals, keeps refused replies out of the interface, and supports bounded whole-file dictation and progressive read-aloud playback.
+
 ## [0.10.6] - 2026-12-13
 
 Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You can return to an unanswered question from Home, see what a worker finished before reaching its budget, and confirm which worker to stop on the Fleet board. Terminal and Desktop sign-in share the same local profile.

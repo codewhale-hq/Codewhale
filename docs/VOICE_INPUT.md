@@ -83,11 +83,20 @@ not change your chat provider:
 | --- | --- |
 | `local-whisper` | Local Whisper with the `tiny` model. The binary and model must already be installed. |
 | `groq` | Groq. Needs `GROQ_API_KEY`. |
-| `deepseek` | DeepSeek Tools speech recognition. Needs a DeepSeek key. |
+| `deepseek` | DeepSeek Tools speech recognition requires an active DeepSeek route and its key. |
 | `mimo` | The active provider's endpoint with `mimo-v2.5-asr`. |
 
-Any other value is ignored and the order above applies. The variable selects a
-backend, not an arbitrary model id, and there is no config-file setting for it.
+An unknown backend or an incompatible override stops dictation before upload.
+DeepSeek [speech recognition](https://api-docs.deepseek.com/guides/asr/) accepts
+a complete recording after capture ends. The limit is 8 MiB and 120 seconds
+for PCM16 WAV or Ogg Opus. Only the resulting text goes into the composer.
+There is no streaming recognition or raw microphone input to DeepSeek chat.
+
+Desktop Read Aloud sends the selected reply text on request. On the official
+DeepSeek route, [speech synthesis](https://api-docs.deepseek.com/guides/tts/)
+plays 24 kHz mono PCM as it arrives. Cancellation stops playback and closes the
+request. The provider may have processed the submitted text already. Older
+engines and custom routes keep buffered playback.
 
 If the selected backend fails, Codewhale reports the failure. It does not
 upload the audio to a different backend.

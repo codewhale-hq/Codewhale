@@ -9,6 +9,7 @@ pub mod cache;
 pub mod citations;
 pub mod consent;
 pub mod contract;
+pub(super) mod deepseek;
 pub mod extract;
 pub mod fetch;
 pub mod guard;

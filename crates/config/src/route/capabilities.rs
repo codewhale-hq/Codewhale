@@ -339,7 +339,11 @@ mod tests {
                 "https://api.deepseek.com/beta",
                 "https://api.deepseek.com/anthropic/",
             ] {
-                for model in ["deepseek-flash", "deepseek-v4-flash"] {
+                for model in [
+                    "deepseek-flash",
+                    "deepseek-v4-flash",
+                    "deepseek-v4-flash-vision-exp",
+                ] {
                     assert_eq!(
                         documented_deepseek_files_api_for_route(provider, model, base_url),
                         CapabilityState::Supported,
@@ -352,11 +356,6 @@ mod tests {
             (
                 ProviderKind::Deepseek,
                 "deepseek-v4-pro",
-                "https://api.deepseek.com",
-            ),
-            (
-                ProviderKind::Deepseek,
-                "deepseek-v4-flash-vision-exp",
                 "https://api.deepseek.com",
             ),
             (

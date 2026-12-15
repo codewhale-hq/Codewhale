@@ -62,7 +62,7 @@ impl ToolSpec for WebTool {
     }
 
     fn description(&self) -> &'static str {
-        "Search the web, fetch a known URL, or wait for a local dev server. fetch retrieves a canonical URL directly; search finds sources when the URL is unknown. Web actions are read-only and network-policy aware."
+        "Search the web, fetch a known URL, or wait for a local dev server. fetch uses direct HTTP by default; search finds sources when the URL is unknown. Web actions are read-only and network-policy aware."
     }
 
     fn input_schema(&self) -> Value {
@@ -133,6 +133,7 @@ impl ToolSpec for WebTool {
                     "type": "string",
                     "description": "URL to fetch (action=fetch) or healthcheck URL (action=wait)"
                 },
+                "fetch_provider": super::fetch_url::fetch_provider_schema(),
                 "format": {
                     "type": "string",
                     "enum": ["text", "markdown", "raw"],
@@ -200,7 +201,15 @@ impl ToolSpec for WebTool {
 
     async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
         let action = self.required_action(&input)?;
+        if super::approval_cache::deepseek_fetch(self.name, &input) {
+            return FetchUrlTool.execute(input, context).await;
+        }
         let input = self.strip_action(input)?;
+        if action != "fetch" && input.get("fetch_provider").is_some() {
+            return Err(ToolError::invalid_input(
+                "fetch_provider is only available for action=fetch",
+            ));
+        }
 
         match action.as_str() {
             "search" => WebSearchTool.execute(input, context).await,
