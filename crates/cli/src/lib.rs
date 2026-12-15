@@ -7212,19 +7212,24 @@ fn run_model_command(
             if trimmed.is_empty() {
                 bail!("Model name cannot be empty");
             }
-            // The short names are DeepSeek's, so they expand only on DeepSeek's
-            // own endpoints. Any other host names its models itself and applies
-            // its own aliases to the name as typed.
+            // The short names are DeepSeek's, so they expand on DeepSeek's own
+            // endpoints, and on a host that lists the full name and has nothing
+            // under the short one. Any other host applies its own aliases to the
+            // name as typed.
             let expanded = canonical_model_for_set(trimmed);
             let canonical = if expanded == trimmed
                 || expanded == "auto"
                 || model_set_route(store, resolved_runtime)?.is_some_and(|(provider, base_url)| {
-                    matches!(
-                        provider,
-                        ProviderKind::Deepseek | ProviderKind::DeepseekAnthropic
-                    ) && !codewhale_config::provider_preserves_custom_base_url_model(
-                        provider, &base_url,
-                    )
+                    let find = |name: &str| {
+                        codewhale_config::route::resolve_model(provider, name, None).ok()
+                    };
+                    !codewhale_config::provider_preserves_custom_base_url_model(provider, &base_url)
+                        && (matches!(
+                            provider,
+                            ProviderKind::Deepseek | ProviderKind::DeepseekAnthropic
+                        ) || find(expanded).is_some_and(|full| {
+                            full.wire_id == expanded && full.offering.is_some()
+                        }) && find(trimmed).is_some_and(|typed| typed.offering.is_none()))
                 }) {
                 expanded
             } else {
@@ -9898,6 +9903,13 @@ verbosity = "concise"
             (ProviderKind::Openrouter, None, "AUTO", "auto"),
             (ProviderKind::Together, None, "pro", "pro"),
             (ProviderKind::Together, None, dated, dated),
+            (
+                ProviderKind::ModelstudioCodingPlan,
+                None,
+                "pro",
+                "deepseek-v4-pro",
+            ),
+            (ProviderKind::ModelstudioCodingPlan, None, dated, dated),
             (ProviderKind::Deepseek, None, "pro", "deepseek-v4-pro"),
             (ProviderKind::Deepseek, None, dated, "deepseek-flash"),
             (

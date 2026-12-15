@@ -72,7 +72,7 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 - With no region selected, Bing and DuckDuckGo no longer default to China when a query mixes Han characters with half-width Japanese or Korean text. When a Chinese query returns no results, `web_search` can suggest alternate wording. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7791](https://github.com/codewhale-hq/Codewhale/issues/7791)).
 - If a Fleet worker restarts while Codewhale is cancelling its previous attempt, the replacement keeps running. Stopping an inactive worker reports a conflict.
 - If a Fleet worker cannot be revived, its finished result and build stay as they were.
-- `codewhale model set` saves the name you type on hosts other than DeepSeek. Short names such as `pro` expand only on DeepSeek’s own endpoints. OpenRouter, Together and similar hosts look them up in their own lists.
+- `codewhale model set` saves the name you type when the host has its own list of names, as OpenRouter and Together do. Short names such as `pro` expand on DeepSeek’s own endpoints and on hosts that list only the full name.
 - A saved search key is used only with the provider it was saved for. `CODEWHALE_SEARCH_PROVIDER` and `CODEWHALE_SEARCH_API_KEY` still work together for every provider.
 - `/voice` says when speech recognition is not available with your provider and names the setting to check.
 - The catalog audit now respects the Z.ai default of GLM-5.3 and still detects an accidental change to that default.
