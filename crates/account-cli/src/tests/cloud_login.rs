@@ -451,3 +451,589 @@ fn clear_only_accepts_bound_running_owner_and_exact_memory_receipt() {
         }
     }
 }
+
+#[test]
+fn unified_sign_in_binds_the_device_and_version_without_a_silent_downgrade() {
+    let (secrets, _) = test_secrets();
+    let base = "https://api.codewhale.net";
+    let profile = "test";
+    let store = AccountSessionStore::new(secrets.clone(), Some(profile), base);
+    let id = store.device_id().unwrap();
+    let url = "https://app.codewhale.net/cli/authorize";
+    let code = "ABCD-EFGH-JKLM";
+    for (enroll, version, device, suffix, ok) in [
+        (true, Some(1), Some(id.as_str()), "&enrollment=1", true),
+        (false, None, None, "", true),
+        (true, None, None, "", false),
+        (false, Some(1), Some(id.as_str()), "&enrollment=1", false),
+        (true, Some(1), Some("different"), "&enrollment=1", false),
+        (true, Some(1), Some(id.as_str()), "", false),
+        (true, Some(2), Some(id.as_str()), "&enrollment=1", false),
+        (
+            true,
+            Some(1),
+            Some(id.as_str()),
+            "&enrollment=1&next=evil",
+            false,
+        ),
+    ] {
+        let transport = FakeTransport::new(vec![response(
+            200,
+            json!({
+                "deviceCode": "a".repeat(43), "userCode": code, "verificationUri": url,
+                "verificationUriComplete": format!("{url}?user_code={code}{suffix}"),
+                "expiresIn": 600, "interval": 5, "enrollmentVersion": version, "deviceId": device,
+            }),
+        )]);
+        let client = CloudClient::new(&transport, &secrets, profile, base);
+        let result = client.request_device(enroll);
+        assert_eq!(result.is_ok(), ok);
+        if let Ok(start) = result {
+            validate_verification_url(&start.verification_uri_complete, base, code, true).unwrap();
+        }
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].bearer.is_none());
+        let sent: serde_json::Value =
+            serde_json::from_slice(requests[0].body.as_ref().unwrap()).unwrap();
+        assert_eq!(
+            sent,
+            if enroll {
+                json!({"deviceId": id, "enrollmentVersion": 1})
+            } else {
+                json!({})
+            }
+        );
+    }
+}
+
+const ENROLLMENT_ID: &str = "1f0628ce-ab71-4868-a695-7b3ec736ebc1";
+const MODEL_KEY: &str = "0123456789abcdef01234567";
+
+fn scoped_start(id: &str) -> serde_json::Value {
+    json!({
+        "deviceCode": "d".repeat(43), "userCode": "ABCD-EFGH-JKLM",
+        "verificationUri": "https://app.codewhale.net/cli/authorize",
+        "verificationUriComplete": "https://app.codewhale.net/cli/authorize?user_code=ABCD-EFGH-JKLM&enrollment=1",
+        "expiresIn": 600, "interval": 5, "enrollmentVersion": 1, "deviceId": id
+    })
+}
+
+fn scoped_bundle(now: chrono::DateTime<chrono::Utc>) -> AuthBundle {
+    let mut bundle = auth("approved-access", "approved-refresh", "acct-one");
+    let session = bundle.session.as_mut().unwrap();
+    session.expires_at = (now + chrono::Duration::minutes(15)).to_rfc3339();
+    session.refresh_expires_at = (now + chrono::Duration::days(30)).to_rfc3339();
+    bundle
+}
+
+fn scoped_receipt(id: &str, now: chrono::DateTime<chrono::Utc>, ttl: i64) -> serde_json::Value {
+    let expires = now + chrono::Duration::seconds(ttl);
+    let mut bytes = [0_u8; 32];
+    bytes[..4].copy_from_slice(b"CWD\x01");
+    bytes[4..8].copy_from_slice(&(expires.timestamp() as u32).to_be_bytes());
+    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut encoded = String::new();
+    let mut n = 0_u16;
+    let mut bits = 0;
+    for byte in bytes {
+        n = (n << 8) | u16::from(byte);
+        bits += 8;
+        while bits >= 6 {
+            bits -= 6;
+            encoded.push(alphabet[((n >> bits) & 63) as usize] as char);
+        }
+    }
+    encoded.push(alphabet[((n << (6 - bits)) & 63) as usize] as char);
+    json!({
+        "secret":format!("cwc_key_{MODEL_KEY}_{encoded}"),
+        "sessionBound":true, "audience":"codewhale.device.v1", "capability":"models",
+        "apiKey":{
+            "id":MODEL_KEY, "expiresAt":expires.to_rfc3339(), "scopes":["models:infer"], "revokedAt":null,
+            "context":{"kind":"device","sessionId":"session-1","deviceId":id}
+        },
+        "enrollment":{
+            "id":ENROLLMENT_ID,"deviceId":id,"deviceName":"Codewhale",
+            "approvedAt":now.to_rfc3339(),"lastUsedAt":now.to_rfc3339(),
+            "expiresAt":(now + chrono::Duration::days(30)).to_rfc3339(),"revokedAt":null
+        },
+        "replacedKeyIds":["abcdef0123456789abcdef01"],
+        "replacedEnrollmentIds":["acec28ce-ab71-4868-a695-7b3ec736ebc1"]
+    })
+}
+
+#[test]
+fn scoped_login_links_models_with_the_approved_bearer_and_keeps_consent_across_logout() {
+    let (secrets, _) = test_secrets();
+    let store = AccountSessionStore::new(secrets.clone(), Some("test"), DEFAULT_API_BASE);
+    let id = store.device_id().unwrap();
+    let now = chrono::Utc::now();
+    let bundle = scoped_bundle(now);
+    let reply = scoped_receipt(&id, now, 240);
+    let transport = FakeTransport::new(vec![
+        response(200, scoped_start(&id)),
+        response(200, json!(bundle)),
+        response(201, reply.clone()),
+        response(200, scoped_start(&id)),
+        response(200, scoped_start(&id)),
+    ]);
+    let client = CloudClient::new(&transport, &secrets, "test", DEFAULT_API_BASE);
+    let expected = store.begin_login().unwrap();
+    let start = client.request_device(true).unwrap();
+    client
+        .poll_device(&start, &expected, Duration::from_secs(60), &mut |_| {})
+        .unwrap();
+    let saved = store.snapshot().unwrap();
+    assert!(saved.requires_device_enrollment());
+    assert_eq!(
+        saved.load().unwrap().unwrap().bundle.access_token,
+        "approved-access"
+    );
+    let access = saved.device_access().unwrap().unwrap();
+    assert_eq!(access.enrollment_id.as_deref(), Some(ENROLLMENT_ID));
+    let receipt = access.enrollment_receipt.unwrap();
+    assert_eq!(receipt.approved_at, now.timestamp());
+    assert_eq!(receipt.replaced_key_ids, ["abcdef0123456789abcdef01"]);
+    assert_eq!(
+        receipt.replaced_enrollment_ids,
+        ["acec28ce-ab71-4868-a695-7b3ec736ebc1"]
+    );
+    assert_eq!(access.api_key_id, MODEL_KEY);
+    assert_eq!(access.credential, reply["secret"]);
+    assert_eq!(access.expires_at, now.timestamp() + 240);
+    client.start_device().unwrap();
+    assert!(store.clear_if_unchanged(&saved).unwrap());
+    let signed_out = store.begin_login().unwrap();
+    assert!(signed_out.load().unwrap().is_none());
+    assert!(signed_out.device_access().unwrap().is_none());
+    client.start_device().unwrap();
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 5);
+    assert_eq!(requests[1].path, "/api/cli/device/token");
+    assert_eq!(requests[2].path, "/api/account/device-link");
+    assert!(matches!(requests[2].method, HttpMethod::Post));
+    assert_eq!(requests[2].bearer.as_deref(), Some("approved-access"));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(requests[2].body.as_ref().unwrap()).unwrap(),
+        json!({"action":"access","enrollmentVersion":1,"capability":"models",
+            "deviceId":id,"deviceName":"Codewhale","expectedAccountId":"acct-one"})
+    );
+    for request in &requests[3..] {
+        assert_eq!(request.body, requests[0].body);
+    }
+}
+
+#[test]
+fn scoped_login_rejects_inconsistent_receipts_without_replacing_previous_credentials() {
+    let (secrets, _) = test_secrets();
+    let store = AccountSessionStore::new(secrets.clone(), Some("test"), DEFAULT_API_BASE);
+    let id = store.device_id().unwrap();
+    let now = chrono::Utc::now();
+    let start = serde_json::from_value(scoped_start(&id)).unwrap();
+    let bundle = scoped_bundle(now);
+    store
+        .save(auth("before", "old-refresh", "old-account"))
+        .unwrap();
+    let expected = store.begin_login().unwrap();
+    for (pointer, value) in [
+        ("/audience", json!("other")),
+        ("/sessionBound", json!(false)),
+        ("/capability", json!("connectors")),
+        ("/apiKey/id", json!("aaaaaaaaaaaaaaaaaaaaaaaa")),
+        ("/apiKey/context/deviceId", json!("other")),
+        ("/apiKey/context/sessionId", json!("other")),
+        ("/apiKey/context/kind", json!("personal")),
+        ("/apiKey/scopes", json!(["models:infer", "agent:run"])),
+        ("/apiKey/revokedAt", json!(now.to_rfc3339())),
+        (
+            "/apiKey/expiresAt",
+            json!((now + chrono::Duration::seconds(100)).to_rfc3339()),
+        ),
+        (
+            "/secret",
+            json!(format!("cwc_key_{MODEL_KEY}_{}", "A".repeat(43))),
+        ),
+        ("/enrollment", json!(null)),
+        ("/enrollment/id", json!("bad")),
+        ("/enrollment/deviceId", json!("other")),
+        ("/enrollment/revokedAt", json!(now.to_rfc3339())),
+        (
+            "/enrollment/approvedAt",
+            json!((now - chrono::Duration::days(91)).to_rfc3339()),
+        ),
+        (
+            "/enrollment/expiresAt",
+            json!((now + chrono::Duration::days(31)).to_rfc3339()),
+        ),
+        ("/replacedKeyIds", json!([MODEL_KEY])),
+        ("/replacedEnrollmentIds", json!([ENROLLMENT_ID])),
+        ("/replacedEnrollmentIds", json!(null)),
+    ] {
+        let mut reply = scoped_receipt(&id, now, 240);
+        *reply.pointer_mut(pointer).unwrap() = value;
+        let transport = FakeTransport::new(vec![response(201, reply)]);
+        let client = CloudClient::new(&transport, &secrets, "test", DEFAULT_API_BASE);
+        let err = if store
+            .snapshot()
+            .unwrap()
+            .pending_enrollment()
+            .unwrap()
+            .is_none()
+        {
+            client
+                .commit_login(&start, &expected, &bundle, || false)
+                .unwrap_err()
+        } else {
+            client.resume_enrollment().err().unwrap()
+        };
+        assert!(device_start::activation_pending(&err));
+        assert!(!format!("{err:#}").contains("cwc_key_"), "{pointer}");
+        assert_eq!(transport.requests().len(), 1, "{pointer}");
+        let staged = store.snapshot().unwrap();
+        assert!(staged.load().is_err());
+        let (pending, previous) = staged.pending_enrollment().unwrap().unwrap();
+        assert_eq!(pending.bundle.refresh_token, "approved-refresh");
+        assert_eq!(
+            previous.load().unwrap().unwrap().bundle.access_token,
+            "before"
+        );
+    }
+    for ttl in [-1, 600] {
+        let transport = FakeTransport::new(vec![response(201, scoped_receipt(&id, now, ttl))]);
+        let client = CloudClient::new(&transport, &secrets, "test", DEFAULT_API_BASE);
+        assert!(client.resume_enrollment().is_err());
+        assert_eq!(transport.requests().len(), 1);
+    }
+    assert!(store.begin_login().is_err());
+    assert!(store.save(bundle).is_err());
+}
+
+#[test]
+fn scoped_login_fences_stale_or_expired_sessions_and_commits_after_activation() {
+    let (secrets, _) = test_secrets();
+    let store = AccountSessionStore::new(secrets.clone(), Some("test"), DEFAULT_API_BASE);
+    let id = store.device_id().unwrap();
+    let now = chrono::Utc::now();
+    let mut bundle = scoped_bundle(now);
+    let start = serde_json::from_value(scoped_start(&id)).unwrap();
+    store
+        .save(auth("previous", "old-refresh", "acct-one"))
+        .unwrap();
+    let stale = store.begin_login().unwrap();
+    let expected = store.begin_login().unwrap();
+    let transport = FakeTransport::new(vec![response(201, scoped_receipt(&id, now, 240))]);
+    let client = CloudClient::new(&transport, &secrets, "test", DEFAULT_API_BASE);
+    assert!(
+        !client
+            .commit_login(&start, &stale, &bundle, || false)
+            .unwrap()
+    );
+    assert!(
+        !client
+            .commit_login(&start, &expected, &bundle, || true)
+            .unwrap()
+    );
+    bundle.session.as_mut().unwrap().expires_at = (now - chrono::Duration::seconds(1)).to_rfc3339();
+    assert!(
+        client
+            .commit_login(&start, &expected, &bundle, || false)
+            .is_err()
+    );
+    assert!(transport.requests().is_empty());
+    assert_eq!(
+        store.snapshot().unwrap().fingerprint(),
+        expected.fingerprint()
+    );
+    assert!(
+        client
+            .commit_login(&start, &expected, &scoped_bundle(now), || !transport
+                .requests()
+                .is_empty())
+            .unwrap()
+    );
+    assert_eq!(transport.requests().len(), 1);
+    assert_eq!(
+        store.load().unwrap().unwrap().bundle.access_token,
+        "approved-access"
+    );
+    assert!(
+        store
+            .snapshot()
+            .unwrap()
+            .pending_enrollment()
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn scoped_login_restores_prior_credentials_only_after_confirmed_initial_denial() {
+    let (secrets, _) = test_secrets();
+    let store = AccountSessionStore::new(secrets.clone(), Some("test"), DEFAULT_API_BASE);
+    let id = store.device_id().unwrap();
+    let now = chrono::Utc::now();
+    let start = serde_json::from_value(scoped_start(&id)).unwrap();
+    let issued = FakeTransport::new(vec![response(201, scoped_receipt(&id, now, 240))]);
+    let client = CloudClient::new(&issued, &secrets, "test", DEFAULT_API_BASE);
+    assert!(
+        client
+            .commit_login(
+                &start,
+                &store.begin_login().unwrap(),
+                &scoped_bundle(now),
+                || false
+            )
+            .unwrap()
+    );
+    let mut candidate = scoped_bundle(now);
+    candidate.session.as_mut().unwrap().id = "replacement-session".into();
+    candidate.refresh_token = "replacement-refresh".into();
+    candidate.access_token = "replacement-access".into();
+    for (status, code) in [
+        (403, "device_enrollment_consent_required"),
+        (409, "api_key_limit_reached"),
+        (409, "device_enrollment_stale"),
+    ] {
+        let previous = store.begin_login().unwrap();
+        let denied = FakeTransport::new(vec![
+            response(200, json!(candidate)),
+            response(status, json!({"error":{"code":code}})),
+            response(200, json!({})),
+        ]);
+        let client = CloudClient::new(&denied, &secrets, "test", DEFAULT_API_BASE);
+        let error = client
+            .poll_device(&start, &previous, Duration::from_secs(60), &mut |_| {})
+            .err()
+            .unwrap();
+        assert!(!device_start::activation_pending(&error));
+        assert_eq!(
+            error.downcast_ref::<CloudHttpError>().unwrap().code(),
+            Some(code)
+        );
+        let saved = store.snapshot().unwrap();
+        assert_eq!(saved.fingerprint(), previous.fingerprint());
+        assert!(saved.pending_enrollment().unwrap().is_none());
+        assert_eq!(
+            saved
+                .device_access()
+                .unwrap()
+                .unwrap()
+                .enrollment_id
+                .as_deref(),
+            Some(ENROLLMENT_ID)
+        );
+        let requests = denied.requests();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[2].path, "/api/auth/logout");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(requests[2].body.as_ref().unwrap())
+                .unwrap(),
+            json!({"refreshToken":"replacement-refresh"})
+        );
+    }
+}
+
+#[test]
+fn scoped_login_keeps_ambiguous_failures_and_replayed_denials_recoverable() {
+    for first in [
+        response(
+            409,
+            json!({"code":"api_key_limit_reached", "reconciliationRequired": true}),
+        ),
+        response(403, json!({"code":"unknown_denial"})),
+        response(503, json!({})),
+    ] {
+        let (secrets, _) = test_secrets();
+        let store = AccountSessionStore::new(secrets.clone(), Some("test"), DEFAULT_API_BASE);
+        let id = store.device_id().unwrap();
+        let now = chrono::Utc::now();
+        let start = serde_json::from_value(scoped_start(&id)).unwrap();
+        let transport = FakeTransport::new(vec![
+            first,
+            response(403, json!({"code":"device_enrollment_consent_required"})),
+            response(409, json!({"code":"api_key_limit_reached"})),
+            response(201, scoped_receipt(&id, now, 240)),
+        ]);
+        let client = CloudClient::new(&transport, &secrets, "test", DEFAULT_API_BASE);
+        let first_error = client
+            .commit_login(
+                &start,
+                &store.begin_login().unwrap(),
+                &scoped_bundle(now),
+                || false,
+            )
+            .unwrap_err();
+        assert!(device_start::activation_pending(&first_error));
+        let original = store.snapshot().unwrap();
+        for _ in 0..2 {
+            let error = client.resume_enrollment().err().unwrap();
+            assert!(device_start::activation_pending(&error));
+            let staged = store.snapshot().unwrap();
+            assert_ne!(staged.fingerprint(), original.fingerprint());
+            assert!(staged.pending_enrollment().unwrap().is_some());
+        }
+        assert!(client.resume_enrollment().unwrap().is_some());
+        assert!(store.snapshot().unwrap().device_access().unwrap().is_some());
+        assert_eq!(transport.requests().len(), 4);
+    }
+}
+
+#[test]
+fn scoped_login_resumes_uncertain_activation_without_a_second_approval_or_logout() {
+    let (secrets, _) = test_secrets();
+    let store = AccountSessionStore::new(secrets.clone(), Some("test"), DEFAULT_API_BASE);
+    let id = store.device_id().unwrap();
+    let now = chrono::Utc::now();
+    let mut previous = auth("previous", "old-refresh", "acct-one");
+    previous.session.as_mut().unwrap().id = "previous-session".into();
+    store.save(previous).unwrap();
+    let start = serde_json::from_value(scoped_start(&id)).unwrap();
+    let expected = store.begin_login().unwrap();
+    let lost = FakeTransport::new(vec![response(200, json!(scoped_bundle(now)))]);
+    let client = CloudClient::new(&lost, &secrets, "test", DEFAULT_API_BASE);
+    let error = client
+        .poll_device(&start, &expected, Duration::from_secs(60), &mut |_| {})
+        .err()
+        .unwrap();
+    assert!(device_start::activation_pending(&error));
+    assert_eq!(lost.requests().len(), 2);
+    let staged = store.snapshot().unwrap();
+    assert!(staged.requires_device_enrollment());
+    assert!(staged.device_access().is_err());
+    assert!(!store.clear_if_unchanged(&expected).unwrap());
+    assert!(
+        store
+            .save_if_unchanged(&staged, scoped_bundle(now))
+            .is_err()
+    );
+    let recovered = FakeTransport::new(vec![
+        response(201, scoped_receipt(&id, now, 300)),
+        response(200, json!({})),
+    ]);
+    let client = CloudClient::new(&recovered, &secrets, "test", DEFAULT_API_BASE);
+    let (bundle, enrolled) = client
+        .login_or_resume(
+            &CloudLoginArgs {
+                no_open: false,
+                timeout_seconds: 60,
+            },
+            DEFAULT_API_BASE,
+            "test",
+            &mut Vec::new(),
+            &mut |_| panic!("unexpected browser prompt"),
+            &mut |_| panic!("unexpected poll"),
+        )
+        .unwrap();
+    assert!(enrolled);
+    assert_eq!(bundle.refresh_token, "approved-refresh");
+    let requests = recovered.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].path, "/api/account/device-link");
+    assert_eq!(requests[0].bearer, lost.requests()[1].bearer);
+    assert_eq!(requests[0].body, lost.requests()[1].body);
+    assert_eq!(requests[1].path, "/api/auth/logout");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(requests[1].body.as_ref().unwrap()).unwrap(),
+        json!({"refreshToken":"old-refresh"})
+    );
+    let saved = store.snapshot().unwrap();
+    assert!(saved.pending_enrollment().unwrap().is_none());
+    assert_eq!(
+        saved
+            .device_access()
+            .unwrap()
+            .unwrap()
+            .enrollment_id
+            .as_deref(),
+        Some(ENROLLMENT_ID)
+    );
+    assert!(client.resume_enrollment().unwrap().is_none());
+}
+
+#[test]
+fn scoped_login_recovery_persists_rotated_refresh_before_retry_and_supports_logout() {
+    let (secrets, _) = test_secrets();
+    let store = AccountSessionStore::new(secrets.clone(), Some("test"), DEFAULT_API_BASE);
+    let id = store.device_id().unwrap();
+    let now = chrono::Utc::now();
+    let mut pending = scoped_bundle(now);
+    pending.session.as_mut().unwrap().expires_at =
+        (now - chrono::Duration::seconds(1)).to_rfc3339();
+    store
+        .save(auth("previous", "old-refresh", "acct-one"))
+        .unwrap();
+    store
+        .with_transaction(|transaction| transaction.stage_enrollment(&id, pending))
+        .unwrap();
+    let mut rotated = scoped_bundle(now);
+    rotated.user = None;
+    rotated.refresh_token = "rotated-refresh".into();
+    rotated.access_token = "rotated-access".into();
+    let transport = FakeTransport::new(vec![
+        response(200, json!(rotated)),
+        response(503, json!({})),
+        response(200, json!({})),
+        response(200, json!({})),
+    ]);
+    let client = CloudClient::new(&transport, &secrets, "test", DEFAULT_API_BASE);
+    assert!(client.resume_enrollment().is_err());
+    let staged = store.snapshot().unwrap();
+    let (pending, original) = staged.pending_enrollment().unwrap().unwrap();
+    assert_eq!(pending.bundle.refresh_token, "rotated-refresh");
+    assert_eq!(
+        original.load().unwrap().unwrap().bundle.refresh_token,
+        "old-refresh"
+    );
+    assert!(client.logout().unwrap());
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[0].path, "/api/auth/refresh");
+    assert_eq!(requests[1].bearer.as_deref(), Some("rotated-access"));
+    for (request, token) in requests[2..].iter().zip(["rotated-refresh", "old-refresh"]) {
+        assert_eq!(request.path, "/api/auth/logout");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(request.body.as_ref().unwrap()).unwrap(),
+            json!({"refreshToken": token})
+        );
+    }
+    assert!(store.load().unwrap().is_none());
+    assert!(client.resume_enrollment().unwrap().is_none());
+    assert!(store.snapshot().unwrap().requires_device_enrollment());
+}
+
+#[test]
+fn scoped_renewal_preserves_enrollment_and_key_identity_after_proof_expiry() {
+    let (secrets, _) = test_secrets();
+    let store = AccountSessionStore::new(secrets.clone(), Some("test"), DEFAULT_API_BASE);
+    let id = store.device_id().unwrap();
+    let now = chrono::Utc::now();
+    let bundle = scoped_bundle(now);
+    let mut other = scoped_receipt(&id, now, 240);
+    other["enrollment"]["id"] = json!("0f0628ce-ab71-4868-a695-7b3ec736ebc1");
+    let transport = FakeTransport::new(vec![
+        response(201, scoped_receipt(&id, now, 60)),
+        response(201, scoped_receipt(&id, now, 240)),
+        response(201, other),
+        response(401, json!({"code":"device_enrollment_expired"})),
+    ]);
+    let client = CloudClient::new(&transport, &secrets, "test", DEFAULT_API_BASE);
+    let mut old = client.scoped_model_access(&bundle, &id, None).unwrap();
+    old.expires_at = now.timestamp() - 1;
+    let renewed = client
+        .scoped_model_access(&bundle, &id, Some(&old))
+        .unwrap();
+    assert_eq!(renewed.expires_at, now.timestamp() + 240);
+    assert_eq!(renewed.enrollment_id, old.enrollment_id);
+    assert_eq!(renewed.api_key_id, old.api_key_id);
+    assert_ne!(renewed.credential, old.credential);
+    for _ in 0..2 {
+        assert!(
+            client
+                .scoped_model_access(&bundle, &id, Some(&old))
+                .is_err()
+        );
+    }
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 4);
+    assert!(requests.iter().all(|req| req.body == requests[0].body));
+}

@@ -17059,7 +17059,7 @@ impl RuntimeThreadManager {
             allowed_tools = Some(narrow_to_command_tools(command_tools, allowed_tools));
         }
         if let Some(owner) = &req.account_model_owner {
-            cfg_snapshot.bind_account_model_owner(owner)?;
+            cfg_snapshot = crate::client::CodewhaleClient::bind_account_model_owner(cfg_snapshot, owner).await?;
         }
         if !image_blocks.is_empty() || req.max_output_tokens.is_some() {
             let identity = self.provider_identity_for_thread(&cfg_snapshot, &route_thread)?;

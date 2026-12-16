@@ -242,6 +242,7 @@ pub struct CodewhaleClient {
     /// Where `api_key` came from (secret store slot, config file, env var
     /// name, CLI, OAuth, …), named in authentication errors (#6528).
     api_key_source: String,
+    device_models: Option<device_models::DeviceModels>,
     /// For a subscription sign-in route (ChatGPT, xAI OAuth): which account
     /// is signed in and how to switch, appended to plan-quota errors. Holds
     /// an account label only, never token material.
@@ -601,6 +602,7 @@ impl Clone for CodewhaleClient {
             http1_client: self.http1_client.clone(),
             api_key: self.api_key.clone(),
             api_key_source: self.api_key_source.clone(),
+            device_models: self.device_models.clone(),
             subscription_limit_guidance: self.subscription_limit_guidance.clone(),
             resume_account_scope: self.resume_account_scope.clone(),
             exec_plugin_grant: self.exec_plugin_grant,
@@ -1696,11 +1698,12 @@ impl CodewhaleClient {
     ) -> Result<(Box<Config>, CapturedClientPreflight)> {
         let admitted = Self::admit_candidate_route(&config, candidate)?;
         codewhale_runtime::runtime_control::owner_work(move || {
-            let captured = Self::capture_route_preflight_inputs(
+            let mut captured = Self::capture_route_preflight_inputs(
                 &config,
                 &admitted.identity,
                 &admitted.base_url,
             )?;
+            device_models::renew_captured(&config, &mut captured)?;
             Ok((config, captured))
         })
         .await
@@ -1846,28 +1849,6 @@ impl CodewhaleClient {
             plugin_provider,
             base_url,
             openrouter_vendor,
-        })
-    }
-
-    fn capture_route_credentials(
-        config: &Config,
-        identity: &ProviderIdentity,
-        base_url: &str,
-    ) -> Result<CapturedRouteCredentials> {
-        if identity.provider == ProviderKind::OpenaiCodex
-            && crate::pricing::is_official_chatgpt_api(base_url)
-        {
-            return Ok(CapturedRouteCredentials::Codex(config.codex_credentials()?));
-        }
-        if let Some(credentials) = config.xai_oauth_route_credentials() {
-            return Ok(CapturedRouteCredentials::Xai(credentials?));
-        }
-        let ((api_key, api_key_source), account_owner) =
-            config.active_route_api_key_with_owner()?;
-        Ok(CapturedRouteCredentials::ApiKey {
-            api_key,
-            api_key_source,
-            account_owner,
         })
     }
 
@@ -2066,8 +2047,16 @@ impl CodewhaleClient {
         } else {
             None
         };
-        let auth_disabled =
-            auth_mode_disables_api_key(auth_mode.as_deref()) || claude_org.is_some();
+        let device_models = device_models::DeviceModels::bind(
+            config,
+            &admitted_identity,
+            &base_url,
+            &api_key,
+            resume_account_scope.as_deref(),
+        )?;
+        let auth_disabled = auth_mode_disables_api_key(auth_mode.as_deref())
+            || claude_org.is_some()
+            || device_models.is_some();
         if api_provider == ProviderKind::OpencodeGo
             && opencode_catalog::official_listing(&config.base_url_for_route(&admitted_identity))
             && (auth_disabled || api_key.trim().is_empty())
@@ -2186,6 +2175,7 @@ impl CodewhaleClient {
             go_route: admitted.go_route,
             models_http_client,
             http1_client,
+            device_models,
             api_key,
             api_key_source,
             subscription_limit_guidance,
@@ -2256,6 +2246,9 @@ impl CodewhaleClient {
                 .await
                 .map(|(request, _)| request)
                 .map_err(anyhow::Error::new);
+        }
+        if let Some(models) = &self.device_models {
+            return models.authorize(request).await;
         }
         if self.plugin_provider.is_none() {
             return Ok(request);
@@ -5188,6 +5181,9 @@ impl CodewhaleClient {
     ) -> String {
         // Rotated opaque bearer values are not part of this client's frozen
         // redaction list. Do not disclose a dynamic OAuth endpoint's body.
+        if self.device_models.is_some() {
+            return "Codewhale account model request failed".into();
+        }
         if self.plugin_provider.is_some() {
             return "plugin provider request failed".into();
         }
@@ -5862,6 +5858,7 @@ impl CodewhaleClient {
         let _inference = self.acquire_remote_control_inference_permit().await;
         let _permit = self.acquire_provider_request_permit().await;
         let cacheable = allow_response_cache
+            && self.device_models.is_none()
             && codewhale_runtime::llm_response_cache::request_is_cacheable(&request);
         let mut prepared = self.prepare_outbound_request(request.clone(), false)?;
         let mut warning = prepared.tool_projection_warning();
@@ -8640,6 +8637,7 @@ mod chat;
 mod claude_org;
 mod deepseek_effort;
 mod deepseek_tools;
+mod device_models;
 pub mod gemini;
 pub(crate) mod minimax_speech;
 pub(crate) mod opencode_catalog;

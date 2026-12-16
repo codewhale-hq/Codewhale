@@ -30,6 +30,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 mod claude_org;
 mod cloud_keys;
 mod computer;
+pub mod device_connector;
+mod device_start;
 pub mod dispatch;
 pub mod machine;
 mod session;
@@ -983,16 +985,7 @@ impl CloudTransport for ReqwestTransport {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DeviceStart {
-    device_code: String,
-    user_code: String,
-    verification_uri: String,
-    verification_uri_complete: String,
-    expires_in: u64,
-    interval: u64,
-}
+use device_start::DeviceStart;
 
 #[derive(Deserialize)]
 struct MeResponse {
@@ -1028,47 +1021,6 @@ impl<'a, T: CloudTransport> CloudClient<'a, T> {
             transport,
             account_store: AccountSessionStore::new(secrets.clone(), Some(profile), api_base),
         }
-    }
-
-    fn start_device(&self) -> Result<DeviceStart> {
-        let response = self.transport.execute(CloudRequest {
-            method: HttpMethod::Post,
-            path: "/api/cli/device/start".to_string(),
-            bearer: None,
-            body: Some(b"{}".to_vec()),
-        })?;
-        expect_json(response, &[200])
-    }
-
-    fn poll_device(
-        &self,
-        device: &DeviceStart,
-        snapshot: &AccountSessionSnapshot,
-        timeout: Duration,
-        sleep: &mut dyn FnMut(Duration),
-    ) -> Result<AuthBundle> {
-        validate_device_code(&device.device_code)?;
-        let server_lifetime =
-            Duration::from_secs(device.expires_in.clamp(1, MAX_LOGIN_TIMEOUT_SECONDS));
-        // The Codewhale account service answers HTTP 202 while the code is
-        // still pending, so the first response is already meaningful: poll
-        // immediately and sleep afterwards. It has no slow_down.
-        let bundle = codewhale_config::device_code::DeviceCodePoll::new(
-            timeout.min(server_lifetime),
-            "Codewhale account login timed out; run `codewhale login` to try again",
-        )
-        .interval_seconds(Some(device.interval))
-        .max_interval_seconds(10)
-        .run(sleep, || self.poll_device_once(device))?;
-        if self
-            .account_store
-            .save_if_unchanged(snapshot, bundle.clone())?
-            .is_none()
-        {
-            bail!("The signed-in account changed. Refresh and try again.");
-        }
-        let _ = self.revoke_previous_session(snapshot, &bundle);
-        Ok(bundle)
     }
 
     fn revoke_previous_session(
@@ -1655,34 +1607,42 @@ impl<'a, T: CloudTransport> CloudClient<'a, T> {
         self.logout_from_snapshot(&snapshot)
     }
 
+    fn logout_bundle(&self, bundle: &AuthBundle) -> Result<bool> {
+        let body = json_body(&RefreshRequest {
+            refresh_token: &bundle.refresh_token,
+        })?;
+        let response = self.transport.execute(CloudRequest {
+            method: HttpMethod::Post,
+            path: "/api/auth/logout".into(),
+            bearer: None,
+            body: Some(body),
+        })?;
+        if (200..300).contains(&response.status) || matches!(response.status, 401 | 403) {
+            return Ok((200..300).contains(&response.status));
+        }
+        Err(response_error(&response))
+    }
+
     fn logout_from_snapshot(&self, snapshot: &AccountSessionSnapshot) -> Result<bool> {
         self.account_store
             .with_transaction(|transaction| -> Result<bool> {
                 if !transaction.matches(snapshot) {
                     bail!("The signed-in account changed. Refresh and try again.");
                 }
-                let stored = match transaction.load() {
-                    Ok(Some(stored)) => stored,
-                    Ok(None) | Err(_) => {
-                        transaction.clear();
-                        return Ok(false);
+                let revoked = if let Ok(Some((pending, previous))) = snapshot.pending_enrollment() {
+                    let activated = self.logout_bundle(&pending.bundle)?;
+                    if let Some(stored) = previous.load()? {
+                        self.logout_bundle(&stored.bundle)? && activated
+                    } else {
+                        activated
                     }
+                } else if let Ok(Some(stored)) = transaction.load() {
+                    self.logout_bundle(&stored.bundle)?
+                } else {
+                    false
                 };
-                let body = json_body(&RefreshRequest {
-                    refresh_token: &stored.bundle.refresh_token,
-                })?;
-                let response = self.transport.execute(CloudRequest {
-                    method: HttpMethod::Post,
-                    path: "/api/auth/logout".into(),
-                    bearer: None,
-                    body: Some(body),
-                })?;
-                if (200..300).contains(&response.status) || matches!(response.status, 401 | 403) {
-                    transaction.clear();
-                    return Ok((200..300).contains(&response.status));
-                }
-                // Keep custody on transient failure so revocation can be retried.
-                Err(response_error(&response))
+                transaction.clear();
+                Ok(revoked)
             })
     }
 
@@ -1752,11 +1712,51 @@ impl<'a, T: CloudTransport> CloudClient<'a, T> {
         Ok((retried, next_snapshot))
     }
 
+    fn refresh_bundle(&self, mut previous: AuthBundle) -> Result<Option<AuthBundle>> {
+        let refresh = self.transport.execute(CloudRequest {
+            method: HttpMethod::Post,
+            path: "/api/auth/refresh".into(),
+            bearer: None,
+            body: Some(json_body(&RefreshRequest {
+                refresh_token: &previous.refresh_token,
+            })?),
+        })?;
+        match refresh.status {
+            200 => {}
+            401 => {
+                return Ok(None);
+            }
+            _ => return Err(response_error(&refresh)),
+        }
+        let mut next: AuthBundle = parse_json_body(&refresh.body)?;
+        validate_auth_bundle(&next)?;
+        if next
+            .user
+            .as_ref()
+            .zip(previous.user.as_ref())
+            .is_some_and(|(next, previous)| next.id != previous.id)
+            || next
+                .session
+                .as_ref()
+                .zip(previous.session.as_ref())
+                .is_some_and(|(next, previous)| next.id != previous.id)
+        {
+            bail!("The refreshed account changed. Sign in again before retrying.");
+        }
+        if next.user.is_none() {
+            next.user = previous.user.take();
+        }
+        if next.session.is_none() {
+            next.session = previous.session.take();
+        }
+        Ok(Some(next))
+    }
+
     fn refresh_snapshot(
         &self,
         snapshot: &AccountSessionSnapshot,
     ) -> Result<Option<(AuthBundle, AccountSessionSnapshot)>> {
-        let Some(mut stored) = snapshot.load()? else {
+        let Some(stored) = snapshot.load()? else {
             return Ok(None);
         };
         self.account_store
@@ -1764,43 +1764,10 @@ impl<'a, T: CloudTransport> CloudClient<'a, T> {
                 if !transaction.matches(snapshot) {
                     bail!("The signed-in account changed. Refresh and try again.");
                 }
-                let refresh = self.transport.execute(CloudRequest {
-                    method: HttpMethod::Post,
-                    path: "/api/auth/refresh".into(),
-                    bearer: None,
-                    body: Some(json_body(&RefreshRequest {
-                        refresh_token: &stored.bundle.refresh_token,
-                    })?),
-                })?;
-                match refresh.status {
-                    200 => {}
-                    401 => {
-                        transaction.clear();
-                        return Ok(None);
-                    }
-                    _ => return Err(response_error(&refresh)),
-                }
-                let mut next: AuthBundle = parse_json_body(&refresh.body)?;
-                validate_auth_bundle(&next)?;
-                if next
-                    .user
-                    .as_ref()
-                    .zip(stored.bundle.user.as_ref())
-                    .is_some_and(|(next, previous)| next.id != previous.id)
-                    || next
-                        .session
-                        .as_ref()
-                        .zip(stored.bundle.session.as_ref())
-                        .is_some_and(|(next, previous)| next.id != previous.id)
-                {
-                    bail!("The refreshed account changed. Sign in again before retrying.");
-                }
-                if next.user.is_none() {
-                    next.user = stored.bundle.user.take();
-                }
-                if next.session.is_none() {
-                    next.session = stored.bundle.session.take();
-                }
+                let Some(next) = self.refresh_bundle(stored.bundle)? else {
+                    transaction.clear();
+                    return Ok(None);
+                };
                 transaction.replace(next.clone())?;
                 Ok(Some((next, transaction.snapshot())))
             })
@@ -3274,43 +3241,15 @@ fn run_with<T: CloudTransport, W: Write>(
     let client = CloudClient::new(transport, cloud_secrets, profile, api_base);
     match command {
         CloudCommand::Login(login) => {
-            let snapshot = client.account_store.begin_login()?;
-            let device = client.start_device()?;
-            validate_user_code(&device.user_code)?;
-            validate_verification_url(
-                &device.verification_uri,
-                api_base,
-                &device.user_code,
-                false,
-            )?;
-            let verification_uri_complete = validate_verification_url(
-                &device.verification_uri_complete,
-                api_base,
-                &device.user_code,
-                true,
-            )?;
-            writeln!(out, "Codewhale account sign-in")?;
-            writeln!(out, "Code: {}", device.user_code)?;
-            writeln!(out, "Open: {verification_uri_complete}")?;
-            writeln!(out, "Profile: {}", printable(profile))?;
-            writeln!(
-                out,
-                "Approve only a sign-in you started. Check that the browser shows the same code."
-            )?;
-            out.flush()?;
-            if !login.no_open && !opener(verification_uri_complete) {
-                writeln!(
-                    out,
-                    "Browser could not be opened; use the URL and code above."
-                )?;
-            }
-            let _ = client.poll_device(
-                &device,
-                &snapshot,
-                Duration::from_secs(login.timeout_seconds),
-                sleeper,
-            )?;
-            let user = client.me()?;
+            let (bundle, enrolled) =
+                client.login_or_resume(&login, api_base, profile, out, opener, sleeper)?;
+            let user = if enrolled {
+                bundle
+                    .user
+                    .ok_or_else(|| anyhow!("The approved account was unavailable"))?
+            } else {
+                client.me()?
+            };
             write_account(out, "Signed in to Codewhale.", profile, api_base, &user)?;
             if api_base == DEFAULT_API_BASE {
                 writeln!(
@@ -3324,6 +3263,7 @@ fn run_with<T: CloudTransport, W: Write>(
                 config.config.provider.as_str()
             )?;
             if let Some(mut reader) = login_input
+                && !enrolled
                 && !machine.is_present()
                 && api_base == DEFAULT_API_BASE
                 && cloud_keys::offer(
@@ -3663,7 +3603,9 @@ fn validate_verification_url(
 
     let query = url.query_pairs().collect::<Vec<_>>();
     if complete {
-        if query.len() != 1 || query[0].0 != "user_code" || query[0].1 != user_code {
+        let versioned = query.len() == 2 && query[1].0 == "enrollment" && query[1].1 == "1";
+        if !(versioned || query.len() == 1) || query[0].0 != "user_code" || query[0].1 != user_code
+        {
             bail!("The Codewhale service returned an unsafe verification URL");
         }
     } else if !query.is_empty() {

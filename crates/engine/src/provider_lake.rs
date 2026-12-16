@@ -1937,15 +1937,9 @@ pub async fn update_provider_catalog(
         receipt.error = Some("oauth_catalog_unavailable");
         return receipt;
     }
-    // Ordinary model listing never constructs a client. Explicit refresh uses
-    // the existing read-only resolver: no secret migration or OAuth refresh.
     let account_owner = route_config.account_model_access.read().clone();
     let prepared =
-        if crate::client::CodewhaleClient::public_catalog_for_route(&route_config, identity) {
-            Ok(route_config.clone())
-        } else {
-            route_config.with_read_only_api_key_for_diagnostic()
-        };
+        crate::client::CodewhaleClient::prepare_catalog_route(&route_config, identity).await;
     let credential = prepared
         .as_ref()
         .ok()
