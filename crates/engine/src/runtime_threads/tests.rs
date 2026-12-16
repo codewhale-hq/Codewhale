@@ -30292,10 +30292,28 @@ fn sanitize_agent_mail_text_bounds_oversized_tokens_and_redacts_case_insensitive
     ));
 }
 
+async fn wait_for_wake_delivery(
+    events: &mut tokio::sync::broadcast::Receiver<RuntimeEventRecord>,
+    thread: &str,
+    message: &str,
+) -> Result<()> {
+    tokio::time::timeout(TURN_SETTLEMENT_DEADLOCK_TIMEOUT, async {
+        loop {
+            let event = events.recv().await?;
+            if event.thread_id == thread
+                && event.event == AGENT_MAIL_EVENT_DELIVERED
+                && event.payload["mail"]["message_id"] == message
+            {
+                return Ok(());
+            }
+        }
+    })
+    .await
+    .with_context(|| format!("no delivery event for {message} in thread {thread}"))?
+}
+
 #[tokio::test]
 async fn agent_mail_wake_sweeper_wakes_idle_thread_and_reads_never_wake() -> Result<()> {
-    use std::time::Instant as StdInstant;
-
     let dir = test_runtime_dir();
     let workspace = dir.join("ws-idle");
     fs::create_dir_all(&workspace)?;
@@ -30324,6 +30342,7 @@ async fn agent_mail_wake_sweeper_wakes_idle_thread_and_reads_never_wake() -> Res
     );
     assert!(manager.store.list_turns_for_thread(&task_b.id)?.is_empty());
 
+    let mut events = manager.subscribe_events();
     manager
         .queue_agent_mail(agent_mail_request(
             "mail_idle_wake_1",
@@ -30335,21 +30354,13 @@ async fn agent_mail_wake_sweeper_wakes_idle_thread_and_reads_never_wake() -> Res
         ))
         .await?;
 
-    let deadline = StdInstant::now() + Duration::from_secs(5);
-    let delivered = loop {
-        let inbox = manager.list_agent_mail_for_thread(&task_b.id).await?;
-        if let Some(mail) = inbox
-            .iter()
-            .find(|mail| mail.message_id.as_str() == "mail_idle_wake_1")
-            && mail.status == AgentMailStatus::Delivered
-        {
-            break mail.clone();
-        }
-        if StdInstant::now() > deadline {
-            anyhow::bail!("idle wake sweeper did not deliver mail within 5s");
-        }
-        tokio::time::sleep(Duration::from_millis(30)).await;
-    };
+    wait_for_wake_delivery(&mut events, &task_b.id, "mail_idle_wake_1").await?;
+    let inbox = manager.list_agent_mail_for_thread(&task_b.id).await?;
+    let delivered = inbox
+        .iter()
+        .find(|mail| mail.message_id.as_str() == "mail_idle_wake_1")
+        .context("delivered mail missing from inbox")?;
+    assert_eq!(delivered.status, AgentMailStatus::Delivered);
     assert!(delivered.delivery_turn_id.is_some());
     assert_eq!(manager.store.list_turns_for_thread(&task_b.id)?.len(), 1);
 
@@ -30418,8 +30429,6 @@ async fn direct_agent_mail_delivery_racing_the_wake_sweeper_reports_the_one_turn
 
 #[tokio::test]
 async fn agent_mail_wake_sweeper_skips_busy_thread_and_delivers_after_settle() -> Result<()> {
-    use std::time::Instant as StdInstant;
-
     let dir = test_runtime_dir();
     let workspace = dir.join("ws-busy");
     fs::create_dir_all(&workspace)?;
@@ -30450,6 +30459,7 @@ async fn agent_mail_wake_sweeper_skips_busy_thread_and_delivers_after_settle() -
         )
         .await?;
 
+    let mut events = manager.subscribe_events();
     manager
         .queue_agent_mail(agent_mail_request(
             "mail_busy_wake_1",
@@ -30489,21 +30499,13 @@ async fn agent_mail_wake_sweeper_skips_busy_thread_and_delivers_after_settle() -
         .await?;
     wait_for_terminal_turn(&manager, &active_turn.id).await?;
 
-    let deadline = StdInstant::now() + Duration::from_secs(5);
-    loop {
-        let turns = manager.store.list_turns_for_thread(&task_b.id)?;
-        let mail_turns = turns
-            .iter()
-            .filter(|turn| turn.agent_mail_message_id.as_deref() == Some("mail_busy_wake_1"))
-            .count();
-        if mail_turns == 1 {
-            break;
-        }
-        if StdInstant::now() > deadline {
-            anyhow::bail!("settled thread did not receive wake mail turn");
-        }
-        tokio::time::sleep(Duration::from_millis(30)).await;
-    }
+    wait_for_wake_delivery(&mut events, &task_b.id, "mail_busy_wake_1").await?;
+    let turns = manager.store.list_turns_for_thread(&task_b.id)?;
+    let mail_turns = turns
+        .iter()
+        .filter(|turn| turn.agent_mail_message_id.as_deref() == Some("mail_busy_wake_1"))
+        .count();
+    assert_eq!(mail_turns, 1);
     Ok(())
 }
 
