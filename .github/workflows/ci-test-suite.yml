@@ -434,6 +434,14 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7
+      - name: Retain shard JUnit report on failure
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: shard-junit-${{ inputs.os }}-${{ matrix.shard }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: target/nextest/ci/junit.xml
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Export exact compiled-image Native containment receipt
         # JUnit is from the same archive's native invocation: no second
         # compile. The official entire CI run must be green before release can
