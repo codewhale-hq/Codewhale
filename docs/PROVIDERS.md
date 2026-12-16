@@ -191,13 +191,12 @@ public listing does not verify the key). For team billing accounts, configure
 `X-Prime-Team-ID` under `[providers.prime.http_headers]`. Docs:
 <https://docs.primeintellect.ai/inference/overview>.
 
-GenMagic is a pay-as-you-go OpenAI-compatible gateway with 350+ text models
-(plus image, video, speech and music endpoints) behind one non-expiring
-balance. Model ids are namespaced `vendor/model`, such as
-`deepseek/deepseek-v3.2`, `anthropic/claude-sonnet-5` or `openai/gpt-5-mini`.
-Live model discovery is at `GET https://genmagic.co/api/v1/models`.
-Create a key at <https://genmagic.co/get-api-key> and set `GENMAGIC_API_KEY`.
-Docs: <https://genmagic.co/developers>.
+GenMagic is an OpenAI-compatible Chat Completions gateway at
+`https://genmagic.co/api/v1`. Model ids are namespaced `vendor/model`, such as
+`deepseek/deepseek-v3.2`, `anthropic/claude-sonnet-5`, or `openai/gpt-5-mini`.
+Model discovery reads `GET https://genmagic.co/api/v1/models` (non-chat entries
+are filtered out by `category` and `output_modalities`). Set `GENMAGIC_API_KEY`
+from <https://genmagic.co/get-api-key>. Docs: <https://genmagic.co/developers>.
 
 Tencent TokenHub is available as `/provider tencent` (aliases `tokenhub`,
 `tencent-tokenhub`, and `hunyuan`) on the existing Chat Completions transport.
