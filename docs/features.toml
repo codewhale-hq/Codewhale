@@ -173,7 +173,7 @@ owner = "crates/engine/src/core/engine/tool_preparation.rs"
 [[feature]]
 id = "mcp-apps"
 name = "MCP Apps"
-summary = "Sandboxed SEP-1865 ui:// views in chat and the side panel. App-only tools stay hidden from model discovery."
+summary = "Sandboxed SEP-1865 ui:// views in chat and the side panel. App-only tools stay hidden from model discovery after authorization."
 status = "experimental"
 surfaces = { desktop = "preview", web = "preview", api = "preview" }
 docs = "docs/MCP.md#mcp-apps"
@@ -660,7 +660,7 @@ owner = "crates/lsp/src"
 [[feature]]
 id = "runtime-api"
 name = "Runtime API"
-summary = "The local API serves threads, approvals, Fleet receipts and scoped MCP tool discovery after plugin review."
+summary = "The local API serves threads, approvals, Fleet receipts, scoped MCP tools and reviewed plugin access status."
 status = "stable"
 surfaces = { api = "stable" }
 docs = "docs/RUNTIME_API.md"
@@ -669,7 +669,7 @@ owner = "crates/app-server/src/runtime_api.rs"
 [[feature]]
 id = "runtime-watch-events"
 name = "Attested watch events"
-summary = "Watch events keep their source, exact replay and read-only recovery. Starting a watch turn requires the master bearer."
+summary = "Watch events preserve source, exact replay and read-only recovery. Only the master bearer can start a watch turn."
 status = "experimental"
 surfaces = { api = "preview" }
 since = "0.10.3"
@@ -1014,7 +1014,7 @@ owner = "crates/engine/src/whale_soul.rs"
 [[feature]]
 id = "profile-constitution"
 name = "Profile constitution"
-summary = "Account preferences are captured per turn and previewed by the Engine."
+summary = "The Engine previews account preferences per turn and checks profile identity for temporary plugin access."
 status = "experimental"
 surfaces = { tui = "preview", api = "preview" }
 since = "0.10.1"

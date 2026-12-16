@@ -116,6 +116,18 @@ MCP OAuth is disabled. Declaring OAuth,
 scopes or an OAuth resource in a plugin MCP manifest fails validation. To use
 OAuth, configure the remote server directly in your own `mcp.json` instead.
 
+Desktop can request temporary workspace access for an enabled, reviewed
+user plugin. The server must declare a fixed HTTPS endpoint and a single
+bearer variable without extra headers. HTTP is allowed only on loopback.
+A value already supplied by the host takes precedence. Check the plugin
+and destination before entering
+a token in the private field. Each tool call still follows its approval policy.
+
+The Engine keeps this token in memory. Disconnecting the plugin, changing
+accounts or ending the Engine session invalidates its access. If a tool
+returns HTTP 401, the Engine retires the matching grant without replaying
+the call. A delayed rejection cannot revoke a replacement token.
+
 The bundle boundary is intentionally stricter than user-authored `mcp.json`:
 unknown fields and ambiguous transports fail closed; stdio environment values
 must be exact environment-source references; remote literal headers and
@@ -298,10 +310,10 @@ ambient proxy authority.
 ## Remote HTTP Auth
 
 Direct URL-based MCP servers can use static headers, env-derived headers,
-bearer-token env vars, or OAuth. Plugin-contributed remotes are limited to
-environment-backed headers/bearer tokens and cannot use MCP OAuth; see
-[Plugin-contributed MCP](#plugin-contributed-mcp). Authorization precedence for
-direct servers is conservative:
+bearer-token env vars, or OAuth. For plugin remotes, see
+[Plugin-contributed MCP](#plugin-contributed-mcp) for environment-backed
+authentication and temporary Desktop access. Direct servers apply credentials
+in this order.
 
 1. `headers` and `env_headers` are applied first.
 2. `bearer_token_env_var` adds `Authorization: Bearer <env value>` when no

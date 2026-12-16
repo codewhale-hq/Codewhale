@@ -2619,6 +2619,14 @@ This persisted project decision is separate from a thread’s `trust_mode` / Ful
   token binding and `desktop_bearer_active` for a matching grant on this
   workspace's enabled global server. Replacing or clearing the grant retires
   the previous session and its tool list. Neither field exposes a secret.
+  An eligible [reviewed plugin server](MCP.md#plugin-contributed-mcp) can
+  instead include a `plugin_bearer` object. Its binding covers the approved
+  source, server, endpoint, workspace and account session. The object reports
+  the plugin ID, review hashes, state generation and active state. An active
+  grant has an opaque lease that identifies which grant to disconnect.
+  The supervised Desktop channel delivers the token or disconnects the local
+  grant. The token remains valid at the provider until it expires or is revoked.
+  Check tool discovery separately before continuing a pending request.
 - `GET /v1/apps/mcp/tools?server=<optional>` — lists model-visible tools, each
   carrying an optional `ui` object (`resource_uri`, `visibility`, `entrypoints`)
   when the server declares SEP-1865 MCP Apps metadata (`_meta.ui` or legacy
