@@ -11,10 +11,11 @@
 //! `rev-parse --git-dir --git-common-dir` (repository name and linked
 //! worktree), `log -5` for recent commits, `worktree list --porcelain`, and
 //! `remote get-url origin` by way of
-//! [`observed_git_repo`]. Git older than 2.11 has no
-//! porcelain v2; the probe then falls back to the old three calls. There is
-//! no `gix` dependency. Each read runs under a timeout, so a wedged git
-//! fails its probe instead of holding the caller. All of these run with
+//! [`observed_git_repo`]. Output without a porcelain v2 branch header falls
+//! back to the old three calls; a failed `git status` is reported instead of
+//! starting that fallback. There is no `gix` dependency. Each read runs under
+//! a timeout, so a wedged git fails its probe instead of holding the caller.
+//! All of these run with
 //! `GIT_OPTIONAL_LOCKS=0` so a read never contends for `.git/index.lock` in
 //! the user's repository.
 //!
@@ -288,9 +289,8 @@ pub fn probe_workspace_status(workspace: &Path) -> Result<PorcelainStatus, Strin
             "--untracked-files=normal",
             "--ignore-submodules=dirty",
         ],
-    )
-    .ok();
-    if let Some(status) = raw.as_deref().and_then(parse_porcelain_v2) {
+    )?;
+    if let Some(status) = parse_porcelain_v2(&raw) {
         return Ok(status);
     }
     legacy_workspace_status(workspace)
@@ -453,6 +453,20 @@ fn cache() -> &'static Mutex<GitStatusSnapshot> {
     CACHE.get_or_init(|| Mutex::new(GitStatusSnapshot::default()))
 }
 
+/// Serializes real probes so a stale refresh cannot stack a second one on
+/// top of an in-flight probe (#7809).
+static PROBE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn probe_lock() -> &'static Mutex<()> {
+    PROBE_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn lock_probe() -> std::sync::MutexGuard<'static, ()> {
+    probe_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Return the last known snapshot without blocking.
 #[must_use]
 pub fn cached_status() -> GitStatusSnapshot {
@@ -482,6 +496,15 @@ pub fn refresh_if_stale(workspace: &Path) -> GitStatusSnapshot {
     if let Some(snap) = cached.as_ref().filter(|g| !snapshot_is_stale(g, workspace)) {
         return snap.clone();
     }
+    let _guard = match probe_lock().try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::WouldBlock) => return cached.unwrap_or_default(),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+    };
+    let cached = cache().lock().ok().map(|g| g.clone());
+    if let Some(snap) = cached.as_ref().filter(|g| !snapshot_is_stale(g, workspace)) {
+        return snap.clone();
+    }
     // Backed off, with a healthy snapshot of this workspace in hand: re-read
     // the status only (#6728).
     if PROBE_BACKED_OFF.load(Ordering::Relaxed)
@@ -493,11 +516,16 @@ pub fn refresh_if_stale(workspace: &Path) -> GitStatusSnapshot {
         }
         return snap;
     }
-    force_refresh(workspace)
+    probe_and_store(workspace)
 }
 
 /// Force a refresh (e.g. after checkout / worktree create).
 pub fn force_refresh(workspace: &Path) -> GitStatusSnapshot {
+    let _guard = lock_probe();
+    probe_and_store(workspace)
+}
+
+fn probe_and_store(workspace: &Path) -> GitStatusSnapshot {
     let snap = probe_status(workspace);
     if let Ok(mut guard) = cache().lock() {
         *guard = snap.clone();
@@ -506,8 +534,13 @@ pub fn force_refresh(workspace: &Path) -> GitStatusSnapshot {
 }
 
 pub fn probe_status(workspace: &Path) -> GitStatusSnapshot {
+    let mut snap = probe_status_inner(workspace);
+    snap.fetched_at = Some(Instant::now());
+    snap
+}
+
+fn probe_status_inner(workspace: &Path) -> GitStatusSnapshot {
     let mut snap = GitStatusSnapshot {
-        fetched_at: Some(Instant::now()),
         probed_workspace: Some(workspace.to_path_buf()),
         ..GitStatusSnapshot::default()
     };
@@ -605,14 +638,13 @@ fn can_probe_status_only(prev: &GitStatusSnapshot, workspace: &Path) -> bool {
 /// full probe back.
 fn probe_status_only(prev: &GitStatusSnapshot) -> GitStatusSnapshot {
     let mut snap = prev.clone();
-    snap.fetched_at = Some(Instant::now());
-    let Some(root) = prev.root.as_deref() else {
-        return snap;
-    };
-    match probe_workspace_status(root) {
-        Ok(status) => apply_porcelain(&mut snap, status),
-        Err(error) => snap.error = Some(format!("git status failed: {}", error.trim())),
+    if let Some(root) = prev.root.as_deref() {
+        match probe_workspace_status(root) {
+            Ok(status) => apply_porcelain(&mut snap, status),
+            Err(error) => snap.error = Some(format!("git status failed: {}", error.trim())),
+        }
     }
+    snap.fetched_at = Some(Instant::now());
     snap
 }
 
@@ -1007,6 +1039,21 @@ mod tests {
         assert!(
             !snapshot_is_stale(&snap, dir.path()),
             "the negative result must be cached, not re-probed every tick"
+        );
+    }
+
+    /// #7809: a stale refresh that lands while another probe is running must
+    /// hand back the cache instead of spawning a second probe on top of it.
+    #[test]
+    fn a_stale_refresh_does_not_start_a_second_probe_while_one_is_in_flight() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let in_flight = lock_probe();
+        let snap = refresh_if_stale(dir.path());
+        drop(in_flight);
+        assert_ne!(
+            snap.probed_workspace.as_deref(),
+            Some(dir.path()),
+            "the busy slot must return the cache instead of probing"
         );
     }
 
