@@ -19,6 +19,10 @@ pub trait AuthContext: Send + Sync {
     /// Read an environment variable, treating blank values as unset — a blank
     /// `DEEPSEEK_API_KEY=` is a leftover export, not a credential.
     fn env(&self, name: &str) -> Option<String>;
+
+    fn mcp_bearer(&self, _server: &str, _url: &str, _env: &str) -> Option<String> {
+        None
+    }
 }
 
 /// The real process environment.

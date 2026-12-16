@@ -2605,7 +2605,8 @@ impl Engine {
                 .as_ref()
                 .filter(|_| {
                     config.features.enabled(Feature::ExtensionHost)
-                        || (config.features.enabled(Feature::PluginCreator)
+                        || ((config.features.enabled(Feature::PluginCreator)
+                            || crate::tools::user_input::desktop_host())
                             && !api_config.runtime_chat_isolated)
                 })
                 .map(|registry| {
@@ -8387,6 +8388,9 @@ impl Engine {
                 }
             }
             if let Some(plugins) = self.current_extension_plugin_view() {
+                if self.plugin_registry.caller_selection().is_some() {
+                    self.config.plugin_registry = Some(Arc::clone(&plugins));
+                }
                 self.plugin_registry = plugins;
             }
             self.config.hook_executor = self.config.hook_executor.as_ref().map(|hooks| {
@@ -11312,13 +11316,6 @@ impl Engine {
         }
     }
 
-    fn current_extension_plugin_view(&self) -> Option<Arc<codewhale_plugins::PluginRegistry>> {
-        self.extension_host
-            .as_ref()
-            .filter(|_| self.config.features.enabled(Feature::ExtensionHost))
-            .map(|attachment| attachment.plugin_view())
-    }
-
     async fn discover_skills_context(
         &mut self,
         context_window_tokens: Option<u32>,
@@ -13420,6 +13417,7 @@ use context::{
 };
 mod dispatch;
 mod lsp_hooks;
+mod plugin_refresh;
 pub mod review;
 pub mod reviewer;
 pub mod streaming;

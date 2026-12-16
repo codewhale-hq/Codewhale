@@ -3514,7 +3514,9 @@ and retire when that request settles. Repeated live notices keep their first
 expiry; a later routine update does not hide an unresolved warning at completion.
 Optional plugin suggestion toasts and contextual tips share one session guidance
 budget. `/config contextual_tips off` hides those toasts while preserving
-required notices and explicit plugin review requests.
+required notices and explicit plugin review requests. Add `--save` to keep it
+off and to stop Desktop agents from offering connector setup or plugin review,
+because Desktop reads the saved setting.
 
 #### What a notification can contain
 

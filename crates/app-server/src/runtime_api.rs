@@ -129,11 +129,14 @@ mod external_agents;
 pub use self::external_agents::{
     ExternalAgentDiscoveryRow, discover_external_agent, discover_external_agents,
 };
+mod desktop_connectors;
 mod git;
 mod jobs;
 pub mod listener;
 mod lsp;
+use mcp_tools::list_mcp_tools;
 mod mcp_import;
+mod mcp_tools;
 mod members;
 mod memory_lens;
 mod mobile;
@@ -2013,6 +2016,7 @@ struct McpServerDetail {
     env_header_keys: Vec<String>,
     /// Whether a `bearer_token_env_var` is configured (value not returned).
     has_bearer_token_env_var: bool,
+    desktop_bearer: bool,
     scopes: Vec<String>,
     oauth_resource: Option<String>,
     /// Live connection state from the in-memory pool (if the pool is active).
@@ -2052,6 +2056,8 @@ impl McpServerDetail {
             always_allow_tools: cfg.always_allow_tools.clone(),
             env_header_keys,
             has_bearer_token_env_var: cfg.bearer_token_env_var.is_some(),
+            desktop_bearer: cfg.bearer_token_env_var.as_deref()
+                == Some(desktop_connectors::env_name(name).as_str()),
             scopes: cfg.scopes.clone(),
             oauth_resource: cfg.oauth_resource.clone(),
             connected,
@@ -2715,6 +2721,15 @@ pub async fn run_http_server(
             .context("socket frontend publication failed; Runtime task drain also failed")?;
         bail!("socket frontend requires a published private control endpoint; Runtime stopped");
     }
+    let connector_owner = (!local_control
+        && options.control_frontend.is_none()
+        && bound_addr.ip().is_loopback()
+        && auth_enabled
+        && !resolved_auth.generated
+        && !options.web
+        && !options.mobile
+        && desktop_connectors::requested())
+    .then(|| Arc::new(state.clone()));
     let listener_workspace = state.workspace.clone();
     let app = build_router(state);
     #[cfg(any(unix, windows))]
@@ -2738,6 +2753,9 @@ pub async fn run_http_server(
         // from here instead of guessing a port (stdout is block-buffered on a pipe).
         println!("{RUNTIME_LISTENING_PREFIX}{bound_addr}");
         let _ = std::io::Write::flush(&mut std::io::stdout());
+        if let Some(owner) = &connector_owner {
+            desktop_connectors::start(Arc::downgrade(owner));
+        }
         for line in runtime_auth_status_lines(&resolved_auth) {
             println!("{line}");
         }
@@ -9654,7 +9672,9 @@ fn load_mcp_management_pool(state: &RuntimeApiState) -> Result<(McpPool, Value)>
         &path,
         &state.workspace,
         plugins,
-        state.runtime_threads.mcp_auth_context(),
+        state
+            .runtime_threads
+            .workspace_mcp_auth_context(&state.workspace),
     )?;
     let config = state.config.read();
     pool = pool.with_backend(config.mcp_backend()).with_oauth_callback(
@@ -9761,112 +9781,6 @@ async fn list_mcp_servers(
     }
     servers.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(Json(McpServersResponse { servers, revision }))
-}
-
-async fn list_mcp_tools(
-    State(state): State<RuntimeApiState>,
-    Query(query): Query<McpToolsQuery>,
-) -> Result<Json<McpToolsResponse>, ApiError> {
-    // An explicit connection request must not inherit the tool dispatcher's
-    // best-effort reload behavior: unreadable/revoked sources fail closed.
-    let fresh_config = if query.connect {
-        Some(mcp_management_config(&state)?.0)
-    } else {
-        None
-    };
-    let Some(pool_handle) = mcp_pool_handle(&state, query.connect).await? else {
-        return Ok(Json(McpToolsResponse {
-            tools: Vec::new(),
-            connections: Vec::new(),
-        }));
-    };
-    let mut pool = pool_handle.lock().await;
-    state
-        .workspace_scope
-        .validate()
-        .await
-        .map_err(|_| ApiError::conflict("selected workspace identity changed"))?;
-    if fresh_config
-        .as_ref()
-        .is_some_and(|config| !pool.config_matches(config))
-    {
-        let error =
-            anyhow::anyhow!("MCP configuration changed; reload it before connecting this server");
-        let names = query
-            .server
-            .clone()
-            .map(|name| vec![name])
-            .unwrap_or_else(|| pool.server_names());
-        return Ok(Json(McpToolsResponse {
-            tools: Vec::new(),
-            connections: names
-                .iter()
-                .map(|name| mcp_connection_outcome(&pool, name, Some(&error)))
-                .collect(),
-        }));
-    }
-    let errors = if query.connect {
-        if let Some(server) = query.server.as_deref() {
-            match pool.get_or_connect(server).await {
-                Ok(_) => Vec::new(),
-                Err(error) => vec![(server.to_owned(), error)],
-            }
-        } else {
-            pool.connect_all().await
-        }
-    } else {
-        Vec::new()
-    };
-    let mut names = query
-        .server
-        .clone()
-        .map(|name| vec![name])
-        .unwrap_or_else(|| pool.server_names());
-    for (server, _) in &errors {
-        if !names.contains(server) {
-            names.push(server.clone());
-        }
-    }
-    names.sort();
-    let connections = names
-        .iter()
-        .map(|name| {
-            mcp_connection_outcome(
-                &pool,
-                name,
-                errors
-                    .iter()
-                    .find(|(server, _)| server == name)
-                    .map(|(_, error)| error),
-            )
-        })
-        .collect();
-
-    let mut tools = Vec::new();
-    for (prefixed_name, tool) in pool.all_tools() {
-        let Ok((server, name)) = pool.parse_prefixed_name(&prefixed_name) else {
-            continue;
-        };
-
-        if let Some(filter) = query.server.as_deref()
-            && server != filter
-        {
-            continue;
-        }
-
-        tools.push(McpToolEntry {
-            server: server.to_string(),
-            name: name.to_string(),
-            prefixed_name,
-            description: tool.description.clone(),
-            input_schema: tool.input_schema.clone(),
-            ui: tool.ui_meta(),
-        });
-    }
-
-    tools.sort_by(|a, b| a.server.cmp(&b.server).then_with(|| a.name.cmp(&b.name)));
-
-    Ok(Json(McpToolsResponse { tools, connections }))
 }
 
 /// `GET /v1/apps/mcp/servers/{name}` — fetch a single server's redacted config.
@@ -10043,6 +9957,7 @@ async fn create_mcp_server(
                     code: None,
                 });
             }
+            state.runtime_threads.clear_global_mcp_bearers(&target_name);
             config.servers.insert(target_name, new_cfg.clone());
             Ok(new_cfg)
         })
@@ -10070,6 +9985,15 @@ async fn update_mcp_server(
             .map_err(|e| ApiError::bad_request(e.to_string()))?;
     }
 
+    let invalidate_bearer = req.bearer_token_env_var.is_some()
+        || req.url.is_some()
+        || req.command.is_some()
+        || req.transport.is_some()
+        || req.env.is_some()
+        || req.env_headers.is_some()
+        || req.scopes.is_some()
+        || req.oauth_resource.is_some()
+        || req.enabled == Some(false);
     let target_name = name.clone();
     let (updated_cfg, revision) = mutate_mcp_management(state.clone(), headers, move |state, cfg| {
         let name = target_name;
@@ -10104,10 +10028,11 @@ async fn update_mcp_server(
                 "Either 'command' or 'url' must remain configured for an MCP server",
             ));
         }
+        if invalidate_bearer {
+            state.runtime_threads.clear_global_mcp_bearers(&name);
+        }
         Ok(existing.clone())
     }).await?;
-
-    // Invalidate the in-memory pool.
 
     Ok(Json(McpServerDetail::from_config(
         &name,
@@ -10129,11 +10054,10 @@ async fn delete_mcp_server(
         cfg.servers
             .remove(&target_name)
             .ok_or_else(|| ApiError::not_found("MCP server not found"))?;
+        state.runtime_threads.clear_global_mcp_bearers(&target_name);
         Ok(())
     })
     .await?;
-
-    // Invalidate the in-memory pool.
 
     Ok(Json(McpServerActionReceipt {
         revision: Some(revision),
@@ -10189,11 +10113,10 @@ async fn disable_mcp_server(
             .ok_or_else(|| ApiError::not_found("MCP server not found"))?;
         server.enabled = false;
         server.disabled = true;
+        state.runtime_threads.clear_global_mcp_bearers(&target_name);
         Ok(())
     })
     .await?;
-
-    // Invalidate the in-memory pool so the disabled server is excluded next time.
 
     Ok(Json(McpServerActionReceipt {
         revision: Some(revision),

@@ -6958,11 +6958,7 @@ fn parse_chatgpt_image_input(fields: &serde_json::Map<String, Value>) -> Option<
         return Some(true);
     };
     let items = modalities.as_array()?;
-    if items.is_empty()
-        || !items
-            .iter()
-            .all(|item| matches!(item.as_str(), Some("text" | "image" | "audio")))
-    {
+    if items.is_empty() || !items.iter().all(Value::is_string) {
         return None;
     }
     Some(items.iter().any(|item| item.as_str() == Some("image")))

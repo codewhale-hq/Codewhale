@@ -31,6 +31,7 @@ mod headers;
 mod http;
 pub mod http_client;
 pub mod oauth;
+mod pool_refresh;
 pub mod process_broker;
 pub mod project_authority;
 pub mod sse;
@@ -5637,55 +5638,6 @@ impl McpPool {
         Ok(())
     }
 
-    pub fn retire_for_handoff(&mut self) -> McpHandoff {
-        self.retired = true;
-        let connections = std::mem::take(&mut self.connections)
-            .into_iter()
-            .filter_map(|(name, connection)| {
-                let identity = mcp_server_identity(&self.config, &name)?;
-                (identity.1.is_none()
-                    && connection.config().url.is_none()
-                    && !connection
-                        .config()
-                        .env
-                        .values()
-                        .any(|value| value.contains("${"))
-                    && connection.is_transport_ready())
-                .then_some((name, identity, connection))
-            })
-            .collect();
-        McpHandoff {
-            auth_context: Arc::clone(&self.auth_context),
-            workspace: self.workspace.clone(),
-            backend: self.backend,
-            connections,
-        }
-    }
-
-    pub fn adopt_handoff(&mut self, handoff: McpHandoff) -> usize {
-        if self.retired
-            || handoff.workspace != self.workspace
-            || handoff.backend != self.backend
-            || !Arc::ptr_eq(&handoff.auth_context, &self.auth_context)
-        {
-            return 0;
-        }
-        let generation = self.current_catalog_generation();
-        let mut adopted = 0;
-        for (name, identity, mut connection) in handoff.connections {
-            if mcp_server_identity(&self.config, &name).as_ref() != Some(&identity)
-                || !connection.is_transport_ready()
-            {
-                continue;
-            }
-            connection.catalog_generation = generation;
-            if self.store_ready_connection(name, connection).is_ok() {
-                adopted += 1;
-            }
-        }
-        adopted
-    }
-
     /// Record a connect failure's auth classification. When the failure looks
     /// like a missing/expired OAuth login, the next model catalog offers the
     /// synthetic `mcp_<server>_authenticate` tool so the model can self-serve
@@ -9085,6 +9037,14 @@ impl McpPool {
     /// reloading or disconnecting any sibling transport.
     pub fn config_matches(&self, config: &McpConfig) -> bool {
         hash_mcp_config(config) == self.config_hash
+            && self.config.servers.len() == config.servers.len()
+            && config.servers.iter().all(|(name, entry)| {
+                self.config.servers.get(name).is_some_and(|prior| {
+                    prior.runtime_added == entry.runtime_added
+                        && prior.reviewed_plugin_source().map(|p| &p.authority)
+                            == entry.reviewed_plugin_source().map(|p| &p.authority)
+                })
+            })
     }
 
     /// Whether every configured MCP source still has the mtime this pool last

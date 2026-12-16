@@ -6,10 +6,15 @@ pub(super) mod external_agent;
 pub mod history;
 mod native_fleet;
 mod permission_rules;
+mod tool_receipts;
+mod workspace_mcp;
 pub use permission_rules::{
     PermissionRuleView, PermissionRulesListing, PermissionRulesUnavailable, StalePermissionToken,
     StandingGrantView, StandingGrantsListing, StandingRuleIneligible,
 };
+pub(super) use tool_receipts::redact_runtime_tool_history;
+pub use tool_receipts::{receipt_secret_values, tool_receipt_detail};
+use workspace_mcp::WorkspaceMcpAuth;
 
 pub(super) const EVENT_CHANNEL_CAPACITY: usize = 1024;
 pub(super) const MAX_ACTIVE_THREADS_DEFAULT: usize = 8;
@@ -3919,6 +3924,7 @@ pub struct RuntimeThreadManager {
     pub(super) manager_cfg: RuntimeThreadManagerConfig,
     runtime_mcp_servers:
         Arc<parking_lot::Mutex<HashMap<PathBuf, crate::mcp::SharedRuntimeMcpServers>>>,
+    workspace_mcp_auth: Arc<parking_lot::Mutex<HashMap<PathBuf, Arc<WorkspaceMcpAuth>>>>,
     pub(super) cancel_token: CancellationToken,
     task_manager: Arc<parking_lot::Mutex<std::sync::Weak<crate::task_manager::TaskManager>>>,
     task_execution_lease:
@@ -4633,6 +4639,9 @@ impl RuntimeThreadManager {
         let workflow_table = new_config.workflow_config();
         {
             let mut guard = self.config.write();
+            if new_config.runtime_chat_isolated {
+                self.clear_all_workspace_mcp_bearers();
+            }
             *guard = new_config;
         }
         crate::tools::workflow::set_session_workflow_config(&self.workspace, workflow_table);
@@ -4983,6 +4992,7 @@ impl RuntimeThreadManager {
             event_tx,
             manager_cfg,
             runtime_mcp_servers: Arc::new(parking_lot::Mutex::new(HashMap::new())),
+            workspace_mcp_auth: Arc::default(),
             cancel_token: CancellationToken::new(),
             task_manager: Arc::new(parking_lot::Mutex::new(std::sync::Weak::new())),
             task_execution_lease: Arc::new(parking_lot::Mutex::new(None)),
@@ -5051,18 +5061,6 @@ impl RuntimeThreadManager {
             "thread workspace or shell policy changed"
         );
         Ok(())
-    }
-
-    pub fn mcp_runtime_servers(&self, workspace: &Path) -> crate::mcp::SharedRuntimeMcpServers {
-        self.runtime_mcp_servers
-            .lock()
-            .entry(workspace.to_path_buf())
-            .or_default()
-            .clone()
-    }
-
-    pub fn mcp_auth_context(&self) -> Arc<dyn codewhale_runtime::credentials::AuthContext> {
-        Arc::clone(&self.manager_cfg.mcp_auth_context.0)
     }
 
     pub fn sessions_dir(&self) -> &Path {
@@ -8121,6 +8119,7 @@ impl RuntimeThreadManager {
         let event_tx = self.event_tx.clone();
         let manager_cfg = self.manager_cfg.clone();
         let runtime_mcp_servers = self.runtime_mcp_servers.clone();
+        let workspace_mcp_auth = self.workspace_mcp_auth.clone();
         let cancel_token = self.cancel_token.clone();
         let task_manager = self.task_manager.clone();
         let task_execution_lease = self.task_execution_lease.clone();
@@ -8185,6 +8184,7 @@ impl RuntimeThreadManager {
                 event_tx: event_tx.clone(),
                 manager_cfg: manager_cfg.clone(),
                 runtime_mcp_servers: runtime_mcp_servers.clone(),
+                workspace_mcp_auth: workspace_mcp_auth.clone(),
                 cancel_token: cancel_token.clone(),
                 task_manager: task_manager.clone(),
                 task_execution_lease: task_execution_lease.clone(),
@@ -9207,9 +9207,7 @@ impl RuntimeThreadManager {
             };
             anyhow::ensure!(
                 req.model_provider.as_deref().is_some_and(exact_field)
-                    && req.model.as_deref().is_some_and(|model| {
-                        exact_field(model) && !model.eq_ignore_ascii_case("auto")
-                    }),
+                    && req.model.as_deref().is_some_and(exact_field),
                 "route_selection requires model_provider and an exact model"
             );
             anyhow::ensure!(
@@ -18449,7 +18447,11 @@ source_usage_records: Default::default(),
                 allow_shell: thread.allow_shell,
                 trust_mode: thread.trust_mode,
                 mcp_config_path: cfg.mcp_config_path(),
-                mcp_auth_context: self.manager_cfg.mcp_auth_context.clone(),
+                mcp_auth_context: if isolated_chat || self.host_profile.is_acp() {
+                    self.manager_cfg.mcp_auth_context.clone()
+                } else {
+                    crate::mcp::McpAuthContext(self.workspace_mcp_auth(&thread.workspace))
+                },
                 mcp_oauth_callback_port: cfg.mcp_oauth_callback_port,
                 mcp_oauth_callback_url: cfg.mcp_oauth_callback_url.clone(),
                 skills_dir: cfg.skills_dir(),
@@ -20497,6 +20499,11 @@ source_usage_records: Default::default(),
                             if codewhale_tools::names::is_tool_search_tool(&name) {
                                 meta["visibility"] = json!(INTERNAL_ITEM_VISIBILITY);
                             }
+                            if name.eq_ignore_ascii_case(REQUEST_USER_INPUT_TOOL_NAME)
+                                && crate::tools::user_input::offer_is_settled(&thread_id, &input)
+                            {
+                                meta["visibility"] = json!(INTERNAL_ITEM_VISIBILITY);
+                            }
                             meta
                         }),
                         artifact_refs: Vec::new(),
@@ -20742,11 +20749,19 @@ source_usage_records: Default::default(),
                                     // free-text values.
                                     item.summary = detail.clone();
                                     item.detail = Some(detail);
-                                    item.metadata = Some(json!({
+                                    let mut receipt = json!({
                                         "tool_call_id": id,
                                         "tool_name": REQUEST_USER_INPUT_TOOL_NAME,
                                         "response_redacted": true,
-                                    }));
+                                    });
+                                    if let Some(visibility) = item
+                                        .metadata
+                                        .as_ref()
+                                        .and_then(|started| started.get("visibility"))
+                                    {
+                                        receipt["visibility"] = visibility.clone();
+                                    }
+                                    item.metadata = Some(receipt);
                                 } else {
                                     // Durable receipt: credentials a tool
                                     // printed are masked before they reach
@@ -23434,8 +23449,9 @@ pub(super) fn parse_mode(mode: &str) -> codewhale_config::AppMode {
 }
 
 /// `metadata.visibility` value for runtime items that are engine plumbing
-/// (scheduler rows, tool discovery, deferred-schema hand-offs). Clients
-/// collapse these by default; the durable receipt is kept.
+/// (scheduler rows, tool discovery, deferred-schema hand-offs, setup offers
+/// answered without asking). Clients collapse these by default; the durable
+/// receipt is kept.
 pub const INTERNAL_ITEM_VISIBILITY: &str = "internal";
 
 pub(super) fn tool_kind_for_name(name: &str) -> TurnItemKind {
@@ -23447,73 +23463,6 @@ pub(super) fn tool_kind_for_name(name: &str) -> TurnItemKind {
         return TurnItemKind::FileChange;
     }
     TurnItemKind::ToolCall
-}
-
-pub(super) fn redact_runtime_tool_history(messages: &mut [Message], secrets: &[String]) {
-    let private_results: HashSet<_> = messages
-        .iter()
-        .flat_map(|message| &message.content)
-        .filter_map(|block| match block {
-            ContentBlock::ToolUse {
-                execution_id,
-                id,
-                name,
-                ..
-            } if name.eq_ignore_ascii_case(REQUEST_USER_INPUT_TOOL_NAME) => {
-                Some((execution_id.clone(), id.clone()))
-            }
-            _ => None,
-        })
-        .collect();
-    for message in messages {
-        for block in &mut message.content {
-            if let ContentBlock::ToolResult {
-                execution_id,
-                tool_use_id,
-                content,
-                content_blocks,
-                execution,
-                ..
-            } = block
-            {
-                let native = execution
-                    .as_ref()
-                    .is_some_and(|record| record.native_user_input);
-                if native || private_results.contains(&(execution_id.clone(), tool_use_id.clone()))
-                {
-                    *content = REDACTED_USER_INPUT_RECEIPT.to_string();
-                    *content_blocks = None;
-                }
-                if let Some(record) = execution {
-                    record.request = None;
-                    record.answers = None;
-                }
-            }
-        }
-        crate::core::engine::redact_tool_blocks(message, |text| {
-            crate::client::redact_model_bound_text(text, secrets)
-        });
-    }
-}
-
-pub fn tool_receipt_detail(name: &str, content: &str, secrets: &[String]) -> String {
-    if name.eq_ignore_ascii_case(REQUEST_USER_INPUT_TOOL_NAME) {
-        REDACTED_USER_INPUT_RECEIPT.to_string()
-    } else {
-        crate::client::redact_model_bound_text(content, secrets)
-    }
-}
-
-pub async fn receipt_secret_values(config: Config) -> Result<Vec<String>> {
-    #[cfg(any(test, feature = "test-support"))]
-    let ticket = crate::test_support::env_scope_ticket();
-    tokio::task::spawn_blocking(move || {
-        #[cfg(any(test, feature = "test-support"))]
-        let _membership = crate::test_support::join_env_scope(ticket);
-        crate::client::active_model_bound_secret_values(&config)
-    })
-    .await
-    .context("Runtime receipt redaction setup failed")
 }
 
 pub fn summarize_text(text: &str, limit: usize) -> String {
