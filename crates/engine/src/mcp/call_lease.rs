@@ -131,11 +131,12 @@ mod tests {
             target: McpCallTarget::Tool(Box::new(route)),
             final_attempt: false,
         };
-        assert!(
-            pool.finish_tool_call(failure, &serde_json::json!({}), None)
-                .await
-                .is_err()
-        );
+        let error = pool
+            .finish_tool_call(failure, &serde_json::json!({}), None)
+            .await
+            .err()
+            .expect("retired lane");
+        assert_eq!(error.to_string(), stale_workspace_reply().to_string());
         assert!(pool.connections["service"].is_ready());
         assert!(!pool.server_needs_auth("service"));
         Ok(())

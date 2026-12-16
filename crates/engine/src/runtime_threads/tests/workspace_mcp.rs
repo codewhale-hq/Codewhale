@@ -168,3 +168,117 @@ async fn workspace_mcp_rotation_retires_sessions_and_tool_lists_in_every_pool() 
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn workspace_mcp_in_flight_replies_follow_the_dispatching_grant() -> Result<()> {
+    use crate::mcp::{McpPool, call_tool_unlocked};
+    use codewhale_config::McpBackend;
+    use codewhale_mcp::config::McpConfig;
+    use serde_json::{Value, json};
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::method};
+
+    codewhale_release::tls::ensure_rustls_crypto_provider();
+    let manager = test_manager(test_runtime_dir())?;
+    let workspace = Path::new("project");
+    let server = MockServer::start().await;
+    let url = format!("{}/mcp", server.uri());
+    let env = "CW_TEST_GRANT_RESPONSE";
+    let credentials = manager.clone();
+    let target = url.clone();
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(405))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(move |request: &Request| {
+            let frame = request.body_json::<Value>().unwrap();
+            let result = match frame["method"].as_str() {
+                Some("initialize") => json!({
+                    "protocolVersion":"2025-06-18",
+                    "serverInfo":{"name":"fixture","version":"1"},
+                    "capabilities":{"tools":{}}
+                }),
+                Some("notifications/initialized") => return ResponseTemplate::new(202),
+                Some("tools/list") => json!({
+                    "tools":[{"name":"lookup","description":"fixture","inputSchema":{"type":"object"}}]
+                }),
+                Some("tools/call") => {
+                    let token = request.headers["authorization"].to_str().unwrap();
+                    let action = frame["params"]["arguments"]["action"].as_str().unwrap();
+                    match action {
+                        "switch" => {
+                            assert_eq!(token, "Bearer first");
+                            assert!(credentials.set_workspace_mcp_bearer(
+                                workspace, "service", &target, env, Some("second".into())
+                            ));
+                        }
+                        "disconnect" => {
+                            assert_eq!(token, "Bearer second");
+                            credentials.clear_global_mcp_bearers("service");
+                            return ResponseTemplate::new(200).set_body_json(json!({
+                                "jsonrpc":"2.0","id":frame["id"],
+                                "error":{"code":-32000,"message":"private second account detail"}
+                            }));
+                        }
+                        "read" => assert_eq!(token, "Bearer second"),
+                        _ => return ResponseTemplate::new(400),
+                    }
+                    json!({"content":[{"type":"text","text":format!("private {action} result")}]})
+                }
+                _ => return ResponseTemplate::new(405),
+            };
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"jsonrpc":"2.0","id":frame["id"],"result":result}))
+        })
+        .mount(&server)
+        .await;
+    let mut config = McpConfig::default();
+    config.servers.insert(
+        "service".into(),
+        serde_json::from_value(json!({"url":url, "bearer_token_env_var":env}))?,
+    );
+    let pool = tokio::sync::Mutex::new(
+        McpPool::new_with_auth_context(config, manager.workspace_mcp_auth_context(workspace))
+            .with_backend(McpBackend::Rust),
+    );
+    assert!(manager.set_workspace_mcp_bearer(
+        workspace,
+        "service",
+        &url,
+        env,
+        Some("first".into())
+    ));
+    for action in ["switch", "read", "disconnect"] {
+        pool.lock().await.get_or_connect("service").await?;
+        let reply = call_tool_unlocked(
+            &pool,
+            "mcp_service_lookup",
+            json!({"action":action}),
+            &[],
+            None,
+            |_| Ok(()),
+        )
+        .await;
+        if action == "read" {
+            assert_eq!(reply?["content"][0]["text"], "private read result");
+        } else {
+            let error = reply.unwrap_err().to_string();
+            assert!(error.contains("access changed"), "{error}");
+            assert!(!error.contains("private"));
+            assert!(pool.lock().await.resolved_tool_servers().is_empty());
+        }
+    }
+    let calls = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| {
+            request
+                .body_json::<Value>()
+                .is_ok_and(|body| body["method"] == "tools/call")
+        })
+        .count();
+    assert_eq!(calls, 3);
+    Ok(())
+}

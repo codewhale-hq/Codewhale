@@ -3285,20 +3285,20 @@ impl McpConnection {
             .reviewed_plugin_source()
             .and_then(|source| source.native_mcp.as_ref())
             .cloned();
-        let Some(cancellation) = cancellation else {
-            return self
-                .call_method_decided_inner(method, params, timeout_secs, decision)
-                .await;
+        let result = if let Some(cancellation) = cancellation {
+            tokio::select! {
+                biased;
+                _ = cancellation.withdrawn() => self.finish_guarded_error(anyhow::anyhow!("Native MCP operation cancelled because its definition was withdrawn; the operation is not replayed")).await,
+                result = self.call_method_decided_inner(method, params, timeout_secs, decision) => result,
+            }
+        } else {
+            self.call_method_decided_inner(method, params, timeout_secs, decision)
+                .await
         };
-        let outcome = tokio::select! {
-            biased;
-            _=cancellation.withdrawn()=>None,
-            result=self.call_method_decided_inner(method,params,timeout_secs,decision)=>Some(result),
-        };
-        match outcome {
-            Some(result)=>result,
-            None=>self.finish_guarded_error(anyhow::anyhow!("Native MCP operation cancelled because its definition was withdrawn; the operation is not replayed")).await,
+        if !self.workspace_grant_is_current() {
+            return Err(stale_workspace_reply());
         }
+        result
     }
     async fn call_method_decided_inner(
         &mut self,
@@ -4084,6 +4084,10 @@ struct McpLeasedCall {
     final_attempt: bool,
 }
 
+fn stale_workspace_reply() -> anyhow::Error {
+    anyhow::anyhow!("MCP access changed during the call. The response was discarded.")
+}
+
 struct McpToolCallOutcome {
     result: Result<serde_json::Value>,
     lane: Arc<McpCallLane>,
@@ -4266,7 +4270,7 @@ pub async fn read_ui_resource_unlocked(
                     Err(err) => {
                         let mut guard = pool.lock().await;
                         if !guard.call_grant_is_current(server_name, &outcome.lane) {
-                            return Err(err);
+                            return Err(stale_workspace_reply());
                         }
                         return Err(guard.note_live_call_failure(server_name, err));
                     }
@@ -8697,7 +8701,7 @@ impl McpPool {
             McpCallTarget::Helper { server_name, .. } => server_name,
         };
         if !self.call_grant_is_current(server, &lane) {
-            return Err(err);
+            return Err(stale_workspace_reply());
         }
         let route = match target {
             McpCallTarget::Tool(route) => *route,
