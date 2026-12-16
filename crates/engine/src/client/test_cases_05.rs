@@ -1241,6 +1241,7 @@
                     display_name: None,
                     context_window: None,
                     effective_context_window_percent: None,
+                    image_input: None,
                     reasoning: None,
                     efforts: Vec::new(),
                 },
@@ -1251,6 +1252,7 @@
                     display_name: None,
                     context_window: None,
                     effective_context_window_percent: None,
+                    image_input: None,
                     reasoning: None,
                     efforts: Vec::new(),
                 }

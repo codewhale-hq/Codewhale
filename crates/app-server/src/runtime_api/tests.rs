@@ -16120,6 +16120,7 @@ fn provider_reasoning_metadata_keeps_exact_roster_levels_and_unknown_boundaries(
                 id: id.into(),
                 display_name: None,
                 context_window: None,
+                image_input: None,
                 reasoning,
                 efforts: efforts.into_iter().map(str::to_string).collect(),
             },

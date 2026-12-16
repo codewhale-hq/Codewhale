@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- When you sign in with ChatGPT, Codewhale checks the selected model’s image support against the models available to that account.
+- Desktop agents can offer connector setup or plugin review in the current conversation. You can decline and keep working.
+
 - DeepSeek asks before it shares a page address for Markdown extraction, keeps refused replies out of the interface, and supports bounded whole-file dictation and progressive read-aloud playback.
 - After you switch models, screenshots a tool captured earlier are not sent to the new one. Ask for a new capture to share one.
 - Bundled web and extension dependencies move to patched `semver` releases, closing a denial-of-service advisory in version-range parsing (GHSA-rfgr-cjwv-66j6).

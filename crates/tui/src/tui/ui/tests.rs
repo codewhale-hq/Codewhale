@@ -27133,6 +27133,7 @@ fn session_restore_rebuilds_fresh_codex_route_limits() {
             id: codewhale_config::descriptors::defaults::DEFAULT_OPENAI_CODEX_MODEL.into(),
             display_name: None,
             context_window: Some(272_000),
+            image_input: None,
             reasoning: Some(true),
             efforts: vec!["high".into()],
         }],

@@ -421,6 +421,16 @@ impl Default for RequestUserInputTool {
 impl RequestUserInputTool {
     #[must_use]
     pub fn new(limits: UserInputLimits) -> Self {
+        let desktop = if std::env::var("CODEWHALE_DESKTOP_CONNECTORS").as_deref() == Ok("1") {
+            " When a requested task needs a missing service, you may offer one native setup question. \
+Use id connect:<catalog-id>:<required-tool-name> and exactly the two option labels Connected and Not now. \
+Examples include connect:github:search_issues (read-only), connect:linear:list_issues, Notion, Figma and Sentry. \
+For plugin review use id plugin:<marketplace-id> with labels Enabled and Not now. \
+Explain why in question. Never ask for credentials. Respect a refusal. After approval discover tools again \
+and continue the original task only with the access actually granted."
+        } else {
+            ""
+        };
         Self {
             description: format!(
                 "Ask the user 1-{} short multiple-choice questions and return their selections. \
@@ -428,7 +438,7 @@ Use when a decision is the user's and the request, the code and a sensible defau
 it. Not for conventional defaults, reversible work, facts you can read, or \"may I continue?\". \
 Put the recommended option first with \"(Recommended)\" in its label; give each option a \
 one-line trade-off. Make each question stand alone; the dialog may be all the user sees. The user \
-can always type another answer. Blocks until answered.",
+can always type another answer. Blocks until answered.{desktop}",
                 limits.max_questions
             ),
             limits,

@@ -2112,6 +2112,7 @@ fn codex_startup_threads_fresh_roster_context_into_active_route_limits() {
             id: codewhale_config::descriptors::defaults::DEFAULT_OPENAI_CODEX_MODEL.to_string(),
             display_name: None,
             context_window: Some(128_000),
+            image_input: None,
             reasoning: Some(true),
             efforts: vec!["high".to_string()],
         }],

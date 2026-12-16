@@ -1285,7 +1285,17 @@ pub fn resolve_runtime_route_for_identity(
             route_config.model_context_windows_for(&identity),
             None,
             codex_roster.as_ref(),
-            &RouteResolver::new(),
+            &RouteResolver::new().with_chatgpt_image_inputs(
+                codex_roster
+                    .iter()
+                    .filter(|roster| {
+                        roster.freshness == CodexModelCacheFreshness::Fresh
+                            && identity.key.as_str() == ProviderKind::OpenaiCodex.as_str()
+                            && !route_config.provider_uses_custom_endpoint(&identity)
+                    })
+                    .flat_map(|roster| &roster.models)
+                    .filter_map(|model| Some((model.id.clone(), model.image_input?))),
+            ),
             false,
             false,
             wire_override,
@@ -3156,6 +3166,78 @@ mod tests {
         );
     }
     #[test]
+    fn chatgpt_image_input_is_exact_and_account_scoped() {
+        use codewhale_config::route::CapabilityState::{Supported, Unknown, Unsupported};
+        use codewhale_runtime::codex_model_roster::{
+            CatalogSnapshot, CodexModelMetadata, install_test_chatgpt_roster_with_metadata,
+            invalidate_roster_cache, snapshot_path,
+        };
+        let _lock = crate::test_support::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &root);
+        let mut config = Config::default();
+        codewhale_runtime::oauth::install_test_chatgpt_registration(&mut config).unwrap();
+        let roster = crate::client::parse_models_response_for_provider(
+            r#"{"models":[
+              {"slug":"gpt-6.3-astra","display_name":"Astra","visibility":"list","input_modalities":["text","image"]},
+              {"slug":"text-model","display_name":"Text","visibility":"list","input_modalities":["text"]},
+              {"slug":"legacy","display_name":"Legacy","visibility":"list"},
+              {"slug":"empty","display_name":"Empty","visibility":"list","input_modalities":[]},
+              {"slug":"bad","display_name":"Bad","visibility":"list","input_modalities":["image",null]}
+            ]}"#,
+            ProviderKind::OpenaiCodex,
+        )
+        .unwrap();
+        let rows = roster
+            .into_iter()
+            .map(|row| CodexModelMetadata {
+                id: row.id,
+                display_name: row.display_name,
+                image_input: row.image_input,
+                context_window: row.context_window,
+                reasoning: row.reasoning,
+                efforts: row.efforts,
+            })
+            .collect::<Vec<_>>();
+        install_test_chatgpt_roster_with_metadata(&config, rows.clone()).unwrap();
+        let support = |config: &Config, model: &str| {
+            resolve_runtime_route(config, ProviderKind::OpenaiCodex, Some(model))
+                .unwrap()
+                .candidate
+                .capabilities()
+                .image_input
+        };
+        for (model, expected) in [
+            ("gpt-6.3-astra", Supported),
+            ("text-model", Unsupported),
+            ("legacy", Supported),
+            ("empty", Unknown),
+            ("bad", Unknown),
+            ("gpt-6.3-astra-other", Unknown),
+        ] {
+            assert_eq!(support(&config, model), expected, "{model}");
+        }
+        let mut custom = config.clone();
+        let identity = custom
+            .builtin_provider_identity(ProviderKind::OpenaiCodex)
+            .unwrap();
+        custom
+            .set_provider_base_url_override(&identity, Some("https://fixture.invalid/v1".into()))
+            .unwrap();
+        assert_eq!(support(&custom, "gpt-6.3-astra"), Unknown);
+        let stale = CatalogSnapshot {
+            fetched_at: chrono::Utc::now() - chrono::Duration::hours(25),
+            models: rows,
+        };
+        let path = snapshot_path(&config).unwrap();
+        codewhale_config::persistence::atomic_write(&path, &serde_json::to_vec(&stale).unwrap())
+            .unwrap();
+        invalidate_roster_cache();
+        assert_eq!(support(&config, "gpt-6.3-astra"), Unknown);
+    }
+
+    #[test]
     fn owned_chatgpt_roster_context_reaches_runtime_only_and_never_unscoped_resolver() {
         let _lock = crate::test_support::lock_test_env();
         let home = tempfile::tempdir().expect("owned registration home");
@@ -3171,6 +3253,7 @@ mod tests {
                 id: model.into(),
                 display_name: None,
                 context_window: Some(272_000),
+                image_input: None,
                 reasoning: Some(true),
                 efforts: vec!["high".into()],
             }],

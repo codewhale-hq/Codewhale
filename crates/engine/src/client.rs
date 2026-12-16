@@ -180,6 +180,8 @@ pub struct AvailableModel {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_context_window_percent: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_input: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub efforts: Vec<String>,
@@ -4536,6 +4538,7 @@ impl CodewhaleClient {
                         .and_then(|limit| limit.context)
                         .and_then(|n| u32::try_from(n).ok()),
                     effective_context_window_percent: None,
+                    image_input: None,
                     reasoning: row.reasoning,
                     efforts: Vec::new(),
                 })
@@ -6950,6 +6953,21 @@ fn parse_chatgpt_row_context_window(fields: &serde_json::Map<String, Value>) -> 
         .and_then(parse_chatgpt_context_window_value)
 }
 
+fn parse_chatgpt_image_input(fields: &serde_json::Map<String, Value>) -> Option<bool> {
+    let Some(modalities) = fields.get("input_modalities") else {
+        return Some(true);
+    };
+    let items = modalities.as_array()?;
+    if items.is_empty()
+        || !items
+            .iter()
+            .all(|item| matches!(item.as_str(), Some("text" | "image" | "audio")))
+    {
+        return None;
+    }
+    Some(items.iter().any(|item| item.as_str() == Some("image")))
+}
+
 fn parse_chatgpt_row_reasoning(
     fields: &serde_json::Map<String, Value>,
 ) -> (Option<bool>, Vec<String>) {
@@ -7066,6 +7084,7 @@ pub fn parse_models_response_for_provider(
                 created: None,
                 context_window,
                 effective_context_window_percent,
+                image_input: parse_chatgpt_image_input(&row.fields),
                 reasoning,
                 efforts,
             });
@@ -7088,6 +7107,7 @@ pub fn parse_models_response(payload: &str) -> Result<Vec<AvailableModel>> {
             display_name: None,
             context_window: None,
             effective_context_window_percent: None,
+            image_input: None,
             reasoning: None,
             efforts: Vec::new(),
         })

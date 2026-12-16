@@ -2346,6 +2346,7 @@ pub async fn run_models(
                     created: None,
                     context_window: metadata.and_then(|model| model.context_window),
                     effective_context_window_percent: None,
+                    image_input: metadata.and_then(|model| model.image_input),
                     reasoning: metadata.and_then(|model| model.reasoning),
                     efforts: metadata
                         .map(|model| model.efforts.clone())

@@ -417,6 +417,7 @@ pub struct RouteRequest {
 pub struct RouteResolver {
     offerings: Vec<ProviderModelOffering>,
     configured_offerings: Vec<(String, ProviderModelOffering)>,
+    chatgpt_image_inputs: std::collections::BTreeMap<String, bool>,
     follow_registry_overlay: bool,
     go_catalog: Option<std::sync::Arc<GoCatalogRoutes>>,
 }
@@ -486,6 +487,7 @@ impl RouteResolver {
         Self {
             offerings: default_offerings(),
             configured_offerings: Vec::new(),
+            chatgpt_image_inputs: Default::default(),
             follow_registry_overlay: true,
             go_catalog: None,
         }
@@ -520,9 +522,19 @@ impl RouteResolver {
         Self {
             offerings,
             configured_offerings: Vec::new(),
+            chatgpt_image_inputs: Default::default(),
             follow_registry_overlay: false,
             go_catalog: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_chatgpt_image_inputs(
+        mut self,
+        inputs: impl IntoIterator<Item = (String, bool)>,
+    ) -> Self {
+        self.chatgpt_image_inputs = inputs.into_iter().collect();
+        self
     }
 
     pub fn with_go_catalog_routes(
@@ -711,6 +723,7 @@ impl RouteResolver {
         let scoped = Self {
             offerings: scoped_offerings,
             configured_offerings: scoped_configured,
+            chatgpt_image_inputs: self.chatgpt_image_inputs.clone(),
             follow_registry_overlay: false,
             go_catalog: self.go_catalog.clone(),
         };
@@ -908,6 +921,16 @@ impl RouteResolver {
                     source: super::OverrideSource::UserModelMetadata,
                 });
             }
+        }
+        if provider_kind == ProviderKind::OpenaiCodex && !custom_endpoint {
+            selected.capabilities.image_input = match self
+                .chatgpt_image_inputs
+                .get(selected.wire_model_id.as_str())
+            {
+                Some(true) => super::CapabilityState::Supported,
+                Some(false) => super::CapabilityState::Unsupported,
+                None => super::CapabilityState::Unknown,
+            };
         }
         if provider_kind == ProviderKind::Zai {
             let effective_base_url = req

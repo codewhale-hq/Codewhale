@@ -52,6 +52,8 @@ pub struct CodexModelMetadata {
     #[serde(default)]
     pub display_name: Option<String>,
     pub context_window: Option<u32>,
+    #[serde(default)]
+    pub image_input: Option<bool>,
     pub reasoning: Option<bool>,
     pub efforts: Vec<String>,
 }
@@ -157,7 +159,7 @@ pub fn snapshot_path(config: &Config) -> Option<PathBuf> {
     let registration = crate::oauth::official_chatgpt_registration(config).ok()?;
     let catalog_path = crate::catalog_cache::cache_path()?;
     Some(catalog_path.parent()?.join(format!(
-        "chatgpt-plan-v2-{}.json",
+        "chatgpt-plan-v3-{}.json",
         registration_key(
             &registration.issuer,
             &registration.client_id,
@@ -268,6 +270,7 @@ pub fn install_test_chatgpt_roster(config: &Config, ids: &[&str]) -> anyhow::Res
                 id: (*id).to_string(),
                 display_name: None,
                 context_window: None,
+                image_input: None,
                 reasoning: None,
                 efforts: Vec::new(),
             })
@@ -317,6 +320,7 @@ mod tests {
             id: id.to_string(),
             display_name: Some(format!("Label for {id}")),
             context_window: None,
+            image_input: None,
             reasoning: None,
             efforts: Vec::new(),
         }

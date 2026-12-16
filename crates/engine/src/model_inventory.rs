@@ -1534,6 +1534,7 @@ model = "Same"
                     id: "gpt-6.2-sol".into(),
                     display_name: Some("GPT-6.2-Sol".into()),
                     context_window: Some(500_000),
+                    image_input: None,
                     reasoning: Some(true),
                     efforts: vec![
                         "low".into(),
@@ -1548,6 +1549,7 @@ model = "Same"
                     id: "gpt-unlisted-window".into(),
                     display_name: Some("GPT Unlisted".into()),
                     context_window: None,
+                    image_input: None,
                     reasoning: None,
                     efforts: Vec::new(),
                 },
