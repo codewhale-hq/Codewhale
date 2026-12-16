@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "9782973e32074eb0363a1d8ca1399b8a82deeb621ead989a7658a27a35362ab9"
+    "sha256": "57479003ccadaaecc15ef0dd8f5373a7f606a6dff04b92a6693bd6e1febdde8a"
   },
   "features": [
     {
@@ -1104,7 +1104,7 @@
     {
       "id": "account-login",
       "name": "Account login",
-      "summary": "Sign in with codewhale login or /login. Opt in to device approval for short-lived access to account models. Provider keys stay in the account vault.",
+      "summary": "Sign in with codewhale login or /login. Opt in to device approval for short-lived access to account models.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"

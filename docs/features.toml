@@ -830,7 +830,7 @@ owner = "crates/tui/src/tui/ui/apply.rs"
 [[feature]]
 id = "account-login"
 name = "Account login"
-summary = "Sign in with codewhale login or /login. Opt in to device approval for short-lived access to account models. Provider keys stay in the account vault."
+summary = "Sign in with codewhale login or /login. Opt in to device approval for short-lived access to account models."
 status = "stable"
 surfaces = { tui = "stable" }
 owner = "crates/tui/src/commands/groups/config/config.rs"
