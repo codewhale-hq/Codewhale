@@ -569,7 +569,12 @@ impl StatusFlightLeader {
             .result
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
-        flights.remove(&self.key);
+        if flights
+            .get(&self.key)
+            .is_some_and(|current| Arc::ptr_eq(current, &self.flight))
+        {
+            flights.remove(&self.key);
+        }
         drop(flights);
         self.flight.ready.notify_all();
         self.finished = true;
@@ -643,15 +648,22 @@ fn single_flight_status_fresh(
     key: StatusFlightKey,
     run: impl FnOnce() -> StatusResult,
 ) -> StatusResult {
-    let mut run = Some(run);
-    loop {
-        let (flight, is_leader) = join_or_create_flight(&key);
-        if is_leader {
-            let run = run.take().expect("a fresh status probe runs once");
-            return run_flight_leader(key.clone(), flight, run);
-        }
-        let _in_flight = wait_for_flight(&flight);
+    let (previous, flight) = {
+        let mut flights = status_flights()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous = flights.get(&key).map(Arc::clone);
+        let flight = Arc::new(StatusFlight {
+            result: Mutex::new(None),
+            ready: Condvar::new(),
+        });
+        flights.insert(key.clone(), Arc::clone(&flight));
+        (previous, flight)
+    };
+    if let Some(previous) = previous {
+        let _stale_result = wait_for_flight(&previous);
     }
+    run_flight_leader(key, flight, run)
 }
 
 /// Return the last known snapshot without blocking.
@@ -1376,7 +1388,8 @@ mod tests {
     }
 
     /// #7809: a forced refresh must not reuse a probe that started before the
-    /// change it is refreshing after; it waits for it and then runs its own.
+    /// change it is refreshing after; it reserves the successor slot at once,
+    /// waits for the older probe, then runs its own.
     #[test]
     fn a_fresh_probe_waits_for_the_in_flight_one_then_runs_its_own() {
         use std::sync::atomic::AtomicUsize;
@@ -1399,6 +1412,12 @@ mod tests {
             })
         });
         started_rx.recv().expect("leader started");
+        let first_flight = status_flights()
+            .lock()
+            .expect("flights")
+            .get(&key)
+            .cloned()
+            .expect("leader flight");
         let fresh_calls = Arc::clone(&calls);
         let fresh_key = key.clone();
         let fresh = std::thread::spawn(move || {
@@ -1409,15 +1428,18 @@ mod tests {
         });
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let attached = status_flights()
+            let reserved = status_flights()
                 .lock()
                 .ok()
-                .and_then(|flights| flights.get(&key).map(Arc::strong_count))
-                .is_some_and(|count| count >= 3);
-            if attached {
+                .and_then(|flights| flights.get(&key).cloned())
+                .is_some_and(|current| !Arc::ptr_eq(&current, &first_flight));
+            if reserved {
                 break;
             }
-            assert!(Instant::now() < deadline, "fresh caller never attached");
+            assert!(
+                Instant::now() < deadline,
+                "fresh caller never reserved the slot"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
         release_tx.send(()).expect("release leader");
@@ -1426,6 +1448,97 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert_eq!(leader_result, Err("stale status".to_string()));
         assert_eq!(fresh_result, Err("fresh status".to_string()));
+        assert!(
+            !status_flights().lock().expect("flights").contains_key(&key),
+            "the completed fresh flight leaves no slot behind"
+        );
+    }
+
+    /// #7809: a fresh caller keeps its reserved slot when ordinary callers
+    /// arrive, so they cannot starve it by opening new flights in between.
+    #[test]
+    fn a_fresh_caller_cannot_be_starved_by_ordinary_callers() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::mpsc;
+        let key = StatusFlightKey {
+            root: PathBuf::from("/test-starve-flight-root"),
+            workspace: PathBuf::from("/test-starve-flight-root"),
+        };
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let leader_calls = Arc::clone(&calls);
+        let leader_key = key.clone();
+        let leader = std::thread::spawn(move || {
+            single_flight_status(leader_key, move || {
+                leader_calls.fetch_add(1, Ordering::SeqCst);
+                started_tx.send(()).expect("signal leader start");
+                release_rx.recv().expect("release leader");
+                Err("stale status".to_string())
+            })
+        });
+        started_rx.recv().expect("leader started");
+        let first_flight = status_flights()
+            .lock()
+            .expect("flights")
+            .get(&key)
+            .cloned()
+            .expect("leader flight");
+        let fresh_calls = Arc::clone(&calls);
+        let fresh_key = key.clone();
+        let fresh = std::thread::spawn(move || {
+            single_flight_status_fresh(fresh_key, move || {
+                fresh_calls.fetch_add(1, Ordering::SeqCst);
+                Err("fresh status".to_string())
+            })
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let fresh_flight = loop {
+            let reserved = status_flights()
+                .lock()
+                .ok()
+                .and_then(|flights| flights.get(&key).cloned());
+            if let Some(current) = reserved {
+                if !Arc::ptr_eq(&current, &first_flight) {
+                    break current;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "fresh caller never reserved the slot"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let ordinary_calls = Arc::clone(&calls);
+        let ordinary_key = key.clone();
+        let ordinary = std::thread::spawn(move || {
+            single_flight_status(ordinary_key, move || {
+                ordinary_calls.fetch_add(1, Ordering::SeqCst);
+                Err("ordinary status".to_string())
+            })
+        });
+        loop {
+            if Arc::strong_count(&fresh_flight) >= 4 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "ordinary caller never joined the reserved fresh flight"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        release_tx.send(()).expect("release leader");
+        let leader_result = leader.join().expect("leader thread");
+        let fresh_result = fresh.join().expect("fresh thread");
+        let ordinary_result = ordinary.join().expect("ordinary thread");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(leader_result, Err("stale status".to_string()));
+        assert_eq!(
+            fresh_result,
+            Err("fresh status".to_string()),
+            "the reserved fresh probe runs its own command"
+        );
+        assert_eq!(ordinary_result, fresh_result);
     }
 
     /// #7809: porcelain v2 capability classification must not depend on the
