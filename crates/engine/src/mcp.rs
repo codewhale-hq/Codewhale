@@ -5364,8 +5364,12 @@ impl McpPool {
     }
     /// Get or create a connection to a server
     pub async fn get_or_connect(&mut self, server_name: &str) -> Result<&mut McpConnection> {
-        self.get_or_connect_inner(server_name, &tokio_util::sync::CancellationToken::new())
-            .await
+        self.get_or_connect_inner(
+            server_name,
+            &tokio_util::sync::CancellationToken::new(),
+            None,
+        )
+        .await
     }
 
     pub async fn get_or_connect_with_cancel(
@@ -5373,13 +5377,27 @@ impl McpPool {
         server_name: &str,
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<&mut McpConnection> {
-        self.get_or_connect_inner(server_name, cancel).await
+        self.get_or_connect_inner(server_name, cancel, None).await
+    }
+
+    pub async fn connect_against_snapshot(
+        &mut self,
+        server_name: &str,
+        config: &McpConfig,
+    ) -> Result<&mut McpConnection> {
+        self.get_or_connect_inner(
+            server_name,
+            &tokio_util::sync::CancellationToken::new(),
+            Some(config),
+        )
+        .await
     }
 
     async fn get_or_connect_inner(
         &mut self,
         server_name: &str,
         cancel: &tokio_util::sync::CancellationToken,
+        expected: Option<&McpConfig>,
     ) -> Result<&mut McpConnection> {
         if cancel.is_cancelled() {
             anyhow::bail!("MCP connection '{server_name}' was cancelled");
@@ -5387,7 +5405,11 @@ impl McpPool {
         // Lazy auto-reload (#1267 part 2): cheap mtime-then-hash check before
         // each connection lookup. Transient FS errors are logged but not
         // propagated so a brief hiccup can't take down the whole tool dispatch.
-        if let Err(e) = self.reload_if_config_changed().await {
+        if let Some(config) = expected {
+            if !self.config_matches(config) {
+                anyhow::bail!("MCP configuration changed before connecting {server_name}");
+            }
+        } else if let Err(e) = self.reload_if_config_changed().await {
             tracing::warn!("MCP config reload check failed: {e:#}");
         }
 

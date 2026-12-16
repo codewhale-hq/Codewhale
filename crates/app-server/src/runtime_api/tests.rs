@@ -28809,10 +28809,15 @@ async fn mcp_management_selected_connection_and_retry_preserve_siblings() -> Res
     }
     let one = Arc::new(AtomicUsize::new(0));
     let two = Arc::new(AtomicUsize::new(0));
+    let added = Arc::new(AtomicUsize::new(0));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let fixture_addr = listener.local_addr()?;
     let app = axum::Router::new()
         .route("/one", axum::routing::post(fixture).with_state(one.clone()))
+        .route(
+            "/added",
+            axum::routing::post(fixture).with_state(added.clone()),
+        )
         .route("/two", axum::routing::post(fixture).with_state(two.clone()));
     let fixture_task = tokio::spawn(async move { axum::serve(listener, app).await });
     let root = tempfile::tempdir()?;
@@ -28913,6 +28918,50 @@ async fn mcp_management_selected_connection_and_retry_preserve_siblings() -> Res
     }
     let mut changed: Value =
         serde_json::from_str(&fs::read_to_string(root.path().join("mcp.json"))?)?;
+    let path = root.path().join("mcp.json");
+    changed["servers"]["added"] = json!({
+        "url": format!("http://{fixture_addr}/added"),
+        "transport": "streamable_http",
+    });
+    fs::write(&path, changed.to_string())?;
+    let added_url = format!("{base}/tools?server=added&connect=true");
+    let stale_revision = client
+        .get(&added_url)
+        .header("if-match", listing["revision"].as_str().unwrap())
+        .send()
+        .await?;
+    assert_eq!(stale_revision.status(), StatusCode::CONFLICT);
+    let unpinned: Value = client
+        .get(&added_url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(unpinned["tools"], json!([]));
+    let revision = codewhale_engine::mcp::read_config_revision(&path)?;
+    assert_eq!(added.load(Ordering::SeqCst), 0);
+    let admitted: Value = client
+        .get(&added_url)
+        .header("if-match", format!("\"{revision}\""))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(admitted["connections"][0]["connected"], true, "{admitted}");
+    assert_eq!(admitted["tools"][0]["server"], "added");
+    let sibling: Value = client
+        .get(format!("{base}/tools?server=two&connect=true"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(sibling["connections"][0]["connected"], true, "{sibling}");
+    assert_eq!(added.load(Ordering::SeqCst), 1);
+    assert_eq!(one.load(Ordering::SeqCst), 2);
+    assert_eq!(two.load(Ordering::SeqCst), 1);
     changed["servers"]["one"]["enabled"] = json!(false);
     fs::write(root.path().join("mcp.json"), changed.to_string())?;
     let disabled: Value = client
@@ -28937,6 +28986,31 @@ async fn mcp_management_selected_connection_and_retry_preserve_siblings() -> Res
     changed["servers"]["one"]["enabled"] = json!(true);
     changed["servers"]["one"]["url"] = json!(format!("http://{fixture_addr}/two"));
     fs::write(root.path().join("mcp.json"), changed.to_string())?;
+    let revision = codewhale_engine::mcp::read_config_revision(&path)?;
+    let replacement = client
+        .get(format!("{base}/tools?server=one&connect=true"))
+        .header("if-match", &revision)
+        .send()
+        .await?;
+    assert_eq!(replacement.status(), StatusCode::CONFLICT);
+    let detail: Value = client
+        .get(format!("{base}/servers/one"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(detail["connected"], false, "{detail}");
+    let passive: Value = client
+        .get(format!("{base}/tools"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let tools = passive["tools"].as_array().unwrap();
+    assert!(tools.iter().all(|tool| tool["server"] != "one"));
+    assert!(tools.iter().any(|tool| tool["server"] == "two"));
     let stale: Value = client
         .post(format!("{base}/servers/one/reconnect"))
         .send()

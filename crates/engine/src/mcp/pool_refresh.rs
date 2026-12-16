@@ -1,6 +1,51 @@
 use super::*;
 
 impl McpPool {
+    pub fn server_matches_snapshot(&self, config: &McpConfig, name: &str) -> bool {
+        mcp_server_identity(&self.config, name) == mcp_server_identity(config, name)
+            && self
+                .config
+                .servers
+                .get(name)
+                .map(|entry| entry.runtime_added)
+                == config.servers.get(name).map(|entry| entry.runtime_added)
+    }
+
+    pub fn admit_global_additions(
+        &mut self,
+        fresh: &Self,
+        origins: &HashMap<String, &'static str>,
+    ) -> bool {
+        if self.workspace != fresh.workspace
+            || self.config_sources != fresh.config_sources
+            || !Arc::ptr_eq(&self.dynamic_servers, &fresh.dynamic_servers)
+            || !fresh.config_sources_unchanged()
+        {
+            return false;
+        }
+        let config = &fresh.config;
+        let dynamic = self.dynamic_servers.read();
+        let mut before = config.clone();
+        before.servers.retain(|name, entry| {
+            self.config.servers.contains_key(name)
+                || origins.get(name) != Some(&"global")
+                || entry.reviewed_plugin_source().is_some()
+                || entry.runtime_added
+                || dynamic.contains_key(name)
+        });
+        if before.servers.len() == config.servers.len() || !self.config_matches(&before) {
+            return false;
+        }
+        self.last_mtimes.clone_from(&fresh.last_mtimes);
+        self.config_hash = fresh.config_hash;
+        self.config = config.clone();
+        let generation = self.catalog_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        for connection in self.connections.values_mut() {
+            connection.catalog_generation = generation;
+        }
+        true
+    }
+
     pub fn can_refresh_reviewed_plugin(&self, config: &McpConfig, server: &str) -> bool {
         let Some(plugin) = config
             .servers

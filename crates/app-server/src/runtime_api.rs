@@ -9727,28 +9727,25 @@ async fn list_mcp_servers(
         .await
         .map_err(|_| ApiError::conflict("selected workspace identity changed"))?;
     let mut servers = Vec::new();
-    for (name, server_cfg) in config.servers {
-        let origin = origins.get(&name).copied().unwrap_or("unknown");
+    for (name, server_cfg) in &config.servers {
+        let pool = pool
+            .as_ref()
+            .filter(|pool| pool.server_matches_snapshot(&config, name));
+        let origin = origins.get(name).copied().unwrap_or("unknown");
         servers.push(McpServerEntry {
             name: name.clone(),
             origin,
             writable: origin == "global",
-            auth_required: pool
-                .as_ref()
-                .is_some_and(|pool| pool.server_needs_auth(&name)),
+            auth_required: pool.is_some_and(|pool| pool.server_needs_auth(name)),
             enabled: server_cfg.is_enabled(),
             required: server_cfg.required,
             command: server_cfg.command.clone(),
             url: server_cfg.url.clone(),
-            connected: pool
-                .as_ref()
-                .is_some_and(|pool| pool.connected_servers().contains(&name.as_str())),
+            connected: pool.is_some_and(|pool| pool.connected_servers().contains(&name.as_str())),
             has_connection_backoff: pool
-                .as_ref()
-                .and_then(|pool| pool.has_connection_backoff(&name, config.timeouts, &server_cfg)),
+                .and_then(|pool| pool.has_connection_backoff(name, config.timeouts, server_cfg)),
             last_error: pool
-                .as_ref()
-                .and_then(|pool| pool.last_connect_error(&name, config.timeouts, &server_cfg))
+                .and_then(|pool| pool.last_connect_error(name, config.timeouts, server_cfg))
                 .map(|error| truncate_text(error, 2048)),
             enabled_tools: server_cfg.enabled_tools.clone(),
             disabled_tools: server_cfg.disabled_tools.clone(),
@@ -9812,6 +9809,7 @@ async fn get_mcp_server(
         .validate()
         .await
         .map_err(|_| ApiError::conflict("selected workspace identity changed"))?;
+    let pool = pool.filter(|pool| pool.server_matches_snapshot(&config, &name));
     let connected = pool
         .as_ref()
         .is_some_and(|pool| pool.connected_servers().contains(&name.as_str()));
@@ -10145,8 +10143,18 @@ async fn disable_mcp_server(
 async fn reconnect_mcp_server(
     State(state): State<RuntimeApiState>,
     Path(name): Path<String>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<McpServerActionReceipt>, ApiError> {
-    let (config, _) = mcp_management_config(&state)?;
+    let handle = mcp_pool_handle(&state, true)
+        .await?
+        .ok_or_else(|| ApiError::internal("MCP pool unavailable"))?;
+    let mut pool = handle.lock().await;
+    let config = if headers.contains_key(header::IF_MATCH) {
+        mcp_tools::checked_global_config(&state, &mut pool, &headers, &name).await?
+    } else {
+        let ((config, _), _) = mcp_management_snapshot(state.clone()).await?;
+        config
+    };
     let runtime_cfg = state
         .workspace_scope
         .dynamic_servers
@@ -10158,10 +10166,6 @@ async fn reconnect_mcp_server(
         .get(&name)
         .or(runtime_cfg.as_ref())
         .ok_or_else(|| ApiError::not_found(format!("MCP server '{name}' not found")))?;
-    let handle = mcp_pool_handle(&state, true)
-        .await?
-        .ok_or_else(|| ApiError::internal("MCP pool unavailable"))?;
-    let mut pool = handle.lock().await;
     state
         .workspace_scope
         .validate()
