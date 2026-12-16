@@ -271,7 +271,8 @@ impl ObservedChanges {
                 {
                     return None;
                 }
-                Some(resolved.strip_prefix(root).ok()?.to_str()?.to_string())
+                let relative = resolved.strip_prefix(root).ok()?.to_str()?;
+                Some(relative.replace(std::path::MAIN_SEPARATOR, "/"))
             });
             let Some(path) = relative.filter(|p| safe_path(p)) else {
                 self.diff.clear();
