@@ -189,10 +189,16 @@ pub(super) async fn workspace_status(
     State(state): State<RuntimeApiState>,
 ) -> Result<Json<WorkspaceStatusResponse>, ApiError> {
     let workspace = state.workspace.clone();
-    tokio::task::spawn_blocking(move || collect_workspace_status(&workspace))
-        .await
-        .map(Json)
-        .map_err(|_| ApiError::internal("workspace status failed"))
+    #[cfg(test)]
+    let env_ticket = codewhale_engine::test_support::env_scope_ticket();
+    tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
+        collect_workspace_status(&workspace)
+    })
+    .await
+    .map(Json)
+    .map_err(|_| ApiError::internal("workspace status failed"))
 }
 
 #[derive(Debug, Deserialize)]
@@ -237,7 +243,11 @@ pub(super) async fn update_workspace_trust(
     let workspace = state.workspace.clone();
     let trusted = request.trusted;
     let target = workspace.clone();
+    #[cfg(test)]
+    let env_ticket = codewhale_engine::test_support::env_scope_ticket();
     let (config_path, recorded, canonical_workspace) = tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
         let config_path = codewhale_runtime::config::set_workspace_trust(&target, trusted)?;
         // Read back through the engine's own gate rather than trusting the
         // write: the two are only ever allowed to agree.

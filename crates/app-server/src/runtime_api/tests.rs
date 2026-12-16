@@ -19281,6 +19281,7 @@ fn fleet_receipt_json_receipt_artifact_sets_evidence_available() {
 
 #[tokio::test]
 async fn fleet_home_create_provisions_a_coordinator_for_valid_tasks() -> Result<()> {
+    let home = codewhale_engine::test_support::SealedHome::new();
     let root = tempfile::tempdir()?;
     let workspace = root.path().join("workspace");
     fs::create_dir_all(&workspace)?;
@@ -19348,7 +19349,12 @@ async fn fleet_home_create_provisions_a_coordinator_for_valid_tasks() -> Result<
             .post(format!("http://{addr}/v1/workspace/trust"))
             .json(&json!({ "trusted": trusted }))
     };
-    trust(true).send().await?.error_for_status()?;
+    let granted: Value = trust(true).send().await?.error_for_status()?.json().await?;
+    assert_eq!(granted["workspace_trusted"], true);
+    assert_eq!(
+        granted["config_path"],
+        json!(home.codewhale_home().join("config.toml"))
+    );
     let unscoped = client
         .post(&endpoint)
         .json(&request("general"))
@@ -19424,7 +19430,14 @@ async fn fleet_home_create_provisions_a_coordinator_for_valid_tasks() -> Result<
         threads.events_since_async(coordinator, None).await?.len(),
         1
     );
-    trust(false).send().await?.error_for_status()?;
+    let revoked: Value = trust(false)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(revoked["workspace_trusted"], false);
+    assert_eq!(revoked["config_path"], granted["config_path"]);
     let before = fs::read(&ledger)?;
     let denied = client
         .post(format!("{endpoint}/{run_id}/start"))
@@ -31125,20 +31138,9 @@ async fn session_export_keeps_execution_identity_and_rejects_invalid_item_correl
 }
 
 /// The two halves a client needs to settle workspace trust, over HTTP.
-///
-/// The write is asserted through the *response* rather than a second request,
-/// because the response's `workspace_trusted` is the gate's verdict read back
-/// inside the same request: the handler writes with `config::set_workspace_trust`
-/// and re-reads with `config::is_workspace_trusted`, so a `true` here is proof the
-/// record landed where that gate looks. A second GET cannot add to that proof in
-/// this harness and would only be flaky — `unsealed_test_state_root` hands a
-/// thread that resolves the config through `with_test_env_lock` a root keyed by
-/// *its own* thread id, so two requests served by different blocking workers
-/// legitimately resolve two different test config files (verified by probe).
-/// `workspace_bootstrap_status_reports_the_trust_gate` covers the projection
-/// deterministically on one thread.
 #[tokio::test]
 async fn workspace_trust_is_reported_and_written_through_the_api() -> Result<()> {
+    let home = codewhale_engine::test_support::SealedHome::new();
     let root = std::env::temp_dir().join(format!("codewhale-workspace-trust-{}", Uuid::new_v4()));
     let sessions_dir = root.join("sessions");
     let workspace = root.join("workspace");
@@ -31230,6 +31232,19 @@ async fn workspace_trust_is_reported_and_written_through_the_api() -> Result<()>
         "revoking must rewrite the same record: {revoked_config}"
     );
 
+    assert_eq!(granted_config, revoked_config);
+    assert_eq!(
+        std::path::Path::new(granted_config),
+        home.codewhale_home().join("config.toml")
+    );
+    let after: Value = client
+        .get(format!("http://{addr}/v1/workspace/status"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(after["workspace_trusted"], false);
     handle.abort();
     Ok(())
 }
