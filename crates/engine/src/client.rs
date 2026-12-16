@@ -6077,6 +6077,31 @@ struct ModelListItem {
     owned_by: Option<String>,
     #[serde(default)]
     created: Option<u64>,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    output_modalities: Option<Vec<String>>,
+}
+
+impl ModelListItem {
+    fn is_chat_capable(&self) -> bool {
+        if let Some(cat) = self.category.as_deref() {
+            let lower = cat.trim().to_ascii_lowercase();
+            if !lower.is_empty() && lower != "text" && lower != "chat" {
+                return false;
+            }
+        }
+        if let Some(mods) = self.output_modalities.as_deref() {
+            if !mods.is_empty()
+                && !mods
+                    .iter()
+                    .any(|m| m.trim().eq_ignore_ascii_case("text"))
+            {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 /// Token limits a provider's own `/models` listing states for one row.
@@ -6999,6 +7024,7 @@ pub fn parse_models_response(payload: &str) -> Result<Vec<AvailableModel>> {
     let mut models = parsed
         .data
         .into_iter()
+        .filter(ModelListItem::is_chat_capable)
         .map(|item| AvailableModel {
             id: item.id,
             owned_by: item.owned_by,
