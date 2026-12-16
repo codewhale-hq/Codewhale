@@ -972,7 +972,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### `semver` 7.8.5
+### `semver` 7.8.6
 
 ```text
 The ISC License
