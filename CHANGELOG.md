@@ -7,24 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- When you sign in with ChatGPT, Codewhale checks the selected model’s image support against the models available to that account.
-- Desktop agents can offer connector setup or plugin review in the current conversation. You can decline and keep working.
-
-- DeepSeek asks before it shares a page address for Markdown extraction, keeps refused replies out of the interface, and supports bounded whole-file dictation and progressive read-aloud playback.
-- After you switch models, screenshots a tool captured earlier are not sent to the new one. Ask for a new capture to share one.
-- Bundled web and extension dependencies move to patched `semver` releases, closing a denial-of-service advisory in version-range parsing (GHSA-rfgr-cjwv-66j6).
-
-### Changed
-
-- Provider setup distinguishes saved keys from checked connections. In the model picker, an empty provider search can expand across providers with Esc while keeping your search text. The picker previews the session action and shows shorter price estimates.
-
 ## [0.10.6] - 2026-12-13
 
 Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You can return to an unanswered question from Home, see what a worker finished before reaching its budget, and confirm which worker to stop on the Fleet board. Terminal and Desktop sign-in share the same local profile.
 
 ### Added
 
-- After `codewhale login`, choose which saved API and supported plan keys to share with cloud sessions. Press Enter to skip. Browser sign-ins stay on the device.
+- With Desktop connectors enabled, agents can offer connector setup or plugin review in the current conversation. You can decline and keep working.
+- Without device enrollment, an interactive `codewhale login` can offer to share selected API and supported plan keys with cloud sessions. Press Enter to skip. Browser sign-ins stay on the device.
 - Remove a provider key from all sessions on one running computer with `codewhale dispatch --thread ID --clear-key PROVIDER`.
 - Web dialogs accept plugin questions with free text, choices and explicit skips. Tool search recognizes requests for definitions and yesterday’s sessions.
 - Restoring an archived Whale home now brings back reports from work delegated while it was archived.
@@ -48,9 +38,12 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 - `prune_context inspect` suggests up to four older tool-result groups to offload durably and estimates the context space each could free.
 - Lowercase `read` accepts `max_bytes` for a smaller numbered text window and provides the next line offset when more lines remain.
 - Added automated Simplified Chinese documentation and locale review routing (`zh-hans-review` check, PR/issue auto-labeling with `lang:zh` and `area:localization`, automatic `@SparkofSpike` review requests, and `zh-review:bypass` maintainer escape hatch).
+- With device enrollment enabled, use `codewhale login` or `/login` to approve short-lived access to your account models. You can approve account connectors separately for a trusted project. Remote control requires separate approval for each folder. Provider keys stay in your account vault.
 
 ### Changed
 
+- When you sign in with ChatGPT, Codewhale checks the selected model’s image support against the models available to that account.
+- DeepSeek asks before it shares a page address for Markdown extraction, keeps refused replies out of the interface, and supports bounded whole-file dictation and progressive read-aloud playback.
 - DeepSeek’s default `deepseek-flash` now serves V4.1 Flash 1214. The direct DeepSeek providers also accept the release name as a shortcut for that rolling model. OpenRouter lists the exact release as `deepseek/deepseek-v4.1-flash-1214`. Codewhale leaves the estimate blank when the gateway rate varies by time of day. Existing selections stay unchanged.
 
 - CodeMode stays on by default. Tool discovery shows Python examples and nested parameter types. Agent calls explain unsupported fields and suggest corrections. Request receipts include the harness meter when the model sees it.
@@ -67,9 +60,12 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 - The CLI preserves a provider’s literal `Auto` model name across route changes, resume and replay. Ollama discovery avoids duplicate probes.
 - The website’s desktop app page now opens with the app and the download for your computer, shows each part of the app at a size you can read, and lists each download file with its checksum. The install page uses the same download list.
 - The website and the docs now start you with the Codewhale desktop app on macOS and Linux x64, and with the terminal app on Windows. The install page has a section for each app, and the README, the install guide and the first-time guide give the desktop app’s first steps.
+- Provider setup distinguishes saved keys from checked connections. In the model picker, an empty provider search can expand across providers with Esc while keeping your search text. The picker previews the session action and shows shorter price estimates.
+- Codewhale gives a progress update only when something changed: a finding, a decision, or a new plan. While the work is simply continuing, it stays quiet and keeps going.
 
 ### Fixed
 
+- After you switch models, screenshots a tool captured earlier are not sent to the new one. Ask for a new capture to share one.
 - `codewhale account computers create NAME --eu-compute-opt-in` now lets members agree to EU compute without requesting a trial.
 - After an extension host restarts, the next turn waits for approved plugin tools to return before asking the model to continue.
 - OpenRouter refreshes no longer quote a flat price for models with time-based rates. Previously cached Flash 1214 rates are also withheld.
@@ -163,6 +159,19 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 - Fixed Windows npm release smoke checks that could lose track of the npm and npx shims when packing or installing from a different directory.
 - Updated build tooling and dependencies (#7567, #7682, #7686, #7772, #7774).
 - The install guide's manual rollback now uses the installer's own recovery folder, so a failed download or install keeps your current Codewhale. The guide also says which copy `uninstall` removes and how the installer upgrades an older copy, and the workflow example in the Fleet tutorial now runs.
+- Agent Mail checks now wait for delivery confirmation before checking the inbox, including on busy Windows machines.
+- Codewhale keeps screenshots attached when a provider such as OpenCode Go lists supported image formats by MIME type.
+- Desktop can discover connectors added through the CLI while the app is open. It checks the selected server and configuration revision before connecting.
+- Switching or removing a Desktop connector token now retires the previous account's session and tool list, and discards replies still in flight. Desktop can also check whether the current workspace still has access.
+- Screenshots follow the selected account and model even when the provider lists new input types. You can choose a provider's own model named `auto` in a new conversation.
+- Fleet’s workspace checks now verify that revoking trust blocks starts, mail and worker changes using the same saved folder decision.
+- Fleet now shows changes in nested folders on Windows and includes their file hashes in the task result.
+- After you review a plugin or connect an account in Desktop, your conversation can use the new tools without restarting. Desktop keeps your choice when you select **Not now** and shows the source of installed plugins.
+- Plugin installation tests on macOS now work when the temporary directory ends in a slash.
+
+### Security
+
+- Bundled web and extension dependencies move to patched `semver` releases, closing a denial-of-service advisory in version-range parsing (GHSA-rfgr-cjwv-66j6).
 
 ### Known issues
 
