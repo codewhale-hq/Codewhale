@@ -38,7 +38,7 @@ exclude = [
   "src/pricing/default_coverage_unpriced.json",
   "src/tui/golden_harness.rs",
   "src/tui/goldens/**",
-  "assets/mark-*.png",
+  "assets/mark-48.png",
   "assets/skills-catalog-matrix.json",
   "extension-host/test/**",
   "extension-host/node_modules/**",

@@ -66,6 +66,7 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 
 ### Fixed
 
+- Cargo installs now include the image the terminal interface needs to compile.
 - After you switch models, screenshots a tool captured earlier are not sent to the new one. Ask for a new capture to share one.
 - `codewhale account computers create NAME --eu-compute-opt-in` now lets members agree to EU compute without requesting a trial.
 - After an extension host restarts, the next turn waits for approved plugin tools to return before asking the model to continue.
