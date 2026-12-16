@@ -56,7 +56,7 @@ Prime Intellect（`prime`，别名 `prime-intellect`、`pinference`）是 OpenAI
 
 WorldRouter 是 OpenAI 兼容网关，一个密钥即可使用 Claude、GPT、Gemini、DeepSeek、Kimi 和 GLM 等模型。模型 ID 不带前缀，例如 `claude-sonnet-5-5`、`deepseek-v4-flash`，模型列表和价格见 <https://www.worldrouter.ai/models>。以带密钥请求 `GET https://inference-api.worldrouter.ai/v1/models` 的结果为准，文档见 <https://www.worldrouter.ai/docs/quickstart>。
 
-GenMagic 是按量付费的 OpenAI 兼容网关，一个永不过期的余额即可调用 DeepSeek、Claude、GPT、Gemini 等 350+ 文本模型（以及视频、图像、语音和音乐接口）。模型 ID 采用 `vendor/model` 格式，例如 `deepseek/deepseek-v3.2`、`anthropic/claude-sonnet-5`、`openai/gpt-5-mini`。可用模型以 `GET https://genmagic.co/api/v1/models` 为准。在 <https://genmagic.co/get-api-key> 创建密钥并设置 `GENMAGIC_API_KEY`，文档见 <https://genmagic.co/developers>。
+GenMagic 是 OpenAI 兼容的 Chat Completions 网关（`https://genmagic.co/api/v1`），模型 ID 采用 `vendor/model` 格式，例如 `deepseek/deepseek-v3.2`、`anthropic/claude-sonnet-5`、`openai/gpt-5-mini`。可用模型通过 `GET https://genmagic.co/api/v1/models` 发现（非对话条目会按 `category` 与 `output_modalities` 自动过滤）。在 <https://genmagic.co/get-api-key> 创建密钥并设置 `GENMAGIC_API_KEY`，文档见 <https://genmagic.co/developers>。
 
 使用 `/provider tencent` 选择腾讯 TokenHub 国际端点，模型 ID 为 `hy4`，密钥环境变量为 `TENCENT_API_KEY`。腾讯文档给出的上下文为 1M，最大输入为 960K，最大输出为 64K，并支持图像、工具和推理。可用模型以认证后的 `/v1/models` 为准；若列表未提供限制信息，仍使用兼容路由的保守默认值，可将 `providers.tencent.model_context_windows.hy4` 显式设为 `1000000`，不影响同一网关上的其他模型。直连价格未经核验，不会套用 OpenRouter 的价格。OpenRouter 上的正式版 ID 是 `tencent/hy4`，支持 1,048,576 上下文、65,536 最大输出及 `none`、`low`、`high` 推理级别。预览版和现有 HY3 选择保持不变。文档见 <https://www.tencentcloud.com/document/product/1300/80695>。
 Go 内置描述符保留 `https://opencode.ai/zen/go/v1` 以兼容现有配置。该内置连接通过 `https://opencode.ai/inference/go/v1/models` 获取经过身份验证的模型清单。
