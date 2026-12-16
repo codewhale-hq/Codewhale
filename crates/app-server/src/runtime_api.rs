@@ -2018,6 +2018,8 @@ struct McpServerDetail {
     has_bearer_token_env_var: bool,
     desktop_bearer: bool,
     desktop_bearer_active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plugin_bearer: Option<codewhale_engine::mcp::plugin_bearer::PluginBearerReview>,
     scopes: Vec<String>,
     oauth_resource: Option<String>,
     /// Live connection state from the in-memory pool (if the pool is active).
@@ -2058,6 +2060,7 @@ impl McpServerDetail {
             env_header_keys,
             has_bearer_token_env_var: cfg.bearer_token_env_var.is_some(),
             desktop_bearer_active: false,
+            plugin_bearer: None,
             desktop_bearer: cfg.bearer_token_env_var.as_deref()
                 == Some(desktop_connectors::env_name(name).as_str()),
             scopes: cfg.scopes.clone(),
@@ -9823,17 +9826,9 @@ async fn get_mcp_server(
             "unknown"
         });
     detail.writable = detail.origin == "global";
-    detail.desktop_bearer_active = detail.writable
-        && detail.desktop_bearer
-        && runtime_cfg.is_none()
-        && desktop_connectors::active(
-            state
-                .runtime_threads
-                .workspace_mcp_auth_context(&state.workspace)
-                .as_ref(),
-            &name,
-            server_cfg,
-        );
+    if runtime_cfg.is_none() {
+        desktop_connectors::describe(&state, &mut detail, server_cfg);
+    }
     detail.auth_required = pool
         .as_ref()
         .is_some_and(|pool| pool.server_needs_auth(&name));

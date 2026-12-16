@@ -282,3 +282,5 @@ async fn workspace_mcp_in_flight_replies_follow_the_dispatching_grant() -> Resul
     assert_eq!(calls, 3);
     Ok(())
 }
+
+mod plugin_bearer;

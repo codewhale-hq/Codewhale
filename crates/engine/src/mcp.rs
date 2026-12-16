@@ -33,6 +33,7 @@ mod headers;
 mod http;
 pub mod http_client;
 pub mod oauth;
+pub mod plugin_bearer;
 mod pool_refresh;
 pub mod process_broker;
 pub mod project_authority;
@@ -10051,12 +10052,7 @@ pub fn split_qualified_plugin_server_name(qualified: &str) -> Option<(&str, &str
 }
 
 pub fn qualified_plugin_server_name(plugin_name: &str, server_name: &str) -> String {
-    format!(
-        "plugin-{}-{}-{}",
-        plugin_name.len(),
-        plugin_name,
-        server_name
-    )
+    format!("plugin-{}-{plugin_name}-{server_name}", plugin_name.len())
 }
 
 fn freeze_plugin_stdio_paths(config: &mut McpServerConfig, staged_root: &Path) -> Result<()> {

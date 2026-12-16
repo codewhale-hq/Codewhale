@@ -4639,9 +4639,7 @@ impl RuntimeThreadManager {
         let workflow_table = new_config.workflow_config();
         {
             let mut guard = self.config.write();
-            if new_config.runtime_chat_isolated {
-                self.clear_all_workspace_mcp_bearers();
-            }
+            self.refresh_mcp_grants(&guard, &new_config);
             *guard = new_config;
         }
         crate::tools::workflow::set_session_workflow_config(&self.workspace, workflow_table);

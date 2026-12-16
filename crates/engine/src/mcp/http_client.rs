@@ -28,6 +28,7 @@ pub(super) struct McpHttpAuth {
     pub(super) auth_context: Arc<dyn codewhale_runtime::credentials::AuthContext>,
     pub(super) server_name: String,
     pub(super) workspace_bearer_url: Option<String>,
+    pub(super) plugin_binding: Option<String>,
     pub(super) workspace_generation: Option<u64>,
     pub(super) headers: HashMap<String, String>,
     pub(super) env_headers: HashMap<String, String>,
@@ -56,6 +57,7 @@ impl Default for McpHttpAuth {
             auth_context: super::process_mcp_auth_context(),
             server_name: String::new(),
             workspace_bearer_url: None,
+            plugin_binding: None,
             workspace_generation: None,
             headers: HashMap::new(),
             env_headers: HashMap::new(),
@@ -89,6 +91,8 @@ impl McpHttpAuth {
         oauth: Option<oauth::McpOAuthRuntime>,
         auth_context: Arc<dyn codewhale_runtime::credentials::AuthContext>,
     ) -> Self {
+        let plugin_binding =
+            super::plugin_bearer::binding(auth_context.as_ref(), server_name, config);
         Self {
             workspace_generation: Self::generation(auth_context.as_ref(), server_name, config),
             auth_context,
@@ -98,7 +102,7 @@ impl McpHttpAuth {
                 .as_ref()
                 .filter(|url| {
                     !config.runtime_added
-                        && config.reviewed_plugin.is_none()
+                        && (config.reviewed_plugin.is_none() || plugin_binding.is_some())
                         && config.command.is_none()
                         && config.transport.is_none()
                         && config.bearer_token_env_var.is_some()
@@ -109,6 +113,7 @@ impl McpHttpAuth {
                         && !mcp_headers_have_authorization(&config.env_headers)
                 })
                 .cloned(),
+            plugin_binding,
             headers: config.headers.clone(),
             env_headers: config.env_headers.clone(),
             bearer_token_env_var: config.bearer_token_env_var.clone(),
@@ -127,6 +132,10 @@ impl McpHttpAuth {
         if server == account_connector::SERVER {
             return context.mcp_account_connector()?.generation();
         }
+        if config.reviewed_plugin.is_some() {
+            let binding = super::plugin_bearer::binding(context, server, config)?;
+            return context.plugin_mcp_generation(server, &binding);
+        }
         context.mcp_bearer_generation(
             server,
             config.url.as_deref()?,
@@ -139,7 +148,12 @@ impl McpHttpAuth {
         else {
             return Ok(None);
         };
-        let grant = self.auth_context.mcp_bearer(&self.server_name, url, env);
+        let grant = match &self.plugin_binding {
+            Some(binding) => self
+                .auth_context
+                .plugin_mcp_bearer(&self.server_name, binding),
+            None => self.auth_context.mcp_bearer(&self.server_name, url, env),
+        };
         if grant.as_ref().map(|(generation, _)| *generation) != self.workspace_generation {
             bail!("Workspace MCP authorization changed; reconnect before dispatch");
         }
@@ -155,6 +169,35 @@ impl McpHttpAuth {
             })?;
         value.set_sensitive(true);
         Ok(Some(value))
+    }
+
+    fn rejected_plugin_call(&self, request: &Request) {
+        let (Some(binding), Some(generation)) = (&self.plugin_binding, self.workspace_generation)
+        else {
+            return;
+        };
+        if request.method() != Method::POST
+            || !request
+                .headers()
+                .get(header::AUTHORIZATION)
+                .is_some_and(header::HeaderValue::is_sensitive)
+        {
+            return;
+        }
+        let Some(bytes) = request.body().and_then(reqwest::Body::as_bytes) else {
+            return;
+        };
+        let Ok(frame) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+            return;
+        };
+        if frame["jsonrpc"] == "2.0"
+            && frame["method"] == "tools/call"
+            && (frame["id"].is_string() || frame["id"].is_number())
+            && frame["params"]["name"].is_string()
+        {
+            self.auth_context
+                .reject_plugin_mcp_bearer(&self.server_name, binding, generation);
+        }
     }
 
     pub(super) fn server_error_preview(&self, preview: &str) -> String {
@@ -656,6 +699,9 @@ impl McpHttpClient {
                 .context("MCP request body cannot be replayed")?;
             let response = client.execute(request).await?;
             validate()?;
+            if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+                self.mcp_auth.rejected_plugin_call(&next_request);
+            }
             if !follow_redirects
                 || !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308)
             {

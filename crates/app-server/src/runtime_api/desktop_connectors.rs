@@ -15,6 +15,8 @@ struct Delivery {
     url: String,
     revision: String,
     token: Option<String>,
+    plugin_binding: Option<String>,
+    plugin_lease: Option<String>,
 }
 
 pub(super) fn requested() -> bool {
@@ -47,6 +49,30 @@ pub(super) fn active(
     };
     let env = env_name(server);
     eligible(entry, &env) && auth.mcp_bearer_generation(server, url, &env).is_some()
+}
+
+fn selected_profile(state: &RuntimeApiState) -> bool {
+    let config = state.config.read();
+    !config.session_provider_keys_only && config.account_profile == state.config_profile
+}
+
+pub(super) fn describe(
+    state: &RuntimeApiState,
+    detail: &mut super::McpServerDetail,
+    entry: &codewhale_mcp::config::McpServerConfig,
+) {
+    if detail.writable && detail.desktop_bearer {
+        let auth = state
+            .runtime_threads
+            .workspace_mcp_auth_context(&state.workspace);
+        detail.desktop_bearer_active = active(auth.as_ref(), &detail.name, entry);
+    } else if detail.origin == "plugin" && requested() && selected_profile(state) {
+        let auth = state
+            .runtime_threads
+            .workspace_mcp_auth_context(&state.workspace);
+        detail.plugin_bearer =
+            codewhale_engine::mcp::plugin_bearer::review(auth.as_ref(), &detail.name, entry);
+    }
 }
 
 fn accepts(delivery: &Delivery, entry: &codewhale_mcp::config::McpServerConfig, env: &str) -> bool {
@@ -83,8 +109,26 @@ fn eligible(entry: &codewhale_mcp::config::McpServerConfig, env: &str) -> bool {
 }
 
 fn apply(state: &RuntimeApiState, mut delivery: Delivery) -> bool {
-    if delivery.workspace != state.workspace || delivery.server.is_empty() {
+    if delivery.workspace != state.workspace
+        || delivery.server.is_empty()
+        || (delivery.plugin_lease.is_some() && delivery.plugin_binding.is_none())
+    {
         return false;
+    }
+    if let Some(binding) = delivery.plugin_binding.as_deref() {
+        match (delivery.token.is_some(), delivery.plugin_lease.as_deref()) {
+            (false, Some(lease)) => {
+                return state.runtime_threads.revoke_workspace_plugin_bearer(
+                    &state.workspace,
+                    &delivery.server,
+                    &delivery.url,
+                    binding,
+                    lease,
+                );
+            }
+            (true, Some(_)) => {}
+            _ => return false,
+        }
     }
     let path = state.config.read().mcp_config_path();
     codewhale_config::with_config_write_lock(&path, |path| {
@@ -92,7 +136,7 @@ fn apply(state: &RuntimeApiState, mut delivery: Delivery) -> bool {
         if codewhale_engine::mcp::read_config_revision(path)? != delivery.revision {
             return Ok(false);
         }
-        if delivery.token.is_none() {
+        if delivery.token.is_none() && delivery.plugin_binding.is_none() {
             clear(state, &delivery.server);
             return Ok(true);
         }
@@ -101,8 +145,31 @@ fn apply(state: &RuntimeApiState, mut delivery: Delivery) -> bool {
         };
         let env = env_name(&delivery.server);
         let dynamic = state.workspace_scope.dynamic_servers.read();
-        if dynamic.contains_key(&delivery.server)
-            || origins.get(&delivery.server) != Some(&"global")
+        if dynamic.contains_key(&delivery.server) {
+            return Ok(false);
+        }
+        if let Some(binding) = delivery.plugin_binding.as_deref() {
+            let (Some(entry), Some(token)) =
+                (config.servers.get(&delivery.server), delivery.token.take())
+            else {
+                return Ok(false);
+            };
+            if !selected_profile(state)
+                || origins.get(&delivery.server) != Some(&"plugin")
+                || entry.url.as_deref() != Some(delivery.url.as_str())
+            {
+                return Ok(false);
+            }
+            return Ok(state.runtime_threads.set_workspace_plugin_bearer(
+                &state.workspace,
+                &delivery.server,
+                entry,
+                binding,
+                delivery.plugin_lease.as_deref().unwrap_or_default(),
+                token,
+            ));
+        }
+        if origins.get(&delivery.server) != Some(&"global")
             || !config
                 .servers
                 .get(&delivery.server)
@@ -152,11 +219,14 @@ pub(super) fn start(owner: Weak<RuntimeApiState>) {
                 let id = delivery.id.clone();
                 let server = delivery.server.clone();
                 let set = delivery.token.is_some();
+                let global = delivery.plugin_binding.is_none();
                 let status = if apply(&state, delivery) {
-                    if set {
-                        active.insert(server);
-                    } else {
-                        active.remove(&server);
+                    if global {
+                        if set {
+                            active.insert(server);
+                        } else {
+                            active.remove(&server);
+                        }
                     }
                     "ok"
                 } else {
@@ -167,6 +237,9 @@ pub(super) fn start(owner: Weak<RuntimeApiState>) {
                 }
             }
             if let Some(state) = owner.upgrade() {
+                state
+                    .runtime_threads
+                    .clear_workspace_plugin_bearers(&state.workspace);
                 for server in active {
                     clear(&state, &server);
                 }
@@ -207,6 +280,24 @@ mod tests {
         let mut oversized = value;
         oversized["token"] = "x".repeat(LIMIT as usize).into();
         assert!(receive(&mut Cursor::new(format!("{oversized}\n"))).is_none());
+    }
+
+    #[test]
+    fn plugin_bearer_delivery_distinguishes_install_and_revoke() {
+        let binding = "a".repeat(64);
+        let lease = "b".repeat(64);
+        let mut value = frame();
+        value["plugin_binding"] = binding.clone().into();
+        value["plugin_lease"] = lease.clone().into();
+        for token in [Some("fixture"), None] {
+            value["token"] = serde_json::json!(token);
+            let delivery = receive(&mut Cursor::new(format!("{value}\n"))).unwrap();
+            assert_eq!(delivery.plugin_binding.as_deref(), Some(binding.as_str()));
+            assert_eq!(delivery.plugin_lease.as_deref(), Some(lease.as_str()));
+            assert_eq!(delivery.token.as_deref(), token);
+        }
+        value["plugin_lease"] = 42.into();
+        assert!(receive(&mut Cursor::new(format!("{value}\n"))).is_none());
     }
 
     #[test]

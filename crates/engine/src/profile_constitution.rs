@@ -46,6 +46,19 @@ pub fn account_epoch(profile: Option<&str>) -> Result<AccountEpoch> {
     )
 }
 
+pub(crate) fn plugin_grant_epoch(profile: Option<&str>) -> Option<AccountEpoch> {
+    let epoch = account_epoch(profile).ok()?;
+    match epoch.state {
+        AccountSessionState::SignedOut => Some(epoch),
+        AccountSessionState::Authenticated
+            if epoch.account_id.is_some() && epoch.session_id.is_some() =>
+        {
+            Some(epoch)
+        }
+        _ => None,
+    }
+}
+
 fn epoch_of(snapshot: &AccountSessionSnapshot) -> Result<AccountEpoch> {
     let info = snapshot.runtime_info_at(chrono::Utc::now())?;
     let state = match info.state {

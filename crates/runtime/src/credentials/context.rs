@@ -24,6 +24,24 @@ pub trait AuthContext: Send + Sync {
         None
     }
 
+    fn plugin_mcp_owner(&self, _workspace: &std::path::Path) -> Option<uuid::Uuid> {
+        None
+    }
+
+    fn plugin_mcp_lease(&self, _server: &str, _binding: &str) -> Option<String> {
+        None
+    }
+
+    fn plugin_mcp_generation(&self, _server: &str, _binding: &str) -> Option<u64> {
+        None
+    }
+
+    fn reject_plugin_mcp_bearer(&self, _server: &str, _binding: &str, _generation: u64) {}
+
+    fn plugin_mcp_bearer(&self, _server: &str, _binding: &str) -> Option<(u64, String)> {
+        None
+    }
+
     fn mcp_bearer_generation(&self, server: &str, url: &str, env: &str) -> Option<u64> {
         self.mcp_bearer(server, url, env)
             .map(|(generation, _)| generation)
