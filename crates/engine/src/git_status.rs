@@ -11,9 +11,10 @@
 //! `rev-parse --git-dir --git-common-dir` (repository name and linked
 //! worktree), `log -5` for recent commits, `worktree list --porcelain`, and
 //! `remote get-url origin` by way of
-//! [`observed_git_repo`]. Output without a porcelain v2 branch header falls
-//! back to the old three calls; a failed `git status` is reported instead of
-//! starting that fallback. There is no `gix` dependency. Each read runs under
+//! [`observed_git_repo`]. Output without a porcelain v2 branch header, or a
+//! git that rejects the porcelain v2 option, falls back to the old three
+//! calls; any other failed `git status` is reported instead of starting that
+//! fallback. There is no `gix` dependency. Each read runs under
 //! a timeout, so a wedged git fails its probe instead of holding the caller.
 //! All of these run with
 //! `GIT_OPTIONAL_LOCKS=0` so a read never contends for `.git/index.lock` in
@@ -279,7 +280,7 @@ pub(crate) fn parse_porcelain_v1(raw: &str) -> (ChangeCounts, Vec<ChangedPath>, 
 /// Returns the Git diagnostic if status cannot be read.
 pub fn probe_workspace_status(workspace: &Path) -> Result<PorcelainStatus, String> {
     crate::project_context::find_git_root(workspace).ok_or("not a git repository")?;
-    let raw = git_output(
+    match git_output(
         workspace,
         &[
             "status",
@@ -289,11 +290,29 @@ pub fn probe_workspace_status(workspace: &Path) -> Result<PorcelainStatus, Strin
             "--untracked-files=normal",
             "--ignore-submodules=dirty",
         ],
-    )?;
-    if let Some(status) = parse_porcelain_v2(&raw) {
-        return Ok(status);
+    ) {
+        Ok(raw) => {
+            if let Some(status) = parse_porcelain_v2(&raw) {
+                return Ok(status);
+            }
+            legacy_workspace_status(workspace)
+        }
+        Err(error) if porcelain_v2_rejected(&error) => legacy_workspace_status(workspace),
+        Err(error) => Err(error),
     }
-    legacy_workspace_status(workspace)
+}
+
+/// Whether a failed `git status --porcelain=v2` failed because this git does
+/// not understand the option rather than because status could not be read.
+/// Git before 2.11 parses `--porcelain` as a valueless switch and rejects
+/// `--porcelain=v2` as taking no value or being unknown; only that rejection
+/// means the legacy calls can answer. An unreadable index, a timeout or any
+/// other failure must still be reported rather than hidden behind a fallback.
+fn porcelain_v2_rejected(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("unsupported porcelain version")
+        || (lower.contains("porcelain")
+            && (lower.contains("takes no value") || lower.contains("unknown option")))
 }
 
 /// The pre-2.11 path: the three calls porcelain v2 replaced.
@@ -1055,6 +1074,25 @@ mod tests {
             Some(dir.path()),
             "the busy slot must return the cache instead of probing"
         );
+    }
+
+    /// #7809: only a git that rejects the porcelain v2 option itself may fall
+    /// back to the legacy calls; every other status failure must be reported.
+    #[test]
+    fn only_a_rejected_porcelain_v2_option_falls_back_to_legacy_git() {
+        assert!(porcelain_v2_rejected(
+            "error: option `porcelain' takes no value\n"
+        ));
+        assert!(porcelain_v2_rejected(
+            "error: unknown option `porcelain=v2'\n"
+        ));
+        assert!(porcelain_v2_rejected(
+            "fatal: unsupported porcelain version 'v9'"
+        ));
+        assert!(!porcelain_v2_rejected(
+            "fatal: index file smaller than expected"
+        ));
+        assert!(!porcelain_v2_rejected("git status timed out after 60s"));
     }
 
     #[test]
