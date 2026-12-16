@@ -26,43 +26,43 @@
     "fixture_id": "representative-v1",
     "stages": {
       "base": {
-        "bytes": 5802,
-        "identity_sha256": "4558c86c89234e8f49c91981e7efd26f1518a5e9424c9b72ce7c7d7a367993c0"
+        "bytes": 6035,
+        "identity_sha256": "6be1c8ed13f6bc55d4b55f2c09f94e2f3b01df3344852140d16edaaa21edd5c5"
       },
       "goal": {
-        "bytes": 6846,
+        "bytes": 7079,
         "delta_bytes": 81,
-        "identity_sha256": "cbd89d32e33842f914c401d017194337e350cea7a1efecf4d57a96bab3f422b5"
+        "identity_sha256": "a0a4cb8ecd0efefc4a5e071536406040960b557200e1aeea856307fe24111f84"
       },
       "handoff": {
-        "bytes": 7235,
+        "bytes": 7468,
         "delta_bytes": 389,
-        "identity_sha256": "d7233eab78aa09ef0426e0fca5b532131a96fd39145cdf35d4ebf0c0f7a6fac6"
+        "identity_sha256": "7131599fd7d3c182039c592adc7791bfd52e0cb8f1105e940b6ec07ad785185d"
       },
       "instructions": {
-        "bytes": 5802,
+        "bytes": 6035,
         "delta_bytes": 0,
-        "identity_sha256": "4558c86c89234e8f49c91981e7efd26f1518a5e9424c9b72ce7c7d7a367993c0"
+        "identity_sha256": "6be1c8ed13f6bc55d4b55f2c09f94e2f3b01df3344852140d16edaaa21edd5c5"
       },
       "memory": {
-        "bytes": 6765,
+        "bytes": 6998,
         "delta_bytes": 963,
-        "identity_sha256": "6e0389382b880f3d956c8789fa4a4fb8d67fa8127775a5e5f84c40ec3dfb089a"
+        "identity_sha256": "b6bab2eeee63a6d3cf2856532a750691f220920df8c58afd70245bc4d1004777"
       },
       "project": {
-        "bytes": 5802,
+        "bytes": 6035,
         "delta_bytes": 0,
-        "identity_sha256": "4558c86c89234e8f49c91981e7efd26f1518a5e9424c9b72ce7c7d7a367993c0"
+        "identity_sha256": "6be1c8ed13f6bc55d4b55f2c09f94e2f3b01df3344852140d16edaaa21edd5c5"
       },
       "skill": {
-        "bytes": 5802,
+        "bytes": 6035,
         "delta_bytes": 0,
-        "identity_sha256": "4558c86c89234e8f49c91981e7efd26f1518a5e9424c9b72ce7c7d7a367993c0"
+        "identity_sha256": "6be1c8ed13f6bc55d4b55f2c09f94e2f3b01df3344852140d16edaaa21edd5c5"
       }
     },
     "system_prompt_blocks": 5,
-    "total_bytes": 7235,
-    "total_tokens_est": 1809
+    "total_bytes": 7468,
+    "total_tokens_est": 1867
   },
   "schema_version": 1,
   "skill_discovery": {
@@ -83,22 +83,22 @@
         "mode_instructions_bytes": 0,
         "mode_instructions_tokens_est": 0,
         "system_prompt_blocks": 4,
-        "system_prompt_bytes": 5797,
-        "system_prompt_tokens_est": 1450
+        "system_prompt_bytes": 6030,
+        "system_prompt_tokens_est": 1508
       },
       "operate": {
         "mode_instructions_bytes": 0,
         "mode_instructions_tokens_est": 0,
         "system_prompt_blocks": 4,
-        "system_prompt_bytes": 5797,
-        "system_prompt_tokens_est": 1450
+        "system_prompt_bytes": 6030,
+        "system_prompt_tokens_est": 1508
       },
       "plan": {
         "mode_instructions_bytes": 0,
         "mode_instructions_tokens_est": 0,
         "system_prompt_blocks": 4,
-        "system_prompt_bytes": 5797,
-        "system_prompt_tokens_est": 1450
+        "system_prompt_bytes": 6030,
+        "system_prompt_tokens_est": 1508
       }
     }
   },
