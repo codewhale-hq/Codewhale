@@ -178,6 +178,9 @@ fn route_capabilities(provider_id: &str, model: &ModelsDevProviderModel) -> Rout
     }
 }
 
+pub const ACCEPTED_IMAGE_MEDIA_TYPES: &[&str] =
+    &["image/png", "image/jpeg", "image/webp", "image/gif"];
+
 /// Resolve the exact image-input fact from a provider-owned modality block.
 /// Missing or empty input metadata remains unknown; stated text-only input is
 /// unsupported rather than silently treated as unknown.
@@ -189,12 +192,13 @@ pub fn image_input_support(modalities: Option<&ModelsDevModalities>) -> Capabili
     if modalities.input.is_empty() {
         return CapabilityState::Unknown;
     }
-    CapabilityState::from_optional_bool(Some(
-        modalities
-            .input
-            .iter()
-            .any(|modality| modality.trim().eq_ignore_ascii_case("image")),
-    ))
+    CapabilityState::from_optional_bool(Some(modalities.input.iter().any(|modality| {
+        let input = modality.trim();
+        input.eq_ignore_ascii_case("image")
+            || ACCEPTED_IMAGE_MEDIA_TYPES
+                .iter()
+                .any(|mime| input.eq_ignore_ascii_case(mime))
+    })))
 }
 
 /// [`image_input_support`] for a fact from a layer that may be stale.
@@ -946,6 +950,29 @@ mod tests {
             ..Default::default()
         };
         assert!(!audio_only.supports_text_chat());
+    }
+
+    #[test]
+    fn image_input_support_matches_only_accepted_input_media_types() {
+        for (input, expected) in [
+            ("image/png", CapabilityState::Supported),
+            (" IMAGE/JPEG ", CapabilityState::Supported),
+            ("image/webp", CapabilityState::Supported),
+            ("image/gif", CapabilityState::Supported),
+            ("image/svg+xml", CapabilityState::Unsupported),
+            ("image/*", CapabilityState::Unsupported),
+            ("image/png-fake", CapabilityState::Unsupported),
+            ("video/mp4", CapabilityState::Unsupported),
+        ] {
+            assert_eq!(
+                image_input_support(Some(&ModelsDevModalities {
+                    input: vec!["text".into(), input.into()],
+                    output: vec!["image/png".into()],
+                })),
+                expected,
+                "{input}"
+            );
+        }
     }
 
     #[test]

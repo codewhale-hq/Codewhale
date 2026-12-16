@@ -76,8 +76,7 @@ pub const MAX_IMAGE_PIXELS: u64 = 33_554_432;
 /// Memory allocation limit for image decoding (64 MiB).
 pub const MAX_DECODE_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_TOOL_RESULT_IMAGES: usize = 1;
-pub const ACCEPTED_IMAGE_MEDIA_TYPES: &[&str] =
-    &["image/png", "image/jpeg", "image/webp", "image/gif"];
+pub use codewhale_config::models_dev::ACCEPTED_IMAGE_MEDIA_TYPES;
 
 pub(crate) fn decode_limits() -> Limits {
     let mut limits = Limits::default();

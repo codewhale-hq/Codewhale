@@ -173,7 +173,7 @@ owner = "crates/engine/src/core/engine/tool_preparation.rs"
 [[feature]]
 id = "mcp-apps"
 name = "MCP Apps"
-summary = "Sandboxed SEP-1865 ui:// tool views in chat and the side panel with app-only tool isolation."
+summary = "Sandboxed SEP-1865 ui:// views in chat and the side panel. App-only tools stay hidden from model discovery."
 status = "experimental"
 surfaces = { desktop = "preview", web = "preview", api = "preview" }
 docs = "docs/MCP.md#mcp-apps"
@@ -598,7 +598,7 @@ owner = "crates/skills/src"
 [[feature]]
 id = "plugins"
 name = "Plugins"
-summary = "Install, review and trust bundles, authorize bundled DSH UI on fresh profiles, preview packages, and restore snapshots."
+summary = "Install, review and trust bundles, see their source, authorize bundled DSH UI, preview packages, and restore snapshots."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/PLUGINS.md"
@@ -660,7 +660,7 @@ owner = "crates/lsp/src"
 [[feature]]
 id = "runtime-api"
 name = "Runtime API"
-summary = "Local API: replay-safe threads, events, approvals, trust, leases, child outcomes, PR links, Fleet receipts, sockets."
+summary = "The local API serves threads, approvals, Fleet receipts and scoped MCP tool discovery after plugin review."
 status = "stable"
 surfaces = { api = "stable" }
 docs = "docs/RUNTIME_API.md"
@@ -669,7 +669,7 @@ owner = "crates/app-server/src/runtime_api.rs"
 [[feature]]
 id = "runtime-watch-events"
 name = "Attested watch events"
-summary = "Watch turns need the master bearer and keep typed non-person provenance, exact replay and read-only recovery."
+summary = "Watch events keep their source, exact replay and read-only recovery. Starting a watch turn requires the master bearer."
 status = "experimental"
 surfaces = { api = "preview" }
 since = "0.10.3"

@@ -87,18 +87,28 @@ step, but never installs, trusts, or enables a bundle on its own.
 
 Codewhale is helpful about plugins, not pushy. The rules:
 
-- **One proactive surface.** Sending a task can show one quiet toast when the
-  prompt matches an installed-but-idle plugin or a catalog candidate you do
-  not have yet, for example `/plugin trust supabase` or
+- **One proactive surface.** In the terminal, sending a task can show one quiet
+  toast when the prompt matches an installed-but-idle plugin or a catalog
+  candidate you do not have yet, for example `/plugin trust supabase` or
   `/plugin marketplace install <catalog> supabase`. Nothing appears while you
   type, and nothing is appended to your message to advertise plugins.
 - **One switch.** With `contextual_tips` off, no plugin guidance appears
-  anywhere. Required notices and your own `/plugin` commands still work.
+  anywhere. Required notices and your own `/plugin` commands still work. Saved
+  with `/config contextual_tips off --save`, the switch covers Desktop too:
+  agents are not told how to offer a setup, and an offer that arrives anyway is
+  answered **Not now** without being shown.
 - **One budget.** Plugin offers share the per-session guidance budget with
   other tips. In the interactive TUI the model can call
   `request_plugin_install` once per session to ask you to review a plugin the
   task needs; a second call fails. Exec, ACP, and runtime-API sessions do not
   get the tool.
+- **Desktop asks in the conversation.** A Desktop agent can ask one question to
+  connect a service from the connector list or to review a plugin from
+  Codewhale's catalog, and Desktop shows it as a setup card. **Not now**
+  settles that service or plugin for the session: a repeated offer is answered
+  **Not now** without being shown. You can still set it up in Connectors or
+  Plugins. Codewhale forgets the answer when it restarts. Computer Use is not
+  set up this way: the card sends you to Settings to turn it on.
 - **Built-ins are never advertised.** Inspect existing bundles in `/plugin list`
   and Plugins before installing another copy. Older CLI releases embedded
   Computer Use as a built-in; current releases install it from the catalog.

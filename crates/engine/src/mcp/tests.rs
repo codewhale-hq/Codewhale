@@ -1,12 +1,11 @@
 use super::headers::{MCP_HTTP_ACCEPT, is_safe_custom_header, with_default_mcp_http_headers};
-use super::http::HttpTransport;
-use super::http_client::McpHttpAuth;
 use super::streamable_http::StreamableHttpTransport;
 use super::wire::{
     find_sse_event_separator, find_sse_event_separator_bytes, is_mcp_stale_session_error,
     parse_sse_message_data,
 };
 use super::*;
+use super::{http::HttpTransport, http_client::McpHttpAuth};
 use codewhale_mcp::config::{default_connect_timeout, default_read_timeout};
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use serde_json::{Value, json};
@@ -3290,6 +3289,7 @@ fn test_server_config() -> McpServerConfig {
 
 fn test_connection(transport: Box<dyn McpTransport>) -> McpConnection {
     McpConnection {
+        workspace_generation: None,
         auth_context: process_mcp_auth_context(),
         name: "mock".to_string(),
         transport,

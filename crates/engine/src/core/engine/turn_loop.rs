@@ -1122,7 +1122,7 @@ impl Engine {
             .await;
     }
 
-    async fn refresh_current_mcp_catalog(
+    pub(super) async fn refresh_current_mcp_catalog(
         &mut self,
         policy: &ToolSurfacePolicy,
         catalog: &mut Vec<Tool>,
@@ -6014,139 +6014,6 @@ impl Engine {
     /// updates the working set, runs post-edit LSP diagnostics, appends success or
     /// error tool-result messages, and refreshes goal state. Its output is these
     /// side effects; it never plans or executes another tool call.
-    async fn replace_runtime_plugin_tools(
-        &mut self,
-        tool_policy: &mut ToolSurfacePolicy,
-        tool_catalog: &mut Vec<codewhale_models::Tool>,
-        active_tool_names: &mut std::collections::HashSet<String>,
-    ) -> bool {
-        let Some(attachment) = self.extension_host.as_ref() else {
-            return false;
-        };
-        let catalog_before = tool_catalog.clone();
-        let active_before = active_tool_names.clone();
-        let fresh_plugins = attachment.plugin_view();
-        self.plugin_registry = Arc::clone(&fresh_plugins);
-        self.config.plugin_registry = Some(Arc::clone(&fresh_plugins));
-        tool_policy
-            .registry
-            .set_plugin_registry(Some(Arc::clone(&fresh_plugins)));
-        let previous_names = std::mem::take(&mut tool_policy.extension_tool_names);
-        let previously_active: std::collections::HashSet<String> = previous_names
-            .iter()
-            .filter(|name| active_tool_names.contains(*name))
-            .cloned()
-            .collect();
-        let prior_defer: std::collections::HashMap<String, Option<bool>> = tool_catalog
-            .iter()
-            .filter(|tool| previous_names.contains(&tool.name))
-            .map(|tool| (tool.name.clone(), tool.defer_loading))
-            .collect();
-        for name in &previous_names {
-            tool_policy.registry.remove_tool(name);
-            active_tool_names.remove(name);
-        }
-        tool_catalog.retain(|tool| !previous_names.contains(&tool.name));
-
-        let next_names: std::collections::HashSet<String> =
-            if self.config.features.enabled(Feature::ExtensionHost) {
-                attachment
-                    .install_tools(&mut tool_policy.registry)
-                    .into_iter()
-                    .collect()
-            } else {
-                std::collections::HashSet::new()
-            };
-
-        if let Some(pool) = self.mcp_pool.as_ref().cloned() {
-            let current_network = self.current_network_decider();
-            let rebound = {
-                let mut pool = pool.lock().await;
-                pool.set_network_policy(current_network);
-                pool.bind_caller_plugins(Arc::clone(&fresh_plugins)).is_ok()
-            };
-            if rebound {
-                self.refresh_current_mcp_catalog(tool_policy, tool_catalog, active_tool_names)
-                    .await;
-                if let Some(previous) = self.mcp_boot_task.take() {
-                    previous.abort();
-                }
-                self.mcp_boot_in_flight = false;
-                self.mcp_boot_generation = None;
-                let _ = self
-                    .start_mcp_session_boot(super::McpConnectRefresh::IfChanged)
-                    .await;
-            }
-        }
-
-        let removed_only: std::collections::HashSet<String> =
-            previous_names.difference(&next_names).cloned().collect();
-        self.session
-            .tool_activation_cache
-            .remove_names(&removed_only);
-        tool_policy.extension_tool_names = next_names;
-
-        let always_load = self.effective_tools_always_load();
-        let candidate_tools = self.child_host.as_ref().map_or_else(
-            || tool_policy.registry.to_api_tools(),
-            |child| {
-                child
-                    .authority
-                    .tools_for_model(&tool_policy.registry, &child.authority.agent_type)
-            },
-        );
-        let mut refreshed: Vec<codewhale_models::Tool> = candidate_tools
-            .into_iter()
-            .filter(|tool| {
-                (tool_policy.extension_tool_names.contains(&tool.name)
-                    || matches!(
-                        tool.name.as_str(),
-                        crate::extension_host::dsh_broker::ACT_TOOL
-                            | crate::extension_host::dsh_network::SEND_TOOL
-                    ))
-                    && tool_policy.allows_tool(&tool.name)
-                    && !tool_catalog
-                        .iter()
-                        .any(|existing| existing.name == tool.name)
-            })
-            .collect();
-        refreshed.sort_by(|a, b| a.name.cmp(&b.name));
-        for mut tool in refreshed {
-            if tool_policy.extension_tool_names.contains(&tool.name) {
-                if !previous_names.contains(&tool.name) {
-                    tool.defer_loading = Some(false);
-                    active_tool_names.insert(tool.name.clone());
-                } else {
-                    let defer = prior_defer
-                        .get(&tool.name)
-                        .copied()
-                        .flatten()
-                        .unwrap_or(false);
-                    tool.defer_loading = Some(defer);
-                    if previously_active.contains(&tool.name) || !defer {
-                        active_tool_names.insert(tool.name.clone());
-                    }
-                }
-            } else {
-                let defer =
-                    super::tool_catalog::should_default_defer_tool(&tool.name, &always_load);
-                tool.defer_loading = Some(defer);
-                if !defer {
-                    active_tool_names.insert(tool.name.clone());
-                }
-            }
-            tool_catalog.push(tool);
-        }
-
-        let changed = *tool_catalog != catalog_before || *active_tool_names != active_before;
-        if changed {
-            super::tool_catalog::configure_composition_entry(tool_catalog, None, &[]);
-        } else {
-            *tool_catalog = catalog_before;
-        }
-        changed
-    }
-
     async fn process_tool_results(
         &mut self,
         client: &dyn crate::core::model_client::ModelClient,
@@ -6254,6 +6121,27 @@ impl Engine {
                             output.content.push_str(&format!("\nDeferred retrieval schema unavailable: {error}. The evidence is retained; retrieve_tool_result is still callable by name."));
                             false
                         });
+                    if outcome.name == REQUEST_USER_INPUT_NAME
+                        && output.success
+                        && let Ok(request) = UserInputRequest::from_value_with_limits(
+                            &tool_input,
+                            self.config.user_input_limits,
+                        )
+                        && let Ok(response) =
+                            serde_json::from_str::<UserInputResponse>(&output.content)
+                        && let Some(name) = request.accepted_desktop_plugin(&response)
+                    {
+                        let refresh = self
+                            .replace_runtime_plugin_tools(
+                                tool_policy,
+                                tool_catalog,
+                                active_tool_names,
+                                Some(name),
+                            )
+                            .await;
+                        tool_surface_changed |= refresh.changed;
+                        refresh.annotate_answer(&response, &mut output.content);
+                    }
                     let nested_goal_tool_ran = output
                         .metadata
                         .as_ref()
@@ -6562,8 +6450,14 @@ impl Engine {
             if let Some(mut mark) = plugin_change {
                 let before_tools = tool_policy.extension_tool_names.clone();
                 let surface_mutated = self
-                    .replace_runtime_plugin_tools(tool_policy, tool_catalog, active_tool_names)
-                    .await;
+                    .replace_runtime_plugin_tools(
+                        tool_policy,
+                        tool_catalog,
+                        active_tool_names,
+                        None,
+                    )
+                    .await
+                    .changed;
                 if surface_mutated {
                     self.session.pending_prefix_change_reason = Some("tool_surface".to_string());
                 }

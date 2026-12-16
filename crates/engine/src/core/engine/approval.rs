@@ -625,6 +625,13 @@ impl Engine {
             ));
         }
         request.validate_transport()?;
+        if let Some(response) = request.settled_offer(&self.session.id) {
+            if let Some(record) = execution {
+                record.request = Some(crate::core::protocol_parity::user_input_to_wire(&request));
+                record.answers = Some(response.recorded_answers());
+            }
+            return Ok(response);
+        }
         let wait = self
             .config
             .user_input_timeout
@@ -685,25 +692,11 @@ impl Engine {
                 deadline,
             )
             .await;
-        if let (Some(record), Ok(response)) = (execution, &response) {
-            use crate::tools::user_input::UserInputAnswerKind;
-            use codewhale_protocol::{UserInputAnswerEvent, UserInputAnswerKindEvent};
-            record.answers = Some(
-                response
-                    .answers
-                    .iter()
-                    .map(|answer| UserInputAnswerEvent {
-                        kind: answer.kind.map(|kind| match kind {
-                            UserInputAnswerKind::Choice => UserInputAnswerKindEvent::Choice,
-                            UserInputAnswerKind::Custom => UserInputAnswerKindEvent::Custom,
-                            UserInputAnswerKind::Skipped => UserInputAnswerKindEvent::Skipped,
-                        }),
-                        id: answer.id.clone(),
-                        label: answer.label.clone(),
-                        value: answer.value.clone(),
-                    })
-                    .collect(),
-            );
+        if let Ok(response) = &response {
+            request.remember_offer(&self.session.id, response);
+            if let Some(record) = execution {
+                record.answers = Some(response.recorded_answers());
+            }
         }
         guard.outcome = match &response {
             Ok(_) => UserInputClosedOutcome::Answered,

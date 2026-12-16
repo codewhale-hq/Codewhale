@@ -23073,7 +23073,10 @@ mod acp_hooks {
 mod child_outcomes;
 mod conversation_modes;
 mod external_agent;
+mod literal_auto;
+mod setup_offers;
 mod task_ownership;
+mod workspace_mcp;
 
 mod runtime_image_inputs {
     use super::*;
@@ -30992,26 +30995,4 @@ async fn update_fleet_worker_thread_model_enforces_worker_pool_before_save() -> 
             && ev.payload["to"] == "allowed-b"
     }));
     Ok(())
-}
-
-#[tokio::test]
-async fn ready_provider_route_preserves_explicit_literal_auto_over_a_saved_model() {
-    let mut config = Config::default();
-    let relay = config
-        .providers
-        .get_or_insert_with(Default::default)
-        .custom
-        .entry("relay".to_string())
-        .or_default();
-    relay.kind = Some("openai-compatible".to_string());
-    relay.base_url = Some("http://127.0.0.1:9/v1".to_string());
-    relay.auth_mode = Some("none".to_string());
-    relay.model = Some("other-model".to_string());
-    relay.literal_auto = Some(true);
-    config.provider = Some("relay".to_string());
-    let identity = config.active_provider_identity().unwrap();
-    let route = ready_provider_route(&config, &identity, Some("Auto"))
-        .await
-        .unwrap();
-    assert_eq!(route.model, "Auto");
 }

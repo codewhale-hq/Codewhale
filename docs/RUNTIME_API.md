@@ -2615,12 +2615,22 @@ This persisted project decision is separate from a thread’s `trust_mode` / Ful
   characters). `last_error` is omitted when the server is ready or connecting,
   when its configuration changed since the failure, and when its reviewed
   plugin authority no longer holds.
+- `GET /v1/apps/mcp/servers/{name}` reports `desktop_bearer` for a Desktop
+  token binding and `desktop_bearer_active` for a matching grant on this
+  workspace's enabled global server. Replacing or clearing the grant retires
+  the previous session and its tool list. Neither field exposes a secret.
 - `GET /v1/apps/mcp/tools?server=<optional>` — lists model-visible tools, each
   carrying an optional `ui` object (`resource_uri`, `visibility`, `entrypoints`)
   when the server declares SEP-1865 MCP Apps metadata (`_meta.ui` or legacy
   `_meta["ui/resourceUri"]`). Tools with `visibility: ["app"]` stay hidden from
   this endpoint and model tool lists and are invoked by the owning server's UI
   frame through `POST /v1/apps/mcp/servers/{name}/tools/call`.
+  With `connect=true` and a named server, the runtime can refresh a changed
+  plugin after checking its reviewed configuration and workspace policy.
+  A saved account alone does not prove that the server offers a callable tool.
+  Desktop delivers a local bearer grant to its supervised Engine over a private
+  channel scoped to the workspace and server. This endpoint does not accept
+  connector secrets. Tool execution still requires its own permission.
 - `POST /v1/apps/mcp/servers/{name}/resources/read` — reads a validated `ui://`
   resource from the named enabled MCP server and requires a
   `text/html;profile=mcp-app` content payload whose URI matches the request.
@@ -3030,7 +3040,10 @@ thread deletion.
     now because those active peers do not include that host service in their own
     review.
 - `GET /v1/apps/plugins/{selector}` — flattens the summary entry with bundle
-  metadata (`repository`, `license`, `keywords`, `staged`), `review` (confirmation
+  metadata (`repository`, `license`, `keywords`, `staged`), `installed_from`
+  (the folder, repository or download a user-scoped plugin was installed from,
+  without credentials or a query string; omitted when the installer left no
+  record and for built-in and project plugins), `review` (confirmation
   `token`, capabilities, and optional `host_services` preview for interactive
   person review), `reviewed_at` (`string | null`, RFC 3339 timestamp of the
   latest recorded review, distinct from when the plugin was enabled), and

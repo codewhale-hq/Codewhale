@@ -3182,6 +3182,7 @@ mod tests {
             r#"{"models":[
               {"slug":"gpt-6.3-astra","display_name":"Astra","visibility":"list","input_modalities":["text","image"]},
               {"slug":"text-model","display_name":"Text","visibility":"list","input_modalities":["text"]},
+              {"slug":"video-model","display_name":"Video","visibility":"list","input_modalities":["text","image","video"]},
               {"slug":"legacy","display_name":"Legacy","visibility":"list"},
               {"slug":"empty","display_name":"Empty","visibility":"list","input_modalities":[]},
               {"slug":"bad","display_name":"Bad","visibility":"list","input_modalities":["image",null]}
@@ -3211,6 +3212,7 @@ mod tests {
         for (model, expected) in [
             ("gpt-6.3-astra", Supported),
             ("text-model", Unsupported),
+            ("video-model", Supported),
             ("legacy", Supported),
             ("empty", Unknown),
             ("bad", Unknown),

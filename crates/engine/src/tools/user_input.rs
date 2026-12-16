@@ -6,7 +6,8 @@ use super::spec::{
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 /// Default ceiling on `request_user_input.questions` (#5949). Raised from the
 /// former hard-coded 3 so research/planning turns that need four or more
@@ -26,6 +27,59 @@ pub const MAX_CONFIGURABLE_OPTIONS: usize = 10;
 /// a model that hits the ceiling is told exactly where to raise it.
 pub const MAX_QUESTIONS_KEY: &str = "[tools] user_input_max_questions";
 pub const MAX_OPTIONS_KEY: &str = "[tools] user_input_max_options";
+
+const DECLINE_LABEL: &str = "Not now";
+const DESKTOP_OFFERS: &str = " \
+When a requested task needs a service that is not connected, you may offer to connect it, as the \
+only question in the call. Use id connect:<catalog-id>, for example connect:github (read-only), \
+connect:linear, connect:notion, connect:figma or connect:sentry, and exactly the two option labels \
+Connected and Not now. For plugin review use id plugin:<marketplace-id> with labels Enabled and \
+Not now. Never offer computer-use; the person turns it on in Settings. Explain why in question. \
+Never ask for credentials. After approval search tools by service ID or server name, then continue only \
+with the access actually granted. Not now settles that service or plugin for this session: carry \
+on without it, and if the person asks for it later, point them to Connectors or Plugins.";
+
+const MAX_DECLINED_OFFERS: usize = 4096;
+
+#[derive(Default)]
+struct DeclinedOffers(VecDeque<(String, String)>);
+
+impl DeclinedOffers {
+    fn contains(&self, session: &str, offer: &str) -> bool {
+        self.0
+            .iter()
+            .rev()
+            .any(|(s, key)| s == session && key == offer)
+    }
+
+    fn remember(&mut self, session: &str, offer: String) {
+        if self.contains(session, &offer) {
+            return;
+        }
+        if self.0.len() == MAX_DECLINED_OFFERS {
+            self.0.pop_front();
+        }
+        self.0.push_back((session.to_owned(), offer));
+    }
+}
+
+static DECLINED_OFFERS: LazyLock<Mutex<DeclinedOffers>> =
+    LazyLock::new(|| Mutex::new(DeclinedOffers::default()));
+
+pub(crate) fn desktop_host() -> bool {
+    std::env::var("CODEWHALE_DESKTOP_CONNECTORS").as_deref() == Ok("1")
+}
+
+fn offers_allowed() -> bool {
+    codewhale_runtime::settings::Settings::load_read_only()
+        .is_ok_and(|settings| settings.load_error.is_none() && settings.contextual_tips)
+}
+
+pub(crate) fn offer_is_settled(session: &str, input: &Value) -> bool {
+    desktop_host()
+        && UserInputRequest::from_value_with_limits(input, UserInputLimits::default())
+            .is_ok_and(|request| request.settled_offer(session).is_some())
+}
 
 /// Effective `request_user_input` payload ceilings for one session.
 ///
@@ -294,6 +348,102 @@ impl UserInputRequest {
         Ok(())
     }
 
+    fn setup_offer(&self) -> Option<(String, &UserInputQuestion)> {
+        let [question] = self.questions.as_slice() else {
+            return None;
+        };
+        let (kind, rest) = question.id.split_once(':')?;
+        let accept = match kind {
+            "connect" => "Connected",
+            "plugin" => "Enabled",
+            _ => return None,
+        };
+        let [first, second] = question.options.as_slice() else {
+            return None;
+        };
+        let (name, tool) = rest
+            .split_once(':')
+            .map_or((rest, None), |(name, tool)| (name, Some(tool)));
+        if !(1..=64).contains(&name.len())
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+            || (kind == "plugin" && (name.starts_with('-') || tool.is_some()))
+            || tool.is_some_and(|tool| {
+                !(1..=128).contains(&tool.len())
+                    || !tool
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
+            })
+            || question.question.is_empty()
+            || question.question.encode_utf16().take(801).count() > 800
+        {
+            return None;
+        }
+        (first.label == accept
+            && second.label == DECLINE_LABEL
+            && !self.require_typed_answers
+            && !question.multi_select
+            && question.intent.is_none()
+            && question.detail.is_none())
+        .then(|| (format!("{kind}:{name}"), question))
+    }
+
+    pub(crate) fn accepted_desktop_plugin(&self, response: &UserInputResponse) -> Option<&str> {
+        if !desktop_host() {
+            return None;
+        }
+        let (_, question) = self.setup_offer()?;
+        let name = question.id.strip_prefix("plugin:")?;
+        let [answer] = response.answers.as_slice() else {
+            return None;
+        };
+        (name != "computer-use"
+            && answer.id == question.id
+            && answer.kind == Some(UserInputAnswerKind::Choice)
+            && answer.label == "Enabled"
+            && answer.value == "Enabled")
+            .then_some(name)
+    }
+
+    pub(crate) fn settled_offer(&self, session: &str) -> Option<UserInputResponse> {
+        if !desktop_host() {
+            return None;
+        }
+        let (offer, question) = self.setup_offer()?;
+        let declined = DECLINED_OFFERS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(session, &offer);
+        (declined || !offers_allowed()).then(|| UserInputResponse {
+            answers: vec![UserInputAnswer {
+                kind: Some(UserInputAnswerKind::Choice),
+                id: question.id.clone(),
+                label: DECLINE_LABEL.to_owned(),
+                value: DECLINE_LABEL.to_owned(),
+            }],
+        })
+    }
+
+    pub(crate) fn remember_offer(&self, session: &str, response: &UserInputResponse) {
+        if !desktop_host() {
+            return;
+        }
+        let Some((offer, question)) = self.setup_offer() else {
+            return;
+        };
+        if response.answers.iter().any(|answer| {
+            answer.id == question.id
+                && (answer.value == DECLINE_LABEL
+                    || answer.kind == Some(UserInputAnswerKind::Skipped))
+        }) {
+            DECLINED_OFFERS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remember(session, offer);
+        }
+    }
+
     pub fn validate_response(&self, response: &UserInputResponse) -> Result<(), ToolError> {
         if response.answers.len() > 10020
             || serde_json::to_vec(response)
@@ -405,6 +555,25 @@ pub struct UserInputResponse {
     pub answers: Vec<UserInputAnswer>,
 }
 
+impl UserInputResponse {
+    pub(crate) fn recorded_answers(&self) -> Vec<codewhale_protocol::UserInputAnswerEvent> {
+        use codewhale_protocol::{UserInputAnswerEvent, UserInputAnswerKindEvent};
+        self.answers
+            .iter()
+            .map(|answer| UserInputAnswerEvent {
+                kind: answer.kind.map(|kind| match kind {
+                    UserInputAnswerKind::Choice => UserInputAnswerKindEvent::Choice,
+                    UserInputAnswerKind::Custom => UserInputAnswerKindEvent::Custom,
+                    UserInputAnswerKind::Skipped => UserInputAnswerKindEvent::Skipped,
+                }),
+                id: answer.id.clone(),
+                label: answer.label.clone(),
+                value: answer.value.clone(),
+            })
+            .collect()
+    }
+}
+
 pub struct RequestUserInputTool {
     limits: UserInputLimits,
     /// Rendered once at construction: `description` hands out a borrow, and the
@@ -421,13 +590,8 @@ impl Default for RequestUserInputTool {
 impl RequestUserInputTool {
     #[must_use]
     pub fn new(limits: UserInputLimits) -> Self {
-        let desktop = if std::env::var("CODEWHALE_DESKTOP_CONNECTORS").as_deref() == Ok("1") {
-            " When a requested task needs a missing service, you may offer one native setup question. \
-Use id connect:<catalog-id>:<required-tool-name> and exactly the two option labels Connected and Not now. \
-Examples include connect:github:search_issues (read-only), connect:linear:list_issues, Notion, Figma and Sentry. \
-For plugin review use id plugin:<marketplace-id> with labels Enabled and Not now. \
-Explain why in question. Never ask for credentials. Respect a refusal. After approval discover tools again \
-and continue the original task only with the access actually granted."
+        let offers = if desktop_host() && offers_allowed() {
+            DESKTOP_OFFERS
         } else {
             ""
         };
@@ -438,7 +602,7 @@ Use when a decision is the user's and the request, the code and a sensible defau
 it. Not for conventional defaults, reversible work, facts you can read, or \"may I continue?\". \
 Put the recommended option first with \"(Recommended)\" in its label; give each option a \
 one-line trade-off. Make each question stand alone; the dialog may be all the user sees. The user \
-can always type another answer. Blocks until answered.{desktop}",
+can always type another answer. Blocks until answered.{offers}",
                 limits.max_questions
             ),
             limits,
@@ -878,6 +1042,312 @@ mod tests {
             default_schema["properties"]["questions"]["items"]["properties"]["options"]["maxItems"],
             json!(4)
         );
+    }
+
+    fn setup_offer(id: &str, accept: &str) -> UserInputRequest {
+        UserInputRequest::from_value(&json!({
+            "questions": [{
+                "id": id,
+                "question": "Connect it to read the issue?",
+                "options": [{"label": accept}, {"label": DECLINE_LABEL}]
+            }]
+        }))
+        .expect("setup offer parses")
+    }
+
+    fn answered(
+        request: &UserInputRequest,
+        kind: UserInputAnswerKind,
+        value: &str,
+    ) -> UserInputResponse {
+        UserInputResponse {
+            answers: vec![UserInputAnswer {
+                kind: Some(kind),
+                id: request.questions[0].id.clone(),
+                label: if kind == UserInputAnswerKind::Choice {
+                    value.to_owned()
+                } else {
+                    String::new()
+                },
+                value: value.to_owned(),
+            }],
+        }
+    }
+
+    #[test]
+    fn desktop_plugin_refresh_requires_an_exact_choice_from_the_matching_request() {
+        let _home = crate::test_support::SealedHome::new();
+        let _desktop = crate::test_support::EnvVarGuard::set("CODEWHALE_DESKTOP_CONNECTORS", "1");
+        let offer = setup_offer("plugin:fixture-review", "Enabled");
+        let accept = answered(&offer, UserInputAnswerKind::Choice, "Enabled");
+        assert_eq!(
+            offer.accepted_desktop_plugin(&accept),
+            Some("fixture-review")
+        );
+        for other in [
+            "plugin:different",
+            "plugin:computer-use",
+            "plugin:also:invalid",
+            "plugin:../path",
+            "plugin:-",
+            "connect:linear",
+        ] {
+            let request = setup_offer(other, "Enabled");
+            assert_eq!(request.accepted_desktop_plugin(&accept), None);
+            if other != "plugin:different" {
+                assert_eq!(
+                    request.accepted_desktop_plugin(&answered(
+                        &request,
+                        UserInputAnswerKind::Choice,
+                        "Enabled"
+                    )),
+                    None
+                );
+            }
+        }
+        for response in [
+            answered(&offer, UserInputAnswerKind::Choice, DECLINE_LABEL),
+            answered(&offer, UserInputAnswerKind::Custom, "Enabled"),
+            answered(&offer, UserInputAnswerKind::Skipped, "Enabled"),
+        ] {
+            assert_eq!(offer.accepted_desktop_plugin(&response), None);
+        }
+    }
+
+    #[test]
+    fn malformed_setup_ids_do_not_suppress_later_requests() {
+        let _home = crate::test_support::SealedHome::new();
+        let _desktop = crate::test_support::EnvVarGuard::set("CODEWHALE_DESKTOP_CONNECTORS", "1");
+        for (id, label) in [
+            ("plugin:notes:sync", "Enabled"),
+            ("plugin:-wrong", "Enabled"),
+            ("connect:linear:", "Connected"),
+            ("connect:linear:search:private", "Connected"),
+            ("connect:linear:read issues", "Connected"),
+            ("connect:LINEAR", "Connected"),
+        ] {
+            let request = setup_offer(id, label);
+            assert!(request.setup_offer().is_none());
+            request.remember_offer(
+                "bad-ids",
+                &answered(&request, UserInputAnswerKind::Choice, DECLINE_LABEL),
+            );
+        }
+        assert!(
+            setup_offer("plugin:notes", "Enabled")
+                .settled_offer("bad-ids")
+                .is_none()
+        );
+        assert!(
+            setup_offer("connect:linear", "Connected")
+                .settled_offer("bad-ids")
+                .is_none()
+        );
+        assert!(
+            setup_offer(&format!("plugin:{}", "a".repeat(65)), "Enabled")
+                .setup_offer()
+                .is_none()
+        );
+        assert!(
+            setup_offer(&format!("connect:linear:{}", "t".repeat(129)), "Connected")
+                .setup_offer()
+                .is_none()
+        );
+        let mut request = setup_offer("connect:linear:read.list-v1", "Connected");
+        assert!(request.setup_offer().is_some());
+        request.questions[0].question = "a".repeat(801);
+        assert!(request.setup_offer().is_none());
+    }
+
+    #[test]
+    fn decline_history_stays_bounded_without_duplicate_entries() {
+        let mut history = DeclinedOffers::default();
+        for i in 0..=MAX_DECLINED_OFFERS {
+            history.remember(&i.to_string(), "plugin:notes".to_owned());
+        }
+        history.remember("1", "plugin:notes".to_owned());
+        assert_eq!(history.0.len(), MAX_DECLINED_OFFERS);
+        assert!(!history.contains("0", "plugin:notes"));
+        assert!(history.contains("1", "plugin:notes"));
+        assert!(history.contains(&MAX_DECLINED_OFFERS.to_string(), "plugin:notes"));
+    }
+
+    #[test]
+    fn desktop_offers_name_a_service_and_never_a_tool() {
+        let _home = crate::test_support::SealedHome::new();
+        let _desktop = crate::test_support::EnvVarGuard::set("CODEWHALE_DESKTOP_CONNECTORS", "1");
+        let tool = RequestUserInputTool::default();
+        let text = tool.description();
+        assert!(text.contains("id connect:<catalog-id>, for example connect:github (read-only)"));
+        assert!(!text.contains("tool-name"));
+        assert!(!text.contains("connect:github:"));
+        assert!(text.contains("Never offer computer-use"));
+    }
+
+    #[test]
+    fn a_question_that_only_looks_like_an_offer_is_always_asked() {
+        let home = crate::test_support::SealedHome::new();
+        let _desktop = crate::test_support::EnvVarGuard::set("CODEWHALE_DESKTOP_CONNECTORS", "1");
+        std::fs::write(
+            home.codewhale_home().join("settings.toml"),
+            "contextual_tips = false\n",
+        )
+        .unwrap();
+        assert!(
+            setup_offer("connect:github", "Connected")
+                .settled_offer("ordinary")
+                .is_some()
+        );
+        for (id, labels) in [
+            (
+                "connect:database",
+                vec!["Staging", "Production", DECLINE_LABEL],
+            ),
+            ("connect:database", vec!["Staging", DECLINE_LABEL]),
+            ("connect:github", vec!["Enabled", DECLINE_LABEL]),
+            ("connect:github", vec![DECLINE_LABEL, "Connected"]),
+            ("plugin:layout", vec!["Grid", "List", DECLINE_LABEL]),
+        ] {
+            let options: Vec<_> = labels.iter().map(|label| json!({"label": label})).collect();
+            let request = UserInputRequest::from_value(&json!({"questions": [{
+                "id": id, "question": "Which one?", "options": options
+            }]}))
+            .unwrap();
+            assert!(
+                request.settled_offer("ordinary").is_none(),
+                "{id} {labels:?}"
+            );
+        }
+        let from_a_plugin = UserInputRequest::for_plugin(vec![
+            serde_json::from_value(json!({
+                "id": "plugin:notes:sync",
+                "question": "Turn on sync?",
+                "options": [{"label": "Enabled"}, {"label": DECLINE_LABEL}]
+            }))
+            .unwrap(),
+        ])
+        .unwrap();
+        assert!(from_a_plugin.settled_offer("ordinary").is_none());
+    }
+
+    #[test]
+    fn a_declined_setup_offer_stays_declined_for_that_session() {
+        let _home = crate::test_support::SealedHome::new();
+        let desktop = crate::test_support::EnvVarGuard::set("CODEWHALE_DESKTOP_CONNECTORS", "1");
+        let github = setup_offer("connect:github", "Connected");
+        for (kind, value) in [
+            (UserInputAnswerKind::Choice, "Connected"),
+            (UserInputAnswerKind::Custom, "My access token is saved."),
+        ] {
+            github.remember_offer("offers-a", &answered(&github, kind, value));
+            assert!(github.settled_offer("offers-a").is_none(), "{value}");
+        }
+
+        github.remember_offer(
+            "offers-a",
+            &answered(&github, UserInputAnswerKind::Choice, DECLINE_LABEL),
+        );
+        let settled = github.settled_offer("offers-a").expect("declined offer");
+        assert_eq!(settled.answers[0].value, DECLINE_LABEL);
+        github
+            .validate_response(&settled)
+            .expect("the standing answer is a valid answer");
+        assert!(
+            setup_offer("connect:github:search_issues", "Connected")
+                .settled_offer("offers-a")
+                .is_some()
+        );
+        assert!(offer_is_settled(
+            "offers-a",
+            &serde_json::to_value(&github).unwrap()
+        ));
+
+        assert!(github.settled_offer("offers-b").is_none());
+        for (id, accept) in [
+            ("connect:linear", "Connected"),
+            ("plugin:github", "Enabled"),
+        ] {
+            assert!(
+                setup_offer(id, accept).settled_offer("offers-a").is_none(),
+                "{id}"
+            );
+        }
+
+        let linear = setup_offer("plugin:linear-workflow", "Enabled");
+        linear.remember_offer(
+            "offers-a",
+            &answered(&linear, UserInputAnswerKind::Skipped, ""),
+        );
+        assert!(linear.settled_offer("offers-a").is_some());
+
+        drop(desktop);
+        assert!(github.settled_offer("offers-a").is_none());
+    }
+
+    #[test]
+    fn setup_offers_follow_the_contextual_tips_switch() {
+        let home = crate::test_support::SealedHome::new();
+        let offers_listed = || {
+            RequestUserInputTool::default()
+                .description()
+                .contains("connect:github")
+        };
+        assert!(!offers_listed(), "only Desktop can show a setup offer");
+
+        let _desktop = crate::test_support::EnvVarGuard::set("CODEWHALE_DESKTOP_CONNECTORS", "1");
+        let offer = setup_offer("connect:notion", "Connected");
+        assert!(offers_listed());
+        assert!(offer.settled_offer("tips").is_none());
+        std::fs::write(
+            home.codewhale_home().join("settings.toml"),
+            "contextual_tips = [",
+        )
+        .unwrap();
+        assert!(!offers_listed());
+        assert_eq!(
+            offer
+                .settled_offer("invalid")
+                .expect("settings are invalid")
+                .answers[0]
+                .value,
+            DECLINE_LABEL
+        );
+
+        std::fs::write(
+            home.codewhale_home().join("settings.toml"),
+            "contextual_tips = false\n",
+        )
+        .unwrap();
+        assert!(!offers_listed());
+        assert_eq!(
+            offer.settled_offer("tips").expect("offers are off").answers[0].value,
+            DECLINE_LABEL
+        );
+    }
+
+    #[test]
+    fn ordinary_questions_are_never_settled_as_offers() {
+        let home = crate::test_support::SealedHome::new();
+        let _desktop = crate::test_support::EnvVarGuard::set("CODEWHALE_DESKTOP_CONNECTORS", "1");
+        std::fs::write(
+            home.codewhale_home().join("settings.toml"),
+            "contextual_tips = false\n",
+        )
+        .unwrap();
+        let options = json!([{"label": "Connected"}, {"label": DECLINE_LABEL}]);
+        for questions in [
+            json!([{"id": "scope", "question": "Which scope?", "options": options}]),
+            json!([{"id": "connect:", "question": "Which scope?", "options": options}]),
+            json!([{"id": "plugin:layout", "question": "Which layout?",
+                "options": [{"label": "Grid"}, {"label": "List"}]}]),
+            json!([
+                {"id": "connect:github", "question": "Connect it?", "options": options},
+                {"id": "scope", "question": "Which scope?", "options": options}
+            ]),
+        ] {
+            let request = UserInputRequest::from_value(&json!({"questions": questions})).unwrap();
+            assert!(request.settled_offer("ordinary").is_none(), "{request:?}");
+        }
     }
 
     #[test]

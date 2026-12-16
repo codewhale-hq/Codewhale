@@ -358,7 +358,9 @@ bits themselves and always drop into this same review — see
 [PLUGINS.md](PLUGINS.md). `/plugin suggest` ranks installed bundles and
 any locally added marketplace catalogs; sending a matching task can toast the
 same next step without installing anything. Nothing is written into the
-model's request to advertise plugins; the full offering policy is in
+model's request to advertise a particular plugin. In Desktop the request
+explains how to ask for a setup the task needs, unless `contextual_tips` is
+off. The full offering policy is in
 [PLUGINS.md](PLUGINS.md#how-codewhale-offers-plugins).)
 
 Trust, enable, restage, disable, revoke, and reload rebuild the current workspace's

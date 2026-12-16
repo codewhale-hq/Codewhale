@@ -1319,27 +1319,63 @@ pub fn clean_dir_is_strictly_inside(folder: &Path, project: &Path) -> bool {
     false
 }
 
-#[must_use]
-pub fn installed_by_the_agent(bundle_root: &Path, project: &Path) -> bool {
+fn read_install_marker(bundle_root: &Path) -> Option<InstalledFromMarker> {
     use std::io::Read as _;
 
     let marker_path = bundle_root.join(INSTALLED_FROM_MARKER);
-    let Ok(metadata) = fs::symlink_metadata(&marker_path) else {
-        return false;
-    };
+    let metadata = fs::symlink_metadata(&marker_path).ok()?;
     if codewhale_util::path_identity::metadata_is_link_or_reparse(&metadata)
         || !metadata.file_type().is_file()
     {
-        return false;
+        return None;
     }
-    let Ok(file) = codewhale_util::bundle_file::open_bundle_file(&marker_path) else {
-        return false;
-    };
+    let file = codewhale_util::bundle_file::open_bundle_file(&marker_path).ok()?;
     let mut body = String::new();
-    if file.take(64 * 1024 + 1).read_to_string(&mut body).is_err() || body.len() > 64 * 1024 {
-        return false;
+    file.take(64 * 1024 + 1).read_to_string(&mut body).ok()?;
+    if body.len() > 64 * 1024 {
+        return None;
     }
-    let Ok(marker) = serde_json::from_str::<InstalledFromMarker>(&body) else {
+    serde_json::from_str(&body).ok()
+}
+
+#[must_use]
+pub fn installed_from(bundle_root: &Path) -> Option<String> {
+    let marker = read_install_marker(bundle_root)?;
+    let spec = marker.spec.trim();
+    if spec.chars().any(char::is_control) {
+        return None;
+    }
+    if let Some(path) = spec
+        .strip_prefix("path:")
+        .or_else(|| spec.strip_prefix("dsh:"))
+    {
+        let local = path
+            .strip_prefix("//?/")
+            .or_else(|| path.strip_prefix(r"\\?\"))
+            .unwrap_or(path);
+        return (!local.is_empty() && !local.contains("://") && !local.contains('?'))
+            .then(|| spec.to_owned());
+    }
+    let public = spec.split(['?', '#']).next()?;
+    if let Some(repo) = public.strip_prefix("github:") {
+        let (owner, name) = repo.split_once('/')?;
+        let valid = |part: &str| {
+            !matches!(part, "" | "." | "..")
+                && part
+                    .bytes()
+                    .all(|ch| ch.is_ascii_alphanumeric() || b"-_.".contains(&ch))
+        };
+        (valid(owner) && valid(name)).then(|| public.to_owned())
+    } else if public.starts_with("https://") || public.starts_with("http://") {
+        Some(codewhale_sanitize::sanitize::redact_url_for_display(public))
+    } else {
+        None
+    }
+}
+
+#[must_use]
+pub fn installed_by_the_agent(bundle_root: &Path, project: &Path) -> bool {
+    let Some(marker) = read_install_marker(bundle_root) else {
         return false;
     };
     let Ok(source) = PluginInstallSource::parse(&marker.spec) else {

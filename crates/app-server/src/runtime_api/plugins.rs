@@ -41,7 +41,7 @@ use codewhale_plugins::mutation::{
     PluginMutationContext, PluginMutationOutcome, PluginMutationRequest,
 };
 use codewhale_plugins::types::{
-    LoadedPlugin, PluginDiagnostic, PluginDiagnosticLevel, PluginReviewEntry,
+    LoadedPlugin, PluginDiagnostic, PluginDiagnosticLevel, PluginReviewEntry, PluginScope,
 };
 
 use super::{ApiError, PolicyOrApiError, RuntimeApiState};
@@ -294,6 +294,8 @@ pub(super) struct PluginDetailResponse {
     #[serde(flatten)]
     pub(super) summary: PluginSummaryEntry,
     pub(super) repository: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) installed_from: Option<String>,
     pub(super) license: Option<String>,
     pub(super) keywords: Vec<String>,
     pub(super) staged: bool,
@@ -665,9 +667,21 @@ async fn plugin_detail(
     plugin: &LoadedPlugin,
     registry: Option<&codewhale_plugins::PluginRegistry>,
 ) -> PluginDetailResponse {
+    let installed_from = if plugin.scope == PluginScope::User {
+        let bundle_root = plugin.canonical_root.clone();
+        tokio::task::spawn_blocking(move || {
+            codewhale_plugins::install::installed_from(&bundle_root)
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
     PluginDetailResponse {
         summary: plugin_summary(plugin, registry),
         repository: plugin.manifest.plugin.repository.clone(),
+        installed_from,
         license: plugin.manifest.plugin.license.clone(),
         keywords: plugin.manifest.plugin.keywords.clone(),
         staged: plugin.staged_root.is_some(),

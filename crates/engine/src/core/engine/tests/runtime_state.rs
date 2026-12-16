@@ -644,6 +644,65 @@ async fn user_input_expired_deadline_or_cancellation_rejects_ready_reply() {
 }
 
 #[tokio::test]
+async fn a_declined_setup_offer_is_answered_without_asking_again() {
+    let _home = crate::test_support::SealedHome::new();
+    let _desktop = crate::test_support::EnvVarGuard::set("CODEWHALE_DESKTOP_CONNECTORS", "1");
+    let workspace = tempdir().unwrap();
+    let (mut engine, handle) = quiet_engine(EngineConfig {
+        user_input_responder: true,
+        ..deterministic_engine_config(workspace.path())
+    });
+    let offer = |id: &str| -> crate::tools::user_input::UserInputRequest {
+        serde_json::from_value(serde_json::json!({
+            "questions": [{
+                "id": id,
+                "question": "Connect GitHub to read the issue?",
+                "options": [{"label": "Connected"}, {"label": "Not now"}]
+            }]
+        }))
+        .unwrap()
+    };
+    let first = offer("connect:github");
+    let waiter = tokio::spawn(async move {
+        let answer = engine.await_user_input("first-offer", first).await;
+        (engine, answer)
+    });
+    assert!(matches!(
+        handle.rx_event.write().await.recv().await,
+        Some(Event::UserInputRequired { id, .. }) if id == "first-offer"
+    ));
+    handle
+        .submit_user_input(
+            "first-offer",
+            serde_json::from_value(serde_json::json!({
+                "answers": [{
+                    "id": "connect:github",
+                    "kind": "choice",
+                    "label": "Not now",
+                    "value": "Not now"
+                }]
+            }))
+            .unwrap(),
+        )
+        .await
+        .expect("the live offer takes the answer");
+    let (mut engine, answer) = waiter.await.unwrap();
+    let declined = answer.unwrap();
+    assert_eq!(declined.answers[0].value, "Not now");
+    while handle.rx_event.write().await.try_recv().is_ok() {}
+
+    let repeated = tokio::time::timeout(
+        Duration::from_secs(5),
+        engine.await_user_input("second-offer", offer("connect:github:search_issues")),
+    )
+    .await
+    .expect("a declined offer must not wait for an answer")
+    .unwrap();
+    assert_eq!(repeated.answers[0].value, "Not now");
+    assert!(handle.rx_event.write().await.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn user_input_mismatched_and_abandoned_replies_do_not_end_live_wait() {
     let workspace = tempdir().unwrap();
     let (mut engine, handle) = quiet_engine(EngineConfig {
