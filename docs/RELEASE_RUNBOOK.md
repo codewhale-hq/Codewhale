@@ -144,6 +144,19 @@ SHA/result:
 ./scripts/release/publish-crates.sh dry-run
 ```
 
+If the local volume cannot fit the extracted build, run the same dry run on
+a fresh hosted runner. Confirm that the selected commit is still on main.
+
+```bash
+gh workflow run package-preflight.yml --ref main -f expected_sha="$(git rev-parse HEAD)"
+```
+
+Keep the successful Cargo job URL and its verification log for that SHA.
+The same workflow starts both Windows dist binaries on native x64 and ARM64
+runners, checks the import profiles and exercises text paste on x64. It keeps
+test evidence for seven days. It has no signing or publication step. Full CI,
+the release candidate, installer checks and oldest-OS acceptance remain separate.
+
 Both modes validate publication order against the locked workspace graph, then
 run one `cargo publish --dry-run --locked --registry crates-io` covering all
 release crates listed in `scripts/release/crates.sh`. Cargo resolves unpublished

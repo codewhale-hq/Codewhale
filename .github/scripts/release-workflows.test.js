@@ -1237,6 +1237,35 @@ for (const [file, source] of workflowSources) {
 }
 assert.ok(pinnedRunsOn > 50, "runs-on pin contract must scan every workflow");
 
+const packagePreflight = read(".github/workflows/package-preflight.yml");
+assert.match(packagePreflight, /^on:\n  workflow_dispatch:\n    inputs:\n      expected_sha:\n/m);
+assert.match(packagePreflight, /^permissions:\n  contents: read\n\n/m);
+assert.doesNotMatch(packagePreflight, /secrets\.|: write\b|^    environment:|\bpublish-crates\.sh publish|\brelease-artifacts\.yml|\brelease-candidate\.yml/m);
+for (const job of ["crates", "windows"]) {
+  const block = jobBlock(packagePreflight, job);
+  assert.match(block, /EXPECTED_SHA: \$\{\{ inputs\.expected_sha \}\}/);
+  assert.match(block, /test "\$GITHUB_REF" = refs\/heads\/main/);
+  assert.match(block, /test "\$EXPECTED_SHA" = "\$GITHUB_SHA"/);
+  assert.match(block, /test "\$\(git rev-parse HEAD\)" = "\$GITHUB_SHA"/);
+  assert.match(block, /persist-credentials: false/);
+}
+const verifyCrates = namedStep(packagePreflight, "Verify extracted crates without uploading");
+assert.match(verifyCrates, /set -euo pipefail/);
+assert.match(verifyCrates, /CARGO_HOME="\$root\/cargo-home" CARGO_TARGET_DIR="\$root\/target"/);
+assert.match(verifyCrates, /\.\/scripts\/release\/publish-crates\.sh dry-run /);
+const verifyWindows = jobBlock(packagePreflight, "windows");
+assert.deepEqual(valuesForKey(verifyWindows, "target"), ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]);
+assert.match(verifyWindows, /test "\$EXPECTED_ARCH" = "\$RUNNER_ARCH"/);
+assert.match(verifyWindows, /build --profile dist --locked --target "\$TARGET" -p codewhale-cli/);
+assert.match(verifyWindows, /cp "\$bin_dir\/codewhale\.exe" "\$bin_dir\/codew\.exe"\s+cmp "\$bin_dir\/codewhale\.exe" "\$bin_dir\/codew\.exe"\s+for binary in codewhale codew/);
+assert.match(verifyWindows, /check-windows-imports\.py --expected-machine \$env:PLATFORM/);
+assert.match(verifyWindows, /windows-terminal-clipboard\.mjs/);
+assert.deepEqual([...packagePreflight.matchAll(/^ +path: (.+)$/gm)].map((match) => match[1]), [
+  "${{ runner.temp }}/package-preflight/verification.log",
+  "${{ runner.temp }}/windows-imports-${{ matrix.platform }}/",
+  "${{ runner.temp }}/windows-clipboard/",
+]);
+
 const nightlyCandidate = read(".github/workflows/nightly-candidate.yml");
 const fullCiReceipt = read("scripts/release/require-full-ci-receipt.sh");
 assert.match(nightlyCandidate, /^  schedule:\n    - cron: '\d+ \d+ \* \* \*'\n  workflow_dispatch:\n/m);

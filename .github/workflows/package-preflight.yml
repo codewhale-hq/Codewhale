@@ -1,0 +1,153 @@
+name: Package preflight
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Full commit SHA to verify on main
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-preflight-${{ github.sha }}
+  cancel-in-progress: false
+
+env:
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  crates:
+    name: Verify Cargo packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Require the requested main revision
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test "$EXPECTED_SHA" = "$GITHUB_SHA"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.100.0
+      - name: Install Linux system dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=4 update
+          sudo apt-get -o Acquire::Retries=4 install -y libdbus-1-dev pkg-config
+      - name: Verify extracted crates without uploading
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 0
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          df -h "$RUNNER_TEMP"
+          root="$RUNNER_TEMP/package-preflight"
+          mkdir "$root"
+          export CARGO_HOME="$root/cargo-home" CARGO_TARGET_DIR="$root/target"
+          echo "Source $GITHUB_SHA" > "$root/verification.log"
+          ./scripts/release/publish-crates.sh dry-run 2>&1 | tee -a "$root/verification.log"
+          git diff --exit-code HEAD
+          echo "Verified packages for $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain Cargo verification
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: cargo-verification-${{ github.sha }}
+          path: ${{ runner.temp }}/package-preflight/verification.log
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: Verify ${{ matrix.platform }} dist binaries
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 210
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            platform: windows-x64
+            arch: X64
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            platform: windows-arm64
+            arch: ARM64
+    env:
+      CODEWHALE_DEV_CACHE: '0'
+      CODEWHALE_BUILD_SHA: ${{ github.sha }}
+      RUSTFLAGS: -Dwarnings
+      RUST_MIN_STACK: '16777216'
+      TARGET: ${{ matrix.target }}
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - name: Require the requested main revision and native runner
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test "$EXPECTED_SHA" = "$GITHUB_SHA"
+          test "$EXPECTED_ARCH" = "$RUNNER_ARCH"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.100.0
+          targets: ${{ matrix.target }}
+      - name: Build and start the shipping profile
+        id: dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          scripts/dev-cargo.sh build --profile dist --locked --target "$TARGET" -p codewhale-cli
+          bin_dir="target/$TARGET/dist"
+          cp "$bin_dir/codewhale.exe" "$bin_dir/codew.exe"
+          cmp "$bin_dir/codewhale.exe" "$bin_dir/codew.exe"
+          for binary in codewhale codew; do
+            "$bin_dir/$binary.exe" --version
+            cp "$bin_dir/$binary.exe" "$binary-$PLATFORM.exe"
+          done
+          cp "codewhale-$PLATFORM.exe" "codewhale-tui-$PLATFORM.exe"
+      - name: Check Windows static imports
+        shell: pwsh
+        run: |
+          $binaries = @("codewhale-$env:PLATFORM.exe", "codew-$env:PLATFORM.exe", "codewhale-tui-$env:PLATFORM.exe")
+          python scripts/release/check-windows-imports.py --expected-machine $env:PLATFORM --output "$env:RUNNER_TEMP/windows-imports-$env:PLATFORM" @binaries
+          if ($LASTEXITCODE -ne 0) { throw 'Windows static import qualification failed' }
+      - name: Retain Windows import receipts
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: windows-imports-${{ matrix.platform }}-${{ github.sha }}
+          path: ${{ runner.temp }}/windows-imports-${{ matrix.platform }}/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Check Windows Terminal clipboard delivery
+        if: ${{ !cancelled() && matrix.platform == 'windows-x64' && steps.dist.outcome == 'success' }}
+        timeout-minutes: 5
+        shell: pwsh
+        run: node scripts/release/windows-terminal-clipboard.mjs "target/$env:TARGET/dist/codewhale.exe" "$env:RUNNER_TEMP/windows-clipboard"
+      - name: Retain clipboard evidence
+        if: always() && matrix.platform == 'windows-x64'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: preflight-windows-clipboard-${{ github.sha }}
+          path: ${{ runner.temp }}/windows-clipboard/
+          if-no-files-found: warn
+          retention-days: 7

@@ -49,6 +49,7 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 - CodeMode stays on by default. Tool discovery shows Python examples and nested parameter types. Agent calls explain unsupported fields and suggest corrections. Request receipts include the harness meter when the model sees it.
 - Project settings report invalid permission values. Config checks flag unreachable rules and likely misspellings. Duplicate skills share a single notice, with details in `/skills`.
 - The contributor test helper now accepts sandbox, palette, localization, memory, cloud-facts and app-server-protocol by name or source path.
+- Maintainers can now verify Cargo packages, Windows startup, imports and text paste on hosted runners before signing a release.
 
 - Local benchmark snapshots stay out of Git. The source and checksum for the optional notification sound now live beside the bundled WAV file.
 
