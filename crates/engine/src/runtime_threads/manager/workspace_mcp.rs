@@ -1,4 +1,9 @@
 use super::*;
+use codewhale_runtime::credentials::context::McpAccountConnector;
+
+mod account;
+use crate::mcp::account_connector::SERVER;
+use account::WorkspaceConnector;
 
 struct WorkspaceMcpBearer {
     url: String,
@@ -8,6 +13,7 @@ struct WorkspaceMcpBearer {
 }
 
 pub(super) struct WorkspaceMcpAuth {
+    account: WorkspaceConnector,
     base: Arc<dyn codewhale_runtime::credentials::AuthContext>,
     bearers: parking_lot::RwLock<HashMap<String, WorkspaceMcpBearer>>,
 }
@@ -15,6 +21,10 @@ pub(super) struct WorkspaceMcpAuth {
 impl codewhale_runtime::credentials::AuthContext for WorkspaceMcpAuth {
     fn env(&self, name: &str) -> Option<String> {
         self.base.env(name)
+    }
+
+    fn mcp_account_connector(&self) -> Option<&dyn McpAccountConnector> {
+        Some(&self.account)
     }
 
     fn mcp_bearer_generation(&self, server: &str, url: &str, env: &str) -> Option<u64> {
@@ -49,6 +59,7 @@ impl RuntimeThreadManager {
             .entry(workspace.to_path_buf())
             .or_insert_with(|| {
                 Arc::new(WorkspaceMcpAuth {
+                    account: WorkspaceConnector::new(workspace, self),
                     base: self.mcp_auth_context(),
                     bearers: Default::default(),
                 })
@@ -68,12 +79,16 @@ impl RuntimeThreadManager {
 
     pub(super) fn clear_all_workspace_mcp_bearers(&self) {
         for context in self.workspace_mcp_auth.lock().values() {
+            context.account.clear();
             context.bearers.write().clear();
         }
     }
 
     pub fn clear_global_mcp_bearers(&self, server: &str) {
         for context in self.workspace_mcp_auth.lock().values() {
+            if server == SERVER {
+                context.account.clear();
+            }
             context.bearers.write().remove(server);
         }
     }
@@ -90,11 +105,18 @@ impl RuntimeThreadManager {
         let allowed = !self.host_profile.is_acp() && !config.runtime_chat_isolated;
         let Some(token) = token else {
             if let Some(context) = self.workspace_mcp_auth.lock().get(workspace) {
+                if server == SERVER {
+                    context.account.clear();
+                }
                 context.bearers.write().remove(server);
             }
             return allowed;
         };
-        if !allowed || token.trim().is_empty() || token.chars().any(char::is_control) {
+        if server == SERVER
+            || !allowed
+            || token.trim().is_empty()
+            || token.chars().any(char::is_control)
+        {
             return false;
         }
         static NEXT_GRANT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);

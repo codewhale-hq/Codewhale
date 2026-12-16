@@ -1161,7 +1161,7 @@ pub(crate) fn build_engine_config(app: &App, config: &Config) -> EngineConfig {
         trust_mode: app.trust_mode,
         extra_trusted_paths: config.extra_trusted_paths.clone(),
         mcp_config_path: config.mcp_config_path(),
-        mcp_auth_context: Default::default(),
+        mcp_auth_context: app.runtime_services.tui_mcp_auth(&app.workspace, config),
         mcp_oauth_callback_port: config.mcp_oauth_callback_port,
         mcp_oauth_callback_url: config.mcp_oauth_callback_url.clone(),
         skills_dir: app.skills_dir.clone(),

@@ -979,8 +979,7 @@ pub(crate) async fn handle_mcp_ui_action(
     config: &Config,
     action: crate::tui::app::McpUiAction,
 ) {
-    use codewhale_engine::mcp::{self, McpWriteStatus};
-
+    use codewhale_engine::mcp::{self, McpWriteStatus, project_authority};
     let path = app.mcp_config_path.clone();
     let mut changed = false;
     let mut message = None;
@@ -1076,8 +1075,7 @@ pub(crate) async fn handle_mcp_ui_action(
         }
         crate::tui::app::McpUiAction::Show => Ok(()),
         crate::tui::app::McpUiAction::ProjectReview => {
-            use codewhale_engine::mcp::project_authority::review_project_mcp;
-            match review_project_mcp(&app.workspace) {
+            match project_authority::review_project_mcp(&app.workspace) {
                 Ok(reviewed) => {
                     message = Some(format!(
                         "Project MCP servers start processes and open connections as you. Review this file and any scripts it runs before approval.\n\n{}\n\nTo approve these exact contents: /mcp approve {}",
@@ -1094,10 +1092,12 @@ pub(crate) async fn handle_mcp_ui_action(
         }
         crate::tui::app::McpUiAction::ProjectApprove { digest } => {
             changed = true;
-            codewhale_engine::mcp::project_authority::approve_project_mcp(
+            project_authority::approve_project_mcp_for_profile(
                 &app.workspace,
                 digest.trim(),
+                config.account_profile.as_deref(),
             )
+            .await
             .map_err(anyhow::Error::msg)
             .map(|()| {
                 message = Some(

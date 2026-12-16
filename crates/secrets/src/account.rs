@@ -12,6 +12,8 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::{Secrets, SecretsError};
+mod runner_migration;
+pub use runner_migration::LegacyRunnerProof;
 
 /// Production account API origin used when no override is configured.
 pub const DEFAULT_ACCOUNT_API_BASE: &str = "https://api.codewhale.net";
@@ -142,6 +144,9 @@ pub struct AccountEnrollmentReceipt {
     pub replaced_key_ids: Vec<String>,
     #[doc = "Prior enrollments retired during the same activation."]
     pub replaced_enrollment_ids: Vec<String>,
+    #[doc = "The legacy runner retired with this enrollment, if any."]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced_runner_id: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -268,6 +273,8 @@ pub struct AccountSessionSnapshot {
 pub struct PendingDeviceEnrollment {
     #[serde(default)]
     retried: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    runner_intent: Option<runner_migration::RunnerIntent>,
     #[doc = "Device UUID approved for this session."]
     pub device_id: String,
     #[doc = "Approved credentials reserved for completing enrollment."]
@@ -317,6 +324,20 @@ impl AccountSessionSnapshot {
 
     #[doc = "Read validated device custody from this snapshot; the caller checks key expiry."]
     pub fn device_access(&self) -> Result<Option<AccountDeviceAccess>, AccountSessionError> {
+        self.read_device_access(false)
+    }
+
+    #[doc = "Read a device binding for renewal only. A cached idle deadline may lag the server."]
+    pub fn device_access_for_renewal(
+        &self,
+    ) -> Result<Option<AccountDeviceAccess>, AccountSessionError> {
+        self.read_device_access(true)
+    }
+
+    fn read_device_access(
+        &self,
+        renewal: bool,
+    ) -> Result<Option<AccountDeviceAccess>, AccountSessionError> {
         let Some(stored) = self.load()? else {
             return Ok(None);
         };
@@ -328,7 +349,25 @@ impl AccountSessionSnapshot {
         };
         let access: AccountDeviceAccess = serde_json::from_value(access.clone())
             .map_err(AccountSessionError::UnreadableRecord)?;
-        validate_device_access(&stored.bundle, &access)?;
+        if renewal {
+            let Some(session) = stored.bundle.session.as_ref() else {
+                return Ok(None);
+            };
+            let now = Utc::now().timestamp();
+            if !session.revoked_at.trim().is_empty()
+                || matches!(
+                    session.status.trim().to_ascii_lowercase().as_str(),
+                    "expired" | "revoked"
+                )
+                || access.enrollment_id.is_none()
+                || !access.enrollment_receipt.as_ref().is_some_and(|receipt| {
+                    receipt.approved_at > now - 90 * 86400 && receipt.approved_at <= now + 30
+                })
+            {
+                return Ok(None);
+            }
+        }
+        validate_device_binding(&stored.bundle, &access, renewal)?;
         Ok(Some(access))
     }
 
@@ -440,12 +479,21 @@ fn validate_device_access(
     bundle: &AccountAuthBundle,
     access: &AccountDeviceAccess,
 ) -> Result<(), AccountSessionError> {
+    validate_device_binding(bundle, access, false)
+}
+
+fn validate_device_binding(
+    bundle: &AccountAuthBundle,
+    access: &AccountDeviceAccess,
+    renewal: bool,
+) -> Result<(), AccountSessionError> {
     let now = Utc::now();
     let parent_expiry = bundle.session.as_ref().and_then(|session| {
-        (!matches!(
-            classify_session_state(session, now),
-            AccountSessionState::Expired | AccountSessionState::Revoked
-        ))
+        (renewal
+            || !matches!(
+                classify_session_state(session, now),
+                AccountSessionState::Expired | AccountSessionState::Revoked
+            ))
         .then(|| parse_rfc3339(&session.refresh_expires_at))
         .flatten()
     });
@@ -469,8 +517,9 @@ fn validate_device_access(
             .as_ref()
             .is_some_and(|id| uuid::Uuid::parse_str(id).is_err())
         || access.expires_at <= 0
-        || parent_expiry
-            .is_none_or(|expiry| expiry <= now || access.expires_at > expiry.timestamp())
+        || parent_expiry.is_none_or(|expiry| {
+            (!renewal && expiry <= now) || access.expires_at > expiry.timestamp()
+        })
         || !credential_valid
         || access.api_key_id.len() != 24
         || !access
@@ -528,25 +577,39 @@ impl AccountSessionTransaction<'_> {
         device_id: &str,
         bundle: AccountAuthBundle,
     ) -> Result<AccountSessionSnapshot, AccountSessionError> {
+        self.stage_enrollment_with_runner(device_id, bundle, None)
+    }
+
+    #[doc = "Pin the exact migration intent before requesting a runner replacement."]
+    pub fn stage_enrollment_with_runner(
+        &mut self,
+        device_id: &str,
+        bundle: AccountAuthBundle,
+        runner: Option<&LegacyRunnerProof>,
+    ) -> Result<AccountSessionSnapshot, AccountSessionError> {
         validate_account_auth_bundle(&bundle)?;
         if uuid::Uuid::parse_str(device_id).is_err() {
             return Err(AccountSessionError::InvalidCredentials);
         }
         let current = self.snapshot();
-        let (prior, retried) = if let Some((pending, prior)) = current.pending_enrollment()? {
-            if device_id != pending.device_id
-                || pending.bundle.session.as_ref().map(|s| &s.id)
-                    != bundle.session.as_ref().map(|s| &s.id)
-                || pending.bundle.user.as_ref().map(|u| &u.id)
-                    != bundle.user.as_ref().map(|u| &u.id)
-            {
-                return Err(AccountSessionError::InvalidCredentials);
-            }
-            (prior, true)
-        } else {
-            current.load()?;
-            (current, false)
-        };
+        let (prior, retried, runner_intent) =
+            if let Some((pending, prior)) = current.pending_enrollment()? {
+                if device_id != pending.device_id
+                    || pending.bundle.session.as_ref().map(|s| &s.id)
+                        != bundle.session.as_ref().map(|s| &s.id)
+                    || pending.bundle.user.as_ref().map(|u| &u.id)
+                        != bundle.user.as_ref().map(|u| &u.id)
+                {
+                    return Err(AccountSessionError::InvalidCredentials);
+                }
+                if runner.is_some() {
+                    return Err(AccountSessionError::InvalidCredentials);
+                }
+                (prior, true, pending.runner_intent)
+            } else {
+                current.load()?;
+                (current, false, runner.map(LegacyRunnerProof::intent))
+            };
         let raw = prior
             .raw
             .unwrap_or_else(|| signed_out_record(self.api_base, None));
@@ -554,6 +617,7 @@ impl AccountSessionTransaction<'_> {
             serde_json::from_str(&raw).map_err(AccountSessionError::UnreadableRecord)?;
         value["pendingEnrollment"] = serde_json::to_value(PendingDeviceEnrollment {
             retried,
+            runner_intent,
             device_id: device_id.into(),
             bundle,
         })
@@ -587,6 +651,11 @@ impl AccountSessionTransaction<'_> {
         if access.device_id != pending.device_id
             || access.enrollment_id.is_none()
             || access.enrollment_receipt.is_none()
+            || access
+                .enrollment_receipt
+                .as_ref()
+                .and_then(|r| r.replaced_runner_id.as_deref())
+                != pending.runner_intent.as_ref().map(|r| r.id.as_str())
         {
             return Err(AccountSessionError::InvalidCredentials);
         }

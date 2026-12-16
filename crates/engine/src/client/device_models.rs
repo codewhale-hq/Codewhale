@@ -130,16 +130,22 @@ impl CodewhaleClient {
         let identity = identity.clone();
         owner_work(move || {
             let selected = scoped.active_route_api_key_read_only();
-            if selected.as_ref().is_ok_and(|key| proof_id(key).is_none()) {
-                return scoped.with_read_only_api_key_for_diagnostic();
+            if let Ok(key) = &selected
+                && proof_id(key).is_none()
+            {
+                let diagnostic = scoped.with_read_only_api_key_for_diagnostic()?;
+                if diagnostic.active_route_api_key_read_only()? != *key {
+                    return Err(unavailable());
+                }
+                return Ok(diagnostic);
             }
             let Some(grant) =
                 deferred_grant(&scoped, &identity, &scoped.base_url_for_route(&identity))?
             else {
-                return scoped.with_read_only_api_key_for_diagnostic();
+                return Err(unavailable());
             };
             if selected.is_ok_and(|key| proof_id(&key) != Some(grant.api_key_id.as_str())) {
-                return scoped.with_read_only_api_key_for_diagnostic();
+                return Err(unavailable());
             }
             refresh_grant(&scoped, &grant.account_id, &grant.api_key_id)?;
             scoped.required_account_model_owner = Some(grant.account_id);
@@ -351,6 +357,7 @@ mod tests {
                     approved_at: now.timestamp() - 600,
                     replaced_key_ids: vec![],
                     replaced_enrollment_ids: vec![],
+                    replaced_runner_id: None,
                 }),
                 device_id,
                 api_key_id: KEY_ID.into(),

@@ -49,6 +49,27 @@ pub(super) struct DeviceStart {
 }
 
 impl<T: CloudTransport> CloudClient<'_, T> {
+    pub(super) fn interactive_login_required(&self, enroll: bool) -> Result<bool> {
+        use codewhale_secrets::account::AccountSessionState;
+
+        self.resume_enrollment()?;
+        let snapshot = self.account_store.snapshot()?;
+        let state = snapshot.runtime_info_at(chrono::Utc::now())?.state;
+        if state == AccountSessionState::Expired && snapshot.requires_device_enrollment() {
+            return Ok(self.fresh_auth_from_snapshot(snapshot, None)?.is_none());
+        }
+        if !matches!(
+            state,
+            AccountSessionState::Authenticated | AccountSessionState::OfflineCached
+        ) {
+            return Ok(true);
+        }
+        Ok((enroll || snapshot.requires_device_enrollment())
+            && !snapshot
+                .device_access()?
+                .is_some_and(|access| access.enrollment_id.is_some()))
+    }
+
     pub(super) fn login_or_resume<W: Write>(
         &self,
         login: &CloudLoginArgs,
@@ -170,7 +191,9 @@ impl<T: CloudTransport> CloudClient<'_, T> {
             }
             bail!("The signed-in account changed. Refresh and try again.");
         }
-        let _ = self.revoke_previous_session(snapshot, &bundle);
+        if device.enrollment_version != Some(1) {
+            let _ = self.revoke_previous_session(snapshot, &bundle);
+        }
         Ok(bundle)
     }
 
@@ -220,15 +243,18 @@ impl<T: CloudTransport> CloudClient<'_, T> {
         if device.device_id.as_ref() != Some(&device_id) {
             bail!("The device identity changed. Sign in again.");
         }
+        let runner = self.account_store.legacy_runner_proof(bundle, &device_id)?;
         let staged = self
             .account_store
             .with_transaction(|transaction| -> Result<_> {
                 if !transaction.matches(expected) || cancelled() {
                     return Ok(None);
                 }
-                Ok(Some(
-                    transaction.stage_enrollment(&device_id, bundle.clone())?,
-                ))
+                Ok(Some(transaction.stage_enrollment_with_runner(
+                    &device_id,
+                    bundle.clone(),
+                    runner.as_ref(),
+                )?))
             })?;
         let Some(staged) = staged else {
             return Ok(false);
@@ -243,14 +269,36 @@ impl<T: CloudTransport> CloudClient<'_, T> {
         bundle: &AuthBundle,
         device_id: &str,
     ) -> Result<()> {
+        let (pending, previous) = staged
+            .pending_enrollment()?
+            .ok_or(AccountSessionError::InvalidCredentials)?;
+        let runner = pending
+            .runner_proof(&self.account_store)
+            .context(AccountSessionError::EnrollmentPending)?;
         let denied = self
             .account_store
             .with_transaction(|transaction| -> Result<_> {
                 if !transaction.matches(staged) {
                     bail!("The signed-in account changed. Refresh and try again.");
                 }
-                match self.scoped_model_access(bundle, device_id, None) {
+                match self.model_access_with_runner(bundle, device_id, None, runner.as_ref()) {
                     Ok(access) => {
+                        if let Some(old) = previous.load()?
+                            && old.bundle.session.as_ref().map(|s| &s.id) != bundle.session.as_ref().map(|s| &s.id) {
+                            if old.bundle.refresh_token == bundle.refresh_token {
+                                bail!("Account sessions must have distinct refresh credentials.");
+                            }
+                            let response = self.transport.execute(CloudRequest {
+                                method: HttpMethod::Post,
+                                path: "/api/auth/logout".into(),
+                                bearer: None,
+                                body: Some(json_body(&RefreshRequest { refresh_token: &old.bundle.refresh_token })?),
+                            })?;
+                            let receipt = expect_json::<serde_json::Value>(response, &[200])?;
+                            if receipt["ok"] != true {
+                                bail!("The previous session could not be disconnected. Run `codewhale login` again to finish.");
+                            }
+                        }
                         transaction.complete_enrollment(access)?;
                         Ok(None)
                     }
@@ -272,7 +320,7 @@ impl<T: CloudTransport> CloudClient<'_, T> {
 
     pub(super) fn resume_enrollment(&self) -> Result<Option<AuthBundle>> {
         let staged = self.account_store.snapshot()?;
-        let Some((pending, previous)) = staged.pending_enrollment()? else {
+        let Some((pending, _)) = staged.pending_enrollment()? else {
             return Ok(None);
         };
         let device_id = self.account_store.device_id()?;
@@ -299,7 +347,6 @@ impl<T: CloudTransport> CloudClient<'_, T> {
             Ok((next, updated))
         })?;
         self.finish_enrollment(&staged, &bundle, &device_id)?;
-        let _ = self.revoke_previous_session(&previous, &bundle);
         Ok(Some(bundle))
     }
 }

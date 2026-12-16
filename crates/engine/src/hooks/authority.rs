@@ -100,7 +100,7 @@ pub(crate) fn approve_project_file(
     workspace: &Path,
     kind: ProjectFileKind,
     reviewed_digest: &str,
-    validate: impl FnOnce(&str) -> Result<(), String>,
+    validate: impl FnOnce(&ReviewedProjectFile) -> Result<Option<(&'static str, String)>, String>,
 ) -> Result<(), String> {
     let label = kind.label;
     if !codewhale_runtime::config::is_workspace_trusted(workspace) {
@@ -112,13 +112,13 @@ pub(crate) fn approve_project_file(
             "The {label} file does not match the reviewed digest; review it again"
         ));
     }
-    validate(&reviewed.contents)?;
-    codewhale_runtime::config::save_workspace_project_receipt(
-        &reviewed.workspace,
-        kind.receipt_key,
-        reviewed_digest,
-    )
-    .map_err(|_| format!("Could not save {label} approval in user config"))?;
+    let companion = validate(&reviewed)?;
+    let mut receipts = vec![(kind.receipt_key, reviewed_digest)];
+    if let Some((key, digest)) = companion.as_ref() {
+        receipts.push((*key, digest.as_str()));
+    }
+    codewhale_runtime::config::save_workspace_project_receipts(&reviewed.workspace, &receipts)
+        .map_err(|_| format!("Could not save {label} approval in user config"))?;
     Ok(())
 }
 
@@ -164,13 +164,13 @@ pub fn verify_hook_authorities(
 }
 
 pub fn approve_project_hooks(workspace: &Path, reviewed_digest: &str) -> Result<(), String> {
-    approve_project_file(workspace, HOOKS_FILE, reviewed_digest, |contents| {
-        let parsed = toml::from_str::<codewhale_config::hooks::HooksConfig>(contents)
+    approve_project_file(workspace, HOOKS_FILE, reviewed_digest, |reviewed| {
+        let parsed = toml::from_str::<codewhale_config::hooks::HooksConfig>(&reviewed.contents)
             .map_err(|_| "Invalid hooks TOML")?;
         if parsed.validate().iter().any(|problem| problem.rejected) {
             return Err("Hooks contain invalid entries; correct them before approval".into());
         }
-        Ok(())
+        Ok(None)
     })
 }
 

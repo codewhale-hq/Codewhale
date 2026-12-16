@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use codewhale_secrets::account::{
     AccountDeviceAccess, AccountEnrollmentReceipt, AccountSession, AccountSessionState,
-    RuntimeAccountInfo,
+    LegacyRunnerProof, RuntimeAccountInfo,
 };
 
 use super::*;
@@ -112,6 +112,11 @@ impl AccountClient {
         Ok(self.store.snapshot()?)
     }
 
+    pub fn interactive_login_required(&self) -> Result<bool> {
+        self.client()
+            .interactive_login_required(device_start::enabled())
+    }
+
     pub fn status(&self) -> Result<AccountStatus> {
         let snapshot = self.snapshot()?;
         let user = snapshot.load()?.and_then(|stored| stored.bundle.user);
@@ -183,35 +188,8 @@ impl AccountClient {
     }
 
     pub fn fresh_auth(&self, rejected_token: Option<&str>) -> Result<Option<AccountAuthLease>> {
-        let snapshot = self.snapshot()?;
-        let Some(stored) = snapshot.load()? else {
-            return Ok(None);
-        };
-        if matches!(
-            snapshot.runtime_info_at(Utc::now())?.state,
-            AccountSessionState::Expired | AccountSessionState::Revoked
-        ) {
-            return Ok(None);
-        }
-        let refresh = rejected_token == Some(stored.bundle.access_token.as_str())
-            || !stored
-                .bundle
-                .session
-                .as_ref()
-                .and_then(|session| DateTime::parse_from_rfc3339(&session.expires_at).ok())
-                .is_some_and(|expires| expires.timestamp() > Utc::now().timestamp() + 120);
-        let (bundle, snapshot) = if refresh {
-            let Some(renewed) = self.client().refresh_snapshot(&snapshot)? else {
-                return Ok(None);
-            };
-            renewed
-        } else {
-            (stored.bundle, snapshot)
-        };
-        let current = self.store.with_transaction(|transaction| {
-            Ok::<_, anyhow::Error>(transaction.matches(&snapshot))
-        })?;
-        Ok(current.then_some(AccountAuthLease { bundle, snapshot }))
+        self.client()
+            .fresh_auth_from_snapshot(self.snapshot()?, rejected_token)
     }
 
     pub fn logout(&self) -> Result<bool> {
@@ -575,6 +553,7 @@ struct ScopedDevice {
     enrollment: EnrollmentReceipt,
     replaced_key_ids: Vec<String>,
     replaced_enrollment_ids: Vec<String>,
+    replaced_runner_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -661,19 +640,92 @@ pub(super) fn validate_enrollment_bundle(
 }
 
 impl<T: CloudTransport> CloudClient<'_, T> {
+    pub(super) fn fresh_auth_from_snapshot(
+        &self,
+        snapshot: AccountSessionSnapshot,
+        rejected_token: Option<&str>,
+    ) -> Result<Option<AccountAuthLease>> {
+        let Some(stored) = snapshot.load()? else {
+            return Ok(None);
+        };
+        let now = Utc::now();
+        let state = snapshot.runtime_info_at(now)?.state;
+        if state == AccountSessionState::Revoked {
+            return Ok(None);
+        }
+        let binding = if snapshot.requires_device_enrollment() {
+            let Some(access) = snapshot.device_access_for_renewal()? else {
+                return Ok(None);
+            };
+            if self.account_store.device_id()? != access.device_id {
+                return Ok(None);
+            }
+            Some(access)
+        } else if state == AccountSessionState::Expired {
+            return Ok(None);
+        } else {
+            None
+        };
+        let refresh = rejected_token == Some(stored.bundle.access_token.as_str())
+            || !stored.bundle.session.as_ref().is_some_and(|session| {
+                DateTime::parse_from_rfc3339(&session.expires_at)
+                    .is_ok_and(|expires| expires.timestamp() > now.timestamp() + 120)
+                    && (binding.is_none()
+                        || DateTime::parse_from_rfc3339(&session.refresh_expires_at)
+                            .is_ok_and(|expires| expires.timestamp() > now.timestamp() + 300))
+            });
+        let (bundle, snapshot) = if refresh {
+            let Some(renewed) = self.refresh_snapshot(&snapshot)? else {
+                return Ok(None);
+            };
+            renewed
+        } else {
+            (stored.bundle, snapshot)
+        };
+        if let Some(access) = binding
+            && (validate_enrollment_bundle(&bundle).is_err()
+                || !snapshot.device_access()?.is_some_and(|next| {
+                    next.enrollment_id == access.enrollment_id
+                        && next.api_key_id == access.api_key_id
+                }))
+        {
+            return Ok(None);
+        }
+        let current = self.account_store.with_transaction(|transaction| {
+            Ok::<_, anyhow::Error>(transaction.matches(&snapshot))
+        })?;
+        Ok(current.then_some(AccountAuthLease { bundle, snapshot }))
+    }
+
     pub(super) fn scoped_model_access(
         &self,
         bundle: &AuthBundle,
         device_id: &str,
         previous: Option<&AccountDeviceAccess>,
     ) -> Result<AccountDeviceAccess> {
-        let (proof, approved, expires_at) =
-            self.device_proof(bundle, device_id, previous, DeviceCapability::Models)?;
+        self.model_access_with_runner(bundle, device_id, previous, None)
+    }
+
+    pub(super) fn model_access_with_runner(
+        &self,
+        bundle: &AuthBundle,
+        device_id: &str,
+        previous: Option<&AccountDeviceAccess>,
+        runner: Option<&LegacyRunnerProof>,
+    ) -> Result<AccountDeviceAccess> {
+        let (proof, approved, expires_at) = self.device_proof(
+            bundle,
+            device_id,
+            previous,
+            DeviceCapability::Models,
+            runner,
+        )?;
         let ScopedDevice {
             linked,
             enrollment,
             replaced_key_ids,
             replaced_enrollment_ids,
+            replaced_runner_id,
             ..
         } = proof;
         Ok(AccountDeviceAccess {
@@ -682,6 +734,7 @@ impl<T: CloudTransport> CloudClient<'_, T> {
                 approved_at: approved,
                 replaced_key_ids,
                 replaced_enrollment_ids,
+                replaced_runner_id,
             }),
             device_id: device_id.into(),
             credential: linked.secret,
@@ -707,6 +760,7 @@ impl<T: CloudTransport> CloudClient<'_, T> {
             &previous.device_id,
             Some(previous),
             DeviceCapability::Connectors,
+            None,
         )?;
         Ok((zeroize::Zeroizing::new(proof.linked.secret), expires_at))
     }
@@ -717,6 +771,7 @@ impl<T: CloudTransport> CloudClient<'_, T> {
         device_id: &str,
         previous: Option<&AccountDeviceAccess>,
         purpose: DeviceCapability,
+        runner: Option<&LegacyRunnerProof>,
     ) -> Result<(ScopedDevice, i64, i64)> {
         let (name, scope) = match purpose {
             DeviceCapability::Models => ("models", "models:infer"),
@@ -737,18 +792,32 @@ impl<T: CloudTransport> CloudClient<'_, T> {
         }) {
             return Err(invalid());
         }
+        let mut request = serde_json::json!({
+            "action": "access",
+            "enrollmentVersion": 1,
+            "capability": name,
+            "deviceId": device_id,
+            "deviceName": "Codewhale",
+            "expectedAccountId": account.id,
+        });
+        if let Some(legacy) = runner {
+            if previous.is_some() || !matches!(purpose, DeviceCapability::Models) {
+                return Err(invalid());
+            }
+            request["legacyRunner"] = serde_json::to_value(legacy).map_err(|_| invalid())?;
+        }
+        let expected_runner = runner.map(LegacyRunnerProof::id).or_else(|| {
+            previous?
+                .enrollment_receipt
+                .as_ref()?
+                .replaced_runner_id
+                .as_deref()
+        });
         let response = self.transport.execute(CloudRequest {
             method: HttpMethod::Post,
             path: "/api/account/device-link".into(),
             bearer: Some(bundle.access_token.clone()),
-            body: Some(json_body(&serde_json::json!({
-                "action": "access",
-                "enrollmentVersion": 1,
-                "capability": name,
-                "deviceId": device_id,
-                "deviceName": "Codewhale",
-                "expectedAccountId": account.id,
-            }))?),
+            body: Some(json_body(&request)?),
         })?;
         if response.status != 201 {
             return Err(response_error(&response));
@@ -761,6 +830,7 @@ impl<T: CloudTransport> CloudClient<'_, T> {
             enrollment,
             replaced_key_ids,
             replaced_enrollment_ids,
+            replaced_runner_id,
         } = &proof;
         let key = &linked.api_key;
         let now = Utc::now().timestamp();
@@ -769,6 +839,11 @@ impl<T: CloudTransport> CloudClient<'_, T> {
         let used = time(&enrollment.last_used_at)?;
         let deadline = time(&enrollment.expires_at)?;
         if !linked.session_bound
+            || replaced_runner_id.as_deref() != expected_runner
+            || replaced_runner_id.as_deref().is_some_and(|id| {
+                !id.strip_prefix("enrollment_")
+                    .is_some_and(enrollment_id_valid)
+            })
             || audience != "codewhale.device.v1"
             || capability != name
             || key.scopes != [scope]
@@ -965,8 +1040,10 @@ impl AccountLogin {
             .pending_bundle
             .take()
             .ok_or_else(|| anyhow!("The Codewhale account authorization was unavailable"))?;
-        self.client
-            .revoke_session_later(Some(self.expected.clone()), bundle);
+        if self.device.enrollment_version != Some(1) {
+            self.client
+                .revoke_session_later(Some(self.expected.clone()), bundle);
+        }
         Ok(AccountLoginPoll::Complete { user })
     }
 }

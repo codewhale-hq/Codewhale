@@ -8080,23 +8080,8 @@ pub fn project_receipt_for_workspace(workspace: &Path, key: &str) -> Option<Stri
         .map(str::to_owned)
 }
 
-pub fn save_workspace_project_receipt(
-    workspace: &Path,
-    key: &str,
-    digest: &str,
-) -> Result<PathBuf> {
-    let config_path = try_default_config_path()?;
-    ensure_parent_dir(&config_path)?;
-    let project_key = workspace_config_key(workspace);
-    crate::config_persistence::mutate_config_document(&config_path, |doc| {
-        crate::config_persistence::set_document_value(
-            doc,
-            &["projects", project_key.as_str(), key],
-            digest,
-        )
-    })?;
-    Ok(config_path)
-}
+mod project_receipts;
+pub use project_receipts::{save_workspace_project_receipt, save_workspace_project_receipts};
 
 pub const LSP_RECEIPT_PREFIX: &str = "lsp_";
 pub const LSP_RECEIPT_SUFFIX: &str = "_sha256";

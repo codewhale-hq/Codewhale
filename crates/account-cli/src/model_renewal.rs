@@ -47,7 +47,7 @@ impl AccountClient {
             AccountSessionStore::new(cloud_session_secrets()?, profile, DEFAULT_ACCOUNT_API_BASE);
         Ok(store
             .snapshot()?
-            .device_access()?
+            .device_access_for_renewal()?
             .filter(|access| matches_binding(access, owner, None)))
     }
 
@@ -61,23 +61,18 @@ impl AccountClient {
         }
         let snapshot = self.snapshot()?;
         let Some(access) = snapshot
-            .device_access()?
+            .device_access_for_renewal()?
             .filter(|a| matches_binding(a, owner, key_id))
         else {
             return Ok(None);
         };
-        if self.store.device_id()? != access.device_id
-            || !matches!(
-                snapshot.runtime_info_at(Utc::now())?.state,
-                AccountSessionState::Authenticated | AccountSessionState::OfflineCached
-            )
-        {
+        if self.store.device_id()? != access.device_id {
             return Ok(None);
         }
         if access.expires_at > Utc::now().timestamp() + 30 {
             return Ok(Some(access));
         }
-        let Some(lease) = self.fresh_auth(None)? else {
+        let Some(lease) = self.client().fresh_auth_from_snapshot(snapshot, None)? else {
             return Ok(None);
         };
         self.client().renew_model_grant(&access, &lease)
@@ -161,6 +156,121 @@ mod tests {
         }
     }
 
+    struct Refresh {
+        calls: Cell<usize>,
+        status: u16,
+        reply: Value,
+    }
+
+    impl CloudTransport for Refresh {
+        fn execute(&self, request: CloudRequest) -> Result<CloudResponse> {
+            assert_eq!(self.calls.replace(self.calls.get() + 1), 0);
+            assert_eq!(request.path, "/api/auth/refresh");
+            assert_eq!(request.method, HttpMethod::Post);
+            assert!(request.bearer.is_none());
+            let body: Value = serde_json::from_slice(request.body.as_deref().unwrap())?;
+            assert_eq!(body["refreshToken"], "day-29");
+            Ok(CloudResponse {
+                status: self.status,
+                body: serde_json::to_vec(&self.reply)?,
+                retry_after: None,
+            })
+        }
+    }
+
+    #[test]
+    fn day_29_activity_requires_server_confirmation_after_the_cached_day_30_deadline() -> Result<()>
+    {
+        use codewhale_secrets::account::{ACCOUNT_SESSION_SCHEMA_VERSION, account_auth_slot};
+
+        let now = Utc::now();
+        let approved = now - chrono::Duration::days(31);
+        let day = |n| (approved + chrono::Duration::days(n)).to_rfc3339();
+        let old_expiry = (approved + chrono::Duration::days(29)).timestamp() + 300;
+        for case in [
+            "renewed", "near", "inactive", "switched", "absolute", "revoked",
+        ] {
+            let secrets = Secrets::new(Arc::new(InMemoryKeyringStore::new()));
+            let store = AccountSessionStore::new(
+                secrets.clone(),
+                Some("fixture"),
+                DEFAULT_ACCOUNT_API_BASE,
+            );
+            let device = store.device_id()?;
+            let slot = account_auth_slot("fixture", DEFAULT_ACCOUNT_API_BASE);
+            let cached = if case == "near" {
+                (now + chrono::Duration::seconds(180)).to_rfc3339()
+            } else {
+                day(30)
+            };
+            let bearer = if case == "near" {
+                (now + chrono::Duration::minutes(10)).to_rfc3339()
+            } else {
+                day(29)
+            };
+            let approved_at = if case == "absolute" {
+                now.timestamp() - 90 * 86400
+            } else {
+                approved.timestamp()
+            };
+            secrets.set(&slot, &json!({
+                "schemaVersion": ACCOUNT_SESSION_SCHEMA_VERSION, "apiBase":DEFAULT_ACCOUNT_API_BASE,
+                "bundle":{"tokenType":"Bearer","user":{"id":"account"},"accessToken":"old","refreshToken":"day-29",
+                    "session":{"id":"session","expiresAt":bearer,"refreshExpiresAt":cached,
+                        "status": if case == "revoked" { "revoked" } else { "" }}},
+                "deviceAccess":{"deviceId":device,"accountId":"account","sessionId":"session","apiKeyId":KEY_ID,
+                    "expiresAt":old_expiry,"credential":proof(old_expiry),"enrollmentId":ENROLLMENT,
+                    "enrollmentReceipt":{"approvedAt":approved_at,"replacedKeyIds":[],"replacedEnrollmentIds":[]}}
+            }).to_string())?;
+            let expected = store.snapshot()?;
+            if case != "near" {
+                assert!(expected.device_access().is_err());
+            }
+            let transport = Refresh {
+                calls: Cell::new(0),
+                status: if case == "inactive" { 401 } else { 200 },
+                reply: json!({"tokenType":"Bearer","accessToken":"new","refreshToken":"day-31",
+                    "session":{"id": if case == "switched" { "other" } else { "session" },
+                        "expiresAt":(now + chrono::Duration::minutes(15)).to_rfc3339(),"refreshExpiresAt":day(59)}}),
+            };
+            let client = CloudClient {
+                transport: &transport,
+                account_store: store.clone(),
+            };
+            let result = client.fresh_auth_from_snapshot(expected.clone(), None);
+            match case {
+                "switched" => {
+                    assert!(result.is_err());
+                    assert_eq!(store.snapshot()?.fingerprint(), expected.fingerprint());
+                }
+                "inactive" => {
+                    assert!(result?.is_none());
+                    assert!(store.snapshot()?.load()?.is_none());
+                    assert!(store.snapshot()?.requires_device_enrollment());
+                }
+                "absolute" | "revoked" => {
+                    assert!(result?.is_none());
+                    assert_eq!(transport.calls.get(), 0);
+                    continue;
+                }
+                _ => {
+                    let lease = result?.unwrap();
+                    assert_eq!(lease.bundle.refresh_token, "day-31");
+                    let access = lease.snapshot.device_access()?.unwrap();
+                    assert_eq!(access.enrollment_id.as_deref(), Some(ENROLLMENT));
+                    assert_eq!(access.api_key_id, KEY_ID);
+                    assert_eq!(access.expires_at, old_expiry);
+                    assert_eq!(
+                        store.snapshot()?.fingerprint(),
+                        lease.snapshot.fingerprint()
+                    );
+                }
+            }
+            assert_eq!(transport.calls.get(), 1);
+        }
+        Ok(())
+    }
+
     #[test]
     fn expired_model_grant_renews_only_under_the_original_enrollment_and_revision() -> Result<()> {
         let secrets = Secrets::new(Arc::new(InMemoryKeyringStore::new()));
@@ -197,6 +307,7 @@ mod tests {
                 approved_at: approved.timestamp(),
                 replaced_key_ids: vec![],
                 replaced_enrollment_ids: vec![],
+                replaced_runner_id: None,
             }),
         };
         store.with_transaction(|tx| {

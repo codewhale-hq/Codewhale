@@ -518,6 +518,30 @@ Codewhale secrets file, scoped to the profile and account API origin; they do
 not use the OS keychain. The older `codewhale cloud ...` spelling remains an
 alias for account commands.
 
+With a compatible account server, set `CODEWHALE_DEVICE_ENROLLMENT=1`
+and run `codewhale login` or `/login` to try device approval. Confirm the
+code and listed capabilities in your browser. Remote control still requires
+separate approval for each folder. Provider keys stay in the account vault.
+
+Upgrading preserves your existing login. On approval, the server replaces
+the previous model access for this device and returns a receipt. In the
+default production profile, a matching legacy remote-control enrollment
+is retired once this device proves it holds the original credential.
+Reapprove each folder separately with `/rc`. Other accounts and profiles
+keep their independent grants. If the connection drops during activation,
+run the same login command to resume.
+Enrolled profiles continue to require device approval on subsequent sign-ins.
+Browser sign-out only ends the browser session. Approve the device again
+after 30 idle days or 90 days from approval, whichever comes first.
+
+To use account connectors in the device preview, review a trusted project's
+`.codewhale/mcp.json`. The reserved server name is `codewhale-account` and its
+only supported URL is `https://api.codewhale.net/api/plugins/mcp`. Leave
+authentication and headers unset. Use `/mcp review`, check the complete file,
+then run `/mcp approve` with that exact digest and `/mcp reload`. An account,
+profile or device change requires fresh approval. The project never receives
+the account credential.
+
 ### Portable config bundles
 
 `codewhale config export --portable [--project] [--out FILE]` writes a

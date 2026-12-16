@@ -17,10 +17,11 @@ use anyhow::{Context, Result, bail};
 use reqwest::{Method, Request, Response, Url, header};
 
 use super::headers::{apply_safe_custom_headers, with_default_mcp_http_headers};
-use super::{ReviewedPluginMcpSource, oauth};
+use super::{McpCredentialConfigurationError, ReviewedPluginMcpSource, account_connector, oauth};
 use codewhale_mcp::config::McpServerConfig;
 use codewhale_net::guard::{guarded_reqwest_client_builder, is_restricted_ip};
 use codewhale_net::network_policy::{Decision, NetworkPolicyDecider};
+use codewhale_runtime::credentials::AuthContext;
 
 #[derive(Clone)]
 pub(super) struct McpHttpAuth {
@@ -123,6 +124,9 @@ impl McpHttpAuth {
         server: &str,
         config: &McpServerConfig,
     ) -> Option<u64> {
+        if server == account_connector::SERVER {
+            return context.mcp_account_connector()?.generation();
+        }
         context.mcp_bearer_generation(
             server,
             config.url.as_deref()?,
@@ -154,7 +158,9 @@ impl McpHttpAuth {
     }
 
     pub(super) fn server_error_preview(&self, preview: &str) -> String {
-        if self.suppress_server_error_details {
+        if self.server_name == account_connector::SERVER {
+            "<account connector details suppressed>".to_string()
+        } else if self.suppress_server_error_details {
             "<server details suppressed for reviewed plugin>".to_string()
         } else {
             preview.to_string()
@@ -281,6 +287,54 @@ impl McpHttpClient {
         })
     }
 
+    pub(super) async fn with_mcp_config(
+        self,
+        name: &str,
+        config: &McpServerConfig,
+        auth_context: Arc<dyn AuthContext>,
+        cancel_token: &tokio_util::sync::CancellationToken,
+    ) -> Result<Self> {
+        let client = self;
+        if name == account_connector::SERVER {
+            let generation = account_connector::bind(&auth_context, config).await?;
+            let mut auth =
+                McpHttpAuth::from_config_with_auth_context(name, config, None, auth_context);
+            auth.workspace_generation = Some(generation);
+            auth.suppress_server_error_details = true;
+            return Ok(client.with_mcp_auth(auth));
+        }
+        let oauth_runtime = if config.reviewed_plugin.is_some() {
+            None
+        } else {
+            let default_headers =
+                oauth::build_default_headers_with_auth_context(config, auth_context.as_ref())
+                    .map_err(|error| {
+                        error.context(McpCredentialConfigurationError(
+                            "Configured MCP request headers could not be built".to_string(),
+                        ))
+                    })?;
+            let prepared = tokio::select! {
+                biased;
+                _ = cancel_token.cancelled() => {
+                    anyhow::bail!("MCP OAuth setup cancelled after plugin authority changed")
+                }
+                prepared = oauth::McpOAuthRuntime::from_server_config_with_client(
+                    name, config, default_headers, client.clone(),
+                ) => prepared,
+            };
+            prepared.with_context(|| {
+                format!("preparing stored OAuth credentials for MCP server '{name}'")
+            })?
+        };
+        let client = client.with_mcp_auth(McpHttpAuth::from_config_with_auth_context(
+            name,
+            config,
+            oauth_runtime,
+            auth_context,
+        ));
+        Ok(client)
+    }
+
     pub(super) fn workspace_generation(&self) -> Option<u64> {
         self.mcp_auth.workspace_generation
     }
@@ -335,6 +389,10 @@ impl McpHttpClient {
             .context("MCP request body cannot be replayed")?
             .build()?;
         self.validate_request_transport(&probe)?;
+        if self.mcp_auth.server_name == account_connector::SERVER {
+            account_connector::validate_target(&probe)?;
+            return Ok(with_default_mcp_http_headers(request, json_body));
+        }
         let modern = probe
             .headers()
             .get("mcp-protocol-version")
@@ -559,6 +617,18 @@ impl McpHttpClient {
             let url = request.url().clone();
             validate()?;
             self.validate_request_transport(&request)?;
+            if self.mcp_auth.server_name == account_connector::SERVER {
+                account_connector::validate_target(&request)?;
+                let client = self.client_for_target(&url).await?;
+                validate()?;
+                return account_connector::dispatch(
+                    &self.mcp_auth,
+                    async move |request| client.execute(request).await,
+                    request,
+                    validate,
+                )
+                .await;
+            }
             let client = self.client_for_target(&url).await?;
             // DNS/guarded-client selection yielded. Owner generation, exact
             // operation expiry and reviewed source must still authorize the

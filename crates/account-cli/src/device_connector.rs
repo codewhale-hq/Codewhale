@@ -6,6 +6,8 @@ use zeroize::Zeroizing;
 
 use super::*;
 
+pub mod runner;
+
 pub const ACCOUNT_CONNECTOR_URL: &str = "https://api.codewhale.net/api/plugins/mcp";
 
 #[derive(Clone, PartialEq, Eq)]
@@ -19,11 +21,50 @@ pub struct ConnectorOwner {
     key_id: String,
 }
 
+impl ConnectorOwner {
+    pub fn approval_id(&self) -> String {
+        let binding = serde_json::to_vec(&(
+            "codewhale-connector-owner-v1",
+            &self.profile,
+            &self.account_id,
+            &self.session_id,
+            &self.device_id,
+            &self.enrollment_id,
+            &self.key_id,
+            &self.receipt,
+        ))
+        .expect("connector identity contains only strings and integers");
+        codewhale_runtime::hashing::sha256_hex(binding)
+    }
+}
+
 pub struct ConnectorAccess {
     owner: ConnectorOwner,
     token: Zeroizing<String>,
     expires_at: i64,
     deadline: Instant,
+}
+
+#[derive(Debug)]
+pub struct ConnectorDenied;
+
+impl std::fmt::Display for ConnectorDenied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The Codewhale account connector needs approval.")
+    }
+}
+
+impl std::error::Error for ConnectorDenied {}
+
+fn proof_error(error: anyhow::Error) -> anyhow::Error {
+    if error
+        .downcast_ref::<CloudHttpError>()
+        .is_some_and(|http| matches!(http.status, 401 | 403))
+    {
+        ConnectorDenied.into()
+    } else {
+        unavailable()
+    }
 }
 
 fn unavailable() -> anyhow::Error {
@@ -81,7 +122,7 @@ impl<T: CloudTransport> CloudClient<'_, T> {
             return Ok(None);
         }
         let snapshot = self.account_store.snapshot()?;
-        let Some(access) = snapshot.device_access()? else {
+        let Some(access) = snapshot.device_access_for_renewal()? else {
             return Ok(None);
         };
         let (Some(enrollment_id), Some(receipt)) =
@@ -133,9 +174,7 @@ impl<T: CloudTransport> CloudClient<'_, T> {
             return Err(unavailable());
         }
         current()?;
-        let lease = fresh()
-            .map_err(|_| unavailable())?
-            .ok_or_else(unavailable)?;
+        let lease = fresh().map_err(proof_error)?.ok_or_else(unavailable)?;
         let revision = lease.snapshot.fingerprint();
         if current()?.fingerprint() != revision {
             return Err(unavailable());
@@ -147,7 +186,7 @@ impl<T: CloudTransport> CloudClient<'_, T> {
             .ok_or_else(unavailable)?;
         let (token, expires_at) = self
             .scoped_connector_proof(&lease.bundle, &previous)
-            .map_err(|_| unavailable())?;
+            .map_err(proof_error)?;
         if current()?.fingerprint() != revision {
             return Err(unavailable());
         }
@@ -179,6 +218,7 @@ mod tests {
     const ENROLLMENT: &str = "a38e17b6-cd6a-4489-b2b8-06cc761026c4";
 
     struct FakeTransport {
+        status: u16,
         reply: Value,
         requests: RefCell<Vec<CloudRequest>>,
         on_issue: Option<Box<dyn Fn()>>,
@@ -191,10 +231,29 @@ mod tests {
                 action();
             }
             Ok(CloudResponse {
-                status: 201,
+                status: self.status,
                 body: serde_json::to_vec(&self.reply)?,
                 retry_after: None,
             })
+        }
+    }
+
+    #[test]
+    fn connector_denials_are_distinct_from_temporary_proof_failures() {
+        for status in [401, 403, 429, 503] {
+            let (store, mut transport) = fixture();
+            transport.status = status;
+            let client = CloudClient {
+                transport: &transport,
+                account_store: store,
+            };
+            let (owner, _) = client
+                .connector_slot("profile", DEFAULT_API_BASE)
+                .unwrap()
+                .unwrap();
+            let error = acquire(&client, &owner).err().expect("refused proof");
+            assert_eq!(error.is::<ConnectorDenied>(), matches!(status, 401 | 403));
+            assert!(!format!("{error:#}").contains("cwc_key_"));
         }
     }
 
@@ -242,6 +301,7 @@ mod tests {
                 approved_at: now.timestamp() - 60,
                 replaced_key_ids: vec![],
                 replaced_enrollment_ids: vec![],
+                replaced_runner_id: None,
             }),
         };
         store
@@ -263,6 +323,7 @@ mod tests {
         (
             store,
             FakeTransport {
+                status: 201,
                 reply,
                 requests: RefCell::default(),
                 on_issue: None,
@@ -287,6 +348,37 @@ mod tests {
             ACCOUNT_CONNECTOR_URL,
             || lease(&client.account_store),
         )
+    }
+
+    #[test]
+    fn account_connector_approval_binds_profile_session_and_enrollment_without_proof_bytes() {
+        let (store, transport) = fixture();
+        let client = CloudClient {
+            transport: &transport,
+            account_store: store,
+        };
+        let (owner, _) = client
+            .connector_slot("profile", DEFAULT_API_BASE)
+            .unwrap()
+            .unwrap();
+        let digest = owner.approval_id();
+        assert_eq!(digest.len(), 64);
+        assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(owner.clone().approval_id(), digest);
+        for change in 0..7 {
+            let mut other = owner.clone();
+            match change {
+                0 => other.profile = "default".into(),
+                1 => other.account_id.push('x'),
+                2 => other.session_id.push('x'),
+                3 => other.device_id.push('x'),
+                4 => other.enrollment_id.push('x'),
+                5 => other.key_id.push('x'),
+                _ => other.receipt.approved_at -= 1,
+            }
+            assert_ne!(other.approval_id(), digest);
+        }
+        assert!(transport.requests.borrow().is_empty());
     }
 
     #[test]

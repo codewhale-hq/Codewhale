@@ -20,6 +20,10 @@ pub trait AuthContext: Send + Sync {
     /// `DEEPSEEK_API_KEY=` is a leftover export, not a credential.
     fn env(&self, name: &str) -> Option<String>;
 
+    fn mcp_account_connector(&self) -> Option<&dyn McpAccountConnector> {
+        None
+    }
+
     fn mcp_bearer_generation(&self, server: &str, url: &str, env: &str) -> Option<u64> {
         self.mcp_bearer(server, url, env)
             .map(|(generation, _)| generation)
@@ -28,6 +32,14 @@ pub trait AuthContext: Send + Sync {
     fn mcp_bearer(&self, _server: &str, _url: &str, _env: &str) -> Option<(u64, String)> {
         None
     }
+}
+
+pub trait McpAccountConnector: Send + Sync {
+    fn bind(&self, definition: &serde_json::Value) -> Option<u64>;
+    fn generation(&self) -> Option<u64>;
+    fn authorization(&self, generation: u64, target: &str) -> Option<reqwest::header::HeaderValue>;
+    fn current(&self, generation: u64) -> bool;
+    fn revoke(&self, generation: u64);
 }
 
 /// The real process environment.

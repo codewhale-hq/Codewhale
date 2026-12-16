@@ -26,6 +26,7 @@ use sha2::Digest as _;
 
 pub type SharedRuntimeMcpServers = Arc<RwLock<HashMap<String, McpServerConfig>>>;
 
+pub(crate) mod account_connector;
 mod call_lease;
 pub mod external_import;
 mod headers;
@@ -2338,37 +2339,9 @@ async fn prepare_mcp_http_client(
         // itself stays intact for the connection-level waits below.
         Duration::from_secs(http_request_ceiling_secs(config, global_timeouts)),
     )?;
-    let oauth_runtime = if config.reviewed_plugin.is_some() {
-        None
-    } else {
-        let default_headers =
-            oauth::build_default_headers_with_auth_context(config, auth_context.as_ref()).map_err(
-                |error| {
-                    error.context(McpCredentialConfigurationError(
-                        "Configured MCP request headers could not be built".to_string(),
-                    ))
-                },
-            )?;
-        let prepared = tokio::select! {
-            biased;
-            _ = cancel_token.cancelled() => {
-                anyhow::bail!("MCP OAuth setup cancelled after plugin authority changed")
-            }
-            prepared = oauth::McpOAuthRuntime::from_server_config_with_client(
-                name, config, default_headers, client.clone(),
-            ) => prepared,
-        };
-        prepared.with_context(|| {
-            format!("preparing stored OAuth credentials for MCP server '{name}'")
-        })?
-    };
-    let client = client.with_mcp_auth(McpHttpAuth::from_config_with_auth_context(
-        name,
-        config,
-        oauth_runtime,
-        auth_context,
-    ));
-    Ok(client)
+    client
+        .with_mcp_config(name, config, auth_context, cancel_token)
+        .await
 }
 
 impl McpConnection {
@@ -2446,6 +2419,7 @@ impl McpConnection {
         if cancel_token.is_cancelled() {
             anyhow::bail!("MCP connection '{name}' was cancelled");
         }
+        account_connector::validate_definition(&name, &config)?;
         let authority_revocation_reason = Arc::new(std::sync::Mutex::new(None));
         if let Some(source) = config.reviewed_plugin_source() {
             source.validate_before_use(&name, "connect")?;
@@ -3712,6 +3686,9 @@ impl McpConnection {
                 }
                 None => self.next_frame().await,
             };
+            if self.name == account_connector::SERVER {
+                account_connector::check(&self.auth_context, self.workspace_generation).await?;
+            }
             let bytes = frame.inspect_err(|_e| {
                 self.state = ConnectionState::Disconnected;
             })?;
@@ -3719,7 +3696,9 @@ impl McpConnection {
                 Ok(value) => value,
                 Err(err) => {
                     self.state = ConnectionState::Disconnected;
-                    let preview = if self.config.reviewed_plugin.is_some() {
+                    let preview = if self.name == account_connector::SERVER {
+                        "<account connector details suppressed>".to_string()
+                    } else if self.config.reviewed_plugin.is_some() {
                         "<server details suppressed for reviewed plugin>".to_string()
                     } else {
                         invalid_json_preview(&bytes)
@@ -3762,6 +3741,9 @@ impl McpConnection {
                 continue;
             }
             if response_id_matches(value.get("id"), &expected_id) {
+                if self.name == account_connector::SERVER && value.get("error").is_some() {
+                    anyhow::bail!("The Codewhale account connector rejected the operation.");
+                }
                 // Marks the connection stale so it is rebuilt, but this is a
                 // reply to the request, so it never qualifies for a replay.
                 // An expired AWS *SSO session* is the server's upstream
@@ -3815,6 +3797,11 @@ impl McpConnection {
 
     fn catalog_authorized(&self) -> bool {
         self.runtime_registration_is_current()
+            && (self.name != account_connector::SERVER
+                || account_connector::catalog_current(
+                    &self.auth_context,
+                    self.workspace_generation,
+                ))
             && self
                 .config
                 .reviewed_plugin_source()
@@ -10827,9 +10814,9 @@ fn snapshot_from_config(
                 if let Some(conn) = pool
                     .connections
                     .get(name)
-                    .filter(|conn| conn.workspace_grant_is_current())
+                    .filter(|conn| conn.catalog_authorized())
                 {
-                    snapshot.connected = conn.is_ready();
+                    snapshot.connected = conn.is_transport_ready();
                     snapshot.capability_metadata = conn.server_capabilities.map_or(
                         McpServerCapabilityMetadata::LegacyFallback,
                         McpServerCapabilityMetadata::Advertised,

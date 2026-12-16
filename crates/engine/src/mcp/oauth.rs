@@ -1604,6 +1604,8 @@ pub async fn begin_oauth_login_for_server_tool_with_auth_context(
 pub fn server_supports_oauth_login(server: &McpServerConfig) -> bool {
     server.reviewed_plugin.is_none()
         && server.url.is_some()
+        && server.url.as_deref()
+            != Some(codewhale_account_cli::device_connector::ACCOUNT_CONNECTOR_URL)
         && !server_has_manual_authorization(server)
 }
 

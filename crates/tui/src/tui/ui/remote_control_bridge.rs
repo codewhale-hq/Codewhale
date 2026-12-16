@@ -16,7 +16,10 @@ pub(crate) async fn drain_remote_control_events(
     // the meantime this remains an ordinary idle attachment.
     let mut changed = try_attach_active_local_turn_to_remote(app).await;
     loop {
-        let event = app.remote_control.try_next_event_async().await;
+        let event = app
+            .remote_control
+            .try_next_event_for_profile_async(config.account_profile.as_deref())
+            .await;
         let Some(event) = event else {
             break;
         };
@@ -518,15 +521,18 @@ pub(crate) async fn start_remote_control_session(app: &mut App, config: &Config)
     }
     match app
         .remote_control
-        .start_async(codewhale_app_server::remote_control::RemoteStart {
-            workspace_label,
-            target_ref,
-            session_id,
-            runtime_version: env!("CARGO_PKG_VERSION").to_string(),
-            runtime_commit,
-            journal_dir: Some(journal_dir),
-            git_remote,
-        })
+        .start_for_profile_async(
+            codewhale_app_server::remote_control::RemoteStart {
+                workspace_label,
+                target_ref,
+                session_id,
+                runtime_version: env!("CARGO_PKG_VERSION").to_string(),
+                runtime_commit,
+                journal_dir: Some(journal_dir),
+                git_remote,
+            },
+            config.account_profile.as_deref(),
+        )
         .await
     {
         Ok(()) => {

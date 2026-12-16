@@ -110,11 +110,7 @@ impl AccountLoginView {
                     client
                         .logout_if_unchanged(&snapshot)
                         .map(WorkerResult::SignedOut)
-                } else if matches!(
-                    client.status()?.account.state,
-                    codewhale_secrets::account::AccountSessionState::Authenticated
-                        | codewhale_secrets::account::AccountSessionState::OfflineCached
-                ) {
+                } else if !client.interactive_login_required()? {
                     if connecting_models {
                         Ok(client
                             .connect_models_with_cancel(&worker_cancelled)
@@ -140,6 +136,24 @@ impl AccountLoginView {
             });
             let _ = sender.send(result.unwrap_or(WorkerResult::Failed));
         });
+        Self::waiting(
+            profile,
+            signing_out,
+            connecting_models,
+            locale,
+            receiver,
+            cancelled,
+        )
+    }
+
+    fn waiting(
+        profile: Option<String>,
+        signing_out: bool,
+        connecting_models: bool,
+        locale: Locale,
+        receiver: Receiver<WorkerResult>,
+        cancelled: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             locale,
             signing_out,
@@ -162,6 +176,13 @@ impl AccountLoginView {
     }
 
     fn finish(&self, outcome: AccountOperationOutcome) -> ViewAction {
+        if outcome == AccountOperationOutcome::Cancelled && self.worker.is_some() {
+            self.cancelled.store(true, Ordering::Release);
+            if let Some(cancellation) = &self.cancellation {
+                cancellation.cancel();
+            }
+            return ViewAction::Redraw;
+        }
         if self.signing_out && outcome == AccountOperationOutcome::Cancelled {
             return ViewAction::Close;
         }
@@ -253,11 +274,10 @@ impl AccountLoginView {
         self.worker = Some(receiver);
         tokio::task::spawn_blocking(move || {
             let result = AccountClient::new(profile.as_deref(), None).and_then(|client| {
-                if !matches!(
-                    client.status()?.account.state,
-                    codewhale_secrets::account::AccountSessionState::Authenticated
-                        | codewhale_secrets::account::AccountSessionState::OfflineCached
-                ) {
+                if cancelled.load(Ordering::Acquire) {
+                    return Ok(WorkerResult::Cancelled);
+                }
+                if client.interactive_login_required()? {
                     if !ACCOUNT_SIGN_IN_ENABLED {
                         return Ok(WorkerResult::SignInClosed);
                     }
@@ -574,6 +594,16 @@ impl ModalView for AccountLoginView {
         match outcome {
             Some(Ok(result)) => {
                 self.worker = None;
+                if self.cancelled.load(Ordering::Acquire) {
+                    return self.finish(match result {
+                        WorkerResult::Polled(_, AccountLoginPoll::Complete { .. })
+                        | WorkerResult::SignedIn
+                        | WorkerResult::SignedOut(true) => AccountOperationOutcome::Complete,
+                        WorkerResult::SignedOut(false) => AccountOperationOutcome::LocalSignOut,
+                        WorkerResult::Failed => AccountOperationOutcome::Failed,
+                        _ => AccountOperationOutcome::Cancelled,
+                    });
+                }
                 match result {
                     WorkerResult::Started(login) => {
                         self.cancellation = Some(login.cancellation());
@@ -859,6 +889,36 @@ mod tests {
             2
         );
         assert_eq!(preferred_account_model_index(&models, None, None), 0);
+    }
+
+    #[test]
+    fn escape_waits_for_the_actual_account_worker_outcome() {
+        for (result, expected) in [
+            (WorkerResult::Cancelled, AccountOperationOutcome::Cancelled),
+            (WorkerResult::SignedIn, AccountOperationOutcome::Complete),
+            (WorkerResult::Failed, AccountOperationOutcome::Failed),
+        ] {
+            let (sender, receiver) = mpsc::channel();
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let mut view = AccountLoginView::waiting(
+                None,
+                false,
+                false,
+                Locale::En,
+                receiver,
+                cancelled.clone(),
+            );
+            assert!(matches!(
+                view.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+                ViewAction::Redraw
+            ));
+            assert!(cancelled.load(Ordering::Acquire));
+            assert!(matches!(view.tick(), ViewAction::None));
+            assert!(sender.send(result).is_ok());
+            assert!(
+                matches!(view.tick(), ViewAction::EmitAndClose(ViewEvent::AccountOperationCompleted { signing_out: false, outcome }) if outcome == expected)
+            );
+        }
     }
 
     #[test]

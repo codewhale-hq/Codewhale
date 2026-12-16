@@ -908,7 +908,7 @@ fn scoped_login_resumes_uncertain_activation_without_a_second_approval_or_logout
     );
     let recovered = FakeTransport::new(vec![
         response(201, scoped_receipt(&id, now, 300)),
-        response(200, json!({})),
+        response(200, json!({"ok":true})),
     ]);
     let client = CloudClient::new(&recovered, &secrets, "test", DEFAULT_API_BASE);
     let (bundle, enrolled) = client
@@ -1036,4 +1036,256 @@ fn scoped_renewal_preserves_enrollment_and_key_identity_after_proof_expiry() {
     let requests = transport.requests();
     assert_eq!(requests.len(), 4);
     assert!(requests.iter().all(|req| req.body == requests[0].body));
+}
+
+#[test]
+fn interactive_login_prompts_for_a_legacy_upgrade_and_recovers_staged_approval() {
+    let (secrets, _) = test_secrets();
+    let store = AccountSessionStore::new(secrets.clone(), Some("test"), DEFAULT_API_BASE);
+    let id = store.device_id().unwrap();
+    let now = chrono::Utc::now();
+    let transport = FakeTransport::new(vec![
+        response(201, scoped_receipt(&id, now, 300)),
+        response(200, json!({"ok":true})),
+    ]);
+    let client = CloudClient::new(&transport, &secrets, "test", DEFAULT_API_BASE);
+    assert!(client.interactive_login_required(false).unwrap());
+    let mut previous = scoped_bundle(now);
+    previous.session.as_mut().unwrap().id = "previous-session".into();
+    previous.refresh_token = "previous-refresh".into();
+    previous.access_token = "previous-access".into();
+    store.save(previous).unwrap();
+    let original = store.snapshot().unwrap();
+    assert!(!client.interactive_login_required(false).unwrap());
+    assert!(client.interactive_login_required(true).unwrap());
+    assert_eq!(
+        original.fingerprint(),
+        store.snapshot().unwrap().fingerprint()
+    );
+    assert!(transport.requests().is_empty());
+    store
+        .with_transaction(|transaction| transaction.stage_enrollment(&id, scoped_bundle(now)))
+        .unwrap();
+    assert!(!client.interactive_login_required(true).unwrap());
+    assert!(!client.interactive_login_required(false).unwrap());
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].path, "/api/account/device-link");
+    assert_eq!(requests[1].path, "/api/auth/logout");
+    assert_eq!(
+        store
+            .snapshot()
+            .unwrap()
+            .device_access()
+            .unwrap()
+            .unwrap()
+            .enrollment_id
+            .as_deref(),
+        Some(ENROLLMENT_ID)
+    );
+}
+
+#[test]
+fn scoped_account_switch_keeps_both_sessions_staged_until_previous_logout_is_acknowledged() {
+    let (secrets, _) = test_secrets();
+    let store = AccountSessionStore::new(secrets.clone(), Some("test"), DEFAULT_API_BASE);
+    let id = store.device_id().unwrap();
+    let now = chrono::Utc::now();
+    let mut previous = auth("old-access", "old-refresh", "different-account");
+    previous.session.as_mut().unwrap().id = "old-session".into();
+    store.save(previous).unwrap();
+    let start = serde_json::from_value(scoped_start(&id)).unwrap();
+    let transport = FakeTransport::new(vec![
+        response(200, json!(scoped_bundle(now))),
+        response(201, scoped_receipt(&id, now, 300)),
+        response(502, json!({"code":"auth_session_runtime_revoke_pending"})),
+        response(201, scoped_receipt(&id, now, 300)),
+        response(200, json!({"ok":false})),
+        response(201, scoped_receipt(&id, now, 300)),
+        response(200, json!({"ok":true,"revoked":0})),
+    ]);
+    let client = CloudClient::new(&transport, &secrets, "test", DEFAULT_API_BASE);
+    let error = client
+        .poll_device(
+            &start,
+            &store.begin_login().unwrap(),
+            Duration::from_secs(60),
+            &mut |_| {},
+        )
+        .err()
+        .unwrap();
+    assert!(device_start::activation_pending(&error));
+    let staged = store.snapshot().unwrap();
+    assert!(staged.load().is_err());
+    let (pending, original) = staged.pending_enrollment().unwrap().unwrap();
+    assert_eq!(pending.bundle.refresh_token, "approved-refresh");
+    assert_eq!(
+        original.load().unwrap().unwrap().bundle.refresh_token,
+        "old-refresh"
+    );
+    assert_eq!(transport.requests().len(), 3);
+    let resumed = CloudClient::new(&transport, &secrets, "test", DEFAULT_API_BASE);
+    assert!(resumed.interactive_login_required(true).is_err());
+    assert!(store.snapshot().unwrap().load().is_err());
+    assert!(!resumed.interactive_login_required(true).unwrap());
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 7);
+    for i in [2, 4, 6] {
+        assert_eq!(requests[i].path, "/api/auth/logout");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(requests[i].body.as_ref().unwrap())
+                .unwrap(),
+            json!({"refreshToken":"old-refresh"})
+        );
+    }
+    assert_eq!(
+        store
+            .snapshot()
+            .unwrap()
+            .device_access()
+            .unwrap()
+            .unwrap()
+            .account_id,
+        "acct-one"
+    );
+}
+
+const RUNNER_SLOT: &str = "cwc-remote-control-enrollment-v1";
+const RUNNER_ID: &str = "enrollment_80a1805c-c8e8-4a91-97cd-0fabb885bb95";
+const DEVICE_ID: &str = "53462187-c2d2-4b2f-b866-3f792871ab23";
+
+fn legacy_runner_fixture() -> serde_json::Value {
+    json!({
+        "schemaVersion":1, "controlPlaneBase":"https://api.codewhale.net/",
+        "accountRef":"acct-one", "runnerEnrollmentId":RUNNER_ID, "deviceId":"device-old",
+        "targetRef":"folder-a", "targetGrantRef":"grant-a", "runtimeVersion":"0.10.5",
+        "runtimeCommit":"a".repeat(40), "bootstrapSecret":"A".repeat(43),
+    })
+}
+
+#[test]
+fn scoped_login_migrates_runner_once_and_recovers_the_exact_receipt() {
+    let now = chrono::Utc::now();
+    let (secrets, _) = test_secrets();
+    let store = AccountSessionStore::new(secrets.clone(), None, DEFAULT_API_BASE);
+    let slot = codewhale_secrets::account::account_auth_slot("default", DEFAULT_API_BASE);
+    secrets
+        .set(
+            &slot.replace("codewhale-cloud-auth-v1-", "codewhale-device-id-v1-"),
+            DEVICE_ID,
+        )
+        .unwrap();
+    let raw = legacy_runner_fixture().to_string();
+    secrets.set(RUNNER_SLOT, &raw).unwrap();
+    let start = serde_json::from_value(scoped_start(DEVICE_ID)).unwrap();
+    let mut accepted = scoped_receipt(DEVICE_ID, now, 240);
+    let missing = accepted.clone();
+    accepted["replacedRunnerId"] = json!(RUNNER_ID);
+    let mut mismatch = accepted.clone();
+    mismatch["replacedRunnerId"] = json!("enrollment_1547c4ff-19f7-48cf-adde-54f29ac17706");
+    let transport = FakeTransport::new(vec![
+        response(201, missing.clone()),
+        response(201, mismatch.clone()),
+        response(201, accepted.clone()),
+        response(201, accepted),
+        response(201, mismatch),
+        response(201, missing),
+    ]);
+    let client = CloudClient::new(&transport, &secrets, "default", DEFAULT_API_BASE);
+    let bundle = scoped_bundle(now);
+    let error = client
+        .commit_login(&start, &store.begin_login().unwrap(), &bundle, || false)
+        .unwrap_err();
+    assert!(device_start::activation_pending(&error));
+    let pin = "716453697f67c10dba1c8a49abed492f8f1c5df3769964c7f60d0088fd81478f";
+    let saved = secrets.get(&slot).unwrap().unwrap();
+    assert!(!saved.contains(pin) && !saved.contains(&"A".repeat(43)));
+    let mut rotated = legacy_runner_fixture();
+    rotated["bootstrapSecret"] = json!("E".repeat(43));
+    secrets.set(RUNNER_SLOT, &rotated.to_string()).unwrap();
+    assert!(client.resume_enrollment().is_err());
+    assert_eq!(transport.requests().len(), 1);
+    secrets.set(RUNNER_SLOT, &raw).unwrap();
+    assert!(client.resume_enrollment().is_err());
+    assert!(
+        store
+            .snapshot()
+            .unwrap()
+            .pending_enrollment()
+            .unwrap()
+            .is_some()
+    );
+    assert!(client.resume_enrollment().unwrap().is_some());
+    let active = store.snapshot().unwrap().device_access().unwrap().unwrap();
+    assert_eq!(
+        active
+            .enrollment_receipt
+            .as_ref()
+            .unwrap()
+            .replaced_runner_id
+            .as_deref(),
+        Some(RUNNER_ID)
+    );
+    let renew = || client.scoped_model_access(&bundle, DEVICE_ID, Some(&active));
+    assert!(renew().is_ok());
+    assert!(renew().is_err());
+    assert!(renew().is_err());
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 6);
+    for (index, request) in requests.iter().enumerate() {
+        let body = request.body.as_deref().unwrap();
+        let value: serde_json::Value = serde_json::from_slice(body).unwrap();
+        assert!(!String::from_utf8_lossy(body).contains(&"A".repeat(43)));
+        if index < 3 {
+            assert!(value["legacyRunner"] == json!({"id":RUNNER_ID,"proof":pin}));
+        } else {
+            assert!(value.get("legacyRunner").is_none());
+        }
+    }
+    assert!(secrets.get(RUNNER_SLOT).unwrap().as_deref() == Some(raw.as_str()));
+}
+
+#[test]
+fn scoped_login_runner_proof_rejects_malformed_records_and_ignores_foreign_slots() {
+    let (secrets, _) = test_secrets();
+    let bundle = scoped_bundle(chrono::Utc::now());
+    let store = AccountSessionStore::new(secrets.clone(), None, DEFAULT_API_BASE);
+    let id = store.device_id().unwrap();
+    let proof = || store.legacy_runner_proof(&bundle, &id);
+    assert!(proof().unwrap().is_none());
+    secrets
+        .set(RUNNER_SLOT, &legacy_runner_fixture().to_string())
+        .unwrap();
+    for (profile, base) in [
+        ("work", DEFAULT_API_BASE),
+        ("default", "https://example.test"),
+    ] {
+        let other = AccountSessionStore::new(secrets.clone(), Some(profile), base);
+        assert!(
+            other
+                .legacy_runner_proof(&bundle, &other.device_id().unwrap())
+                .unwrap()
+                .is_none()
+        );
+    }
+    for (field, value) in [
+        ("controlPlaneBase", "https://example.test/"),
+        ("accountRef", "acct-other"),
+    ] {
+        let mut raw = legacy_runner_fixture();
+        raw[field] = json!(value);
+        secrets.set(RUNNER_SLOT, &raw.to_string()).unwrap();
+        assert!(proof().unwrap().is_none());
+    }
+    for (field, value) in [
+        ("runnerEnrollmentId", json!("enrollment_bad")),
+        ("bootstrapSecret", json!("B".repeat(43))),
+        ("bootstrapSecret", json!("A".repeat(42))),
+        ("schemaVersion", json!(2)),
+    ] {
+        let mut raw = legacy_runner_fixture();
+        raw[field] = value;
+        secrets.set(RUNNER_SLOT, &raw.to_string()).unwrap();
+        assert!(proof().is_err());
+    }
 }
