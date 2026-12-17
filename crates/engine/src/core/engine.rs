@@ -610,7 +610,7 @@ impl Default for EngineConfig {
             child_posture: None,
             allow_shell: true,
             trust_mode: false,
-            mcp_config_path: PathBuf::from("mcp.json"),
+            mcp_config_path: PathBuf::new(),
             mcp_auth_context: Default::default(),
             mcp_oauth_callback_port: None,
             mcp_oauth_callback_url: None,
@@ -9770,6 +9770,7 @@ impl Engine {
                 )))
                 .await;
         }
+        self.report_missing_mcp_config_path().await;
         pool.bind_caller_plugins(Arc::clone(&self.plugin_registry))
             .map_err(|error| ToolError::not_available(error.to_string()))?;
         if let Some((workspace, servers)) =

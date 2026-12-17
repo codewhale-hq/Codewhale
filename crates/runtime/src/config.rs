@@ -6822,9 +6822,9 @@ impl Config {
                     configured_path = %path.display(),
                     "relative mcp_config_path is not stable across launch directories; using the user-global MCP config"
                 );
-                default_mcp_config_path().unwrap_or_else(|| PathBuf::from("./mcp.json"))
+                default_mcp_config_path().unwrap_or_default()
             }
-            None => default_mcp_config_path().unwrap_or_else(|| PathBuf::from("./mcp.json")),
+            None => default_mcp_config_path().unwrap_or_default(),
         }
     }
 

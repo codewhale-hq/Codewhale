@@ -96,9 +96,11 @@ pub const MCP_CLIENT_ACCEPTED_PROTOCOL_VERSIONS: &[&str] = &[
     "2024-11-05",
 ];
 
+pub const MISSING_MCP_CONFIG_PATH: &str = "No home directory could be found for the MCP configuration. Set CODEWHALE_HOME or an absolute mcp_config_path, then restart Codewhale";
+
 fn validate_mcp_config_path(path: &Path) -> Result<()> {
     if path.as_os_str().is_empty() {
-        anyhow::bail!("MCP config path cannot be empty");
+        anyhow::bail!(MISSING_MCP_CONFIG_PATH);
     }
     if path
         .components()
@@ -107,6 +109,13 @@ fn validate_mcp_config_path(path: &Path) -> Result<()> {
         anyhow::bail!("MCP config path cannot contain '..' components");
     }
     Ok(())
+}
+
+fn validate_session_mcp_config_path(path: &Path) -> Result<()> {
+    if path.as_os_str().is_empty() {
+        return Ok(());
+    }
+    validate_mcp_config_path(path)
 }
 
 /// Refuse to write a workspace's `.codewhale/mcp.json` through a link: when
@@ -4857,7 +4866,7 @@ impl McpPool {
         plugins: Arc<codewhale_plugins::PluginRegistry>,
         auth_context: Arc<dyn AuthContext>,
     ) -> Result<Self> {
-        validate_mcp_config_path(path)?;
+        validate_session_mcp_config_path(path)?;
         if plugins.workspace() != workspace {
             anyhow::bail!("plugin registry workspace does not match MCP pool workspace");
         }
@@ -5174,7 +5183,7 @@ impl McpPool {
         workspace: &Path,
         plugins: Arc<codewhale_plugins::PluginRegistry>,
     ) -> Result<()> {
-        validate_mcp_config_path(path)?;
+        validate_session_mcp_config_path(path)?;
         if plugins.workspace() != workspace {
             anyhow::bail!("plugin registry workspace does not match MCP pool workspace");
         }
@@ -9824,7 +9833,11 @@ pub fn load_config_with_workspace_and_plugins(
     workspace: &Path,
     plugins: &codewhale_plugins::PluginRegistry,
 ) -> Result<McpConfig> {
-    let mut merged = load_config(global_path)?;
+    let mut merged = if global_path.as_os_str().is_empty() {
+        McpConfig::default()
+    } else {
+        load_config(global_path)?
+    };
     merged
         .servers
         .retain(|name, server| !is_desktop_browser_server(name, server));
