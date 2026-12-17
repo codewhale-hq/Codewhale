@@ -205,18 +205,16 @@ pub(super) fn remove_unchanged_worktree(
     // The delivery inventory sees tracked and untracked paths but not ignored
     // ones, and removal is forced. A fresh worktree holds no ignored files, so
     // any (a report, a build output) was written by the worker: keep it.
-    let pristine = Git::output(
-        &[
-            "status",
-            "--porcelain",
-            "--ignored",
-            "--untracked-files=all",
-            "-z",
-        ],
-        worktree,
-    )
-    .is_ok_and(|output| output.status.success() && output.stdout.is_empty());
-    if !pristine {
+    let pristine = Git::status_command(worktree)
+        .ok()
+        .and_then(|mut command| {
+            command
+                .args(["--porcelain", "--ignored", "--untracked-files=all", "-z"])
+                .output()
+                .ok()
+        })
+        .is_some_and(|output| output.status.success() && output.stdout.is_empty());
+    if !pristine || holds_submodule_checkout(worktree) {
         return false;
     }
     crate::install_lane_git();
@@ -227,6 +225,32 @@ pub(super) fn remove_unchanged_worktree(
         );
     }
     !worktree.exists()
+}
+
+fn holds_submodule_checkout(worktree: &Path) -> bool {
+    let Some(output) = Git::workspace_command(worktree)
+        .ok()
+        .and_then(|mut command| command.args(["ls-files", "--stage", "-z"]).output().ok())
+        .filter(|output| output.status.success())
+    else {
+        return true;
+    };
+    output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter_map(|entry| entry.strip_prefix(b"160000 "))
+        .any(|entry| {
+            let Some(tab) = entry.iter().position(|byte| *byte == b'\t') else {
+                return true;
+            };
+            let Ok(path) = std::str::from_utf8(&entry[tab + 1..]) else {
+                return true;
+            };
+            match fs::read_dir(worktree.join(path)) {
+                Ok(mut entries) => entries.next().is_some(),
+                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+            }
+        })
 }
 
 /// Remove the isolated worktree (and its new branch) of a spawn refused
@@ -1059,6 +1083,109 @@ mod tests {
                 .join("failing-wt")
                 .exists(),
             "failed worktree setup must clean up unstarted worktree"
+        );
+    }
+
+    fn git(directory: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=codewhale Tests",
+                "-c",
+                "user.email=tests@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "protocol.file.allow=always",
+            ])
+            .args(args)
+            .current_dir(directory)
+            .output()
+            .expect("git runs");
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+    }
+
+    fn repository(path: &Path) {
+        fs::create_dir_all(path).expect("repository directory");
+        git(path, &["init", "-q"]);
+        fs::write(path.join("payload.txt"), "payload\n").expect("payload");
+        git(path, &["add", "payload.txt"]);
+        git(path, &["commit", "-qm", "base"]);
+    }
+
+    fn linked_worktree(repo: &Path, name: &str) -> PathBuf {
+        create_isolated_worktree(
+            repo,
+            &SubAgentWorktreeRequest {
+                branch: Some(format!("codex/agent-{name}")),
+                path: Some(PathBuf::from(name)),
+                base_ref: None,
+            },
+            Some(name),
+            &FleetRole::Worker,
+        )
+        .expect("worktree")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finishing_an_unchanged_worktree_uses_the_shared_status_command() {
+        use std::os::unix::fs::PermissionsExt;
+        let harness = tempfile::tempdir().expect("harness");
+        let repo = harness.path().join("repo");
+        repository(&repo);
+        let seen = harness.path().join("helper-ran");
+        let helper = harness.path().join("helper.sh");
+        fs::write(
+            &helper,
+            format!("#!/bin/sh\necho ran >> '{}'\n", seen.display()),
+        )
+        .expect("helper");
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).expect("chmod");
+        let worktree = linked_worktree(&repo, "finished");
+        git(
+            &repo,
+            &["config", "core.fsmonitor", &helper.to_string_lossy()],
+        );
+        assert!(remove_unchanged_worktree(
+            &worktree,
+            Some(&std::collections::BTreeSet::new())
+        ));
+        assert!(!worktree.exists());
+        assert!(!seen.exists(), "the configured helper ran during cleanup");
+    }
+
+    #[test]
+    fn a_worktree_with_submodule_work_is_kept() {
+        let harness = tempfile::tempdir().expect("harness");
+        let library = harness.path().join("library");
+        let repo = harness.path().join("repo");
+        repository(&library);
+        repository(&repo);
+        git(
+            &repo,
+            &[
+                "submodule",
+                "add",
+                "-q",
+                &library.to_string_lossy(),
+                "vendor/library",
+            ],
+        );
+        git(&repo, &["commit", "-qm", "submodule"]);
+        let unchanged = std::collections::BTreeSet::new();
+
+        let empty = linked_worktree(&repo, "empty");
+        assert!(remove_unchanged_worktree(&empty, Some(&unchanged)));
+        assert!(!empty.exists());
+
+        let edited = linked_worktree(&repo, "edited");
+        git(&edited, &["submodule", "update", "--init", "-q"]);
+        fs::write(edited.join("vendor/library/payload.txt"), "unsaved\n").expect("edit");
+        assert!(!remove_unchanged_worktree(&edited, Some(&unchanged)));
+        assert_eq!(
+            fs::read_to_string(edited.join("vendor/library/payload.txt")).expect("kept"),
+            "unsaved\n"
         );
     }
 }
