@@ -169,20 +169,32 @@ impl Engine {
                 })
     }
 
+    fn search_provider_is_fixed(&self) -> bool {
+        self.api_config.saved_search_provider_is_outranked()
+            || self
+                .third_party_search
+                .session()
+                .pinned
+                .is_some_and(|pin| pin.session_only)
+    }
+
     pub(super) fn search_consent_card(&self, tool_id: &str, input: &Value) -> SearchConsentCard {
         let active = self
             .refreshed_third_party_search()
             .chosen()
             .map_or(self.config.search_provider, |chosen| chosen.provider);
-        let options = search_provider_options(
+        let mut options = search_provider_options(
             active,
             self.config
                 .search_api_key
                 .as_deref()
                 .filter(|_| active == self.config.search_provider),
         );
+        if self.search_provider_is_fixed() {
+            options.retain(|option| option.id == SEARCH_PROVIDER_ANY);
+        }
         let selected = self
-            .persisted_search_choice()
+            .applicable_search_choice()
             .and_then(|choice| choice.provider)
             .map(|provider| provider.as_str())
             .filter(|id| options.iter().any(|option| option.id == *id))
@@ -282,12 +294,16 @@ impl Engine {
         let ticket = crate::test_support::env_scope_ticket();
         let permit = self.third_party_search.clone();
         let native_off = self.config.search_native != Some(true);
-        let outranked = self.api_config.saved_search_provider_is_outranked();
+        let fixed = self.search_provider_is_fixed();
         let persisted = match self.api_config.loaded_config_path.clone() {
             Some(path) => tokio::task::spawn_blocking(move || {
                 #[cfg(any(test, feature = "test-support"))]
                 let _membership = crate::test_support::join_env_scope(ticket);
-                let choice = read_persisted_search_choice(&path).ok();
+                let choice = if fixed {
+                    None
+                } else {
+                    read_persisted_search_choice(&path).ok()
+                };
                 if value == SearchThirdParty::On
                     && let Some(provider) = choice.and_then(|choice| choice.provider)
                 {
@@ -296,7 +312,7 @@ impl Engine {
                             provider,
                             native_off,
                         },
-                        outranked,
+                        false,
                     );
                 }
                 let written = codewhale_runtime::config_persistence::persist_table_string_key(

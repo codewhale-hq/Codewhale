@@ -992,3 +992,54 @@ async fn a_provider_change_outside_the_card_reaches_running_agents() {
     assert_eq!(chosen.provider, SearchProvider::Bing);
     assert!(chosen.native_off);
 }
+
+#[tokio::test]
+async fn accepting_search_keeps_a_higher_priority_provider() {
+    let dir = tempdir().expect("tempdir");
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let _cleared = SEARCH_ENV.map(EnvVarGuard::remove);
+    let document = "[search]\nprovider = \"bing\"\nthird_party = \"ask\"\n";
+    for source in ["profile", "environment", "session"] {
+        let _env = (source == "environment")
+            .then(|| EnvVarGuard::set("CODEWHALE_SEARCH_PROVIDER", "firecrawl"));
+        let mut api = SearchSession::with_config(dir.path(), document).api;
+        if source == "profile" {
+            api.search.as_mut().unwrap().provider = Some(SearchProvider::Firecrawl);
+            api.search_layer_outranks_document = true;
+        }
+        let mut session = SearchSession::open(dir.path(), api);
+        if source == "session" {
+            session
+                .engine
+                .set_search_provider(SearchProvider::Firecrawl);
+        }
+        assert!(session.engine.search_consent_pending(), "{source}");
+        let card = session
+            .engine
+            .search_consent_card("call", &json!({"action":"search","query":"rust"}));
+        assert!(card.description.contains("(Firecrawl)"), "{source}");
+        let marker = &card.input[CONSENT_MARKER_KEY];
+        assert_eq!(marker["selected"], "any");
+        assert_eq!(marker["providers"].as_array().unwrap().len(), 1);
+        session
+            .engine
+            .record_search_consent(SearchThirdParty::On)
+            .await;
+        let context = session.context();
+        assert_eq!(
+            context.search_provider,
+            SearchProvider::Firecrawl,
+            "{source}"
+        );
+        assert!(
+            context.third_party_search.admits(SearchProvider::Firecrawl),
+            "{source}"
+        );
+        assert_eq!(
+            read_persisted_search_choice(&session.config_path)
+                .unwrap()
+                .provider,
+            Some(SearchProvider::Bing)
+        );
+    }
+}
