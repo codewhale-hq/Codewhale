@@ -205,6 +205,32 @@ pub fn deferred_toolbox_tools(message: &Message) -> Option<Vec<String>> {
         .collect()
 }
 
+const HARNESS_NOTICE_EVENT_PREFIX: &str = concat!(
+    "<codewhale:runtime_event kind=\"harness_notice\" visibility=\"internal\">\n",
+    "This is an internal runtime event, not user input. Continue the current task.\n",
+    "[harness] ",
+);
+pub const HIGH_CONTEXT_NOTICE_PREFIX: &str = "Context is ";
+
+pub fn harness_notice_runtime_message(notice: &str) -> Message {
+    runtime_handoff_message_with_meta(
+        format!("{HARNESS_NOTICE_EVENT_PREFIX}{notice}\n</codewhale:runtime_event>"),
+        RUNTIME_TURN_META,
+    )
+}
+
+pub fn is_high_context_notice(message: &Message) -> bool {
+    message.role == Role::User
+        && matches!(
+            message.content.first(),
+            Some(ContentBlock::Text { text, .. })
+                if text
+                    .strip_prefix(HARNESS_NOTICE_EVENT_PREFIX)
+                    .is_some_and(|notice| notice.starts_with(HIGH_CONTEXT_NOTICE_PREFIX))
+        )
+        && codewhale_models::turn_classify::is_runtime_owned_user_message(message)
+}
+
 pub fn instruction_notice_runtime_message(body: String) -> Message {
     runtime_handoff_message_with_meta(body, RUNTIME_TURN_META)
 }

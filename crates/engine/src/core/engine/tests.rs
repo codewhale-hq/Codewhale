@@ -41,6 +41,9 @@ mod profile_constitution;
 #[path = "tests/child_host.rs"]
 mod child_host;
 
+#[path = "tests/turn_wire_shape.rs"]
+mod turn_wire_shape;
+
 include!("tests/test_cases_01.rs");
 
 mod compaction;
