@@ -28,7 +28,15 @@ pub(super) fn render_tool_output_mode(
     mode: RenderMode,
     locale: Locale,
 ) -> Vec<Line<'static>> {
-    render_preserved_output_mode(output, width, line_limit, mode, Some("result"), locale)
+    render_output_preview(
+        output,
+        width,
+        line_limit,
+        mode,
+        Some("result"),
+        OutputPreview::Result,
+        locale,
+    )
 }
 
 pub(super) fn render_exec_output_mode(
@@ -39,12 +47,13 @@ pub(super) fn render_exec_output_mode(
     locale: Locale,
     labeled: bool,
 ) -> Vec<Line<'static>> {
-    render_preserved_output_mode(
+    render_output_preview(
         output,
         width,
         line_limit,
         mode,
         labeled.then_some("output"),
+        OutputPreview::Result,
         locale,
     )
 }
@@ -223,12 +232,36 @@ pub fn output_is_image(output: &str) -> bool {
     })
 }
 
-fn render_preserved_output_mode(
+#[derive(Debug, Clone, Copy)]
+struct RowLayout {
+    label_columns: usize,
+    keep_paths_intact: bool,
+}
+
+const RESULT_ROWS: RowLayout = RowLayout {
+    label_columns: FIRST_ROW_LABEL_COLUMNS,
+    keep_paths_intact: true,
+};
+
+impl RowLayout {
+    fn cache_tag(self) -> u8 {
+        (u8::from(self.keep_paths_intact) << 7) | (self.label_columns as u8 & 0x7f)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OutputPreview {
+    Result,
+    Failure { retained: bool },
+}
+
+pub(super) fn render_output_preview(
     output: &str,
     width: u16,
     line_limit: usize,
     mode: RenderMode,
     first_label: Option<&str>,
+    preview: OutputPreview,
     locale: Locale,
 ) -> Vec<Line<'static>> {
     if let Some(label) = first_label {
@@ -261,16 +294,30 @@ fn render_preserved_output_mode(
     } else {
         line_limit.clamp(1, MAX_SELECTED_ROWS)
     };
-    let content_hash = crate::tui::output_rows_cache::hash_output(output);
+    let layout = match preview {
+        OutputPreview::Result => RESULT_ROWS,
+        OutputPreview::Failure { .. } => RowLayout {
+            label_columns: first_label.map_or(0, |label| label.len() + 2),
+            keep_paths_intact: false,
+        },
+    };
+    let mut rows_key = crate::tui::output_rows_cache::hash_output(output);
+    rows_key[0] ^= layout.cache_tag();
     let projection = crate::tui::output_rows_cache::get_or_compute_rows_with_hash(
-        content_hash,
+        rows_key,
         width,
         limit,
         transcript,
-        || output_projection(output, width, limit),
+        || output_projection(output, width, limit, layout),
     );
+    let retained = preview == OutputPreview::Failure { retained: true };
     let emit_gap = |lines: &mut Vec<Line<'static>>, omitted: usize| {
-        if omitted > 0 {
+        if omitted > 0 && retained {
+            lines.push(details_affordance_line(
+                "\u{2026}",
+                Style::default().fg(palette::TEXT_MUTED),
+            ));
+        } else if omitted > 0 {
             lines.push(details_affordance_line(
                 &format!(
                     "{} · {}",
@@ -296,13 +343,18 @@ fn render_preserved_output_mode(
         );
     }
     emit_gap(&mut lines, projection.omitted_after);
-    if projection.shortened {
+    if projection.shortened || retained {
         lines.push(super::render_spillover_annotation(width, locale));
     }
     lines
 }
 
-fn output_projection(output: &str, width: u16, limit: usize) -> OutputProjection {
+fn output_projection(
+    output: &str,
+    width: u16,
+    limit: usize,
+    layout: RowLayout,
+) -> OutputProjection {
     use std::collections::{BTreeSet, BinaryHeap, VecDeque};
     let mut total = 0usize;
     let mut nonblank = 0usize;
@@ -312,7 +364,7 @@ fn output_projection(output: &str, width: u16, limit: usize) -> OutputProjection
     let mut important = BinaryHeap::with_capacity(limit + TOOL_OUTPUT_TAIL_LINES);
     let head = TOOL_OUTPUT_HEAD_LINES.min(limit / 2).max(1);
     let mut shortened = false;
-    for_each_output_row(output, width, |row, clipped| {
+    for_each_output_row(output, width, layout, |row, clipped| {
         let index = total;
         total = total.saturating_add(1);
         shortened |= clipped;
@@ -389,7 +441,7 @@ fn output_projection(output: &str, width: u16, limit: usize) -> OutputProjection
     let mut index = 0usize;
     let mut hidden = 0usize;
     let mut only = None;
-    for_each_output_row(output, width, |row, _| {
+    for_each_output_row(output, width, layout, |row, _| {
         if selected.contains(&index) {
             if hidden == 1 {
                 projection
@@ -607,11 +659,16 @@ impl PathLike {
     }
 }
 
-fn for_each_output_row(output: &str, width: u16, mut emit: impl FnMut(OutputRow, bool)) {
+fn for_each_output_row(
+    output: &str,
+    width: u16,
+    layout: RowLayout,
+    mut emit: impl FnMut(OutputRow, bool),
+) {
     use codewhale_tui_kit::ui_text::DisplayNormalizer;
     let wrap_width = width.saturating_sub(4).max(1) as usize;
     let first_width = usize::from(width)
-        .saturating_sub(UnicodeWidthStr::width(TRANSCRIPT_RAIL) + FIRST_ROW_LABEL_COLUMNS)
+        .saturating_sub(UnicodeWidthStr::width(TRANSCRIPT_RAIL) + layout.label_columns)
         .clamp(1, wrap_width);
     let mut first = true;
     let mut emitted = false;
@@ -648,7 +705,7 @@ fn for_each_output_row(output: &str, width: u16, mut emit: impl FnMut(OutputRow,
         let mut stream = OutputRowStream::new(
             if first { first_width } else { wrap_width },
             wrap_width,
-            path.finish(),
+            layout.keep_paths_intact && path.finish(),
             !styles.is_empty(),
         );
         stream.style_clipped =
@@ -716,7 +773,7 @@ fn for_each_output_row(output: &str, width: u16, mut emit: impl FnMut(OutputRow,
 #[cfg(test)]
 fn output_rows(output: &str, width: u16) -> Vec<OutputRow> {
     let mut rows = Vec::new();
-    for_each_output_row(output, width, |row, _| rows.push(row));
+    for_each_output_row(output, width, RESULT_ROWS, |row, _| rows.push(row));
     rows
 }
 
