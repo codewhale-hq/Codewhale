@@ -384,7 +384,7 @@ async fn import_into_owner(
             .and_then(|receipt| receipt.publication_id());
         session.metadata.id = operation.receipt.session_id.clone();
         session.system_prompt.clone_from(&thread.system_prompt);
-        session.keep_session_role(thread.session_role.as_ref());
+        session.session_role.clone_from(&thread.session_role);
         session.metadata.created_at = operation.created_at;
         session.metadata.updated_at = operation.created_at;
         session.metadata.runtime_store = Some(runtime.session_store_binding());
@@ -746,6 +746,7 @@ pub(super) async fn snapshot_in_runtime(
                 Some(&snapshot.mode),
             ),
         };
+        session.session_role.clone_from(&thread.session_role);
         // The read projection uses the actual thread boundary, rather than
         // fresh UUIDs and the reader's wall clock. Re-reading unchanged Engine
         // content must not fabricate a changed full-history digest.
@@ -1710,11 +1711,10 @@ async fn mutate_in_owner(
             Some(&thread.mode),
         )
     });
-    session.keep_session_role(
-        source_thread
-            .as_ref()
-            .and_then(|thread| thread.session_role.as_ref()),
-    );
+    session.session_role = match source_thread.as_ref() {
+        Some(source) => source.session_role.clone(),
+        None => session.session_role.or_else(|| thread.session_role.clone()),
+    };
     session.metadata.publication_id = publication_source.publication_id();
     session.write_receipt = Some(publication_source);
     session.metadata.id = operation.receipt.session_id.clone();

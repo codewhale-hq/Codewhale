@@ -13052,7 +13052,7 @@ impl RuntimeThreadManager {
                     Some(&forked.mode),
                 ),
             };
-            session.keep_session_role(forked.session_role.as_ref());
+            session.session_role.clone_from(&forked.session_role);
             let journal = session
                 .journal
                 .as_mut()

@@ -255,3 +255,50 @@ async fn a_thread_bound_to_a_saved_session_takes_its_role() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_fork_document_has_exactly_the_forked_threads_role() -> Result<()> {
+    let _env = crate::test_support::lock_test_env();
+    let dir = tempfile::tempdir()?;
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", dir.path());
+    let manager = test_manager(dir.path().to_path_buf())?;
+    let sessions = crate::session_manager::SessionManager::new(
+        crate::session_manager::default_sessions_dir()?,
+    )?;
+    let messages: Vec<Message> = serde_json::from_value(json!([
+        {"role":"user","content":[{"type":"text","text":"first"}]},
+        {"role":"assistant","content":[{"type":"text","text":"first answer"}]}
+    ]))?;
+    let role_of = |session_id: Option<&str>| -> Result<Option<String>> {
+        let id = session_id.context("the fork owns a document")?;
+        Ok(sessions
+            .load_session(id)?
+            .session_role
+            .map(|role| role.text))
+    };
+
+    let thread = manager
+        .create_thread(CreateThreadRequest {
+            role_text: Some("Read diffs only.".to_string()),
+            ..CreateThreadRequest::default()
+        })
+        .await?;
+    manager
+        .seed_thread_from_messages(&thread.id, &messages)
+        .await?;
+    assert_eq!(manager.get_thread(&thread.id).await?.session_id, None);
+    let fork = manager.fork_thread(&thread.id).await?;
+    assert_eq!(
+        role_of(fork.session_id.as_deref())?.as_deref(),
+        Some("Read diffs only."),
+        "a source without a document still gives the fork its role"
+    );
+
+    let mut cleared = manager.get_thread(&fork.id).await?;
+    cleared.session_role = None;
+    manager.store.save_thread(&cleared)?;
+    let plain = manager.fork_thread(&fork.id).await?;
+    assert_eq!(plain.session_role, None);
+    assert_eq!(role_of(plain.session_id.as_deref())?, None);
+    Ok(())
+}

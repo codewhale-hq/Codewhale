@@ -145,3 +145,86 @@ async fn each_conversation_sends_only_its_own_role() {
     handle.send(Op::Shutdown).await.expect("shutdown");
     task.await.expect("engine task");
 }
+
+#[tokio::test]
+async fn role_operations_reach_the_next_nested_model_call() {
+    use crate::core::engine::tests::rlm_host::{fixture_config, install_fixture_route};
+
+    const MODEL: &str = "captured-working-model";
+    let _lock = lock_test_env();
+    let tmp = tempdir().expect("tempdir");
+    let config = fixture_config(MODEL);
+    let rlm = crate::tools::rlm::RLM_TOOL_NAME;
+    let turns = ["one", "two"].into_iter().flat_map(|name| {
+        let open = format!(r#"{{"action":"open","name":"{name}","content":"context"}}"#);
+        let eval = format!(
+            r#"{{"action":"eval","name":"{name}","code":"print(llm_query('NESTED {name}'))"}}"#
+        );
+        [
+            canned::tool_call_turn(&format!("open-{name}"), rlm, &open),
+            canned::tool_call_turn(&format!("eval-{name}"), rlm, &eval),
+            canned::simple_text_turn("nested answer"),
+            canned::simple_text_turn("Done."),
+        ]
+    });
+    let mock = Arc::new(MockLlmClient::new(turns.collect()));
+    let mut engine_config = deterministic_engine_config(tmp.path());
+    engine_config.model = MODEL.to_string();
+    engine_config.session_role = Some(role("launch", "LAUNCH_ROLE"));
+    let (mut engine, handle) = Engine::new_with_model_client(engine_config, &config, mock.clone());
+    install_fixture_route(&mut engine);
+    let task = tokio::spawn(engine.run());
+    let turn = || {
+        let mut op = external_user_message_op("Use the context.", AppMode::Agent, &config);
+        if let Op::SendMessage(spec) = &mut op {
+            spec.approval_mode = ApprovalMode::Bypass;
+            spec.auto_approve = true;
+            spec.trust_mode = true;
+        }
+        op
+    };
+
+    handle
+        .send(Op::SetSessionRole {
+            role: Some(role("set", "SET_ROLE")),
+        })
+        .await
+        .expect("set role");
+    handle.send(turn()).await.expect("first turn");
+    wait_for_completed_turn(&handle).await;
+    handle
+        .send(Op::SyncSession {
+            expected: None,
+            control: crate::core::ops::SessionControlId::new(),
+            session_id: Some("another-conversation".to_string()),
+            messages: Vec::new(),
+            system_prompt: None,
+            system_prompt_override: false,
+            model: MODEL.to_string(),
+            workspace: tmp.path().to_path_buf(),
+            mode: AppMode::Agent,
+            agent_preset: None,
+            session_role: Some(role("synced", "SYNCED_ROLE")),
+        })
+        .await
+        .expect("sync");
+    handle.send(turn()).await.expect("second turn");
+    wait_for_completed_turn(&handle).await;
+    handle.send(Op::Shutdown).await.expect("shutdown");
+    task.await.expect("engine task");
+
+    let requests = mock.captured_requests();
+    for (name, expected) in [("one", "SET_ROLE"), ("two", "SYNCED_ROLE")] {
+        let nested: Vec<_> = requests
+            .iter()
+            .map(|request| serde_json::to_string(&request.messages).expect("messages"))
+            .filter(|messages| {
+                messages.contains(&format!("NESTED {name}")) && !messages.contains("tool_use")
+            })
+            .collect();
+        assert_eq!(nested.len(), 1, "one nested call for {name}");
+        for text in ["LAUNCH_ROLE", "SET_ROLE", "SYNCED_ROLE"] {
+            assert_eq!(nested[0].contains(text), text == expected, "{name}: {text}");
+        }
+    }
+}
