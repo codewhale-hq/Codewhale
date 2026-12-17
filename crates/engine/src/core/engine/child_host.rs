@@ -615,6 +615,13 @@ impl Engine {
                         if runtime.cancel_token.is_cancelled() || handle.is_cancelled() {
                             handle.cancel();
                         } else {
+                            let id: String = id;
+                            if matches!(decision, Err(crate::tools::subagent::engine::ChildApprovalUnanswered::TimedOut)) {
+                                runtime.manager.write().await.cancel_child_approval(&id);
+                                if let Some(tx) = runtime.event_tx.as_ref() {
+                                    let _ = tx.try_send(Event::ApprovalWithdrawn { id: id.clone() });
+                                }
+                            }
                             let handle = handle.clone();
                             approval_deliveries.push(Box::pin(async move {
                                 match decision {
@@ -641,7 +648,7 @@ impl Engine {
                         match &event {
                             Event::ApprovalRequired { id, tool_name, description, publication, .. } => {
                                 let (_, receiver) = runtime.manager.write().await.register_child_approval(&owner, id, tool_name, description, publication.clone())?;
-                                let key = id.clone(); approvals.push(async move { (key, receiver.await) });
+                                let key = id.clone(); approvals.push(async move { (key, crate::tools::subagent::engine::await_child_approval(receiver, crate::tools::subagent::engine::CHILD_APPROVAL_TIMEOUT).await) });
                                 if let Some(tx) = runtime.event_tx.as_ref().filter(|_| runtime.parent_can_prompt) {
                                     let sent = tokio::select! {
                                         biased;

@@ -109,7 +109,7 @@ owner = "crates/engine/src/core/engine/tool_catalog.rs"
 [[feature]]
 id = "subagents"
 name = "Sub-agents"
-summary = "Child agents have their own budgets, get file-tool hints after read-only shell refusals and report back to Whale homes."
+summary = "Child agents have their own budgets, run without interactive prompts unless granted and report back to Whale homes."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 since = "0.1.0"

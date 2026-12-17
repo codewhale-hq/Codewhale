@@ -110,6 +110,26 @@ impl ChildAccountingProjection {
     }
 }
 
+pub const CHILD_APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChildApprovalUnanswered {
+    Closed,
+    TimedOut,
+}
+
+pub async fn await_child_approval(
+    receiver: tokio::sync::oneshot::Receiver<ChildApprovalReply>,
+    timeout: Duration,
+) -> std::result::Result<ChildApprovalReply, ChildApprovalUnanswered> {
+    match tokio::time::timeout(timeout, receiver).await {
+        Ok(Ok(reply)) => Ok(reply),
+        Ok(Err(_)) => Err(ChildApprovalUnanswered::Closed),
+        Err(_) => Err(ChildApprovalUnanswered::TimedOut),
+    }
+}
+
+
 #[derive(Clone)]
 pub struct ChildAuthority {
     pub grant: codewhale_agent_contract::worker_profile::ChildGrant,
@@ -316,6 +336,13 @@ impl ChildAuthority {
         if !self.grant.desktop && is_machine_control_tool(name) {
             return Err(admission_denied(format!(
                 "[tool.family.denied] Desktop/computer-control tool `{name}` is not available to sub-agents. Run it in the parent session instead, or ask the user."
+            )));
+        }
+        if codewhale_tools::names::is_interactive_tool(name)
+            && !codewhale_tools::names::explicit_scope_names(self.grant.scope.as_deref(), name)
+        {
+            return Err(admission_denied(format!(
+                "[tool.family.denied] `{name}` waits for a person and is not available to sub-agents unless their tools list names it. Decide with the evidence you have and report open questions in your result."
             )));
         }
         if self.grant_blocks_tool(registry, name) {
@@ -813,6 +840,11 @@ impl ChildAuthority {
         let lower = name.to_ascii_lowercase();
         // Desktop / machine-control is never in a child's grant.
         if !self.grant.desktop && is_machine_control_tool(name) {
+            return true;
+        }
+        if codewhale_tools::names::is_interactive_tool(name)
+            && !codewhale_tools::names::explicit_scope_names(self.grant.scope.as_deref(), name)
+        {
             return true;
         }
         // Core's virtual search returns this child's filtered catalog; it is
@@ -2286,6 +2318,13 @@ pub async fn drive_child_actor(
                     // queued Allow; do not stall its join on another inbox send.
                     handle.cancel();
                 } else {
+                    let id: String = id;
+                    if matches!(decision, Err(ChildApprovalUnanswered::TimedOut)) {
+                        runtime.manager.write().await.cancel_child_approval(&id);
+                        if let Some(tx) = runtime.event_tx.as_ref() {
+                            let _ = tx.try_send(Event::ApprovalWithdrawn { id: id.clone() });
+                        }
+                    }
                     let handle = handle.clone();
                     approval_deliveries.push(Box::pin(async move {
                         match decision {
@@ -2306,7 +2345,7 @@ pub async fn drive_child_actor(
                 match &event {
                     Event::ApprovalRequired { id, tool_name, description, publication, .. } => {
                         let (_, answer) = runtime.manager.write().await.register_child_approval(&agent_id, id, tool_name, description, publication.clone())?;
-                        let key = id.clone(); approvals.push(async move { (key, answer.await) });
+                        let key = id.clone(); approvals.push(async move { (key, await_child_approval(answer, CHILD_APPROVAL_TIMEOUT).await) });
                         record_agent_progress(&runtime, &agent_id, AgentProgressEventMeta::new(AgentWorkerStatus::WaitingForUser)
                             .with_tool(tool_name.clone()).with_approval_id(id.clone()), description.clone());
                         if let Some(tx) = runtime.event_tx.as_ref().filter(|_| runtime.parent_can_prompt) {
