@@ -2436,6 +2436,8 @@
   "McpLoginCancelled": "S'ha cancel·lat l'inici de sessió OAuth del servidor MCP '{server}'.",
   "McpLoginHandshakeTimeout": "La descoberta o el registre OAuth ha esgotat el temps d'espera; torna a iniciar sessió.",
   "McpLoginServerNotFound": "No s'ha trobat el servidor MCP '{server}'.",
+  "McpAccountConnected": "MCP server '{server}' is connected as {account}.",
+  "McpAccountSignedOut": "MCP server '{server}' is signed out; stored credentials were cleared. Run {command} to sign in again.",
   "McpDiagnosisUnobserved": "No s'ha observat l'estat de connexió del servidor MCP '{server}' en aquesta sessió. Executa {command} per inspeccionar el conjunt actiu.",
   "McpDiagnosisSummary": "Servidor MCP '{server}' — última observació: {state}; transport {transport}; {tools} eines, {resources} recursos, {prompts} indicacions.",
   "McpDiagnosisLastError": "Últim error: {error}.",

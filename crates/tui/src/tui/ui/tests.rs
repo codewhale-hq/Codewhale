@@ -57,9 +57,9 @@ use std::time::{Duration, Instant};
 use crate::tui::selection::{SelectionAutoscroll, TranscriptSelectionPoint};
 use codewhale_models::Role;
 use tempfile::TempDir;
-
 mod conversation_mode;
 mod conversation_undo;
+mod mcp_account_switch;
 mod model_picker_actions;
 mod plan_handoff;
 mod runtime_store_binding;
@@ -95,7 +95,6 @@ fn failed_engine_channel_settles_classifier_batch_once() {
         }],
         dropped_records: 1,
     };
-
     for _ in 0..2 {
         drop(super::dispatch::UnacceptedDispatchUsage {
             scope: codewhale_engine::cost_status::scope_token(),
@@ -3401,7 +3400,7 @@ async fn mcp_retry_reports_connected_and_needs_login_outcomes() {
 
 #[tokio::test]
 async fn mcp_login_stalled_discovery_is_cancellable_and_repeat_clicks_keep_one_owner() {
-    use crate::tui::app::{McpLoginProgress, McpUiAction};
+    use crate::tui::{app::McpUiAction, ui::mcp_account::McpLoginProgress};
     use tokio::io::AsyncReadExt;
 
     let _env = crate::test_support::lock_test_env();
@@ -3513,7 +3512,7 @@ async fn mcp_login_stalled_discovery_is_cancellable_and_repeat_clicks_keep_one_o
 
 #[test]
 fn mcp_login_progress_preserves_cancel_until_finish_and_ignores_cancelled_mailbox() {
-    use crate::tui::app::{McpLoginProgress, PendingMcpLogin};
+    use crate::tui::{app::PendingMcpLogin, ui::mcp_account::McpLoginProgress};
 
     let mut app = create_test_app();
     let progress = Arc::new(Mutex::new(Some(McpLoginProgress::AuthorizationUrl(
@@ -3524,6 +3523,7 @@ fn mcp_login_progress_preserves_cancel_until_finish_and_ignores_cancelled_mailbo
         server: "fixture".to_string(),
         cancel: token.clone(),
         progress: Arc::clone(&progress),
+        cleared: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     });
     poll_mcp_login(&mut app);
     assert!(app.mcp_login.is_some());

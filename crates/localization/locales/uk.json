@@ -2436,6 +2436,8 @@
   "McpLoginCancelled": "Вхід OAuth на MCP-сервер '{server}' скасовано.",
   "McpLoginHandshakeTimeout": "Час виявлення або реєстрації OAuth вичерпано; повторіть вхід.",
   "McpLoginServerNotFound": "MCP-сервер '{server}' не знайдено.",
+  "McpAccountConnected": "MCP server '{server}' is connected as {account}.",
+  "McpAccountSignedOut": "MCP server '{server}' is signed out; stored credentials were cleared. Run {command} to sign in again.",
   "McpDiagnosisUnobserved": "У цьому сеансі стан підключення MCP-сервера '{server}' ще не спостерігався. Виконайте {command} для перевірки активного пулу.",
   "McpDiagnosisSummary": "MCP-сервер '{server}' — останнє спостереження: {state}; транспорт {transport}; інструментів: {tools}, ресурсів: {resources}, підказок: {prompts}.",
   "McpDiagnosisLastError": "Остання помилка: {error}.",

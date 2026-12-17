@@ -2436,6 +2436,8 @@
   "McpLoginCancelled": "MCP サーバー「{server}」の OAuth ログインを中止しました。",
   "McpLoginHandshakeTimeout": "OAuth の検出または登録がタイムアウトしました。ログインを再試行してください。",
   "McpLoginServerNotFound": "MCP サーバー「{server}」が見つかりません。",
+  "McpAccountConnected": "MCP server '{server}' is connected as {account}.",
+  "McpAccountSignedOut": "MCP server '{server}' is signed out; stored credentials were cleared. Run {command} to sign in again.",
   "McpDiagnosisUnobserved": "このセッションでは MCP サーバー「{server}」の接続状態を確認していません。現在のプールの確認には {command} を実行してください。",
   "McpDiagnosisSummary": "MCP サーバー「{server}」— 最後に確認した状態: {state}; 通信方式 {transport}; ツール {tools}、リソース {resources}、プロンプト {prompts}。",
   "McpDiagnosisLastError": "前回のエラー: {error}。",

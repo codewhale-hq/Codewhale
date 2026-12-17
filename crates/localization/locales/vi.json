@@ -2436,6 +2436,8 @@
   "McpLoginCancelled": "Đã hủy đăng nhập OAuth cho máy chủ MCP '{server}'.",
   "McpLoginHandshakeTimeout": "Quá thời gian khám phá hoặc đăng ký OAuth; hãy đăng nhập lại.",
   "McpLoginServerNotFound": "Không tìm thấy máy chủ MCP '{server}'.",
+  "McpAccountConnected": "MCP server '{server}' is connected as {account}.",
+  "McpAccountSignedOut": "MCP server '{server}' is signed out; stored credentials were cleared. Run {command} to sign in again.",
   "McpDiagnosisUnobserved": "Chưa ghi nhận trạng thái kết nối của máy chủ MCP '{server}' trong phiên này. Chạy {command} để kiểm tra nhóm kết nối đang hoạt động.",
   "McpDiagnosisSummary": "Máy chủ MCP '{server}' — ghi nhận gần nhất: {state}; giao thức {transport}; {tools} công cụ, {resources} tài nguyên, {prompts} lời nhắc.",
   "McpDiagnosisLastError": "Lỗi gần nhất: {error}.",

@@ -977,11 +977,16 @@ pub(crate) mod feedback_host;
 use approval_routing::*;
 mod event_loop;
 mod handlers;
+pub(crate) mod mcp_account;
 mod preference_reset;
 
 pub(crate) use apply::*;
 pub(crate) use event_loop::*;
 pub(crate) use handlers::*;
+pub(crate) use mcp_account::{
+    handle_mcp_login_key, poll_mcp_login, report_mcp_login, start_mcp_account_switch,
+    start_mcp_login,
+};
 // The crate-wide glob would otherwise narrow this to `pub(crate)`; `tui/mod.rs`
 // re-exports it as the binary's entry point.
 pub use event_loop::run_tui;

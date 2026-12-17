@@ -2436,6 +2436,8 @@
   "McpLoginCancelled": "MCP 서버 '{server}'의 OAuth 로그인을 취소했습니다.",
   "McpLoginHandshakeTimeout": "OAuth 검색 또는 등록 시간이 초과되었습니다. 로그인을 다시 시도하세요.",
   "McpLoginServerNotFound": "MCP 서버 '{server}'를 찾을 수 없습니다.",
+  "McpAccountConnected": "MCP server '{server}' is connected as {account}.",
+  "McpAccountSignedOut": "MCP server '{server}' is signed out; stored credentials were cleared. Run {command} to sign in again.",
   "McpDiagnosisUnobserved": "이 세션에서 MCP 서버 '{server}'의 연결 상태를 확인한 적이 없습니다. 현재 연결 풀을 확인하려면 {command} 명령을 실행하세요.",
   "McpDiagnosisSummary": "MCP 서버 '{server}' — 마지막 확인: {state}; 전송 방식 {transport}; 도구 {tools}개, 리소스 {resources}개, 프롬프트 {prompts}개.",
   "McpDiagnosisLastError": "마지막 오류: {error}.",

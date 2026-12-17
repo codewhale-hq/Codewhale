@@ -2615,6 +2615,21 @@ This persisted project decision is separate from a thread’s `trust_mode` / Ful
   characters). `last_error` is omitted when the server is ready or connecting,
   when its configuration changed since the failure, and when its reviewed
   plugin authority no longer holds.
+- `GET /v1/apps/mcp/servers` rows and `GET /v1/apps/mcp/servers/{name}`
+  report `oauth_supported`, a display-only `oauth_account` object with a
+  non-secret `label` and optional `workspace` when the provider exposes them,
+  and `auth_state` (`awaiting_browser`, `connected`, `signed_out` or `failed`)
+  when known. Tokens are never returned.
+- `POST /v1/apps/mcp/servers/{name}/auth` accepts `{"command": "start" |
+  "status" | "cancel", "intent"?: "reconnect" | "switch_account"}`. `start`
+  clears the stored grant, revokes it at the provider when supported, and
+  returns `state`, `authorization_url`, the chosen `prompt` and
+  `previous_grant_cleared`. Only one flow runs per server; a new start cancels
+  the previous one and stale callbacks are rejected. `cancel` never persists a
+  partial grant and reports `signed_out`, `idle` or `connected` with
+  `had_grant`.
+- `POST /v1/apps/mcp/servers/{name}/logout` removes the stored OAuth grant and
+  returns `signed_out` with `had_grant`.
 - `GET /v1/apps/mcp/servers/{name}` reports `desktop_bearer` for a Desktop
   token binding and `desktop_bearer_active` for a matching grant on this
   workspace's enabled global server. Replacing or clearing the grant retires

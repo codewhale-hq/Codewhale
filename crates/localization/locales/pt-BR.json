@@ -2436,6 +2436,8 @@
   "McpLoginCancelled": "O login OAuth do servidor MCP '{server}' foi cancelado.",
   "McpLoginHandshakeTimeout": "A descoberta ou o registro OAuth excedeu o tempo limite; tente entrar novamente.",
   "McpLoginServerNotFound": "O servidor MCP '{server}' não foi encontrado.",
+  "McpAccountConnected": "MCP server '{server}' is connected as {account}.",
+  "McpAccountSignedOut": "MCP server '{server}' is signed out; stored credentials were cleared. Run {command} to sign in again.",
   "McpDiagnosisUnobserved": "O servidor MCP '{server}' não tem estado de conexão observado nesta sessão. Execute {command} para inspecionar o pool ativo.",
   "McpDiagnosisSummary": "Servidor MCP '{server}' — última observação: {state}; transporte {transport}; {tools} ferramentas, {resources} recursos, {prompts} prompts.",
   "McpDiagnosisLastError": "Último erro: {error}.",

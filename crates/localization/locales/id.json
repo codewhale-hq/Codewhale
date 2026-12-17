@@ -2436,6 +2436,8 @@
   "McpLoginCancelled": "Login OAuth untuk server MCP '{server}' dibatalkan.",
   "McpLoginHandshakeTimeout": "Penemuan atau pendaftaran OAuth kehabisan waktu; coba login lagi.",
   "McpLoginServerNotFound": "Server MCP '{server}' tidak ditemukan.",
+  "McpAccountConnected": "MCP server '{server}' is connected as {account}.",
+  "McpAccountSignedOut": "MCP server '{server}' is signed out; stored credentials were cleared. Run {command} to sign in again.",
   "McpDiagnosisUnobserved": "Status koneksi server MCP '{server}' belum teramati dalam sesi ini. Jalankan {command} untuk memeriksa kumpulan koneksi aktif.",
   "McpDiagnosisSummary": "Server MCP '{server}' — terakhir teramati: {state}; transportasi {transport}; {tools} alat, {resources} sumber daya, {prompts} prompt.",
   "McpDiagnosisLastError": "Kesalahan terakhir: {error}.",

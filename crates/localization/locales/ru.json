@@ -2436,6 +2436,8 @@
   "McpLoginCancelled": "Вход OAuth на MCP-сервер '{server}' отменён.",
   "McpLoginHandshakeTimeout": "Истекло время обнаружения или регистрации OAuth; повторите вход.",
   "McpLoginServerNotFound": "MCP-сервер '{server}' не найден.",
+  "McpAccountConnected": "MCP server '{server}' is connected as {account}.",
+  "McpAccountSignedOut": "MCP server '{server}' is signed out; stored credentials were cleared. Run {command} to sign in again.",
   "McpDiagnosisUnobserved": "В этом сеансе состояние подключения MCP-сервера '{server}' ещё не наблюдалось. Выполните {command} для проверки активного пула.",
   "McpDiagnosisSummary": "MCP-сервер '{server}' — последнее наблюдение: {state}; транспорт {transport}; инструментов: {tools}, ресурсов: {resources}, подсказок: {prompts}.",
   "McpDiagnosisLastError": "Последняя ошибка: {error}.",

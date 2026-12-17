@@ -62,6 +62,7 @@ mod init;
 mod status;
 mod types;
 
+pub(crate) use crate::tui::ui::mcp_account::PendingMcpLogin;
 pub use composer::ComposerHistorySearch;
 pub(crate) use composer::{InputHistoryDraft, char_count};
 #[cfg(test)]
@@ -110,19 +111,6 @@ fn account_sign_in_marker(profile: Option<&str>) -> String {
 
 // === Types ===
 
-/// One login owns one mailbox. A cancelled task can only write its abandoned
-/// mailbox, so a late result cannot complete or clear a later login.
-pub(crate) struct PendingMcpLogin {
-    pub server: String,
-    pub cancel: tokio_util::sync::CancellationToken,
-    pub progress: std::sync::Arc<std::sync::Mutex<Option<McpLoginProgress>>>,
-}
-
-pub(crate) enum McpLoginProgress {
-    AuthorizationUrl(String),
-    Finished(Result<(), String>),
-}
-
 /// One `/mcp retry <name>` in flight. The retry runs as an engine op from a
 /// background task, so a running turn queues it in the engine mailbox instead
 /// of parking the UI loop (#6159) or asking the person to press it again; the
@@ -135,12 +123,6 @@ pub(crate) struct PendingMcpRetry {
     pub result: std::sync::Arc<
         std::sync::Mutex<Option<Result<codewhale_engine::core::ops::McpManagerUpdate, String>>>,
     >,
-}
-
-impl Drop for PendingMcpLogin {
-    fn drop(&mut self) {
-        self.cancel.cancel();
-    }
 }
 
 /// Lifecycle identity retained until the matching `TurnComplete` arrives.

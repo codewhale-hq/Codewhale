@@ -135,6 +135,7 @@ mod jobs;
 pub mod listener;
 mod lsp;
 use mcp_tools::list_mcp_tools;
+mod mcp_auth;
 mod mcp_import;
 mod mcp_tools;
 mod members;
@@ -309,6 +310,7 @@ pub struct RuntimeApiState {
     /// apply is refused, takes back its own save before the next one starts.
     provider_switches: Arc<tokio::sync::Mutex<()>>,
     provider_connect: secrets::ProviderConnect,
+    mcp_auth: Arc<mcp_auth::McpAuthRegistry>,
     #[cfg(test)]
     compat_stream_test_hook: Option<tokio::sync::mpsc::UnboundedSender<CompatStreamTestPoint>>,
     #[cfg(test)]
@@ -1864,6 +1866,9 @@ struct McpServerEntry {
     enabled_tools: Vec<String>,
     disabled_tools: Vec<String>,
     always_allow_tools: Vec<String>,
+    oauth_supported: bool,
+    oauth_account: Option<codewhale_engine::mcp::oauth::McpOAuthAccount>,
+    auth_state: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2024,6 +2029,9 @@ struct McpServerDetail {
     oauth_resource: Option<String>,
     /// Live connection state from the in-memory pool (if the pool is active).
     connected: bool,
+    oauth_supported: bool,
+    oauth_account: Option<codewhale_engine::mcp::oauth::McpOAuthAccount>,
+    auth_state: Option<String>,
 }
 
 impl McpServerDetail {
@@ -2066,6 +2074,9 @@ impl McpServerDetail {
             scopes: cfg.scopes.clone(),
             oauth_resource: cfg.oauth_resource.clone(),
             connected,
+            oauth_supported: codewhale_engine::mcp::oauth::server_supports_oauth_login(cfg),
+            oauth_account: None,
+            auth_state: None,
         }
     }
 }
@@ -2691,6 +2702,7 @@ pub async fn run_http_server(
         git_writes: Arc::new(tokio::sync::Mutex::new(())),
         provider_switches: Arc::new(tokio::sync::Mutex::new(())),
         provider_connect: Default::default(),
+        mcp_auth: Default::default(),
         #[cfg(test)]
         compat_stream_test_hook: None,
         #[cfg(test)]
@@ -3735,6 +3747,14 @@ pub fn build_router(state: RuntimeApiState) -> Router {
         .route(
             "/v1/apps/mcp/servers/{name}/reconnect",
             post(reconnect_mcp_server),
+        )
+        .route(
+            "/v1/apps/mcp/servers/{name}/auth",
+            post(mcp_auth::mcp_server_auth),
+        )
+        .route(
+            "/v1/apps/mcp/servers/{name}/logout",
+            post(mcp_auth::logout_mcp_server),
         )
         .route(
             "/v1/apps/mcp/servers/{name}/resources/read",
@@ -9735,7 +9755,7 @@ async fn list_mcp_servers(
             .as_ref()
             .filter(|pool| pool.server_matches_snapshot(&config, name));
         let origin = origins.get(name).copied().unwrap_or("unknown");
-        servers.push(McpServerEntry {
+        let mut entry = McpServerEntry {
             name: name.clone(),
             origin,
             writable: origin == "global",
@@ -9753,14 +9773,19 @@ async fn list_mcp_servers(
             enabled_tools: server_cfg.enabled_tools.clone(),
             disabled_tools: server_cfg.disabled_tools.clone(),
             always_allow_tools: server_cfg.always_allow_tools.clone(),
-        });
+            oauth_supported: codewhale_engine::mcp::oauth::server_supports_oauth_login(server_cfg),
+            oauth_account: None,
+            auth_state: None,
+        };
+        mcp_auth::apply_entry(&state, name, server_cfg, &mut entry).await;
+        servers.push(entry);
     }
     let runtime_servers = state.workspace_scope.dynamic_servers.read().clone();
     for (name, server_cfg) in &runtime_servers {
         if servers.iter().any(|entry| entry.name == *name) {
             continue;
         }
-        servers.push(McpServerEntry {
+        let mut entry = McpServerEntry {
             name: name.clone(),
             origin: "runtime",
             writable: false,
@@ -9779,7 +9804,12 @@ async fn list_mcp_servers(
             enabled_tools: server_cfg.enabled_tools.clone(),
             disabled_tools: server_cfg.disabled_tools.clone(),
             always_allow_tools: server_cfg.always_allow_tools.clone(),
-        });
+            oauth_supported: codewhale_engine::mcp::oauth::server_supports_oauth_login(server_cfg),
+            oauth_account: None,
+            auth_state: None,
+        };
+        mcp_auth::apply_entry(&state, name, server_cfg, &mut entry).await;
+        servers.push(entry);
     }
     servers.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(Json(McpServersResponse { servers, revision }))
@@ -9832,6 +9862,7 @@ async fn get_mcp_server(
     detail.auth_required = pool
         .as_ref()
         .is_some_and(|pool| pool.server_needs_auth(&name));
+    mcp_auth::apply_detail(&state, &name, server_cfg, &mut detail).await;
     Ok(Json(detail))
 }
 
@@ -18458,6 +18489,7 @@ base_url = "http://127.0.0.1:9/v1"
             git_writes: Arc::new(tokio::sync::Mutex::new(())),
             provider_switches: Arc::new(tokio::sync::Mutex::new(())),
             provider_connect: Default::default(),
+            mcp_auth: Default::default(),
             compat_stream_test_hook: None,
             #[cfg(test)]
             automation_admission_test_hook: Default::default(),
