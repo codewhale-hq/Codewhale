@@ -234,10 +234,21 @@ impl Engine {
         self.config.search_third_party = Some(value);
         #[cfg(any(test, feature = "test-support"))]
         let ticket = crate::test_support::env_scope_ticket();
+        let permit = self.third_party_search.clone();
+        let native_off = self.config.search_native != Some(true);
         let persisted = match self.api_config.loaded_config_path.clone() {
             Some(path) => tokio::task::spawn_blocking(move || {
                 #[cfg(any(test, feature = "test-support"))]
                 let _membership = crate::test_support::join_env_scope(ticket);
+                let choice = read_persisted_search_choice(&path).ok();
+                if value == SearchThirdParty::On
+                    && let Some(provider) = choice.and_then(|choice| choice.provider)
+                {
+                    permit.choose(Some(ChosenSearch {
+                        provider,
+                        native_off,
+                    }));
+                }
                 let written = codewhale_runtime::config_persistence::persist_table_string_key(
                     Some(&path),
                     "search",
@@ -245,7 +256,7 @@ impl Engine {
                     value.as_str(),
                 )
                 .map(|_| ());
-                (written, read_persisted_search_choice(&path).ok())
+                (written, choice)
             })
             .await
             .ok(),
@@ -272,10 +283,6 @@ impl Engine {
             && let Some(provider) = pinned
         {
             self.config.pin_search_provider(provider);
-            self.third_party_search.choose(Some(ChosenSearch {
-                provider,
-                native_off: self.config.search_native == Some(false),
-            }));
         }
         self.third_party_search.set(match value {
             SearchThirdParty::On => ThirdPartySearch::Allowed,

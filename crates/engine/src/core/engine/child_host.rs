@@ -96,7 +96,12 @@ impl Engine {
         config.goal_objective = None;
         config.goal_status = GoalStatus::Paused;
         config.tools = api_config.tools.clone();
+        config.search_native = api_config.search_native().or_else(|| {
+            let chosen = authority.runtime.context.third_party_search.chosen()?;
+            chosen.native_off.then_some(false)
+        });
         config.exec_policy_engine = api_config.exec_policy_engine.clone();
+        let third_party_search = authority.runtime.context.third_party_search.for_child();
         let (mut engine, handle) = Self::new_admitted(
             config,
             api_config,
@@ -106,6 +111,7 @@ impl Engine {
                 attachment,
             })),
         );
+        engine.third_party_search = third_party_search;
         engine
             .child_host
             .as_mut()

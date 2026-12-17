@@ -5569,14 +5569,12 @@ impl Engine {
                         Op::SetSearchProvider { provider } => {
                             self.config.pin_search_provider(provider);
                             self.config.search_consent_implied = true;
-                            if self.third_party_search.chosen().is_some() {
-                                self.third_party_search.choose(Some(
-                                    crate::tools::web::consent::ChosenSearch {
-                                        provider,
-                                        native_off: self.config.search_native == Some(false),
-                                    },
-                                ));
-                            }
+                            self.third_party_search.choose(Some(
+                                crate::tools::web::consent::ChosenSearch {
+                                    provider,
+                                    native_off: self.config.search_native == Some(false),
+                                },
+                            ));
                         }
                         Op::Shutdown => {
                             break;

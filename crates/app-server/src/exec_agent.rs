@@ -901,7 +901,7 @@ pub async fn run_exec_agent(
         user_input_responder: false,
         goal_max_steps: None,
         tools: if fleet_authority_active {
-            None
+            execution_config.fleet_worker_tools()
         } else {
             execution_config.tools.clone()
         },

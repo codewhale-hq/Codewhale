@@ -79,6 +79,22 @@ fn fixture(
     (engine, handle, authority, route)
 }
 
+fn admitted_child(workspace: &Path, api: &Config, authority: Arc<ChildAuthority>) -> Engine {
+    Engine::new_child_admitted(
+        EngineConfig {
+            workspace: workspace.into(),
+            model: DEFAULT_TEXT_MODEL.into(),
+            ..Default::default()
+        },
+        api,
+        authority,
+        SystemPrompt::Text("captured child role".into()),
+        None,
+    )
+    .unwrap()
+    .0
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn child_constructor_reuses_captured_manager_services_namespace_and_live_authority() {
     let dir = tempdir().unwrap();
@@ -3271,4 +3287,180 @@ async fn a_background_parent_turn_does_not_lift_the_hold_on_its_children() {
         ThirdPartySearch::Allowed,
         "a session unattended from the start still searches"
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn child_engine_inherits_the_native_search_setting() {
+    let dir = tempdir().unwrap();
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let (_engine, _handle, authority, mut route) = fixture(dir.path(), None);
+    route.capabilities.server_side_web_search = codewhale_config::route::CapabilityState::Supported;
+    let policy = TurnAuthority::from_effective_fields(
+        AppMode::Agent,
+        true,
+        false,
+        false,
+        ApprovalMode::Suggest,
+    );
+    let native_search_available = |native: Option<bool>| {
+        let mut api = route.api_config.as_ref().clone();
+        api.search = Some(codewhale_runtime::config::SearchConfig {
+            native,
+            ..Default::default()
+        });
+        admitted_child(dir.path(), &api, authority.clone())
+            .build_tool_context_for_turn(&policy, &route)
+            .provider_native_search
+            .is_some()
+    };
+    assert!(native_search_available(Some(true)));
+    assert!(!native_search_available(Some(false)));
+
+    authority.runtime.context.third_party_search.choose(Some(
+        crate::tools::web::consent::ChosenSearch {
+            provider: codewhale_runtime::config::SearchProvider::DuckDuckGo,
+            native_off: true,
+        },
+    ));
+    assert!(
+        !native_search_available(None),
+        "a search choice made in the parent session reaches later children"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_search_choice_reaches_children_and_grandchildren() {
+    use crate::tools::spec::ToolSpec as _;
+    use crate::tools::web::consent::{ChosenSearch, with_chosen_search};
+    use codewhale_net::network_policy::{DecisionToml, NetworkPolicy, NetworkPolicyDecider};
+    use codewhale_runtime::config::{SearchProvider, SearchThirdParty};
+
+    let dir = tempdir().unwrap();
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let _cleared = [
+        "CODEWHALE_SEARCH_PROVIDER",
+        "CODEWHALE_SEARCH_API_KEY",
+        "TAVILY_API_KEY",
+        "FIRECRAWL_API_KEY",
+    ]
+    .map(EnvVarGuard::remove);
+    let config_path = dir.path().join("config.toml");
+    fs::write(&config_path, "").unwrap();
+    let mut api = Config::default().with_legacy_root(Some("child-local-fixture".into()), None);
+    api.loaded_config_path = Some(config_path.clone());
+    let (mut parent, _parent_handle) = Engine::new(
+        EngineConfig {
+            workspace: dir.path().into(),
+            session_id: Some("origin-session".into()),
+            snapshots_enabled: false,
+            memory_enabled: false,
+            search_provider: SearchProvider::Firecrawl,
+            search_consent_implied: false,
+            network_policy: Some(NetworkPolicyDecider::new(
+                NetworkPolicy {
+                    default: DecisionToml::Deny,
+                    audit: false,
+                    ..NetworkPolicy::default()
+                },
+                None,
+            )),
+            ..Default::default()
+        },
+        &api,
+    );
+    parent.turn_owner_present = true;
+    parent.turn_run_origin = RunOrigin::Interactive;
+    let route = TurnRouteContext {
+        provider: ProviderKind::Deepseek,
+        model: DEFAULT_TEXT_MODEL.into(),
+        capabilities: codewhale_config::route::RouteCapabilities {
+            server_side_web_search: codewhale_config::route::CapabilityState::Supported,
+            ..Default::default()
+        },
+        limits: None,
+        client: parent.codewhale_client.clone(),
+        api_config: Box::new(api.clone()),
+        locale_tag: parent.config.locale_tag.clone(),
+        role_models: HashMap::new(),
+        auto_model: false,
+        reasoning_effort: None,
+        reasoning_effort_auto: false,
+    };
+    let policy = TurnAuthority::from_effective_fields(
+        AppMode::Agent,
+        true,
+        false,
+        false,
+        ApprovalMode::Suggest,
+    );
+    let started_before_the_choice = parent.build_tool_context_for_turn(&policy, &route);
+    assert_eq!(
+        started_before_the_choice.search_provider,
+        SearchProvider::Firecrawl
+    );
+
+    codewhale_runtime::config_persistence::persist_table_string_key(
+        Some(&config_path),
+        "search",
+        "provider",
+        SearchProvider::Bing.as_str(),
+    )
+    .unwrap();
+    parent.record_search_consent(SearchThirdParty::On).await;
+
+    let runtime = SubAgentRuntime::new(
+        parent.codewhale_client.clone().unwrap(),
+        DEFAULT_TEXT_MODEL.into(),
+        started_before_the_choice,
+        true,
+        None,
+        parent.subagent_manager.clone(),
+    )
+    .with_api_config(api.clone())
+    .with_approval_receipt_store(parent.approval_receipt_store.clone());
+    let capture = |runtime, id: &str| {
+        ChildAuthority::capture(runtime, FleetRole::Worker, id.into(), id.into(), None)
+    };
+    let child = admitted_child(dir.path(), &api, capture(runtime, "child"));
+    let child_context = child.build_tool_context_for_turn(&policy, &route);
+    let (completion, _completions) = tokio::sync::mpsc::channel(1);
+    let nested = child.child_host.as_ref().unwrap().authority.nested_runtime(
+        child_context.clone(),
+        completion,
+        SubAgentForkContext {
+            messages: Vec::new(),
+            structured_state_block: None,
+            work_source: None,
+        },
+    );
+    let grandchild = admitted_child(dir.path(), &api, capture(nested, "grandchild"));
+    let grandchild_context = grandchild.build_tool_context_for_turn(&policy, &route);
+
+    for (who, context) in [
+        ("child", &child_context),
+        ("grandchild", &grandchild_context),
+    ] {
+        let chosen = with_chosen_search(context).unwrap_or_else(|| panic!("{who} lost the choice"));
+        assert_eq!(chosen.search_provider, SearchProvider::Bing, "{who}");
+        assert!(chosen.provider_native_search.is_none(), "{who}");
+        let error = crate::tools::web_search::WebSearchTool
+            .execute(json!({"query": "rust let chains"}), context)
+            .await
+            .expect_err("the fixture denies every network request")
+            .to_string();
+        assert!(error.contains("bing.com"), "{who}: {error}");
+        assert!(!error.contains("firecrawl"), "{who}: {error}");
+    }
+
+    parent.third_party_search.choose(Some(ChosenSearch {
+        provider: SearchProvider::DuckDuckGo,
+        native_off: true,
+    }));
+    for context in [&child_context, &grandchild_context] {
+        assert_eq!(
+            with_chosen_search(context).unwrap().search_provider,
+            SearchProvider::DuckDuckGo,
+            "agents already running follow a later choice"
+        );
+    }
 }
