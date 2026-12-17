@@ -394,6 +394,23 @@ fn interrupt_hint_stands_down_while_the_workbar_owns_esc() {
     assert!(!names_esc(&mut app));
 }
 
+#[test]
+fn busy_footer_teaches_one_available_action_at_a_time() {
+    let mut app = session_app();
+    app.is_loading = true;
+    app.subagent_cache.push(completed_subagent("agent-a"));
+    let arrows = crate::tui::agent_focus::footer_agent_hints(&app);
+    let first = tideline_footer_from_app(&mut app, 160).hint.unwrap().0;
+    assert!(first.contains("Esc") && !first.contains(&arrows), "{first}");
+    set_uses(&mut app, ESC_INTERRUPT, 2);
+    assert_eq!(
+        tideline_footer_from_app(&mut app, 160).hint.unwrap().0,
+        arrows
+    );
+    app.input = "draft".into();
+    assert!(tideline_footer_from_app(&mut app, 160).hint.is_none());
+}
+
 fn completed_subagent(id: &str) -> codewhale_engine::tools::subagent::SubAgentResult {
     codewhale_engine::tools::subagent::SubAgentResult {
         usage: None,

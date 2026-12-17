@@ -3,21 +3,60 @@ import type { DocsFirstTimeDict } from "../types";
 export const docsFirstTime: DocsFirstTimeDict = {
   metaTitle: "第一次使用 Codewhale · Codewhale 文档",
   metaDescription:
-    "打开终端、安装 Codewhale、选择它工作的文件夹、连接模型并完成第一个任务，不需要任何终端经验。",
+    "下载桌面应用或安装终端应用、选择 Codewhale 工作的文件夹、连接模型并完成第一个任务，不需要任何终端经验。",
   bodyClassName: "text-ink-soft leading-[1.9] tracking-wide",
   title: "第一次使用 Codewhale",
   lede:
-    "这一页带你从第一次打开终端开始，一直到用 Codewhale 完成一个小任务。它还会说明应该从哪个文件夹启动，因为这个文件夹决定了 Codewhale 能修改什么。",
+    "这一页带你从下载桌面应用或第一次打开终端开始，一直到用 Codewhale 完成一个小任务。它还会说明应该从哪个文件夹启动，因为这个文件夹决定了 Codewhale 能修改什么。",
   sections: [
     {
       id: "what-you-need",
       title: "确认你需要准备什么",
       blocks: [
         {
-          p: "你需要一台 Mac、一台 Windows x64 电脑或一台 Linux 电脑，安装时还需要联网。要得到回答，你还需要一个模型：来自 DeepSeek 等托管提供商的 API 密钥，或者用 Ollama 在你自己电脑上运行的模型。",
+          p: "桌面应用需要一台装有 macOS 13 或更高版本的 Mac，或一台 Linux x64 电脑。终端应用可以在 Mac、Windows x64 电脑或 Linux 电脑上运行。无论用哪一个，你都需要一个项目文件夹；要得到回答，还需要一个模型：模型提供商的 API 密钥，或在你电脑上运行的 Ollama。",
         },
         {
-          p: "Codewhale 免费，也不需要账号。托管提供商会按你的用量直接向你收费；你自己运行的模型不需要密钥。",
+          p: "桌面应用和终端应用都不需要账号。托管提供商会按你的用量直接向你收费；你自己运行的模型不需要密钥。",
+        },
+        {
+          note: "Codewhale Desktop 没有 Windows 版下载。在 Windows 上，请安装终端应用。",
+        },
+      ],
+    },
+    {
+      id: "desktop-app",
+      title: "从桌面应用开始",
+      blocks: [
+        {
+          p: "从[安装页面](/install#desktop)下载 macOS 或 Linux 版桌面应用。它自带一份智能体，因此不需要终端应用。",
+        },
+        {
+          steps: [
+            "打开 Codewhale，选择你要工作的文件夹。",
+            "Codewhale 询问能否使用这个文件夹中的文件时，如果这是你了解的文件夹，请选择 Trust folder。",
+            "选择一个模型提供商并用它的 API 密钥连接，或者在你的电脑上运行着 Ollama 时选择 Ollama。",
+            "在消息框中输入任务。模型名称旁边的 Permissions 决定智能体无需询问就能做什么：Ask、Accept Edits、Plan、Auto-Review 或 Full Access。",
+            "Codewhale 请求运行命令时，选择 Allow 或 Deny。",
+          ],
+        },
+        {
+          p: "Codewhale 修改文件后，在 Review 面板中打开这次改动，可以暂存、丢弃或提交它。",
+        },
+        {
+          note: "桌面应用不会在你的终端里添加 `codewhale` 命令。如需该命令，请按下文安装终端应用。",
+        },
+      ],
+    },
+    {
+      id: "terminal-app",
+      title: "从终端应用开始",
+      blocks: [
+        {
+          p: "在 Windows 上，或者你更想输入命令时，请使用终端应用。它可以在 Mac、Windows x64 电脑或 Linux 电脑上运行，安装时需要联网。",
+        },
+        {
+          p: "终端应用是免费的。下面几节带你从打开终端一直到停止、撤回和退出。",
         },
       ],
     },
@@ -118,7 +157,7 @@ export const docsFirstTime: DocsFirstTimeDict = {
     },
     {
       id: "connect",
-      title: "启动 Codewhale 并连接模型",
+      title: "在终端中启动 Codewhale 并连接模型",
       blocks: [
         { code: "codewhale", lang: "终端" },
         {
@@ -134,7 +173,7 @@ export const docsFirstTime: DocsFirstTimeDict = {
     },
     {
       id: "first-task",
-      title: "交给它第一个任务",
+      title: "在终端中交给它第一个任务",
       blocks: [
         {
           p: "用平常的话写下你想做的事，然后按回车键。安全的第一个任务不修改任何东西，例如：`说明这个文件夹里有什么，以及每个文件的用途。不要修改任何内容。`",
@@ -149,7 +188,7 @@ export const docsFirstTime: DocsFirstTimeDict = {
     },
     {
       id: "stop-undo-quit",
-      title: "停止、撤回和退出",
+      title: "在终端中停止、撤回和退出",
       blocks: [
         {
           codeTerms: true,
@@ -169,7 +208,7 @@ export const docsFirstTime: DocsFirstTimeDict = {
       title: "获取帮助",
       blocks: [
         {
-          p: "在 Codewhale 中输入 `/help` 可以列出它的命令。你也可以[在 Codewhale Discord 中提问](https://discord.gg/37gfS3ksug)，或阅读[出现问题时怎么办](/docs/troubleshooting)。",
+          p: "在终端应用中输入 `/help` 可以列出它的命令。你也可以[在 Codewhale Discord 中提问](https://discord.gg/37gfS3ksug)，或阅读[出现问题时怎么办](/docs/troubleshooting)。",
         },
       ],
     },
@@ -193,4 +232,39 @@ export const docsFirstTime: DocsFirstTimeDict = {
   ],
   sourceNote:
     "来源文档：docs/GUIDE.md、docs/INSTALL.md、docs/MODES.md、docs/SANDBOX.md、docs/KEYBINDINGS.md · 修改时请同步更新 docs-map.ts。",
+};
+
+const TERMINAL_ONLY_TITLES: Record<string, string> = {
+  connect: "启动 Codewhale 并连接模型",
+  "first-task": "交给它第一个任务",
+  "stop-undo-quit": "停止、撤回和退出",
+};
+
+export const docsFirstTimeTerminal: DocsFirstTimeDict = {
+  ...docsFirstTime,
+  metaDescription:
+    "打开终端、安装 Codewhale、选择它工作的文件夹、连接模型并完成第一个任务，不需要任何终端经验。",
+  lede:
+    "这一页带你从第一次打开终端开始，一直到用 Codewhale 完成一个小任务。它还会说明应该从哪个文件夹启动，因为这个文件夹决定了 Codewhale 能修改什么。",
+  sections: [
+    {
+      id: "what-you-need",
+      title: "确认你需要准备什么",
+      blocks: [
+        {
+          p: "你需要一台 Mac、一台 Windows x64 电脑或一台 Linux 电脑，安装时还需要联网。要得到回答，你还需要一个模型：来自 DeepSeek 等托管提供商的 API 密钥，或者用 Ollama 在你自己电脑上运行的模型。",
+        },
+        {
+          p: "Codewhale 免费，也不需要账号。托管提供商会按你的用量直接向你收费；你自己运行的模型不需要密钥。",
+        },
+      ],
+    },
+    ...docsFirstTime.sections
+      .filter((section) => !["what-you-need", "desktop-app", "terminal-app"].includes(section.id))
+      .map((section) =>
+        section.id === "help"
+          ? { ...section, blocks: [{ p: "在 Codewhale 中输入 `/help` 可以列出它的命令。你也可以[在 Codewhale Discord 中提问](https://discord.gg/37gfS3ksug)，或阅读[出现问题时怎么办](/docs/troubleshooting)。" }] }
+          : { ...section, title: TERMINAL_ONLY_TITLES[section.id] ?? section.title },
+      ),
+  ],
 };

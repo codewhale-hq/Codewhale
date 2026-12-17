@@ -12,7 +12,7 @@
 
 相关文档各自负责其专门领域，不再重复说明模型解析规则：
 
-- [提供商路由](./PROVIDERS.md)——各提供商的凭据、base URL、线协议方言与推理强度映射。
+- [提供商路由](./PROVIDERS.md)——各提供商的凭据、base URL、线协议方言与思考强度映射。
 - [目录刷新](./CATALOG_REFRESH.md)——运行时 Models.dev 刷新、缓存分层与离线种子重新生成命令。
 - [签名云端事实（Signed cloud facts）](../CLOUD_FACTS.md)——Ed25519 信封格式、固定密钥角色、回滚下限与公共中继传输。
 - [配置说明](./CONFIGURATION.md)——`config.toml` 配置键、环境变量优先级与按路由覆盖 `context_window`。

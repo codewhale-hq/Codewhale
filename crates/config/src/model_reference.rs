@@ -188,12 +188,7 @@ impl ModelReferenceCard {
         let symbol = currency_symbol(&pricing.currency);
         let render = |value: Option<f64>| match value {
             Some(rate) => {
-                let rounded = format!("{rate:.2}");
-                if rounded.parse::<f64>().ok() == Some(rate) {
-                    format!("{symbol}{rounded}")
-                } else {
-                    format!("{symbol}{rate}")
-                }
+                format!("{symbol}{}", display_token_rate(rate))
             }
             None => "?".to_string(),
         };
@@ -204,6 +199,18 @@ impl ModelReferenceCard {
             render(pricing.output_per_million),
         )
     }
+}
+
+fn display_token_rate(rate: f64) -> String {
+    if rate != 0.0 && (rate.abs() < 0.000001 || rate.abs() >= 1_000_000.0) {
+        return format!("{rate:.5e}");
+    }
+    let mut text = format!("{rate:.8}");
+    let minimum = text.find('.').unwrap_or(text.len()) + 3;
+    while text.ends_with('0') && text.len() > minimum {
+        text.pop();
+    }
+    text
 }
 
 /// A browsable, read-only factual reference database of model offerings.
@@ -332,6 +339,17 @@ fn currency_suffix(currency: &Currency) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn token_prices_drop_binary_noise_without_turning_small_rates_into_zero() {
+        assert_eq!(display_token_rate(0.1 + 0.2), "0.30");
+        assert_eq!(display_token_rate(0.004), "0.004");
+        assert_eq!(display_token_rate(0.0), "0.00");
+        assert_eq!(
+            display_token_rate(0.000000001).parse::<f64>().unwrap(),
+            0.000000001
+        );
+    }
     use crate::models_dev::{ModelsDevCost, ModelsDevLimit};
 
     fn offering(provider: &str, wire: &str) -> CatalogOffering {

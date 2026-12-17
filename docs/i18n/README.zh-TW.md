@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:6e4e4480960f -->
+<!-- source: README.md sha256:b8cec4430b6b -->
 <div align="center">
 
 <picture>
@@ -6,7 +6,9 @@
   <img src="../../brand/wordmark.svg" alt="Codewhale" width="320">
 </picture>
 
-**開源 Rust 終端機程式設計代理。支援任何模型、多代理編隊、作業系統沙盒與可驗證收據。**
+**Codewhale 是以 Rust 撰寫的開源程式設計代理，可在桌面應用程式或終端機中使用。它支援任何模型，能將一項任務分給多個代理協作完成，而代理的每一行程式碼都開放給你閱讀。**
+
+可下載適用於 macOS（Apple silicon 或 Intel）或 Linux x64 的[桌面應用程式](https://codewhale.net/install#desktop)，或以下列指令在 macOS 或 Linux 上安裝終端機應用程式（Windows 請使用 winget，參見[安裝](#安裝)）：
 
 ```bash
 curl -fsSL https://codewhale.net/install.sh | sh
@@ -26,13 +28,19 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 <sub>本翻譯為機器草稿，尚未經母語者審校。</sub>
 
-<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="Codewhale v0.10.4 在終端機中以本機 Ollama (qwen3:4b) 完成真實任務後的畫面：它編輯了 ls.py，在執行 python3 -m unittest -v test_ls.py 前等待核准，2 項測試全部通過並回報結果。">
+<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="Codewhale v0.10.5 在終端機中以 StepFun (step-5) 完成真實任務後的畫面：它編輯了 ls.py，在執行 python3 -m unittest -v test_ls.py 前等待核准，2 項測試全部通過並回報結果。">
 
-<sub>在已發布的 Codewhale v0.10.4 (48669ad108fa) 上使用本機 Ollama (qwen3:4b) 以 Accept Edits 模式執行的真實工作階段。</sub>
+<sub>在已發布的 Codewhale v0.10.5 (fbfb04730783) 上使用 StepFun 的 step-5 以 Accept Edits 模式執行的真實工作階段。</sub>
 
 </div>
 
 ## 安裝
+
+### 桌面應用程式
+
+Codewhale Desktop 在 macOS（Apple silicon 或 Intel）上以經過簽署與公證的磁碟映像檔提供，在 Linux x64 上以 apt 套件或 AppImage 提供。請從 [codewhale.net/install](https://codewhale.net/install#desktop) 下載。它內含自己的引擎，因此不需要終端機應用程式，也不會在終端機中新增 `codewhale` 指令。Codewhale Desktop 沒有 Windows 版下載。在 Windows 上，請安裝終端機應用程式。
+
+### 終端機應用程式
 
 上方安裝腳本會在 macOS 與 Linux 上將經過校驗碼驗證的 `codewhale` 及其短別名 `codew` 安裝至 `~/.local/bin`。若終端機顯示 `command not found`，請將 `~/.local/bin` 加入 `PATH`（[詳情](../INSTALL.md#put-it-on-your-path)）。執行 `codewhale update` 可原地升級。
 
@@ -45,6 +53,10 @@ cargo install codewhale-cli --locked                              # builds from 
 預編譯執行檔涵蓋 Linux、macOS 與 Windows（x64 與 arm64）。Scoop、Nix、Linux Homebrew、Android/Termux（預覽版）與手動下載方式請見 [docs/INSTALL.md](../INSTALL.md)，容器映像請見 [docs/DOCKER.md](../DOCKER.md)。每台機器請僅使用一種安裝方式，避免 `PATH` 上出現彼此遮蔽的執行檔。
 
 ## 快速開始
+
+在桌面應用程式中，選擇要工作的資料夾；當 Codewhale 詢問能否使用該資料夾中的檔案時，選擇 Trust folder；以 API 金鑰連接一個模型供應商，或在本機執行 Ollama 時選擇 Ollama；接著在訊息框中輸入任務（[詳細步驟](../INSTALL.md#desktop-app-first-run)）。
+
+在終端機中：
 
 1. 先提交或暫存目前修改，接著在 git 儲存庫根目錄執行 `codewhale`。
 2. 執行 `/provider`（或按 `F3`）選擇模型供應商、貼上 API 金鑰並挑選模型。預設為 DeepSeek；若未設定金鑰且本機 Ollama 伺服器有回應，Codewhale 會在你送出第一則訊息時提供其模型。

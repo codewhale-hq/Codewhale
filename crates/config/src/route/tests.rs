@@ -497,7 +497,11 @@ fn resolver_routes_only_official_deepseek_flash_over_responses() {
 fn resolver_sources_deepseek_files_api_only_on_exact_official_flash_routes() {
     let resolver = RouteResolver::new();
 
-    for model in ["deepseek-flash", "deepseek-v4-flash"] {
+    for model in [
+        "deepseek-flash",
+        "deepseek-v4-flash",
+        "deepseek-v4-flash-vision-exp",
+    ] {
         let route = resolver
             .resolve(&req(Some(ProviderKind::Deepseek), Some(model)))
             .expect("official Flash route resolves");
@@ -508,11 +512,7 @@ fn resolver_sources_deepseek_files_api_only_on_exact_official_flash_routes() {
         );
     }
 
-    for model in [
-        "deepseek-v4-pro",
-        "deepseek-v4-flash-vision-exp",
-        "deepseek-v5-future",
-    ] {
+    for model in ["deepseek-v4-pro", "deepseek-v5-future"] {
         let route = resolver
             .resolve(&req(Some(ProviderKind::Deepseek), Some(model)))
             .expect("direct DeepSeek route resolves");
@@ -1329,7 +1329,7 @@ fn default_resolver_yields_real_facts_from_bundled_catalog() {
     let glm51 = r
         .resolve(&req(Some(ProviderKind::Zai), Some("glm-5.1")))
         .expect("Z.ai glm-5.1 should resolve from the bundled catalog");
-    assert_eq!(glm51.limits().context_tokens, Some(200_000));
+    assert_eq!(glm51.limits().context_tokens, Some(202_752));
     assert!(matches!(
         glm51.pricing(),
         Some(super::candidate::PricingSku::Token { .. })
@@ -2429,4 +2429,77 @@ fn https_endpoint_has_no_warning() {
         "https must not warn, got {:?}",
         out.validation().messages
     );
+}
+
+#[test]
+fn literal_auto_sends_the_provider_auto_verbatim() {
+    let r = RouteResolver::new();
+    let request = req_with_base(
+        ProviderKind::Custom,
+        "Auto",
+        "https://relay.example.test/v1",
+    );
+
+    let sentinel = r.resolve(&request).expect("auto sentinel resolves");
+    assert_ne!(
+        sentinel.wire_model_id().as_str(),
+        "Auto",
+        "without literal_auto the provider's own Auto must stay the local sentinel"
+    );
+
+    let literal = r
+        .resolve_with_literal_auto(&request, true)
+        .expect("literal auto resolves");
+    assert_eq!(literal.wire_model_id().as_str(), "Auto");
+}
+
+#[test]
+fn deepseek_flash_1214_uses_official_rolling_id_only() {
+    for (provider, protocol) in [
+        (ProviderKind::Deepseek, RequestProtocol::Responses),
+        (
+            ProviderKind::DeepseekAnthropic,
+            RequestProtocol::AnthropicMessages,
+        ),
+    ] {
+        for selector in [
+            "DeepSeek-V4.1-Flash-1214",
+            "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+            "deepseek/deepseek-v4.1-flash-1214",
+        ] {
+            let resolved = RouteResolver::new()
+                .resolve(&req(Some(provider), Some(selector)))
+                .unwrap();
+            assert_eq!(resolved.wire_model_id().as_str(), "deepseek-flash");
+            assert_eq!(resolved.protocol(), protocol);
+            assert_eq!(
+                resolved.capabilities().image_input,
+                CapabilityState::Supported
+            );
+        }
+    }
+    for provider in [ProviderKind::Openrouter, ProviderKind::OpencodeGo] {
+        assert_eq!(
+            crate::descriptors::provider_model_alias(provider, "deepseek-v4.1-flash-1214"),
+            None
+        );
+    }
+}
+
+#[test]
+fn deepseek_flash_1214_openrouter_keeps_exact_version_and_gateway_limits() {
+    let id = "deepseek/deepseek-v4.1-flash-1214";
+    let route = RouteResolver::new()
+        .resolve(&req(Some(ProviderKind::Openrouter), Some(id)))
+        .expect("OpenRouter lists Flash 1214");
+    assert_eq!(route.provider_kind(), ProviderKind::Openrouter);
+    assert_eq!(route.wire_model_id().as_str(), id);
+    assert_eq!(route.protocol(), RequestProtocol::ChatCompletions);
+    assert_eq!(
+        route.capabilities().native_tool_calls,
+        CapabilityState::Supported
+    );
+    assert_eq!(route.capabilities().image_input, CapabilityState::Supported);
+    assert_eq!(route.limits().context_tokens, Some(1_048_576));
+    assert_eq!(route.limits().output_tokens, Some(393_216));
 }

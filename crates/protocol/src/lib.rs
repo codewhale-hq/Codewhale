@@ -1171,6 +1171,18 @@ pub enum EventFrame {
 }
 
 pub mod request;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ToolExecutionRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook_input: Option<serde_json::Value>,
+    pub resolved_name: Option<String>,
+    pub native_user_input: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<event_msg::UserInputRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<Vec<UserInputAnswerEvent>>,
+}
 pub mod role;
 pub mod setup;
 

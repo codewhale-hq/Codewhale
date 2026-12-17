@@ -1742,12 +1742,16 @@ mod tests {
             ("gemini-4-neon", 1_048_576, 65_536),
             ("gpt-6.2-astra", 1_050_000, 128_000),
             ("gpt-6.2-sol", 1_050_000, 128_000),
+            ("gpt-6.3-astra", 1_050_000, 128_000),
             ("muse-ember-1.0", 1_048_576, 524_288),
+            ("meta/muse-ember-1.1:free", 1_048_576, 524_288),
         ] {
             assert_eq!(context_window_for_model(model), Some(context), "{model}");
             assert_eq!(max_output_tokens_for_model(model), Some(output), "{model}");
             assert!(model_supports_reasoning(model), "{model}");
         }
         assert!(!model_can_disable_thinking("gemini-4-neon"));
+        assert!(model_is_openai_reasoning_family("gpt-6.3-astra"));
+        assert!(is_openai_gpt_56_api_model("gpt-6.3-astra"));
     }
 }

@@ -219,16 +219,8 @@ pub(crate) async fn cycle_permission_posture(
     }
 }
 
-/// Open the one canonical provider setup surface for onboarding. Fresh
-/// onboarding opens on the full provider catalog, hosted providers included
-/// (#5563). Local runtimes are always listed, as not checked until one answers
-/// the startup probe; during onboarding, `L` filters to them only after a local
-/// runtime is detected. Missing-key
-/// recovery instead focuses the already-configured route so an exact Kimi
-/// Code K3 configuration can expose its plan route before a secret is entered.
-/// Either way the picker opens on the navigable list (#4763): onboarding never
-/// drops a user straight into a key/OAuth prompt for a route they were not
-/// shown.
+/// Fresh onboarding offers account and local setup. Missing-key recovery
+/// focuses the already-configured route in the full provider catalog.
 pub(crate) async fn open_model_connection_setup(
     app: &mut App,
     config: &Config,
@@ -671,24 +663,29 @@ pub(crate) fn update_backtrack_overlay_selection(app: &mut App, selected_idx: us
 
 pub(crate) fn backtrack_api_cut_index(app: &App, depth: usize) -> Option<usize> {
     let selected = find_user_cell_index_from_tail(app, depth)?;
-    let HistoryCell::User { content: target } = &app.history[selected] else {
-        return None;
+    let prompt_at = |index: usize| match &app.history[index] {
+        HistoryCell::User { content } => Some(
+            app.submit_rewrites_by_cell
+                .get(&index)
+                .unwrap_or(content)
+                .as_str(),
+        ),
+        _ => None,
     };
-    let same_prompt =
-        |cell: &HistoryCell| matches!(cell, HistoryCell::User { content } if content == target);
-    let earlier = app.history[..selected]
-        .iter()
-        .filter(|cell| same_prompt(cell))
+    let target = prompt_at(selected)?;
+    let earlier = (0..selected)
+        .filter(|index| prompt_at(*index) == Some(target))
         .count();
-    let later = app.history[selected + 1..]
-        .iter()
-        .filter(|cell| same_prompt(cell))
+    let later = (selected + 1..app.history.len())
+        .filter(|index| prompt_at(*index) == Some(target))
         .count();
     let mut recorded = app.api_messages.iter().enumerate().filter(|(_, message)| {
         !matches!(
             codewhale_models::turn_classify::classify_user_turn_prompt(message),
             codewhale_models::turn_classify::UserTurnPromptKind::NotPrompt
-        ) && history_cells_from_message(message).iter().any(same_prompt)
+        ) && history_cells_from_message(message)
+            .iter()
+            .any(|cell| matches!(cell, HistoryCell::User { content } if content == target))
     });
     let (cut, _) = recorded.nth(earlier)?;
     (recorded.count() == later).then_some(cut)

@@ -15,15 +15,19 @@ pub const PLUGIN_ROUTE_DISPATCH_DEADLINE: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginRouteRequest {
+    pub model: Option<String>,
     pub method: String,
     pub path: String,
     pub query: Option<String>,
+    pub session_id: Option<String>,
+    pub workspace: Option<String>,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginRouteResponse {
+    stop: Option<(codewhale_config::OwnerRef, String, std::path::PathBuf, bool)>,
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
@@ -52,7 +56,8 @@ pub async fn dispatch_plugin_route(
     if request.body.len() > MAX_PLUGIN_ROUTE_REQUEST_BYTES {
         return Err(PluginRouteError::RequestTooLarge);
     }
-    let (host, owner) = super::manager()
+    let manager = super::manager();
+    let (host, owner) = manager
         .shared
         .live_host_for_plugin_authority(authority)
         .await
@@ -64,10 +69,44 @@ pub async fn dispatch_plugin_route(
     };
     let body_base64 = (!request.body.is_empty()).then(|| BASE64_STANDARD.encode(&request.body));
     let plugin_id = owner.plugin_id.clone();
+    let teams = codewhale_plugins::builtin::is_bundled_agent_teams_id(
+        authority.plugin_id.as_str(),
+        &authority.plugin_name,
+    );
+    let team_active_members = request
+        .session_id
+        .as_deref()
+        .filter(|_| teams && request.method == "GET" && path == "/plugins/dsh-agent-teams/state")
+        .map(|id| {
+            manager
+                .shared
+                .core_calls
+                .running_team_members(&owner, &authority.workspace, id)
+        })
+        .unwrap_or_default();
+    let stop = if request.method == "POST"
+        && teams
+        && (path == "/plugins/dsh-agent-teams/halt"
+            || (path == "/plugins/dsh-agent-teams/plan"
+                && serde_json::from_slice::<serde_json::Value>(&request.body)
+                    .ok()
+                    .is_some_and(|body| body["action"] == "discard")))
+    {
+        request
+            .session_id
+            .clone()
+            .map(|id| (owner.clone(), id, path.ends_with("/halt")))
+    } else {
+        None
+    };
     let params = PluginRouteDispatchParams {
+        model: request.model,
+        team_active_members,
         owner,
         method: request.method,
         path,
+        session_id: request.session_id,
+        workspace: request.workspace,
         query: request.query.filter(|q| !q.is_empty()),
         headers: request
             .headers
@@ -118,8 +157,64 @@ pub async fn dispatch_plugin_route(
         .map(|h| (h.name, h.value))
         .collect();
     Ok(PluginRouteResponse {
+        stop: stop
+            .filter(|_| (200..300).contains(&result.status))
+            .map(|(owner, captain, retain)| (owner, captain, authority.workspace.clone(), retain)),
         status: result.status,
         headers,
         body,
     })
+}
+
+pub struct TeamStopHandle {
+    owner: codewhale_config::OwnerRef,
+    captain: String,
+    workspace: std::path::PathBuf,
+    retain: bool,
+    snapshot: super::core_call::TeamStopSnapshot,
+}
+
+impl PluginRouteResponse {
+    pub fn begin_team_stop(&mut self) -> Option<TeamStopHandle> {
+        let (owner, captain, workspace, retain) = self.stop.take()?;
+        let snapshot = super::manager()
+            .shared
+            .core_calls
+            .begin_team_stop(&owner, &workspace, &captain, retain);
+        Some(TeamStopHandle {
+            owner,
+            captain,
+            workspace,
+            retain,
+            snapshot,
+        })
+    }
+
+    pub async fn finish_team_stop(
+        &mut self,
+        handle: Option<TeamStopHandle>,
+    ) -> Result<(), PluginRouteError> {
+        if let Some(handle) = handle {
+            super::manager()
+                .shared
+                .core_calls
+                .finish_team_stop(
+                    &handle.owner,
+                    &handle.workspace,
+                    &handle.captain,
+                    handle.retain,
+                    Some(handle.snapshot),
+                )
+                .await
+                .map_err(PluginRouteError::ExecutionFailed)?;
+        } else if let Some((owner, captain, workspace, retain)) = self.stop.take() {
+            super::manager()
+                .shared
+                .core_calls
+                .finish_team_stop(&owner, &workspace, &captain, retain, None)
+                .await
+                .map_err(PluginRouteError::ExecutionFailed)?;
+        }
+        Ok(())
+    }
 }

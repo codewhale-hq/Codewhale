@@ -1789,6 +1789,7 @@ mod tests {
                     id: model.id,
                     display_name: model.display_name,
                     context_window: model.context_window,
+                    image_input: model.image_input,
                     reasoning: model.reasoning,
                     efforts: model.efforts,
                 },

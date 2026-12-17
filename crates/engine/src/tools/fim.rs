@@ -123,7 +123,12 @@ impl ToolSpec for FimEditTool {
         let path = required_str(&input, "path")?;
         let prefix_anchor = required_str(&input, "prefix_anchor")?;
         let suffix_anchor = required_str(&input, "suffix_anchor")?;
-        let max_tokens = optional_u64(&input, "max_tokens", 1024)?;
+        let max_tokens = u32::try_from(optional_u64(&input, "max_tokens", 1024)?)
+            .ok()
+            .filter(|value| *value > 0)
+            .ok_or_else(|| {
+                ToolError::invalid_input("max_tokens must be a positive 32-bit integer")
+            })?;
 
         let plan =
             crate::tools::file::resolve_read_open_plan(context, path, "fim_edit", false, false)
@@ -201,7 +206,7 @@ impl ToolSpec for FimEditTool {
         // 6. Call FIM API
         let generated_text = match self.client.as_ref() {
             Some(client) => client
-                .fim_completion(&self.model, &fim_prompt, &fim_suffix, max_tokens as u32)
+                .fim_completion(&self.model, &fim_prompt, &fim_suffix, max_tokens)
                 .await
                 .map_err(|e| {
                     ToolError::execution_failed(FimError::ApiFailed(e.to_string()).to_string())
@@ -294,6 +299,15 @@ mod tests {
             .await
             .expect_err("expected the fim_edit call to fail")
             .to_string()
+    }
+
+    #[tokio::test]
+    async fn fim_edit_rejects_overflow_before_reading_a_file() {
+        let (_root, ctx) = workspace_with("");
+        for maximum in [0, u64::MAX] {
+            let err = execution_error(serde_json::json!({"path":"absent","prefix_anchor":"a","suffix_anchor":"b","max_tokens":maximum}), &ctx).await;
+            assert!(err.contains("max_tokens"), "{err}");
+        }
     }
 
     #[tokio::test]

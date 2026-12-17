@@ -366,20 +366,7 @@ pub(crate) fn apply_message_submit_outcome(
     match outcome {
         codewhale_engine::hooks::MessageSubmitOutcome::Unchanged { .. } => Ok(()),
         codewhale_engine::hooks::MessageSubmitOutcome::Replaced { text, .. } => {
-            // A queued message was already echoed with its pre-hook text.
-            // Retarget that one cell so dispatch reuses it instead of adding a
-            // second User cell beside the stale echo (U02-03).
-            if message.history_echoed
-                && let Some(idx) =
-                    crate::tui::ui::dispatch::echoed_user_turn_cell(app, &message.display)
-            {
-                app.history[idx] = HistoryCell::User {
-                    content: text.clone(),
-                };
-                app.bump_history_cell(idx);
-            }
-            message.display = text;
-            message.owner_input = false;
+            message.apply_submit_rewrite(text);
             Ok(())
         }
         codewhale_engine::hooks::MessageSubmitOutcome::Blocked { reason } => Err(reason),
@@ -864,7 +851,8 @@ pub(crate) async fn apply_model_picker_choice(
     }
     let target_provider = target_identity.provider;
     let target_key = target_identity.key.to_string();
-    let model_is_auto = model.trim().eq_ignore_ascii_case("auto");
+    let model_is_auto =
+        !config.literal_auto_for(&target_identity) && model.trim().eq_ignore_ascii_case("auto");
     let preserve_auto_effort =
         app.reasoning_effort_preference.is_some() || effort != previous_effort;
     if app.admitted_provider_identity().ok() != Some(&target_identity) {
@@ -1489,9 +1477,13 @@ pub(super) async fn apply_conversation_undo(
             "the session save failed: {:?}",
             report.failures
         );
-        publish_saved_work_projection(app, &projection)
+        if publish_saved_work_projection(app, &projection)
             .await
-            .map_err(anyhow::Error::msg)?;
+            .map_err(anyhow::Error::msg)?
+            .is_pending()
+        {
+            app.surface_work_projection_pending();
+        }
         Ok::<(), anyhow::Error>(())
     }
     .await;
@@ -2943,6 +2935,9 @@ async fn apply_command_result_inner(
                 if app.view_stack.top_kind() != Some(ModalKind::ModelPicker) {
                     app.clear_input();
                     app.paste_burst.clear_after_explicit_paste();
+                    let progress = format!("{}…", app.tr(MessageId::PickerActionModels));
+                    app.push_status_toast(progress, StatusToastLevel::Info, Some(900));
+                    draw_app_frame_inner(terminal, app, config, FrameRepaint::Diff)?;
                     crate::tui::external_agent::start_external_agent_discovery(app);
                     app.view_stack
                         .push(crate::tui::model_picker::ModelPickerView::new(app, config));
@@ -3155,6 +3150,26 @@ async fn apply_command_result_inner(
                     app.tr(MessageId::FleetCoordinationDisabled).into_owned(),
                     StatusToastLevel::Info,
                 );
+            }
+            AppAction::FleetHistory(query) => {
+                start_fleet_review(
+                    app,
+                    engine_handle,
+                    crate::fleet_results::Request::History(query),
+                );
+            }
+            AppAction::ReviewFleetMission(query) => {
+                start_fleet_review(
+                    app,
+                    engine_handle,
+                    crate::fleet_results::Request::Mission(query),
+                );
+            }
+            AppAction::ReopenFleetPreview => {
+                launch_fleet_preview(app, engine_handle, None);
+            }
+            AppAction::BuildFleetPreview(run_id) => {
+                start_fleet_preview(app, engine_handle, run_id);
             }
             AppAction::OpenFleetMissions => {
                 if app.view_stack.top_kind() != Some(ModalKind::FleetMissions) {
@@ -3721,7 +3736,7 @@ fn apply_validated_profile_config(
 ) {
     *config = next_config;
     app.config_profile = Some(profile.to_string());
-    app.configured_models = config.custom_models.clone().unwrap_or_default();
+    app.refresh_model_settings(config);
     app.refresh_notification_settings(config);
     app.set_provider_identity_record(route.identity.clone());
     app.billing_presentation = codewhale_engine::route_billing::for_route(config, &route.identity);
@@ -3943,6 +3958,53 @@ pub(crate) fn apply_hotbar_setup_saved(
         }
     }
     app.needs_redraw = true;
+}
+
+/// Rejoin a delivered choice to the conversation as the person's own message.
+///
+/// A choice is something they said, so it belongs in the transcript rather
+/// than only inside the tool card that asked for it. As a real message it also
+/// becomes a jump target: the pinned prompt header carries it once it scrolls
+/// above the viewport, and a click returns to it.
+///
+/// The text is resolved before the request is settled, because settling drops
+/// the question headers the text is built from.
+///
+/// The call card that asked the question is still an active-cell entry while
+/// the turn is parked on it, so the answer must not simply be appended to
+/// history — it would paint above the very call that asked for it. Landing
+/// that card first and then appending the answer makes the answer a real
+/// history cell at once, so the pinned header can carry it and jump back to it
+/// while the turn is still running.
+///
+/// That flush is only taken when the answered card is the only thing the
+/// active cell holds. `flush_active_cell` finalizes the whole cell, not one
+/// entry: it clears `exploring_entries` and the completion timestamps a
+/// still-running sibling needs, and a card started after the flush would paint
+/// below the answer even though the model issued both calls in one message.
+/// A single entry that is not the answered call has the same problem — a
+/// nested `request_user_input` under `execute_tools` leaves `execute_tools`
+/// alone in the cell — so the test names the call rather than counting
+/// entries. A cell that holds other work keeps the answer beside its card, and
+/// the answer reaches history with the rest of the turn.
+pub(crate) fn record_user_input_answer(app: &mut App, tool_id: &str, answer: Option<String>) {
+    let Some(message) = answer
+        .filter(|content| !content.trim().is_empty())
+        .map(|content| HistoryCell::Answer { content })
+    else {
+        return;
+    };
+    let answered_alone = app.active_cell.as_ref().is_none_or(|active| {
+        active.is_empty()
+            || (active.entry_count() == 1 && active.entry_index_for_tool(tool_id).is_some())
+    });
+    if answered_alone {
+        app.flush_active_cell();
+        app.add_message(message);
+    } else if let Some(active_cell) = app.active_cell.as_mut() {
+        active_cell.push_untracked(message);
+        app.bump_active_cell_revision();
+    }
 }
 
 pub(crate) fn settle_user_input_request(app: &mut App, tool_id: &str) -> bool {
@@ -4212,7 +4274,7 @@ pub(crate) fn persist_setup_runtime_preset(
         let mut settings = settings_transaction
             .load()
             .context("failed to load settings")?;
-        settings.default_mode = preset.default_mode().to_string();
+        settings.set("default_mode", preset.default_mode())?;
         settings.permission_posture = Some(preset.permission_posture().to_string());
 
         // Persist into the same file Config::load actually selected. A missing
@@ -5429,9 +5491,18 @@ pub(crate) fn apply_loaded_session_with_goal(
         }
     };
     replay_outcomes_through(app, 0, messages.is_empty());
+    let replay_workspace = if session.metadata.workspace.as_os_str().is_empty() {
+        app.workspace.clone()
+    } else {
+        session.metadata.workspace.clone()
+    };
     for (message_index, msg) in messages.iter().enumerate() {
-        let mut cells =
-            crate::tui::history::history_cells_from_message_with_results(msg, &messages);
+        let mut cells = crate::tui::history::history_cells_from_message_in_workspace(
+            msg,
+            &messages,
+            &replay_workspace,
+            app.ui_locale,
+        );
         if msg.role == "user"
             && session
                 .context_references
@@ -5469,6 +5540,7 @@ pub(crate) fn apply_loaded_session_with_goal(
         let _ = apply_goal_snapshot_to_app(app, &snapshot);
     }
     restore_loaded_session_provider(app, config, provider_identity)?;
+    app.refresh_model_settings(config);
     // Session records do not own a reasoning preference. `set_model_selection`
     // restores the raw explicit global preference for Auto (or releases an
     // implicit fixed-route default) instead of reusing normalized live state.
@@ -5703,7 +5775,7 @@ async fn apply_loaded_session_config_snapshot_inner(
             &previous_workspace,
         );
     *config = next_config;
-    app.configured_models = config.custom_models.clone().unwrap_or_default();
+    app.refresh_model_settings(config);
     codewhale_runtime::config::initialize_cloud_facts(config);
     app.refresh_notification_settings(config);
     Ok(LoadedSessionOutcome { respawn })

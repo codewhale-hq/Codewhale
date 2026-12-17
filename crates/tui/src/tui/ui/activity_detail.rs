@@ -375,6 +375,7 @@ pub(crate) fn open_details_pager_for_cell(app: &mut App, cell_index: usize) -> b
     };
     let title = match cell {
         HistoryCell::User { .. } => "You".to_string(),
+        HistoryCell::Answer { .. } => "Your answer".to_string(),
         HistoryCell::Assistant { .. } => "Assistant".to_string(),
         HistoryCell::System { .. } => "Note".to_string(),
         HistoryCell::Error { .. } => "Error".to_string(),
@@ -429,6 +430,7 @@ pub(crate) fn open_focused_cell_pager(app: &mut App) -> bool {
     };
     let title = match cell {
         HistoryCell::User { .. } => "You".to_string(),
+        HistoryCell::Answer { .. } => "Your answer".to_string(),
         HistoryCell::Assistant { .. } => "Assistant".to_string(),
         HistoryCell::System { .. } => "Note".to_string(),
         HistoryCell::Error { .. } => "Error".to_string(),
@@ -868,6 +870,7 @@ fn turn_full_conversation_lines(app: &App, start: usize, end: usize) -> Vec<Stri
         };
         let tag = match cell {
             HistoryCell::User { .. } => "[›]".to_string(),
+            HistoryCell::Answer { .. } => "[✓]".to_string(),
             HistoryCell::Thinking { streaming, .. } => {
                 thinking_position += 1;
                 format!(
@@ -1114,6 +1117,10 @@ fn turn_timeline_lines(app: &App, start: usize, end: usize) -> Vec<String> {
             HistoryCell::User { content } => {
                 let summary = one_line_summary(content, 96);
                 rows.push(timeline_row("user prompt", &summary, None, None, &[]));
+            }
+            HistoryCell::Answer { content } => {
+                let summary = one_line_summary(content, 96);
+                rows.push(timeline_row("answer", &summary, None, None, &[]));
             }
             HistoryCell::Thinking {
                 content,
@@ -2009,6 +2016,39 @@ mod tests {
         let (start, end) = turn_range_for_index(&app, 4);
         assert_eq!(start, 3, "second turn should start at user cell 3");
         assert_eq!(end, 6, "second turn should run to end of transcript");
+    }
+
+    /// An answer has no entry in `api_messages`, so it must not read as the
+    /// start of a new turn: doing so would split one turn's reasoning and
+    /// activity detail in two.
+    #[test]
+    fn an_answer_does_not_start_a_new_turn_range() {
+        let mut app = test_app();
+        app.history = vec![
+            HistoryCell::User {
+                content: "ask me something".to_string(),
+            },
+            HistoryCell::Thinking {
+                content: "reasoning".to_string(),
+                streaming: false,
+                duration_secs: Some(1.0),
+            },
+            HistoryCell::Answer {
+                content: "Ship it".to_string(),
+            },
+            HistoryCell::Assistant {
+                content: "done".to_string(),
+                streaming: false,
+            },
+        ];
+        app.resync_history_revisions();
+
+        let (start, end) = turn_range_for_index(&app, 2);
+        assert_eq!(
+            start, 0,
+            "the answer stays inside the turn its question started"
+        );
+        assert_eq!(end, 4, "the turn still runs to the end of the transcript");
     }
 
     #[test]

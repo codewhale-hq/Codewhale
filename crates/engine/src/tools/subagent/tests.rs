@@ -7318,6 +7318,10 @@ fn subagent_tool_schemas_advertise_real_type_and_role_vocabulary() {
         "goal",
         "include_status",
         "limit",
+        "mentions",
+        "timeout_secs",
+        "reason",
+        "verbose",
         "mentions_only",
         "message",
         "model",
@@ -7359,8 +7363,6 @@ fn subagent_tool_schemas_advertise_real_type_and_role_vocabulary() {
         "deliberate",
         "dependencies",
         "acceptance",
-        "timeout_secs",
-        "reason",
         "include_archived",
         // Pre-#5324 precedent: parse-accepted but never advertised.
     ] {
@@ -7755,10 +7757,98 @@ fn agent_tool_schema_advertises_lifecycle_and_coordination_actions() {
     assert!(action.contains("cancel"));
     assert!(agent_schema["properties"].get("agent_id").is_some());
     assert!(agent_schema["properties"].get("message").is_some());
-    // `reason` (interrupt), `timeout_secs` (wait) and `include_archived`
-    // (status) moved off the advertised schema with #5324; the pinning test
-    // above asserts their absence and the compat test below their continued
-    // parse-acceptance.
+}
+
+#[test]
+fn agent_schema_text_documents_parse_accepted_coordination_fields() {
+    let tmp = tempdir().expect("tempdir");
+    let manager = new_shared_subagent_manager(tmp.path().to_path_buf(), 1);
+    let agent_schema = AgentTool::new(manager, stub_runtime()).input_schema();
+    let action = schema_property_description(&agent_schema, "action");
+    let board_timeout = format!(
+        "wait_board blocks up to timeout_secs (integer, default {}, max {})",
+        board::DEFAULT_BOARD_WAIT_TIMEOUT_SECS,
+        board::MAX_BOARD_WAIT_TIMEOUT_SECS
+    );
+    for documented in [
+        "verbose=true returns the full receipt",
+        "interrupt stops the current turn while preserving the child checkpoint; an optional reason string",
+        "post_board also accepts mentions (array of extra @names beyond those in body)",
+        board_timeout.as_str(),
+        "switch_model resumes a worker on a new model keeping history, with an optional reason string",
+        "other fields are rejected with the closest accepted spelling",
+    ] {
+        assert!(
+            action.contains(documented),
+            "action description must document {documented:?}: {action}"
+        );
+    }
+    let until = schema_property_description(&agent_schema, "until");
+    assert!(
+        until.contains(&format!(
+            "timeout_secs (integer, default {}s, max {}s)",
+            SUBAGENT_WAIT_DEFAULT_TIMEOUT_SECS, SUBAGENT_WAIT_MAX_TIMEOUT_SECS
+        )) && until.contains("agent_id narrows it to one child")
+            && until.contains("returns at once when no matching child is running"),
+        "until description must document the wait bound and scope: {until}"
+    );
+    for (key, kind) in [
+        ("timeout_secs", "integer"),
+        ("reason", "string"),
+        ("verbose", "boolean"),
+        ("mentions", "array"),
+    ] {
+        assert_eq!(agent_schema["properties"][key]["type"], kind);
+    }
+    assert_eq!(
+        agent_schema["properties"]["goal"]["required"],
+        json!(["title", "line"])
+    );
+}
+
+#[tokio::test]
+async fn agent_tool_refuses_unknown_and_malformed_fields_before_dispatch() {
+    let tmp = tempdir().expect("tempdir");
+    let manager = new_shared_subagent_manager(tmp.path().to_path_buf(), 1);
+    let tool = AgentTool::new(manager, stub_runtime());
+    let context = ToolContext::new(tmp.path());
+    for (input, expected) in [
+        (
+            json!({"action": "wait", "timout_secs": 5}),
+            "Did you mean 'timeout_secs'?",
+        ),
+        (
+            json!({"action": "roster", "agent_id": "a"}),
+            "agent action=roster does not accept 'agent_id'.",
+        ),
+        (
+            json!({"action": "plan", "title": "t", "goal": {"title": "g", "line_ok": "x"}}),
+            "goal.line_ok",
+        ),
+        (
+            json!({"op": "wait_board", "timeout_secs": "soon"}),
+            "timeout_secs",
+        ),
+    ] {
+        let error = tool
+            .execute(input.clone(), &context)
+            .await
+            .expect_err("invalid agent input must be refused")
+            .to_string();
+        assert!(error.contains(expected), "{input}: {error}");
+    }
+    let accepted = tool
+        .execute(
+            json!({"action": "wait", "timeout": 1, "until": "all", "id": null}),
+            &context,
+        )
+        .await
+        .expect("legacy wait aliases and null placeholders stay accepted");
+    assert!(
+        accepted.content.contains("nothing to join"),
+        "{}",
+        accepted.content
+    );
 }
 
 #[test]
@@ -9613,6 +9703,137 @@ fn model_tool_names(tools: Vec<Tool>) -> BTreeSet<String> {
 }
 
 #[test]
+fn team_member_coordination_remains_bound_to_the_live_child_and_requires_approval() {
+    struct Coordination {
+        owner: String,
+        workspace: PathBuf,
+    }
+    #[async_trait::async_trait]
+    impl ToolSpec for Coordination {
+        fn name(&self) -> &str {
+            "agent_teams_update_task"
+        }
+        fn description(&self) -> &str {
+            "Update assigned work"
+        }
+        fn input_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+        fn capabilities(&self) -> Vec<ToolCapability> {
+            vec![
+                ToolCapability::ExecutesCode,
+                ToolCapability::RequiresApproval,
+            ]
+        }
+        fn allows_team_member(&self, id: &str, workspace: &Path) -> bool {
+            self.owner == id && self.workspace == workspace
+        }
+        async fn execute(&self, _: Value, _: &ToolContext) -> Result<ToolResult, ToolError> {
+            unreachable!()
+        }
+    }
+    let mut child = small_surface_registry(FleetRole::Scout);
+    let owner = child.owner_agent_id.clone();
+    let workspace = child.runtime.context.workspace.clone();
+    child
+        .registry
+        .register(Arc::new(Coordination { owner, workspace }));
+    let name = "agent_teams_update_task";
+    let input = json!({"task_id":"t1", "status":"in_progress"});
+    assert!(child.write_is_denied());
+    assert!(model_tool_names(child.tools_for_model(&FleetRole::Scout)).contains(name));
+    assert!(
+        child
+            .authority
+            .validate(&child.registry, name, &input)
+            .is_ok()
+    );
+    assert!(child.delegation_refusal(name, &input).is_some());
+    child.disallowed_tools.push(name.to_string());
+    assert!(
+        child
+            .authority
+            .validate(&child.registry, name, &input)
+            .is_err()
+    );
+    child.disallowed_tools.pop();
+    child.grant.scope = Some(vec!["read".to_string()]);
+    assert!(
+        child
+            .authority
+            .validate(&child.registry, name, &input)
+            .is_err()
+    );
+    child.grant.scope = None;
+    child.owner_agent_id = "other-child".into();
+    assert!(
+        child
+            .authority
+            .validate(&child.registry, name, &input)
+            .is_err()
+    );
+    assert!(!model_tool_names(child.tools_for_model(&FleetRole::Scout)).contains(name));
+}
+
+#[test]
+fn team_member_approvals_require_a_live_interactive_parent() {
+    use crate::core::authority::auto_review::RunOrigin;
+    let mut request = parse_spawn_request(&json!({"prompt":"check"})).unwrap();
+    let (tx, rx) = tokio::sync::mpsc::channel(8);
+    let mut runtime = stub_runtime().with_parent_origin(RunOrigin::Interactive, true);
+    let check = |runtime: &mut SubAgentRuntime, request: &SpawnRequest, expected: bool| {
+        runtime.parent_can_prompt = !expected;
+        bind_team_session_route(runtime, request).unwrap();
+        assert_eq!(runtime.parent_can_prompt, expected);
+    };
+    runtime.event_tx = Some(tx.clone());
+    check(&mut runtime, &request, false);
+    runtime = runtime.with_foreground_children(Arc::new(ForegroundChildRegistry::new()));
+    check(&mut runtime, &request, true);
+    request.detached = true;
+    check(&mut runtime, &request, false);
+    request.detached = false;
+    runtime = runtime.with_parent_origin(RunOrigin::Interactive, false);
+    check(&mut runtime, &request, false);
+    runtime = runtime.with_parent_origin(RunOrigin::Background, true);
+    check(&mut runtime, &request, false);
+    runtime = runtime.with_parent_origin(RunOrigin::Interactive, true);
+    runtime.event_tx = None;
+    check(&mut runtime, &request, false);
+    runtime.event_tx = Some(tx);
+    drop(rx);
+    check(&mut runtime, &request, false);
+}
+
+#[test]
+fn team_member_initial_and_continued_routes_ignore_worker_overrides() {
+    for continuation in [false, true] {
+        let mut runtime = stub_runtime();
+        let original = runtime_route_label(&runtime);
+        runtime
+            .role_models
+            .insert("general".into(), "different-model".into());
+        runtime
+            .role_models
+            .insert("worker".into(), "other-model".into());
+        let mut input = json!({"prompt":"check", "fork_context":continuation});
+        if continuation {
+            input["resume_from"] = json!("agent_member");
+        }
+        let request = parse_spawn_request(&input).unwrap();
+        let (route, source, note) = bind_team_session_route(&mut runtime, &request).unwrap();
+        assert_eq!(route, ModelRoute::Inherit);
+        assert_eq!(source, SpawnRouteSource::RunModel);
+        assert_eq!(runtime_route_label(&runtime), original);
+        assert!(note.is_none());
+        assert!(runtime.route_replacements.is_empty());
+        input["model"] = json!("another-model");
+        let reroute = parse_spawn_request(&input).unwrap();
+        assert!(bind_team_session_route(&mut runtime, &reroute).is_err());
+    }
+}
+
+#[test]
 fn small_surface_legacy_rules_cover_lowercase_primitives_with_deny_wins() {
     let file = vec!["File".to_string()];
     for name in ["read", "write", "edit"] {
@@ -9895,6 +10116,7 @@ async fn small_surface_fork_context_survives_fresh_child_discovery() {
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "search-1".to_string(),
                     content: json!({
@@ -14555,6 +14777,35 @@ fn stamp_subagent_summary_truncates_when_over_budget() {
 }
 
 #[test]
+fn truncated_completed_child_sentinel_names_saved_report_ref() {
+    let mut result = make_snapshot(SubAgentStatus::Completed);
+    result.result = Some("r".repeat(subagent_summary_char_budget() + 5_000));
+    let reference = "art_sa_agent_test_report";
+
+    let sentinel_json = |payload: &str| -> serde_json::Value {
+        let start = payload
+            .rfind("<codewhale:subagent.done>")
+            .expect("sentinel")
+            + "<codewhale:subagent.done>".len();
+        let end = payload.rfind("</codewhale:subagent.done>").expect("close");
+        serde_json::from_str(&payload[start..end]).expect("sentinel JSON")
+    };
+
+    let saved = subagent_completion_from_result_with_ref(&result, Some(reference));
+    let parsed = sentinel_json(&saved.payload);
+    assert_eq!(parsed["summary_kind"], "truncated");
+    assert_eq!(parsed["report_ref"], reference);
+    assert!(saved.payload.contains(reference));
+
+    let unsaved = subagent_completion_from_result_with_ref(&result, None);
+    assert!(sentinel_json(&unsaved.payload).get("report_ref").is_none());
+
+    result.result = Some("short report".to_string());
+    let short = subagent_completion_from_result_with_ref(&result, Some(reference));
+    assert!(sentinel_json(&short.payload).get("report_ref").is_none());
+}
+
+#[test]
 fn subagent_failed_sentinel_format_is_well_formed() {
     let mut result = make_snapshot(SubAgentStatus::Failed("boom".to_string()));
     result.agent_id = "agent_zzz".to_string();
@@ -18801,6 +19052,7 @@ async fn run_subagent_task_claims_before_delivery_and_then_finalizes() {
         .expect("prepare caller-owned child");
     let identity = prepared.identity().clone();
     let configuration = FrozenChildConfiguration {
+        member_name: None,
         persona: Some("Exact persona\nincluding spacing  ".to_string()),
         denied_tools: vec!["write".to_string()],
         delivery: ChildActivationDelivery::Caller,
@@ -18843,6 +19095,26 @@ async fn run_subagent_task_claims_before_delivery_and_then_finalizes() {
     );
     assert!(completion_rx.try_recv().is_err());
     let mut held = manager.write().await;
+    assert!(
+        !held
+            .activation_running(&identity)
+            .expect("exact settled activation")
+    );
+    assert!(
+        held.try_followup_running_activation(&identity, "late prompt".to_string())
+            .expect("a settled member is not an error")
+            .is_none()
+    );
+    assert!(!held.queued_mail.contains_key(&identity.child_id));
+    assert!(held.activation_running(&wrong).is_err());
+    assert!(
+        held.try_followup_running_activation(&wrong, "late prompt".to_string())
+            .is_err()
+    );
+    assert!(
+        held.followup_activation(&wrong, "late prompt".to_string())
+            .is_err()
+    );
     assert!(
         held.terminal_results_excluding_for_session("activation-session", &HashSet::new())
             .is_empty()
@@ -29738,7 +30010,11 @@ mod readonly_shell_6015 {
         assert_eq!(*is_error, Some(true), "{content}");
         assert!(content.contains("[shell.readonly.command]"), "{content}");
         assert!(content.contains("program: `touch`"), "{content}");
-        assert!(content.contains("File tool"), "{content}");
+        assert!(
+            content.contains("read or search files with `read` or `grep_files`"),
+            "{content}"
+        );
+        assert!(!content.contains("the File tool"), "{content}");
         for absent in ["Git", "Run tests", "/mode"] {
             assert!(!content.contains(absent), "{absent} in {content}");
         }
@@ -31121,6 +31397,7 @@ async fn subagent_return_check_skips_non_auto_modes_and_zero_actions_and_deliver
             .commit_prepared_child(
                 prepared,
                 FrozenChildConfiguration {
+                    member_name: None,
                     persona: None,
                     denied_tools: Vec::new(),
                     delivery: ChildActivationDelivery::Caller,
@@ -32663,4 +32940,226 @@ fn fleet_board_mailbox_messages_roundtrip_serde() {
     let decoded: MailboxMessage = serde_json::from_value(encoded).expect("deserialize");
     assert_eq!(decoded, msg);
     assert_eq!(decoded.agent_id(), "scout-1");
+}
+
+#[test]
+fn parent_outcome_obligation_survives_history_retention_until_posted() {
+    let tmp = tempdir().expect("tempdir");
+    let mut manager = SubAgentManager::new(tmp.path().to_path_buf(), 4);
+    manager.register_worker(make_worker_spec("owed-child", tmp.path().to_path_buf()));
+    manager
+        .settle_test_worker_for_parent_outcome(
+            "owed-child",
+            Some("thr_home"),
+            AgentWorkerStatus::Completed,
+            "done",
+        )
+        .expect("settle owed child");
+    for index in 0..=MAX_AGENT_WORKER_RECORDS {
+        let id = format!("settled-{index:03}");
+        manager.register_worker(make_worker_spec(&id, tmp.path().to_path_buf()));
+        manager.record_worker_event(&id, AgentWorkerStatus::Completed, None, None, None);
+    }
+    manager.register_worker(make_worker_spec("trigger", tmp.path().to_path_buf()));
+    let owed = manager
+        .get_worker_record("owed-child")
+        .expect("owed outcome record is retained");
+    assert!(owed.parent_outcome_due());
+    let terminal_seq = owed.terminal_seq().expect("terminal");
+    manager
+        .mark_parent_outcome_posted("owed-child", terminal_seq)
+        .expect("mark posted");
+    let posted = manager
+        .get_worker_record("owed-child")
+        .expect("still present");
+    assert!(!posted.parent_outcome_due());
+    assert_eq!(
+        posted.parent_outcome.as_ref().and_then(|o| o.posted_seq),
+        Some(terminal_seq)
+    );
+    for index in 0..4 {
+        let id = format!("later-{index}");
+        manager.register_worker(make_worker_spec(&id, tmp.path().to_path_buf()));
+        manager.record_worker_event(&id, AgentWorkerStatus::Completed, None, None, None);
+    }
+    assert!(manager.get_worker_record("owed-child").is_none());
+}
+
+#[test]
+fn parent_outcome_marker_is_optional_on_the_ledger_record() {
+    let tmp = tempdir().expect("tempdir");
+    let mut manager = SubAgentManager::new(tmp.path().to_path_buf(), 4);
+    manager.register_worker(make_worker_spec("legacy-child", tmp.path().to_path_buf()));
+    manager.record_worker_event(
+        "legacy-child",
+        AgentWorkerStatus::Completed,
+        None,
+        None,
+        None,
+    );
+    let record = manager.get_worker_record("legacy-child").expect("record");
+    let value = serde_json::to_value(&record).expect("serialize");
+    assert!(value.get("parent_outcome").is_none());
+    let restored: AgentWorkerRecord = serde_json::from_value(value).expect("legacy shape loads");
+    assert_eq!(restored.parent_outcome, None);
+    assert!(!restored.parent_outcome_due());
+}
+
+#[test]
+fn resumed_worker_owes_a_second_parent_outcome() {
+    let tmp = tempdir().expect("tempdir");
+    let mut manager = SubAgentManager::new(tmp.path().to_path_buf(), 4);
+    manager.register_worker(make_worker_spec("resumed-child", tmp.path().to_path_buf()));
+    manager
+        .settle_test_worker_for_parent_outcome(
+            "resumed-child",
+            Some("thr_home"),
+            AgentWorkerStatus::Completed,
+            "first",
+        )
+        .expect("first settle");
+    let first = manager
+        .get_worker_record("resumed-child")
+        .and_then(|record| record.terminal_seq())
+        .expect("first terminal");
+    manager
+        .mark_parent_outcome_posted("resumed-child", first)
+        .expect("post first");
+    manager
+        .settle_test_worker_for_parent_outcome(
+            "resumed-child",
+            None,
+            AgentWorkerStatus::Completed,
+            "repeat",
+        )
+        .expect("repeated terminal event");
+    assert!(
+        !manager
+            .get_worker_record("resumed-child")
+            .expect("record")
+            .parent_outcome_due(),
+        "a repeated terminal event is not a new outcome"
+    );
+    manager.record_worker_event(
+        "resumed-child",
+        AgentWorkerStatus::Running,
+        None,
+        None,
+        None,
+    );
+    manager
+        .settle_test_worker_for_parent_outcome(
+            "resumed-child",
+            None,
+            AgentWorkerStatus::Failed,
+            "second",
+        )
+        .expect("second settle");
+    let record = manager.get_worker_record("resumed-child").expect("record");
+    assert!(record.parent_outcome_due());
+    assert!(record.terminal_seq().expect("second terminal") > first);
+}
+
+#[test]
+fn parent_outcome_identity_survives_compacted_terminal_and_resume_events() {
+    let tmp = tempdir().expect("tempdir");
+    let mut manager = SubAgentManager::new(tmp.path().to_path_buf(), 4);
+    let id = "compacted";
+    manager.register_worker(make_worker_spec(id, tmp.path().to_path_buf()));
+    manager
+        .settle_test_worker_for_parent_outcome(
+            id,
+            Some("thr_home"),
+            AgentWorkerStatus::Failed,
+            "initial",
+        )
+        .expect("settled");
+    let first = manager
+        .get_worker_record(id)
+        .unwrap()
+        .terminal_seq()
+        .unwrap();
+    manager.record_worker_event(id, AgentWorkerStatus::Cancelled, None, None, None);
+    let compacted = |mut worker: AgentWorkerRecord| {
+        let last = worker.events.pop_back().unwrap();
+        worker.events.truncate(1);
+        worker.events.push_back(last);
+        serde_json::from_value::<AgentWorkerRecord>(serde_json::to_value(worker).unwrap()).unwrap()
+    };
+    let retry = compacted(manager.get_worker_record(id).unwrap());
+    assert_eq!(retry.terminal_seq(), Some(first));
+    assert!(retry.parent_outcome_due());
+    manager.mark_parent_outcome_posted(id, first).unwrap();
+    assert!(!compacted(manager.get_worker_record(id).unwrap()).parent_outcome_due());
+    manager.record_worker_event(id, AgentWorkerStatus::Running, None, None, None);
+    manager.record_worker_event(id, AgentWorkerStatus::Completed, None, None, None);
+    let resumed = compacted(manager.get_worker_record(id).unwrap());
+    assert!(resumed.terminal_seq().unwrap() > first);
+    assert!(resumed.parent_outcome_due());
+}
+
+#[tokio::test]
+async fn parent_outcome_is_registered_durably_before_a_child_starts() -> Result<()> {
+    struct Home;
+    impl SubAgentThreadHost for Home {
+        fn ensure_subagent_thread(
+            &self,
+            _: SubAgentThreadRegistration,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send>> {
+            unreachable!()
+        }
+
+        fn reports_child_outcomes(&self, parent: &str) -> Result<bool> {
+            Ok(parent == "thr_home")
+        }
+    }
+
+    let workspace = tempdir()?;
+    let path = workspace.path().join(SUBAGENT_STATE_FILE);
+    let manager = Arc::new(RwLock::new(
+        SubAgentManager::new(workspace.path().to_path_buf(), 4).with_state_path(path.clone()),
+    ));
+    manager.write().await.set_thread_host(Arc::new(Home));
+    let mut runtime = runtime_with_depth(1, None);
+    runtime.context.workspace = workspace.path().to_path_buf();
+    runtime.context.state_namespace = "thr_home".to_string();
+    runtime.manager = manager.clone();
+    let prepared = manager
+        .write()
+        .await
+        .prepare_background_with_assignment_options(
+            manager.clone(),
+            runtime,
+            FleetRole::Scout,
+            "inspect the local files".to_string(),
+            make_assignment(),
+            None,
+            SubAgentSpawnOptions::default(),
+            None,
+            Some("home-child".to_string()),
+        )?;
+    let store = read_durable_subagent_store(workspace.path(), &path)?;
+    let child = store
+        .state
+        .workers
+        .iter()
+        .find(|worker| worker.spec.worker_id == prepared.identity().child_id)
+        .expect("child registered");
+    assert_eq!(child.status, AgentWorkerStatus::Starting);
+    assert_eq!(
+        child.parent_outcome.as_ref().unwrap().parent_thread_id,
+        "thr_home"
+    );
+    assert!(!child.parent_outcome_due());
+    let abandoned = ChildActivationContext {
+        identity: prepared.identity().clone(),
+        configuration: FrozenChildConfiguration::default(),
+        state: prepared.activation.as_ref().unwrap().clone(),
+    };
+    drop(prepared);
+    let cancelled = tokio::time::timeout(Duration::from_secs(30), abandoned.settled())
+        .await?
+        .expect("cancelled");
+    assert_eq!(cancelled.status, SubAgentStatus::Cancelled);
+    Ok(())
 }

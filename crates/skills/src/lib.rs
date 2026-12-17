@@ -855,7 +855,7 @@ impl SkillRegistry {
                             .find(|s| s.name == skill.name)
                             .map(|s| s.path.clone());
                         if let Some(existing_path) = shadowed_by {
-                            registry.push_warning(format!(
+                            registry.warnings.push(format!(
                                 "Skill `{}` at {} is shadowed by {}.",
                                 skill.name,
                                 skill.path.display(),
@@ -1406,7 +1406,7 @@ fn merge_cached_roots(
                 continue;
             }
             if let Some(existing) = merged.skills.iter().find(|s| s.name == skill.name) {
-                merged.push_warning(format!(
+                merged.warnings.push(format!(
                     "Skill `{}` at {} is shadowed by {}.",
                     skill.name,
                     skill.path.display(),
@@ -1665,7 +1665,7 @@ fn merge_plugin_skill_snapshots(
             .iter()
             .find(|skill| skill.name == qualified_name)
         {
-            registry.push_warning(format!(
+            registry.warnings.push(format!(
                 "Plugin skill `{qualified_name}` at {} is shadowed by {}.",
                 snapshot.path.display(),
                 existing.path.display()
@@ -2027,28 +2027,37 @@ struct IndexRow<'a> {
 }
 
 impl IndexRow<'_> {
-    fn description(&self, summary_chars: usize, trigger_chars: usize) -> String {
-        let summary = truncate_for_prompt(&self.summary, summary_chars);
-        let trigger = self
-            .trigger
-            .as_deref()
-            .filter(|_| trigger_chars > 0)
-            .map(|trigger| truncate_for_prompt(trigger, trigger_chars))
-            .filter(|trigger| !trigger.is_empty());
-        let mut description = summary;
-        if let Some(trigger) = trigger {
-            if !description.is_empty() {
-                description.push_str(TRIGGER_JOIN);
-            } else {
-                description.push_str(TRIGGER_JOIN.trim_start_matches([' ', '—']));
-            }
-            description.push_str(&trigger);
+    fn trigger_join(&self) -> &'static str {
+        if self.summary.is_empty() {
+            TRIGGER_JOIN.trim_start_matches([' ', '—'])
+        } else {
+            TRIGGER_JOIN
         }
-        description
     }
 
-    fn render(&self, summary_chars: usize, trigger_chars: usize) -> String {
-        let description = self.description(summary_chars, trigger_chars);
+    fn description(&self, cap: usize) -> String {
+        let Some(trigger) = &self.trigger else {
+            return truncate_for_prompt(&self.summary, cap);
+        };
+        let join = self.trigger_join();
+        let join_chars = join.chars().count();
+        let label_cost = join_chars + usize::from(!self.summary.is_empty());
+        // Adding the label must not hide trigger text that fit at a smaller cap.
+        let min_trigger_chars = label_cost.min(self.trigger_len());
+        if cap < label_cost + min_trigger_chars {
+            return truncate_for_prompt(trigger, cap.min(min_trigger_chars));
+        }
+        let available = cap - join_chars;
+        let (summary_chars, trigger_chars) = description_split(self, available);
+        let trigger_chars = trigger_chars.max(min_trigger_chars);
+        format!(
+            "{}{join}{}",
+            truncate_for_prompt(&self.summary, summary_chars.min(available - trigger_chars)),
+            truncate_for_prompt(trigger, trigger_chars)
+        )
+    }
+
+    fn render(&self, description: &str) -> String {
         let preloaded = if self.preloaded {
             " (already preloaded)"
         } else {
@@ -2093,7 +2102,12 @@ impl IndexRow<'_> {
     }
 
     fn exceeds_index_cap(&self, cap: usize) -> bool {
-        self.summary_len() + self.trigger_len() > cap
+        let join_chars = if self.trigger.is_some() {
+            self.trigger_join().chars().count()
+        } else {
+            0
+        };
+        self.summary_len() + self.trigger_len() + join_chars > cap
     }
 }
 
@@ -2207,8 +2221,7 @@ pub fn compact_description(description: &str, cap: usize) -> String {
         source: None,
         preloaded: false,
     };
-    let (summary_chars, trigger_chars) = description_split(&row, cap);
-    row.description(summary_chars, trigger_chars)
+    row.description(cap)
 }
 
 pub fn description_exceeds_index_cap(description: &str, cap: usize) -> bool {
@@ -2600,10 +2613,17 @@ Skills are optional instruction packs. This index exposes routing metadata; bodi
 
     // Reserve using the model-selectable total: an actual omitted count can
     // never exceed it. This remains safe for catalogues above 9,999 entries.
-    let skill_omission_reserve = omitted_skills_line(rows.len()).chars().count();
-    let shortened_reserve = shortened_skills_line(rows.len(), rows.len())
-        .chars()
+    let description_count = rows
+        .iter()
+        .filter(|row| !row.summary.is_empty() || row.trigger.is_some())
         .count();
+    let shortened_reserve = if description_count > 0 {
+        shortened_skills_line(description_count, rows.len())
+            .chars()
+            .count()
+    } else {
+        0
+    };
     let warning_omission_reserve = if warnings.is_empty() {
         0
     } else {
@@ -2625,14 +2645,17 @@ Skills are optional instruction packs. This index exposes routing metadata; bodi
     let mut shortened = 0usize;
 
     // Tier 1: full descriptions.
-    let full_lines: Vec<String> = rows
+    let full_lines: Vec<_> = rows
         .iter()
         .map(|row| {
-            let (s, t) = description_split(row, listing_config.max_description_chars);
-            row.render(s, t)
+            let description = row.description(listing_config.max_description_chars);
+            (row.render(&description), description.chars().count())
         })
         .collect();
-    let full_total: usize = full_lines.iter().map(|l| l.chars().count()).sum();
+    let full_total: usize = full_lines
+        .iter()
+        .map(|(line, _)| line.chars().count())
+        .sum();
     let capped = rows
         .iter()
         .filter(|row| row.exceeds_index_cap(listing_config.max_description_chars))
@@ -2643,7 +2666,7 @@ Skills are optional instruction packs. This index exposes routing metadata; bodi
         index_budget
     };
     if full_total <= full_budget {
-        for (row, line) in rows.iter().zip(&full_lines) {
+        for (row, (line, _)) in rows.iter().zip(&full_lines) {
             if let Some(measurement) = &mut measurement {
                 let state = if row.exceeds_index_cap(listing_config.max_description_chars) {
                     SkillIndexState::Shortened
@@ -2659,34 +2682,30 @@ Skills are optional instruction packs. This index exposes routing metadata; bodi
         // Tier 2: shorten descriptions proportionally. Fixed cost per row is
         // the name-plus-source scaffolding; whatever remains is shared among
         // descriptions in proportion to their full length.
-        let scaffold: usize = rows
-            .iter()
-            .map(|row| row.render(0, 0).chars().count())
-            .sum();
-        let desc_full: usize = rows
-            .iter()
-            .map(|row| {
-                let (s, t) = description_split(row, listing_config.max_description_chars);
-                s + t + if t > 0 { TRIGGER_JOIN.len() } else { 0 }
-            })
-            .sum();
+        let desc_full: usize = full_lines.iter().map(|(_, len)| len).sum();
+        let scaffold = full_total - desc_full;
         let desc_avail = shortened_budget.saturating_sub(scaffold);
+        let reserved: usize = full_lines
+            .iter()
+            .map(|(_, len)| (*len).min(MIN_SHORTENED_DESCRIPTION_CHARS))
+            .sum();
         let shortened_lines: Option<Vec<(String, bool)>> = (desc_full > 0
-            && desc_avail >= rows.len() * MIN_SHORTENED_DESCRIPTION_CHARS)
+            && desc_avail >= reserved)
             .then(|| {
+                let mut remaining = desc_avail - reserved;
+                let mut demand = desc_full - reserved;
                 rows.iter()
-                    .map(|row| {
-                        let (s, t) = description_split(row, listing_config.max_description_chars);
-                        let overhead = if t > 0 { TRIGGER_JOIN.len() } else { 0 };
-                        let natural = s + t;
-                        let cap = ((natural + overhead) * desc_avail / desc_full)
-                            .saturating_sub(overhead)
-                            .max(MIN_SHORTENED_DESCRIPTION_CHARS)
-                            .min(natural);
-                        let (s, t) = description_split(row, cap);
+                    .zip(&full_lines)
+                    .map(|(row, &(_, natural))| {
+                        let minimum = natural.min(MIN_SHORTENED_DESCRIPTION_CHARS);
+                        let extra = natural - minimum;
+                        let share = (remaining * extra).checked_div(demand).unwrap_or(0);
+                        remaining -= share;
+                        demand -= extra;
+                        let cap = minimum + share;
                         (
-                            row.render(s, t),
-                            s + t < row.summary_len() + row.trigger_len(),
+                            row.render(&row.description(cap)),
+                            row.exceeds_index_cap(cap),
                         )
                     })
                     .collect()
@@ -2714,12 +2733,23 @@ Skills are optional instruction packs. This index exposes routing metadata; bodi
         } else {
             // Tier 3: names + source when all fit, otherwise bare names;
             // omission is the last resort only when even bare names overflow.
-            let names_budget = shortened_budget.saturating_sub(skill_omission_reserve);
             let with_source_total: usize = rows
                 .iter()
                 .map(|row| row.render_name_with_source().chars().count())
                 .sum();
-            let include_source = with_source_total <= names_budget;
+            let include_source = with_source_total <= shortened_budget;
+            let all_names_budget = shortened_budget + warning_slice;
+            let names_budget = if include_source
+                || rows
+                    .iter()
+                    .map(|row| row.render_name_only().chars().count())
+                    .sum::<usize>()
+                    <= all_names_budget
+            {
+                all_names_budget
+            } else {
+                shortened_budget.saturating_sub(omitted_skills_line(rows.len()).chars().count())
+            };
             let mut used = 0usize;
             for row in &rows {
                 let line = if include_source {
@@ -2799,14 +2829,29 @@ Skills are optional instruction packs. This index exposes routing metadata; bodi
 }
 
 fn ambient_warnings(warnings: &[String]) -> Vec<String> {
-    let (ignored, kept): (Vec<&String>, Vec<&String>) = warnings
-        .iter()
-        .partition(|warning| warning.contains("` ignored") || warning.contains("` unsupported:"));
-    let mut out: Vec<String> = kept.into_iter().cloned().collect();
-    if !ignored.is_empty() {
+    let mut ignored = 0;
+    let mut shadowed = 0;
+    let mut out = Vec::new();
+    for warning in warnings {
+        if warning.contains("` ignored") || warning.contains("` unsupported:") {
+            ignored += 1;
+        } else if (warning.starts_with("Skill `") || warning.starts_with("Plugin skill `"))
+            && warning.contains(" is shadowed by ")
+        {
+            shadowed += 1;
+        } else {
+            out.push(warning.clone());
+        }
+    }
+    if shadowed > 0 {
+        out.push(format!(
+            "Shadowed skills: {shadowed}. Run `/skills` for details."
+        ));
+    }
+    if ignored > 0 {
         out.push(format!(
             "{} frontmatter keys were ignored (Claude-style allowed-tools, model, context and similar; skills grant no authority); run `/skills` for per-skill detail.",
-            ignored.len()
+            ignored
         ));
     }
     out
@@ -2839,6 +2884,9 @@ pub fn shortened_skills_note(block: &str) -> Option<String> {
 }
 
 fn truncate_for_prompt(value: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
     let single_line = value.split_whitespace().collect::<Vec<_>>().join(" ");
     if single_line.chars().count() <= max_chars {
         return single_line;

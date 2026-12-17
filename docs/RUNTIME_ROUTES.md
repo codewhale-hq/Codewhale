@@ -115,6 +115,10 @@ registration index.
 | GET | `/v1/fleet/runs/{run_id}` |
 | GET / POST | `/v1/fleet/runs/{run_id}/board` |
 | GET | `/v1/fleet/runs/{run_id}/board/events` |
+| POST | `/v1/fleet/runs/{run_id}/build` |
+| GET | `/v1/fleet/runs/{run_id}/builds` |
+| POST | `/v1/fleet/runs/{run_id}/builds/compare` |
+| POST | `/v1/fleet/runs/{run_id}/builds/restore` |
 | GET | `/v1/fleet/runs/{run_id}/events` |
 | GET | `/v1/fleet/runs/{run_id}/events/replay` |
 | GET | `/v1/fleet/runs/{run_id}/membership` |
@@ -244,6 +248,7 @@ registration index.
 | POST | `/v1/threads/{id}/notifications/prepare` |
 | GET / POST | `/v1/threads/{id}/patch-undo` |
 | GET | `/v1/threads/{id}/plan` |
+| PUT | `/v1/threads/{id}/pull-request` |
 | POST | `/v1/threads/{id}/read` |
 | GET | `/v1/threads/{id}/receipt` |
 | POST | `/v1/threads/{id}/resume` |
@@ -281,6 +286,7 @@ registration index.
 | POST | `/v1/voice/send` |
 | POST | `/v1/voice/transcribe` |
 | POST | `/v1/voice/tts` |
+| POST | `/v1/voice/tts/stream` |
 | GET / PUT | `/v1/whale/soul` |
 | GET / POST | `/v1/whales` |
 | DELETE / GET / PATCH | `/v1/whales/{id}` |
@@ -296,4 +302,4 @@ registration index.
 | GET / POST | `/v1/worktrees` |
 | POST | `/v1/worktrees/remove` |
 
-The source contains 276 distinct literal paths in this table.
+The source contains 282 distinct literal paths in this table.

@@ -1440,6 +1440,7 @@ fn turn_metadata_skips_tool_result_messages() {
     engine.session.add_message(Message {
         role: Role::User,
         content: vec![ContentBlock::ToolResult {
+            execution: None,
             execution_id: None,
             tool_use_id: "call_42".to_string(),
             content: "pub fn sample() {}".to_string(),
@@ -1542,6 +1543,7 @@ fn turn_metadata_skips_when_only_tool_results_trail() {
     engine.session.add_message(Message {
         role: Role::User,
         content: vec![ContentBlock::ToolResult {
+            execution: None,
             execution_id: None,
             tool_use_id: "call_42".to_string(),
             content: "pub fn sample() {}".to_string(),

@@ -1106,6 +1106,33 @@ fn missing_tool_error_message_offers_suggestions() {
 }
 
 #[test]
+fn missing_tool_error_message_distinguishes_spelling_from_unavailability() {
+    let catalog = vec![
+        api_tool("prune_context"),
+        api_tool("Run"),
+        api_tool(TOOL_SEARCH_NAME),
+    ];
+    let blocked = missing_tool_error_message("prune_context", &catalog);
+    assert!(!blocked.contains("Did you mean:"), "{blocked}");
+    assert!(blocked.contains(TOOL_SEARCH_NAME), "{blocked}");
+    for requested in [
+        "PruneContext",
+        "prune-context",
+        "PRUNE_CONTEXT",
+        "prune context",
+    ] {
+        let message = missing_tool_error_message(requested, &catalog);
+        assert!(
+            message.contains("Did you mean: prune_context?"),
+            "{message}"
+        );
+        let feedback = format_tool_error(&ToolError::not_available(message), requested);
+        assert!(!feedback.contains("advertised input schema"), "{feedback}");
+        assert!(feedback.contains("tool_not_available"), "{feedback}");
+    }
+}
+
+#[test]
 fn missing_tool_scenario() {
     // Scenario consolidation of: missing_tool_error_message_includes_discovery_guidance_when_no_match, missing_tool_error_message_redirects_checklist_item_miscalls, missing_tool_error_message_names_exec_shell_rename
     // from missing_tool_error_message_includes_discovery_guidance_when_no_match
@@ -1216,7 +1243,10 @@ fn missing_shell_scenario() {
                 message.contains("allow_shell = false"),
                 "{tool_name}: {message}"
             );
-            assert!(message.contains("allow_shell"), "{tool_name}: {message}");
+            assert!(
+                message.contains("shell_tool = false"),
+                "{tool_name}: {message}"
+            );
             assert!(
                 message.contains("/config allow_shell true"),
                 "{tool_name}: {message}"
@@ -1972,4 +2002,111 @@ async fn fleet_coordination_context_records_only_on_transitions_and_preserves_pr
 
     assert!(!engine.record_fleet_coordination_context(false));
     assert_eq!(fleet_notes(&engine).len(), 2);
+}
+
+#[tokio::test]
+async fn fleet_stall_wakes_the_idle_coordinator_once_with_internal_provenance() {
+    use crate::llm_client::mock::{MockLlmClient, canned};
+    use crate::tools::subagent::{FleetBoardMemberState, FleetBoardPostKind};
+
+    let workspace = tempdir().unwrap();
+    let _home = crate::test_support::SealedHome::at(workspace.path());
+    let model = Arc::new(MockLlmClient::new(vec![canned::simple_text_turn(
+        "Board checked.",
+    )]));
+    let (mut engine, handle) = Engine::new_with_model_client(
+        deterministic_engine_config(workspace.path()),
+        &Config::default(),
+        model.clone(),
+    );
+    assert!(engine.record_fleet_coordination_context(true));
+    let session = engine.session.id.clone();
+    let post = {
+        let mut manager = engine.subagent_manager.write().await;
+        let worker = manager.fleet_board_post(
+            &session,
+            "scout".into(),
+            None,
+            vec![],
+            "worker-payload-canary".into(),
+            FleetBoardPostKind::Message,
+        );
+        manager.fleet_board_set_member_state(
+            &session,
+            "scout",
+            None,
+            None,
+            None,
+            None,
+            FleetBoardMemberState::Done,
+            None,
+        );
+        let now = worker.created_at_ms + 30_000;
+        assert!(
+            manager
+                .check_and_nudge_fleet_stall(&session, true, now)
+                .is_none()
+        );
+        let post = manager
+            .check_and_nudge_fleet_stall(&session, false, now)
+            .unwrap();
+        assert!(post.is_coordinator_stall());
+        assert!(
+            manager
+                .check_and_nudge_fleet_stall(&session, false, now + 90_000)
+                .is_none()
+        );
+        post
+    };
+    let seq = post.seq;
+    engine.deliver_fleet_stall(post).await;
+    assert_eq!(model.call_count(), 1);
+    assert!(engine.fleet_coordinator_active());
+    let marker = format!("Fleet monitor #{seq}");
+    let message = engine.session.messages.iter().find(|message| {
+        message.content.iter().any(|block| matches!(block, codewhale_models::ContentBlock::Text { text, .. } if text.contains(&marker)))
+    }).expect("monitor handoff was recorded");
+    assert!(crate::runtime_handoff::is_internal_runtime_handoff(message));
+    assert!(
+        !serde_json::to_string(message)
+            .unwrap()
+            .contains("worker-payload-canary")
+    );
+    let mut rx = handle.rx_event.write().await;
+    assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|event| matches!(event,
+        Event::SubAgentMailbox { owner_session_id, seq: seen, .. } if owner_session_id == session && seen == seq
+    )));
+}
+
+#[tokio::test]
+async fn fleet_stall_respects_session_mode_host_queue_and_cancellation() {
+    use crate::llm_client::mock::MockLlmClient;
+    let workspace = tempdir().unwrap();
+    let model = Arc::new(MockLlmClient::new(Vec::new()));
+    let (mut engine, handle) = Engine::new_with_model_client(
+        deterministic_engine_config(workspace.path()),
+        &Config::default(),
+        model.clone(),
+    );
+    engine.resume_idle_fleet_coordinator(1).await;
+    assert!(engine.record_fleet_coordination_context(true));
+    engine.config.runtime_services.active_thread_id = Some("host-managed".into());
+    engine.resume_idle_fleet_coordinator(2).await;
+    engine.config.runtime_services.active_thread_id = None;
+    let session = std::mem::replace(&mut engine.session.id, "other".into());
+    engine.resume_idle_fleet_coordinator(3).await;
+    engine.session.id = session;
+    {
+        let mut controls = engine.turn_controls.lock().unwrap();
+        let pending = controls.fresh();
+        controls.pending.push_back(pending);
+    }
+    engine.resume_idle_fleet_coordinator(4).await;
+    engine.turn_controls.lock().unwrap().pending.clear();
+    assert!(engine.record_fleet_coordination_context(false));
+    engine.resume_idle_fleet_coordinator(5).await;
+    assert!(engine.record_fleet_coordination_context(true));
+    handle.cancel();
+    engine.resume_idle_fleet_coordinator(6).await;
+    assert_eq!(model.call_count(), 0);
 }

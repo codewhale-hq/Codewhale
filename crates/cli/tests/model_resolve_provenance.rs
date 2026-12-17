@@ -515,3 +515,64 @@ fn codewhale_binary() -> PathBuf {
     path.push(format!("codewhale{}", std::env::consts::EXE_SUFFIX));
     path
 }
+
+#[test]
+fn literal_auto_route_treats_auto_as_a_literal_model_not_a_fallback() {
+    let opted_in = "provider = \"custom\"\n\n[providers.custom]\nkind = \"openai-compatible\"\nbase_url = \"https://relay.example.test/v1\"\napi_key = \"k\"\nliteral_auto = true\n";
+
+    let lower = resolve_with_config(opted_in, &["auto"]);
+    assert_eq!(lower.get("resolved").map(String::as_str), Some("auto"));
+    assert_eq!(
+        lower.get("used_fallback").map(String::as_str),
+        Some("false"),
+        "an opted-in route serves the literal `auto`: {lower:?}"
+    );
+
+    let upper = resolve_with_config(opted_in, &["Auto"]);
+    assert_eq!(upper.get("resolved").map(String::as_str), Some("Auto"));
+    assert_eq!(
+        upper.get("used_fallback").map(String::as_str),
+        Some("false"),
+        "spelling is preserved and still not a fallback: {upper:?}"
+    );
+}
+
+#[test]
+fn without_literal_auto_the_lowercase_spelling_stays_the_sentinel() {
+    let opted_out = "provider = \"custom\"\n\n[providers.custom]\nkind = \"openai-compatible\"\nbase_url = \"https://relay.example.test/v1\"\napi_key = \"k\"\n";
+
+    let lower = resolve_with_config(opted_out, &["auto"]);
+    assert_eq!(
+        lower.get("used_fallback").map(String::as_str),
+        Some("true"),
+        "the default route still reads `auto` as the sentinel: {lower:?}"
+    );
+
+    let upper = resolve_with_config(opted_out, &["Auto"]);
+    assert_eq!(
+        upper.get("used_fallback").map(String::as_str),
+        Some("false"),
+        "the existing case-sensitive report is unchanged off the switch: {upper:?}"
+    );
+}
+
+#[test]
+fn named_provider_does_not_inherit_the_legacy_literal_auto_switch() {
+    let config = r#"provider = "relay"
+[providers.custom]
+kind = "openai-compatible"
+base_url = "https://legacy.example.test/v1"
+literal_auto = true
+[providers.relay]
+kind = "openai-compatible"
+base_url = "https://relay.example.test/v1"
+api_key = "k"
+"#;
+    let normal = resolve_with_config(config, &["auto"]);
+    assert_eq!(
+        normal.get("used_fallback").map(String::as_str),
+        Some("true")
+    );
+    let literal = resolve_with_config(&format!("{config}literal_auto = true\n"), &["Auto"]);
+    assert_eq!(literal.get("resolved").map(String::as_str), Some("Auto"));
+}

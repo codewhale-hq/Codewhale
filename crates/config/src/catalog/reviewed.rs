@@ -616,7 +616,7 @@ mod tests {
     fn reviewed_selection_and_transport_preserve_separate_scopes() {
         let reviewed = bundled_reviewed();
         reviewed.validate().expect("committed data");
-        assert_eq!(reviewed.selections.len(), 192);
+        assert_eq!(reviewed.selections.len(), 194);
         assert_eq!(reviewed.transports.len(), 112);
         let go = reviewed_transport("opencode-go", "gpt-5.6-luna").unwrap();
         assert_eq!(go.endpoint_key, "responses");
@@ -634,6 +634,13 @@ mod tests {
         assert!(reviewed_transport("custom", "gpt-5.6").is_none());
         assert!(constants::completion_names("custom").is_empty());
         assert!(constants::completion_names("antigravity").is_empty());
+        assert_eq!(
+            constants::completion_names("openai-codex"),
+            &[
+                crate::descriptors::defaults::DEFAULT_OPENAI_CODEX_MODEL,
+                constants::OPENAI_GPT_6_3_ASTRA_MODEL,
+            ]
+        );
         assert_eq!(
             crate::descriptors::provider_model_alias(crate::ProviderKind::Zai, "glm-5.2"),
             Some("GLM-5.2")

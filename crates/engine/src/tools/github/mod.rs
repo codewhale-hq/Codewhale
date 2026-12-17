@@ -93,7 +93,8 @@ impl GithubTool {
             Ok(action)
         } else {
             Err(ToolError::invalid_input(format!(
-                "github: invalid action `{action}` (one of: {})",
+                "github: invalid action {} (one of: {})",
+                codewhale_tools::value_preview(&input["action"]),
                 self.allowed_actions().join(", ")
             )))
         }

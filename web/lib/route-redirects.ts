@@ -13,7 +13,7 @@ export const PERMANENT_ROUTE_REDIRECTS: Readonly<Record<string, string>> = {
   product: "",
   runtime: "/docs/runtime-api",
   constitution: "/docs/constitution",
-  enterprise: "/faq#teams",
+  enterprise: "/faq",
   security: "/docs/trust",
   trust: "/docs/trust",
 };

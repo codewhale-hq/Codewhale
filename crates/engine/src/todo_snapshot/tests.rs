@@ -328,3 +328,22 @@ fn control_characters_cannot_break_the_line_format() {
     assert_eq!(body.lines().count(), 2);
     assert!(body.contains("first second third"));
 }
+
+#[tokio::test]
+async fn todo_reminder_counts_only_successes_since_the_last_list_write() {
+    let todos = crate::tools::todo::new_shared_todo_list();
+    todos
+        .lock()
+        .await
+        .add("Check receipts".to_string(), TodoStatus::InProgress);
+    let source = TodoSource::new(None, todos);
+    let mut reminder = TodoReminder::default();
+    assert!(reminder.observe(&source, 1, true).await.is_none());
+    assert!(reminder.observe(&source, 7, false).await.is_none());
+    assert!(reminder.observe(&source, 0, false).await.is_none());
+    assert!(reminder.observe(&source, 1, true).await.is_none());
+    assert!(reminder.observe(&source, 7, false).await.is_none());
+    let message = reminder.observe(&source, 1, false).await.unwrap();
+    assert!(message.contains("[~] #1 Check receipts"));
+    assert!(reminder.observe(&source, 16, false).await.is_none());
+}

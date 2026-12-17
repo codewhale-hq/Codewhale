@@ -1099,6 +1099,31 @@ pub fn context_input_budget_for_route(
         .and_then(|budget| usize::try_from(budget.available_input_tokens).ok())
 }
 
+/// Default route output ceiling before accounting for the request input.
+/// Supply the selected model, dispatch endpoint and effective [`RouteLimits`].
+/// For `auto` or an unresolved selector the result is only an estimate.
+/// Omitted limits use catalogue defaults. An unknown context override can
+/// cause the turn loop to use a different window. Per-turn allowances and
+/// DeepSeek max or ultra reasoning can also change the actual output limit.
+///
+/// On shared windows use [`crate::route_budget::request_output_cap_for_input_with_window`]
+/// with the measured input to lower this ceiling. A result of `None` means
+/// the input must shrink before dispatch.
+#[must_use]
+pub fn route_effective_max_output_tokens(
+    provider: ProviderKind,
+    base_url: &str,
+    requested_model: &str,
+    route_limits: Option<RouteLimits>,
+) -> u32 {
+    crate::route_budget::route_effective_max_output_tokens(
+        provider,
+        base_url,
+        requested_model,
+        route_limits,
+    )
+}
+
 #[cfg(test)]
 pub(super) fn route_context_budget_for_provider(
     provider: ProviderKind,
@@ -1231,6 +1256,133 @@ mod tests {
     use codewhale_models::{ContentBlock, Message, Role};
     use serde_json::json;
     use std::collections::HashSet;
+
+    /// The host-facing wrapper must return the same route ceiling the turn
+    /// loop starts from: it normalizes the requested id as the dispatch
+    /// resolves it, then intersects the same layers. The turn-loop twin passes
+    /// the dispatch-resolved wire model and the route window to the same
+    /// `route_budget` family — same inputs, same number — and with no declared
+    /// route facts the wrapper follows the catalogue exactly like the internal
+    /// math. The shared-window legs pin the ceiling-before-input-accounting
+    /// contract: the turn loop sizes the wire cap from the measured input
+    /// (below the ceiling, or declining to dispatch when no room is left),
+    /// while a non-shared route dispatches the ceiling unchanged.
+    #[test]
+    fn route_effective_max_output_tokens_is_the_ceiling_before_input_accounting() {
+        let _lock = crate::test_support::lock_test_env();
+        let _codewhale = crate::test_support::EnvVarGuard::remove("CODEWHALE_MAX_OUTPUT_TOKENS");
+        let _deepseek = crate::test_support::EnvVarGuard::remove("DEEPSEEK_MAX_OUTPUT_TOKENS");
+        let provider = ProviderKind::Deepseek;
+        let base_url = "https://api.deepseek.com/v1";
+        let limits = super::RouteLimits {
+            context_tokens: Some(262_144),
+            output_tokens: Some(16_384),
+            ..super::RouteLimits::default()
+        };
+        let via_wrapper = super::route_effective_max_output_tokens(
+            provider,
+            base_url,
+            "deepseek-v4-pro",
+            Some(limits),
+        );
+        assert_eq!(via_wrapper, 16_384);
+        let wire_model =
+            codewhale_config::route::resolve_model(provider, "deepseek-v4-pro", Some(base_url))
+                .unwrap()
+                .wire_id;
+        assert_eq!(
+            via_wrapper,
+            crate::route_budget::effective_max_output_tokens_for_turn_with_window(
+                provider,
+                &wire_model,
+                Some(limits),
+                Some(262_144),
+                None,
+                None,
+            )
+        );
+        assert_eq!(
+            super::route_effective_max_output_tokens(provider, base_url, "deepseek-v4-pro", None),
+            crate::route_budget::effective_max_output_tokens_for_route(provider, &wire_model, None)
+        );
+        // Ceiling before input accounting: on a route whose output limit
+        // shares the context window (24,576 > 32,768/2), the accessor answers
+        // the untouched route ceiling and the turn loop sizes the wire cap
+        // from the measured input.
+        let shared = super::RouteLimits {
+            context_tokens: Some(32_768),
+            output_tokens: Some(24_576),
+            ..super::RouteLimits::default()
+        };
+        let shared_ceiling = super::route_effective_max_output_tokens(
+            provider,
+            base_url,
+            "deepseek-v4-pro",
+            Some(shared),
+        );
+        assert_eq!(shared_ceiling, 24_576);
+        assert_eq!(
+            shared_ceiling,
+            crate::route_budget::effective_max_output_tokens_for_turn_with_window(
+                provider,
+                &wire_model,
+                Some(shared),
+                Some(32_768),
+                None,
+                None,
+            )
+        );
+        assert_eq!(
+            crate::route_budget::request_output_cap_for_input_with_window(
+                provider,
+                &wire_model,
+                Some(shared),
+                Some(32_768),
+                24_576,
+                20_000,
+            ),
+            Some(11_744),
+            "32,768 window - 20,000 measured input - 1,024 headroom: strictly below the ceiling"
+        );
+        assert_eq!(
+            crate::route_budget::request_output_cap_for_input_with_window(
+                provider,
+                &wire_model,
+                Some(shared),
+                Some(32_768),
+                24_576,
+                32_768,
+            ),
+            None,
+            "no room left for output: the turn declines to dispatch"
+        );
+        // Contrast: an output limit at or under half the window (16,384 <=
+        // 32,768/2) is not a shared-window route, so the wire cap is the
+        // untouched ceiling regardless of the measured input.
+        let not_shared = super::RouteLimits {
+            context_tokens: Some(32_768),
+            output_tokens: Some(16_384),
+            ..super::RouteLimits::default()
+        };
+        let not_shared_ceiling = super::route_effective_max_output_tokens(
+            provider,
+            base_url,
+            "deepseek-v4-pro",
+            Some(not_shared),
+        );
+        assert_eq!(not_shared_ceiling, 16_384);
+        assert_eq!(
+            crate::route_budget::request_output_cap_for_input_with_window(
+                provider,
+                &wire_model,
+                Some(not_shared),
+                Some(32_768),
+                16_384,
+                20_000,
+            ),
+            Some(16_384)
+        );
+    }
 
     #[test]
     fn image_rejection_classifier_matches_provider_400s() {

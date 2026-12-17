@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:6e4e4480960f -->
+<!-- source: README.md sha256:b8cec4430b6b -->
 <div align="center">
 
 <picture>
@@ -6,7 +6,9 @@
   <img src="../../brand/wordmark.svg" alt="Codewhale" width="320">
 </picture>
 
-**आपके टर्मिनल के लिए Rust में लिखा ओपन-सोर्स कोडिंग एजेंट। कोई भी मॉडल, मल्टी-एजेंट फ्लीट, OS सैंडबॉक्सिंग और सत्यापन योग्य रसीदें।**
+**Codewhale, Rust में लिखा एक ओपन-सोर्स कोडिंग एजेंट है, जिसे आप डेस्कटॉप ऐप में या अपने टर्मिनल में इस्तेमाल कर सकते हैं। यह किसी भी मॉडल के साथ काम करता है, एक काम को कई एजेंटों में बाँट सकता है, और एजेंट की हर पंक्ति आप पढ़ सकते हैं।**
+
+macOS (Apple silicon या Intel) या Linux x64 के लिए [डेस्कटॉप ऐप](https://codewhale.net/install#desktop) डाउनलोड करें, या इस कमांड से macOS या Linux पर टर्मिनल ऐप इंस्टॉल करें (Windows पर winget का उपयोग करें; देखें [इंस्टॉल करें](#इंस्टॉल-करें)):
 
 ```bash
 curl -fsSL https://codewhale.net/install.sh | sh
@@ -24,13 +26,19 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 [English](../../README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [Tiếng Việt](README.vi.md) · [Bahasa Indonesia](README.id.md) · [한국어](README.ko-KR.md) · [Español](README.es-419.md) · [Português](README.pt-BR.md) · [Русский](README.ru.md) · [Українська](README.uk.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [繁體中文](README.zh-TW.md) · [Türkçe](README.tr.md) · [Italiano](README.it.md) · [Polski](README.pl.md) · [العربية](README.ar.md) · [Català](README.ca.md)
 
-<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="लोकल Ollama (qwen3:4b) पर एक असली कार्य के बाद टर्मिनल में Codewhale v0.10.4: इसने ls.py को संपादित किया, python3 -m unittest -v test_ls.py चलाने से पहले अनुमति का इंतज़ार किया, 2 पास होने वाले टेस्ट चलाए और परिणाम बताया।">
+<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="StepFun (step-5) पर एक असली कार्य के बाद टर्मिनल में Codewhale v0.10.5: इसने ls.py को संपादित किया, python3 -m unittest -v test_ls.py चलाने से पहले अनुमति का इंतज़ार किया, 2 पास होने वाले टेस्ट चलाए और परिणाम बताया।">
 
-<sub>Accept Edits मोड में लोकल Ollama (qwen3:4b) चलाते हुए प्रकाशित Codewhale v0.10.4 (48669ad108fa) पर वास्तविक सत्र।</sub>
+<sub>Accept Edits मोड में StepFun पर step-5 चलाते हुए प्रकाशित Codewhale v0.10.5 (fbfb04730783) पर वास्तविक सत्र।</sub>
 
 </div>
 
 ## इंस्टॉल करें
+
+### डेस्कटॉप ऐप
+
+Codewhale Desktop, macOS (Apple silicon या Intel) के लिए साइन और नोटराइज़ की गई डिस्क इमेज के रूप में, और Linux x64 के लिए apt पैकेज या AppImage के रूप में आता है। इसे [codewhale.net/install](https://codewhale.net/install#desktop) से डाउनलोड करें। इसमें इसका अपना इंजन शामिल है, इसलिए इसे टर्मिनल ऐप की ज़रूरत नहीं है, और यह आपके टर्मिनल में `codewhale` कमांड नहीं जोड़ता। Codewhale Desktop का कोई Windows डाउनलोड नहीं है। Windows पर टर्मिनल ऐप इंस्टॉल करें।
+
+### टर्मिनल ऐप
 
 ऊपर दी गई इंस्टॉल स्क्रिप्ट macOS और Linux पर चेकसम-सत्यापित `codewhale` और इसके छोटे उपनाम `codew` को `~/.local/bin` में रखती है। यदि आपका शेल `command not found` बताता है, तो `~/.local/bin` को अपने `PATH` में जोड़ें ([विवरण](../INSTALL.md#put-it-on-your-path))। सीधे अपग्रेड करने के लिए `codewhale update` चलाएँ।
 
@@ -43,6 +51,10 @@ cargo install codewhale-cli --locked                              # builds from 
 Linux, macOS और Windows (x64 और arm64) के लिए पूर्व-निर्मित बाइनरी उपलब्ध हैं। Scoop, Nix, Linux पर Homebrew, Android/Termux (प्रीव्यू) और मैनुअल डाउनलोड [docs/INSTALL.md](../INSTALL.md) में हैं; कंटेनर इमेज [docs/DOCKER.md](../DOCKER.md) में हैं। प्रति मशीन एक ही इंस्टॉल तरीका इस्तेमाल करें ताकि `PATH` पर दो बाइनरी एक-दूसरे को ओवरशैडो न करें।
 
 ## त्वरित शुरुआत
+
+डेस्कटॉप ऐप में, वह फ़ोल्डर चुनें जिसमें आप काम करना चाहते हैं; जब Codewhale पूछे कि क्या वह उस फ़ोल्डर की फ़ाइलों के साथ काम कर सकता है, तो Trust folder चुनें; किसी मॉडल प्रदाता को उसकी API कुंजी से कनेक्ट करें, या आपके कंप्यूटर पर Ollama चल रहा हो तो Ollama चुनें; फिर संदेश बॉक्स में कोई कार्य लिखें ([हर चरण](../INSTALL.md#desktop-app-first-run))।
+
+टर्मिनल में:
 
 1. अपने काम को commit या stash करें, फिर किसी git रिपॉजिटरी के रूट से `codewhale` चलाएँ।
 2. प्रदाता चुनने, API कुंजी पेस्ट करने और मॉडल चुनने के लिए `/provider` चलाएँ (या `F3` दबाएँ)। DeepSeek डिफ़ॉल्ट है; यदि कोई कुंजी कॉन्फ़िगर नहीं है और लोकल Ollama सर्वर जवाब देता है, तो Codewhale आपके पहले संदेश पर उसके मॉडल सुझाता है।

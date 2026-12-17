@@ -33,7 +33,7 @@ Packages:
   jose@6.2.12 (MIT)
   js-yaml@4.3.2 (MIT)
   pkce-challenge@5.0.1 (MIT)
-  semver@7.8.5 (ISC)
+  semver@7.8.6 (ISC)
   zod@4.6.7 (MIT)
 
 ========================================================================
@@ -1272,7 +1272,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-semver@7.8.5 (ISC)
+semver@7.8.6 (ISC)
 ========================================================================
 
 The ISC License

@@ -1,13 +1,20 @@
 use super::*;
 use codewhale_app_server_protocol::runtime::watch_event::WatchEventReceipt;
 
+pub(crate) mod child_outcome;
 pub(super) mod external_agent;
 pub mod history;
+mod native_fleet;
 mod permission_rules;
+mod tool_receipts;
+mod workspace_mcp;
 pub use permission_rules::{
     PermissionRuleView, PermissionRulesListing, PermissionRulesUnavailable, StalePermissionToken,
     StandingGrantView, StandingGrantsListing, StandingRuleIneligible,
 };
+pub(super) use tool_receipts::redact_runtime_tool_history;
+pub use tool_receipts::{receipt_secret_values, tool_receipt_detail};
+use workspace_mcp::WorkspaceMcpAuth;
 
 pub(super) const EVENT_CHANNEL_CAPACITY: usize = 1024;
 pub(super) const MAX_ACTIVE_THREADS_DEFAULT: usize = 8;
@@ -812,6 +819,7 @@ pub(super) fn session_recovery_projection(messages: &[Message]) -> Vec<Value> {
                     is_error,
                     content_blocks,
                     execution_id,
+                    ..
                 } if role == "user" => {
                     let mut row = json!([
                         "tool_result",
@@ -1737,6 +1745,8 @@ pub struct UpdateThreadRequest {
     pub model_provider_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whale_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1960,7 +1970,9 @@ pub(super) async fn ready_provider_route(
     identity: &ProviderIdentity,
     model: Option<&str>,
 ) -> Result<crate::route_runtime::ResolvedRuntimeRoute> {
-    let model = model.filter(|model| !model.trim().eq_ignore_ascii_case("auto"));
+    let model = model.filter(|model| {
+        config.literal_auto_for(identity) || !model.trim().eq_ignore_ascii_case("auto")
+    });
     resolve_runtime_thread_route_for_identity(config, identity, model)?
         .preflight_async()
         .await
@@ -3335,6 +3347,7 @@ pub(super) struct PendingModelSwitch {
 
 #[derive(Default)]
 pub(super) struct ActiveThreads {
+    fleet_assignments: HashMap<String, Arc<native_fleet::NativeAssignment>>,
     pub(super) engines: HashMap<String, ActiveThreadState>,
     pub(super) lru: VecDeque<String>,
     /// Per-thread shell/job authority shared with the thread's loaded engine.
@@ -3518,6 +3531,7 @@ pub(super) struct RuntimeWorkerEventSink {
     pub(super) event_tx: broadcast::Sender<RuntimeEventRecord>,
     pub(super) notices: Arc<parking_lot::Mutex<HashMap<String, Vec<ActiveNotice>>>>,
     pub(super) owner: std::sync::Weak<RuntimeProcessOwnerLock>,
+    pub(super) child_outcomes: Arc<Mutex<()>>,
 }
 
 impl RuntimeWorkerEventSink {
@@ -3560,6 +3574,16 @@ impl RuntimeWorkerEventSink {
             });
         let Some(record) = record else {
             return Ok(None);
+        };
+        let member_name = record.team_member_name().map(str::to_owned);
+        let with_title = |mut payload: serde_json::Value| {
+            if let Some(name) = member_name.as_deref() {
+                payload["title"] = json!(name);
+                if let Some(object) = payload.as_object_mut() {
+                    object.remove("agent_name");
+                }
+            }
+            payload
         };
         let Some(turn_id) = record.runtime_origin_turn_id else {
             return Ok(None);
@@ -3617,7 +3641,10 @@ impl RuntimeWorkerEventSink {
                 ..
             } if owner_session_id == thread_id => {
                 // Hosts name the agent the way the TUI does (#6565).
-                let name = display_name.as_deref().unwrap_or(&id);
+                let name = member_name
+                    .as_deref()
+                    .or(display_name.as_deref())
+                    .unwrap_or(&id);
                 let message = format!(
                     "Sub-agent {name} spawned: {}",
                     summarize_text(&prompt, SUMMARY_LIMIT)
@@ -3642,9 +3669,11 @@ impl RuntimeWorkerEventSink {
                     Some(&turn_id),
                     Some(&item.id),
                     "agent.spawned",
-                    json!({ "item": item, "agent_id": id, "agent_name": display_name,
+                    with_title(
+                        json!({ "item": item, "agent_id": id, "agent_name": display_name,
                             "worker_status": worker_status, "parent_run_id": parent_run_id,
                             "spawn_depth": spawn_depth }),
+                    ),
                 )
                 .await?;
             }
@@ -3656,7 +3685,8 @@ impl RuntimeWorkerEventSink {
                 parent_run_id,
                 spawn_depth,
             } if owner_session_id == thread_id => {
-                let message = format!("Sub-agent {id}: {status}");
+                let name = member_name.as_deref().unwrap_or(&id);
+                let message = format!("Sub-agent {name}: {status}");
                 let item = TurnItemRecord {
                     schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
                     id: item_id,
@@ -3677,9 +3707,9 @@ impl RuntimeWorkerEventSink {
                     Some(&turn_id),
                     Some(&item.id),
                     "agent.progress",
-                    json!({ "item": item, "agent_id": id,
+                    with_title(json!({ "item": item, "agent_id": id,
                             "worker_status": activity.worker_status, "step": activity.step,
-                            "parent_run_id": parent_run_id, "spawn_depth": spawn_depth }),
+                            "parent_run_id": parent_run_id, "spawn_depth": spawn_depth })),
                 )
                 .await?;
             }
@@ -3698,7 +3728,10 @@ impl RuntimeWorkerEventSink {
                 let worker_status = outcome
                     .as_ref()
                     .map(crate::tools::subagent::subagent_status_name);
-                let name = display_name.as_deref().unwrap_or(&id);
+                let name = member_name
+                    .as_deref()
+                    .or(display_name.as_deref())
+                    .unwrap_or(&id);
                 let message = format!(
                     "Sub-agent {name} {}: {}",
                     worker_status.unwrap_or("settled (outcome unconfirmed)"),
@@ -3718,18 +3751,24 @@ impl RuntimeWorkerEventSink {
                     started_at: Some(Utc::now()),
                     ended_at: Some(Utc::now()),
                 };
-                self.save_item(&item).await?;
-                let mut payload = json!({ "item": item, "agent_id": id, "agent_name": display_name,
+                let mut payload = with_title(json!({ "agent_id": id, "agent_name": display_name,
                             "worker_status": worker_status, "parent_run_id": parent_run_id,
                             "spawn_depth": spawn_depth, "continuable": continuable,
-                            "usage": usage });
+                            "usage": usage }));
+                let receipt_id = if record.parent_outcome.is_none() {
+                    self.save_item(&item).await?;
+                    payload["item"] = json!(item);
+                    Some(item.id.as_str())
+                } else {
+                    None
+                };
                 if let Some(kind) = limit_kind {
                     payload["limit_kind"] = json!(kind);
                 }
                 self.emit_event(
                     &thread_id,
                     Some(&turn_id),
-                    Some(&item.id),
+                    receipt_id,
                     "agent.completed",
                     payload,
                 )
@@ -3885,6 +3924,7 @@ pub struct RuntimeThreadManager {
     pub(super) manager_cfg: RuntimeThreadManagerConfig,
     runtime_mcp_servers:
         Arc<parking_lot::Mutex<HashMap<PathBuf, crate::mcp::SharedRuntimeMcpServers>>>,
+    workspace_mcp_auth: Arc<parking_lot::Mutex<HashMap<PathBuf, Arc<WorkspaceMcpAuth>>>>,
     pub(super) cancel_token: CancellationToken,
     task_manager: Arc<parking_lot::Mutex<std::sync::Weak<crate::task_manager::TaskManager>>>,
     task_execution_lease:
@@ -4437,7 +4477,9 @@ impl RuntimeThreadManager {
         thread: &ThreadRecord,
     ) -> Result<ResolvedRuntimeRoute> {
         let provider_identity = self.provider_identity_for_thread(config, thread)?;
-        if !thread.model.trim().eq_ignore_ascii_case("auto") {
+        if config.literal_auto_for(&provider_identity)
+            || !thread.model.trim().eq_ignore_ascii_case("auto")
+        {
             return resolve_runtime_thread_route_for_identity(
                 config,
                 &provider_identity,
@@ -4597,6 +4639,7 @@ impl RuntimeThreadManager {
         let workflow_table = new_config.workflow_config();
         {
             let mut guard = self.config.write();
+            self.refresh_mcp_grants(&guard, &new_config);
             *guard = new_config;
         }
         crate::tools::workflow::set_session_workflow_config(&self.workspace, workflow_table);
@@ -4947,6 +4990,7 @@ impl RuntimeThreadManager {
             event_tx,
             manager_cfg,
             runtime_mcp_servers: Arc::new(parking_lot::Mutex::new(HashMap::new())),
+            workspace_mcp_auth: Arc::default(),
             cancel_token: CancellationToken::new(),
             task_manager: Arc::new(parking_lot::Mutex::new(std::sync::Weak::new())),
             task_execution_lease: Arc::new(parking_lot::Mutex::new(None)),
@@ -5015,18 +5059,6 @@ impl RuntimeThreadManager {
             "thread workspace or shell policy changed"
         );
         Ok(())
-    }
-
-    pub fn mcp_runtime_servers(&self, workspace: &Path) -> crate::mcp::SharedRuntimeMcpServers {
-        self.runtime_mcp_servers
-            .lock()
-            .entry(workspace.to_path_buf())
-            .or_default()
-            .clone()
-    }
-
-    pub fn mcp_auth_context(&self) -> Arc<dyn codewhale_runtime::credentials::AuthContext> {
-        Arc::clone(&self.manager_cfg.mcp_auth_context.0)
     }
 
     pub fn sessions_dir(&self) -> &Path {
@@ -7389,19 +7421,6 @@ impl RuntimeThreadManager {
             };
             if let Some(event) = terminal_event {
                 (None, Some((envelope, None, event)))
-            } else if envelope.attempt_count >= MAX_AGENT_MAIL_DELIVERY_ATTEMPTS {
-                envelope.status = AgentMailStatus::Failed;
-                envelope.failure = Some(AgentMailFailureReceipt {
-                    code: AgentMailFailureCode::AttemptLimit,
-                    message: "Agent Mail delivery attempt limit reached".to_string(),
-                    retryable: false,
-                    failed_at: Utc::now(),
-                });
-                self.store.save_agent_mail(&envelope)?;
-                (
-                    None,
-                    Some((envelope, None, AGENT_MAIL_EVENT_DELIVERY_FAILED)),
-                )
             } else if let Some(turn) = self
                 .store
                 .list_turns_for_thread(thread_id)?
@@ -7418,6 +7437,19 @@ impl RuntimeThreadManager {
                 (
                     None,
                     Some((envelope, Some(turn), AGENT_MAIL_EVENT_DELIVERED)),
+                )
+            } else if envelope.attempt_count >= MAX_AGENT_MAIL_DELIVERY_ATTEMPTS {
+                envelope.status = AgentMailStatus::Failed;
+                envelope.failure = Some(AgentMailFailureReceipt {
+                    code: AgentMailFailureCode::AttemptLimit,
+                    message: "Agent Mail delivery attempt limit reached".to_string(),
+                    retryable: false,
+                    failed_at: Utc::now(),
+                });
+                self.store.save_agent_mail(&envelope)?;
+                (
+                    None,
+                    Some((envelope, None, AGENT_MAIL_EVENT_DELIVERY_FAILED)),
                 )
             } else {
                 envelope.status = AgentMailStatus::Delivering;
@@ -7579,11 +7611,7 @@ impl RuntimeThreadManager {
     const AGENT_MAIL_WAKE_SWEEP_INTERVAL: std::time::Duration =
         std::time::Duration::from_millis(150);
 
-    pub async fn continue_thread_from_checkpoint(
-        &self,
-        thread_id: &str,
-        request: StartTurnRequest,
-    ) -> Result<TurnRecord> {
+    pub async fn ensure_checkpoint_continuable(&self, thread_id: &str) -> Result<()> {
         self.ensure_accepting_execution()?;
         let thread = self.get_thread(thread_id).await?;
         if thread.archived {
@@ -7601,6 +7629,15 @@ impl RuntimeThreadManager {
             ))
             .into());
         }
+        Ok(())
+    }
+
+    pub async fn continue_thread_from_checkpoint(
+        &self,
+        thread_id: &str,
+        request: StartTurnRequest,
+    ) -> Result<TurnRecord> {
+        self.ensure_checkpoint_continuable(thread_id).await?;
         self.await_settled_turn_release(thread_id).await;
         let (turn, _) = self
             .start_turn_with_source(
@@ -8080,6 +8117,7 @@ impl RuntimeThreadManager {
         let event_tx = self.event_tx.clone();
         let manager_cfg = self.manager_cfg.clone();
         let runtime_mcp_servers = self.runtime_mcp_servers.clone();
+        let workspace_mcp_auth = self.workspace_mcp_auth.clone();
         let cancel_token = self.cancel_token.clone();
         let task_manager = self.task_manager.clone();
         let task_execution_lease = self.task_execution_lease.clone();
@@ -8144,6 +8182,7 @@ impl RuntimeThreadManager {
                 event_tx: event_tx.clone(),
                 manager_cfg: manager_cfg.clone(),
                 runtime_mcp_servers: runtime_mcp_servers.clone(),
+                workspace_mcp_auth: workspace_mcp_auth.clone(),
                 cancel_token: cancel_token.clone(),
                 task_manager: task_manager.clone(),
                 task_execution_lease: task_execution_lease.clone(),
@@ -9166,9 +9205,7 @@ impl RuntimeThreadManager {
             };
             anyhow::ensure!(
                 req.model_provider.as_deref().is_some_and(exact_field)
-                    && req.model.as_deref().is_some_and(|model| {
-                        exact_field(model) && !model.eq_ignore_ascii_case("auto")
-                    }),
+                    && req.model.as_deref().is_some_and(exact_field),
                 "route_selection requires model_provider and an exact model"
             );
             anyhow::ensure!(
@@ -9390,6 +9427,7 @@ impl RuntimeThreadManager {
             executor,
             environment: None,
             agent_preset,
+            pull_request: None,
         };
         let route_selection = req.route_selection;
         if let Some(operation_key) = req.operation_key {
@@ -10761,8 +10799,14 @@ impl RuntimeThreadManager {
             root_id,
             &threads,
             |thread| {
-                if let Some(state) = active.engines.get(&thread.id)
-                    && state.active_turn.is_some()
+                if active
+                    .engines
+                    .get(&thread.id)
+                    .is_some_and(|state| state.active_turn.is_some())
+                    || active
+                        .external
+                        .get(&thread.id)
+                        .is_some_and(|state| state.active_turn.is_some())
                 {
                     "running".to_string()
                 } else if thread.archived {
@@ -10825,7 +10869,7 @@ impl RuntimeThreadManager {
     async fn update_thread_under_history_guard_inner(
         &self,
         id: &str,
-        req: UpdateThreadRequest,
+        mut req: UpdateThreadRequest,
         config_path: Option<&Path>,
         config_profile: Option<&str>,
         enforce_worker_model_pool: bool,
@@ -10845,8 +10889,15 @@ impl RuntimeThreadManager {
             && req.model_provider_id.is_none()
             && req.route_selection.is_none()
             && req.agent_preset.is_none()
+            && req.whale_id.is_none()
         {
             bail!("At least one thread field is required");
+        }
+        if let Some(id) = req.whale_id.as_deref() {
+            anyhow::ensure!(
+                crate::saved_whales::valid_id(id) || id == "default",
+                "Invalid whale ID"
+            );
         }
         let preset_selection = match req.agent_preset.as_deref() {
             Some(preset_id) => {
@@ -10872,7 +10923,42 @@ impl RuntimeThreadManager {
             }
             None => None,
         };
-        let initial_thread = self.store.load_thread(id).ok();
+        let initial_thread = if req.whale_id.is_some() {
+            Some(self.store.load_thread(id)?)
+        } else {
+            self.store.load_thread(id).ok()
+        };
+        let whale_child_posture = match req.whale_id.clone().filter(|whale_id| {
+            whale_id != "default"
+                && initial_thread.as_ref().is_some_and(|thread| {
+                    thread.whale_id.is_none()
+                        && thread.executor.is_none()
+                        && thread.parent_thread_id.is_none()
+                })
+        }) {
+            Some(whale_id) => {
+                let whale = codewhale_runtime::runtime_control::owner_work(move || {
+                    crate::saved_whales::get(&whale_id)
+                })
+                .await
+                .map_err(|error| {
+                    if error.is::<crate::saved_whales::Missing>() {
+                        anyhow!("Save the whale before choosing this conversation as its home")
+                    } else {
+                        error
+                    }
+                })?;
+                anyhow::ensure!(
+                    whale.settings.external_agent_transport.is_none(),
+                    "This whale runs an ACP agent. Start its home from the whale instead of choosing an existing conversation."
+                );
+                if req.permission_posture.is_none() {
+                    req.permission_posture = whale.settings.permission_posture.clone();
+                }
+                whale.settings.child_posture
+            }
+            None => None,
+        };
         let has_executor = initial_thread
             .as_ref()
             .is_some_and(|thread| thread.executor.is_some());
@@ -10999,12 +11085,14 @@ impl RuntimeThreadManager {
                         .await
                         .map_err(anyhow::Error::msg)?;
                     }
-                    let current_model = self.get_thread(id).await?.model;
+                    let current = self.get_thread(id).await?;
                     let requested_model = req.model.clone().or_else(|| {
-                        current_model
-                            .trim()
-                            .eq_ignore_ascii_case("auto")
-                            .then_some(current_model)
+                        (current.model.trim().eq_ignore_ascii_case("auto")
+                            && !config.literal_auto_for(&identity)
+                            && self
+                                .provider_identity_for_thread(&config, &current)
+                                .is_ok_and(|previous| !config.literal_auto_for(&previous)))
+                        .then_some(current.model)
                     });
                     let route =
                         ready_provider_route(&config, &identity, requested_model.as_deref())
@@ -11118,6 +11206,7 @@ impl RuntimeThreadManager {
                         provider_switch,
                         bare_model_validated,
                         shell_policy_workspace,
+                        whale_child_posture,
                     )
                     .await
             })
@@ -11133,6 +11222,7 @@ impl RuntimeThreadManager {
             provider_switch,
             bare_model_validated,
             shell_policy_workspace,
+            whale_child_posture,
         )
         .await
     }
@@ -11148,6 +11238,7 @@ impl RuntimeThreadManager {
         provider_switch: Option<(String, Option<String>, String)>,
         bare_model_validated: Option<String>,
         shell_policy_workspace: Option<PathBuf>,
+        whale_child_posture: Option<String>,
     ) -> Result<ThreadRecord> {
         let configured_sandbox_mode = self.read_config().sandbox_mode.clone();
         let mut executor_choices = Vec::new();
@@ -11305,6 +11396,21 @@ impl RuntimeThreadManager {
                 );
             }
             let mut changes = serde_json::Map::new();
+            if let Some(whale_id) = req.whale_id.as_deref()
+                && thread.whale_id.as_deref() != Some(whale_id)
+            {
+                anyhow::ensure!(
+                    thread.whale_id.is_none()
+                        && thread.executor.is_none()
+                        && thread.parent_thread_id.is_none(),
+                    "whale_id can only be set once, on a root conversation"
+                );
+                thread.whale_id = Some(whale_id.to_string());
+                thread.schema_version = thread
+                    .schema_version
+                    .max(super::required_thread_schema_version(&[], true));
+                changes.insert("whale_id".to_string(), json!(whale_id));
+            }
             let policy_patch = if req.mode.is_some()
                 || req.permission_posture.is_some()
                 || req.auto_approve.is_some()
@@ -11323,6 +11429,34 @@ impl RuntimeThreadManager {
                 thread.permission_posture.as_deref(),
                 thread.auto_approve,
             );
+            if changes.contains_key("whale_id")
+                && let Some(saved) = whale_child_posture.as_deref()
+            {
+                let parent = policy_patch
+                    .as_ref()
+                    .map_or(previous_policy.permission, |policy| policy.permission);
+                let ceiling = RuntimePolicyProjection::from_request("agent", Some(saved), None)?;
+                let child_posture = Some(
+                    codewhale_runtime::runtime_policy::approval_wire(
+                        ceiling.permission.capped_at(parent),
+                    )
+                    .to_string(),
+                );
+                if thread.child_posture != child_posture {
+                    if active
+                        .engines
+                        .get(id)
+                        .and_then(|state| state.active_turn.as_ref())
+                        .is_some()
+                    {
+                        bail!(
+                            "thread '{id}' already has an active turn; finish it before choosing it as a whale home"
+                        );
+                    }
+                    thread.child_posture = child_posture.clone();
+                    changes.insert("child_posture".to_string(), json!(child_posture));
+                }
+            }
 
             if let Some(archived) = req.archived
                 && thread.archived != archived
@@ -11526,7 +11660,8 @@ impl RuntimeThreadManager {
             let workspace_changed = changes.contains_key("workspace");
             let rebuild_engine = workspace_changed
                 || changes.contains_key("system_prompt")
-                || changes.contains_key("agent_preset");
+                || changes.contains_key("agent_preset")
+                || changes.contains_key("child_posture");
             if rebuild_engine
                 && active
                     .engines
@@ -11631,6 +11766,8 @@ impl RuntimeThreadManager {
             self.auto_review_blocks.lock().remove(&thread.id);
         }
 
+        let restored_home =
+            thread.whale_id.is_some() && changes.get("archived") == Some(&json!(false));
         if !changes.is_empty() {
             self.emit_event(
                 &thread.id,
@@ -11651,6 +11788,10 @@ impl RuntimeThreadManager {
 
         if let Some((from, to)) = model_receipt {
             self.publish_model_changed(&thread, &from, &to).await?;
+        }
+
+        if restored_home && let Err(error) = self.reconcile_restored_home(&thread).await {
+            tracing::warn!(thread_id = %thread.id, "Restored home outcome reconciliation failed: {error:#}");
         }
 
         Ok(thread)
@@ -13017,6 +13158,7 @@ impl RuntimeThreadManager {
         forked.parent_thread_id = Some(source.id.clone());
         forked.origin = None;
         forked.parent_edge_kind = Some(super::ThreadEdgeKind::Fork);
+        forked.pull_request = None;
 
         let (source_turns, mut items_by_turn) = {
             let store = self.store.clone();
@@ -13687,6 +13829,7 @@ impl RuntimeThreadManager {
         forked.parent_thread_id = Some(source.id.clone());
         forked.origin = None;
         forked.parent_edge_kind = Some(super::ThreadEdgeKind::Fork);
+        forked.pull_request = None;
 
         // The fork keeps only the prefix it was cut at, in a document of its
         // own — see `bind_fork_to_own_session`.
@@ -14334,11 +14477,19 @@ impl RuntimeThreadManager {
                                 content,
                                 is_error,
                                 content_blocks,
+                                execution,
                             } => {
-                                let name = tool_names
-                                    .get(&block.tool_call_key())
-                                    .copied()
-                                    .unwrap_or_default();
+                                let name = if execution
+                                    .as_ref()
+                                    .is_some_and(|record| record.native_user_input)
+                                {
+                                    REQUEST_USER_INPUT_TOOL_NAME
+                                } else {
+                                    tool_names
+                                        .get(&block.tool_call_key())
+                                        .copied()
+                                        .unwrap_or_default()
+                                };
                                 tool_results.push(SeedItem::ToolResult {
                                     tool_use_id: tool_use_id.clone(),
                                     execution_id: execution_id.clone(),
@@ -14346,7 +14497,9 @@ impl RuntimeThreadManager {
                                     is_error: *is_error,
                                     content_blocks: content_blocks
                                         .as_ref()
-                                        .filter(|_| name != REQUEST_USER_INPUT_TOOL_NAME)
+                                        .filter(|_| {
+                                            !name.eq_ignore_ascii_case(REQUEST_USER_INPUT_TOOL_NAME)
+                                        })
                                         .map(|blocks| {
                                             blocks
                                                 .iter()
@@ -16539,6 +16692,7 @@ impl RuntimeThreadManager {
             stored_image_bytes,
             crate::core::engine::TurnNarrowing::Inherit,
             owner_composer,
+            None,
         )
         .await
     }
@@ -16578,12 +16732,13 @@ impl RuntimeThreadManager {
             stored_image_bytes,
             narrowing,
             false,
+            None,
         )
         .await
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn start_turn_with_narrowing_for_caller(
+    async fn start_turn_with_narrowing_for_caller(
         &self,
         thread_id: &str,
         req: StartTurnRequest,
@@ -16592,6 +16747,7 @@ impl RuntimeThreadManager {
         stored_image_bytes: bool,
         narrowing: crate::core::engine::TurnNarrowing,
         owner_composer: bool,
+        launch: Option<Arc<native_fleet::NativeAssignment>>,
     ) -> Result<(TurnRecord, bool)> {
         // Heap-allocate the turn-start state machine. Its future holds two full
         // Config clones plus ThreadRecord/EngineHandle/TurnRecord/TurnItemRecord
@@ -16607,7 +16763,22 @@ impl RuntimeThreadManager {
         // This read lease spans route/classifier resolution and the durable
         // engine handoff, so a completed reload is a hard boundary: no later
         // dispatch can carry its predecessor's URL, key, model, or policy.
-        let _config_admission = self.config_admission.read().await;
+        let derived_launch = if launch.is_none() {
+            self.derive_native_worker_for_source(thread_id, &input_source)
+                .await?
+        } else {
+            None
+        };
+        let allow_completed_lease = derived_launch.as_ref().is_some_and(|(_, allow)| *allow);
+        let binding_to_install = launch.or_else(|| derived_launch.map(|(binding, _)| binding));
+        let _config_admission = if let Some(assignment) = binding_to_install {
+            let guard = self.config_admission.write().await;
+            self.bind_native_worker(thread_id, assignment, allow_completed_lease)
+                .await?;
+            tokio::sync::RwLockWriteGuard::downgrade(guard)
+        } else {
+            self.config_admission.read().await
+        };
         self.ensure_accepting_execution()?;
         {
             let pending = self.pending_commands.lock();
@@ -16649,6 +16820,16 @@ impl RuntimeThreadManager {
         crate::tools::registry::validate_dynamic_tool_names(&req.dynamic_tools).map_err(anyhow::Error::msg)?;
 
         let thread = self.get_thread(thread_id).await?;
+        let assignment = self.native_assignment(&thread).await?;
+        if let Some(binding) = assignment.clone() {
+            let workspace = self.workspace.clone();
+            let worker = thread.clone();
+            codewhale_runtime::runtime_control::owner_work(move || {
+                binding.validate_with_mode(&workspace, &worker, allow_completed_lease)
+            })
+            .await?;
+            anyhow::ensure!(req.dynamic_tools.is_empty(), "Fleet workers use the assigned tools only");
+        }
         if let Some(environment) = thread.environment.as_ref() {
             return Err(environment.refusal().into());
         }
@@ -16710,7 +16891,10 @@ impl RuntimeThreadManager {
                 route_thread.model_provider_id = identity.persisted_id().map(str::to_string);
                 match req.model.as_deref() {
                     Some(model) => model.to_string(),
-                    None if thread.model.trim().eq_ignore_ascii_case("auto") => {
+                    None if thread.model.trim().eq_ignore_ascii_case("auto")
+                        && !cfg_snapshot.literal_auto_for(identity)
+                        && self.provider_identity_for_thread(&cfg_snapshot, &thread)
+                            .is_ok_and(|previous| !cfg_snapshot.literal_auto_for(&previous)) => {
                         thread.model.clone()
                     }
                     None => {
@@ -16730,7 +16914,11 @@ impl RuntimeThreadManager {
                 && !requested_model.chars().any(|c| c.is_whitespace() || c.is_control()),
                 "The agent model requires an exact account provider and model");
         }
-        let auto_model = requested_model.trim().eq_ignore_ascii_case("auto");
+        let literal_auto = self
+            .provider_identity_for_thread(&cfg_snapshot, &route_thread)
+            .map(|identity| cfg_snapshot.literal_auto_for(&identity))
+            .unwrap_or(false);
+        let auto_model = !literal_auto && requested_model.trim().eq_ignore_ascii_case("auto");
         if !auto_model
             && let Ok(identity) = self.provider_identity_for_thread(&cfg_snapshot, &route_thread)
         {
@@ -16755,13 +16943,17 @@ impl RuntimeThreadManager {
         let reasoning_preference = turn_reasoning_preference
             .or(thread_reasoning_preference)
             .or(configured_reasoning_preference);
-        let allow_shell = req.allow_shell.unwrap_or(thread.allow_shell);
+        let allow_shell = req.allow_shell.unwrap_or(thread.allow_shell)
+            && assignment.as_ref().is_none_or(|binding| binding.runtime.authority.shell != crate::tools::spec::ToolShellAuthority::None);
         let trust_mode = req.trust_mode.unwrap_or(thread.trust_mode);
         let auto_approve = policy.auto_approve();
         let mut allowed_tools = req
             .allowed_tools
             .clone()
             .or_else(|| thread.allowed_tools.clone());
+        if let Some(granted) = assignment.as_ref().and_then(|binding| binding.allowed_tools()) {
+            allowed_tools = Some(narrow_to_command_tools(granted, allowed_tools));
+        }
         if req.max_output_tokens.is_some() && auto_model {
             bail!("maxOutputTokens requires an exact model; Auto routing is unsupported");
         }
@@ -16865,7 +17057,7 @@ impl RuntimeThreadManager {
             allowed_tools = Some(narrow_to_command_tools(command_tools, allowed_tools));
         }
         if let Some(owner) = &req.account_model_owner {
-            cfg_snapshot.bind_account_model_owner(owner)?;
+            cfg_snapshot = crate::client::CodewhaleClient::bind_account_model_owner(cfg_snapshot, owner).await?;
         }
         if !image_blocks.is_empty() || req.max_output_tokens.is_some() {
             let identity = self.provider_identity_for_thread(&cfg_snapshot, &route_thread)?;
@@ -17216,6 +17408,13 @@ source_usage_records: Default::default(),
             && !cfg_snapshot.runtime_chat_isolated
         {
             crate::core::ops::TurnInputAuthorship::Person(prompt.clone())
+        } else if let RuntimeTurnInputSource::ExtensionCommand { reference, .. } = &input_source
+            && codewhale_plugins::builtin::is_bundled_agent_teams_id(
+                &reference.plugin_id,
+                reference.origin.strip_prefix("extension:").unwrap_or_default(),
+            )
+        {
+            crate::core::ops::TurnInputAuthorship::BundledTeamCommand(prompt.clone())
         } else {
             crate::core::ops::TurnInputAuthorship::NotPerson
         };
@@ -17240,9 +17439,13 @@ source_usage_records: Default::default(),
             translation_enabled: false,
             allowed_tools,
             dynamic_tools: req.dynamic_tools,
-            // The turn op re-installs the executor into the engine, so it
-            // must carry the thread's own, never `None`.
-            hook_executor: if narrowing.is_acp() || matches!(&input_source, RuntimeTurnInputSource::Review(_)) { None } else { turn_hook_executor },
+            hook_executor: if matches!(&input_source, RuntimeTurnInputSource::Review(_)) {
+                None
+            } else if self.host_profile.is_acp() || narrowing.is_acp() {
+                turn_hook_executor.map(|hooks| Arc::new(hooks.tool_gates_only()))
+            } else {
+                turn_hook_executor
+            },
             approval_mode: policy.permission,
             verbosity,
             provenance: input_source.provenance(),
@@ -18211,6 +18414,7 @@ source_usage_records: Default::default(),
             let features = cfg.features();
             let plugin_creator_enabled =
                 features.enabled(codewhale_runtime::features::Feature::PluginCreator);
+            let assignment = self.native_assignment(&thread).await?;
             let engine_cfg = EngineConfig {
                 user_input_responder: true,
                 session_checkpoint_backend: Some(
@@ -18241,7 +18445,11 @@ source_usage_records: Default::default(),
                 allow_shell: thread.allow_shell,
                 trust_mode: thread.trust_mode,
                 mcp_config_path: cfg.mcp_config_path(),
-                mcp_auth_context: self.manager_cfg.mcp_auth_context.clone(),
+                mcp_auth_context: if isolated_chat || self.host_profile.is_acp() {
+                    self.manager_cfg.mcp_auth_context.clone()
+                } else {
+                    crate::mcp::McpAuthContext(self.workspace_mcp_auth(&thread.workspace))
+                },
                 mcp_oauth_callback_port: cfg.mcp_oauth_callback_port,
                 mcp_oauth_callback_url: cfg.mcp_oauth_callback_url.clone(),
                 skills_dir: cfg.skills_dir(),
@@ -18259,13 +18467,19 @@ source_usage_records: Default::default(),
                 translation_enabled: false,
                 // R1: runtime/API turns follow the same finite-budget
                 // contract as the ordinary interactive engine.
-                max_steps: cfg.max_model_steps(),
+                max_steps: assignment
+                    .as_ref()
+                    .and_then(|binding| binding.runtime.max_turns)
+                    .map_or(cfg.max_model_steps(), |limit| {
+                        limit.min(cfg.max_model_steps())
+                    }),
                 max_subagents,
                 max_admitted_subagents: cfg
                     .max_admitted_subagents_for_provider(&route_identity)
                     .max(max_subagents),
                 launch_concurrency: cfg.launch_concurrency_for_provider(&route_identity),
-                subagents_enabled: !isolated_chat
+                subagents_enabled: assignment.is_none()
+                    && !isolated_chat
                     && cfg.subagents_enabled_for_provider(&route_identity),
                 features,
                 auto_review_policy:
@@ -18291,6 +18505,7 @@ source_usage_records: Default::default(),
                 record_restore_points: true,
                 lsp_config,
                 runtime_services: crate::tools::spec::RuntimeToolServices {
+                    fleet_authority: assignment.as_ref().map(|binding| binding.authority.clone()),
                     runtime_mcp_servers: (!isolated_chat && !self.host_profile.is_acp()).then(
                         || {
                             (
@@ -18353,7 +18568,7 @@ source_usage_records: Default::default(),
                     },
                     work: None,
                     shell_manager: Some(shell_manager),
-                    persist_services_enabled: true,
+                    persist_services_enabled: assignment.is_none(),
                     hook_executor: Some(Arc::clone(&thread_hooks)),
                     handle_store: crate::tools::handle::new_shared_handle_store(),
                     rlm_sessions: crate::rlm::session::new_shared_rlm_session_store(),
@@ -18415,14 +18630,16 @@ source_usage_records: Default::default(),
                 allowed_tools: isolated_chat.then(Vec::new),
                 disallowed_tools: (!thread.disallowed_tools.is_empty())
                     .then(|| thread.disallowed_tools.clone()),
-                max_tool_calls: None,
+                max_tool_calls: assignment
+                    .as_ref()
+                    .and_then(|binding| binding.runtime.max_tool_calls),
                 hook_executor: Some(Arc::clone(&thread_hooks)),
                 locale_tag: codewhale_localization::resolve_locale(&settings.locale)
                     .tag()
                     .to_string(),
                 workshop: cfg.workshop.clone(),
                 search_provider: cfg.search_provider(),
-                search_api_key: cfg.search.as_ref().and_then(|s| s.api_key.clone()),
+                search_api_key: cfg.active_search_key().map(str::to_owned),
                 search_base_url: cfg.search.as_ref().and_then(|s| s.base_url.clone()),
                 search_native: cfg.search_native(),
                 search_third_party: cfg.search.as_ref().and_then(|search| search.third_party),
@@ -18434,7 +18651,7 @@ source_usage_records: Default::default(),
                 },
                 user_input_limits: crate::tools::user_input::UserInputLimits::from_config(&cfg),
                 user_input_timeout: cfg.user_input_timeout(),
-                goal_max_steps: Some(cfg.goal_max_steps()),
+                goal_max_steps: assignment.is_none().then(|| cfg.goal_max_steps()),
                 tools: (!isolated_chat).then(|| cfg.tools.clone()).flatten(),
                 verbosity: cfg.verbosity.clone(),
                 workspace_follow_symlinks: settings.workspace_follow_symlinks,
@@ -18587,7 +18804,7 @@ source_usage_records: Default::default(),
         let active = Arc::downgrade(&self.active);
         let wake = self.event_reader_wake.clone();
         let stop = self.event_pump_stop.clone();
-        let sink = RuntimeWorkerEventSink {
+        let sink = Arc::new(RuntimeWorkerEventSink {
             thread_id: thread.id.clone(),
             workspace: thread.workspace.clone(),
             manager: engine.subagent_manager(),
@@ -18597,7 +18814,8 @@ source_usage_records: Default::default(),
             event_tx: self.event_tx.clone(),
             notices: self.notices.clone(),
             owner: Arc::downgrade(&self._process_owner_lock),
-        };
+            child_outcomes: self.child_outcome_lock(&thread.id),
+        });
         let input_settlement = self.user_input_settlement(&thread.id);
         let allow_reactive_wake = !self.is_acp_host() && thread.executor.is_none();
         let weak_wake_manager = self.weak_wake_manager();
@@ -18605,6 +18823,7 @@ source_usage_records: Default::default(),
         let handle = engine.clone();
         let thread_id = thread.id.clone();
         let pump = tokio::spawn(async move {
+            sink.spawn_child_outcome_reconcile();
             'pump: loop {
                 let event = tokio::select! {
                     biased;
@@ -18681,6 +18900,7 @@ source_usage_records: Default::default(),
                             match signal {
                                 WakeTurnSignal::Started => {
                                     manager.async_wake_on_turn_started(&thread_id);
+                                    sink.spawn_child_outcome_reconcile();
                                 }
                                 WakeTurnSignal::Complete => {
                                     manager.async_wake_on_turn_complete(&thread_id);
@@ -18722,6 +18942,10 @@ source_usage_records: Default::default(),
                             break;
                         }
                     };
+                    if matches!(&event, EngineEvent::AgentComplete { owner_session_id, .. } if owner_session_id == &thread_id)
+                    {
+                        sink.spawn_child_outcome_reconcile();
+                    }
                     let owns_origin =
                         if let (Some(origin), Some(active)) = (origin, active.upgrade()) {
                             active
@@ -19609,23 +19833,6 @@ source_usage_records: Default::default(),
             );
         }
         let tool_declarations = checkpoint_tool_declarations(&request.snapshot.messages)?;
-        let private_results: HashSet<_> = request
-            .snapshot
-            .messages
-            .iter()
-            .flat_map(|message| &message.content)
-            .filter_map(|block| match block {
-                ContentBlock::ToolUse {
-                    execution_id,
-                    id,
-                    name,
-                    ..
-                } if name == REQUEST_USER_INPUT_TOOL_NAME => {
-                    Some((execution_id.clone(), id.clone()))
-                }
-                _ => None,
-            })
-            .collect();
         let settled_calls: HashSet<_> = request
             .snapshot
             .messages
@@ -19641,25 +19848,7 @@ source_usage_records: Default::default(),
             })
             .collect();
         let mut messages = request.snapshot.messages.clone();
-        for message in &mut messages {
-            crate::core::engine::redact_tool_blocks(message, |text| {
-                crate::client::redact_model_bound_text(text, receipt_secrets)
-            });
-            for block in &mut message.content {
-                if let ContentBlock::ToolResult {
-                    execution_id,
-                    tool_use_id,
-                    content,
-                    content_blocks,
-                    ..
-                } = block
-                    && private_results.contains(&(execution_id.clone(), tool_use_id.clone()))
-                {
-                    *content = REDACTED_USER_INPUT_RECEIPT.to_string();
-                    *content_blocks = None;
-                }
-            }
-        }
+        redact_runtime_tool_history(&mut messages, receipt_secrets);
         let store = self.store.clone();
         let owner = self._process_owner_lock.clone();
         let owner_path = self
@@ -19853,8 +20042,6 @@ source_usage_records: Default::default(),
                 self.host_profile.is_acp() || narrowing.is_acp(),
             )
         };
-        // Lifecycle scripts belong to the original ordinary admission; a
-        // narrowed ACP request cannot run an existing Native hook graph.
         let thread_hooks = if admitted_acp || structured_review {
             None
         } else {
@@ -20310,6 +20497,11 @@ source_usage_records: Default::default(),
                             if codewhale_tools::names::is_tool_search_tool(&name) {
                                 meta["visibility"] = json!(INTERNAL_ITEM_VISIBILITY);
                             }
+                            if name.eq_ignore_ascii_case(REQUEST_USER_INPUT_TOOL_NAME)
+                                && crate::tools::user_input::offer_is_settled(&thread_id, &input)
+                            {
+                                meta["visibility"] = json!(INTERNAL_ITEM_VISIBILITY);
+                            }
                             meta
                         }),
                         artifact_refs: Vec::new(),
@@ -20529,7 +20721,7 @@ source_usage_records: Default::default(),
                         }
                         item.ended_at = Some(now);
                         let record_artifacts = match &result {
-                            Ok(_) => name != REQUEST_USER_INPUT_TOOL_NAME,
+                            Ok(_) => !name.eq_ignore_ascii_case(REQUEST_USER_INPUT_TOOL_NAME),
                             Err(error) => error.metadata().is_some_and(|metadata| {
                                 crate::tools::shell::completed_bash_artifact_handle(
                                     metadata, &name, &id, &thread_id,
@@ -20546,7 +20738,7 @@ source_usage_records: Default::default(),
                                 };
                                 let detail =
                                     tool_receipt_detail(&name, &output.content, &receipt_secrets);
-                                if name == REQUEST_USER_INPUT_TOOL_NAME {
+                                if name.eq_ignore_ascii_case(REQUEST_USER_INPUT_TOOL_NAME) {
                                     // The engine must return the structured
                                     // answers to the model, but Runtime
                                     // receipts are durable and fan out to UI
@@ -20555,11 +20747,19 @@ source_usage_records: Default::default(),
                                     // free-text values.
                                     item.summary = detail.clone();
                                     item.detail = Some(detail);
-                                    item.metadata = Some(json!({
+                                    let mut receipt = json!({
                                         "tool_call_id": id,
                                         "tool_name": REQUEST_USER_INPUT_TOOL_NAME,
                                         "response_redacted": true,
-                                    }));
+                                    });
+                                    if let Some(visibility) = item
+                                        .metadata
+                                        .as_ref()
+                                        .and_then(|started| started.get("visibility"))
+                                    {
+                                        receipt["visibility"] = visibility.clone();
+                                    }
+                                    item.metadata = Some(receipt);
                                 } else {
                                     // Durable receipt: credentials a tool
                                     // printed are masked before they reach
@@ -22024,11 +22224,7 @@ source_usage_records: Default::default(),
             && let Some(item_id) = completed_compaction_item.as_deref()
         {
             let mut messages = engine.get_session_snapshot().await?.messages;
-            for message in &mut messages {
-                crate::core::engine::redact_tool_blocks(message, |text| {
-                    crate::client::redact_model_bound_text(text, &receipt_secrets)
-                });
-            }
+            redact_runtime_tool_history(&mut messages, &receipt_secrets);
             let store = self.store.clone();
             let reference =
                 tokio::task::spawn_blocking(move || store.save_settled_history(&messages))
@@ -22558,7 +22754,7 @@ source_usage_records: Default::default(),
         self.active_turn_id(thread_id).await.is_none()
     }
 
-    pub(super) async fn active_turn_id(&self, thread_id: &str) -> Option<String> {
+    pub async fn active_turn_id(&self, thread_id: &str) -> Option<String> {
         let active = self.active.lock().await;
         active
             .engines
@@ -23230,6 +23426,13 @@ impl crate::tools::subagent::SubAgentThreadHost for RuntimeThreadSubagentHost {
             Ok(thread.id)
         })
     }
+
+    fn reports_child_outcomes(&self, parent_thread_id: &str) -> Result<bool> {
+        self.manager
+            .upgrade()
+            .context("RuntimeThreadManager was dropped")?
+            .thread_reports_child_outcomes(parent_thread_id)
+    }
 }
 
 /// Compatibility parser retained for focused Runtime tests.
@@ -23244,8 +23447,9 @@ pub(super) fn parse_mode(mode: &str) -> codewhale_config::AppMode {
 }
 
 /// `metadata.visibility` value for runtime items that are engine plumbing
-/// (scheduler rows, tool discovery, deferred-schema hand-offs). Clients
-/// collapse these by default; the durable receipt is kept.
+/// (scheduler rows, tool discovery, deferred-schema hand-offs, setup offers
+/// answered without asking). Clients collapse these by default; the durable
+/// receipt is kept.
 pub const INTERNAL_ITEM_VISIBILITY: &str = "internal";
 
 pub(super) fn tool_kind_for_name(name: &str) -> TurnItemKind {
@@ -23257,26 +23461,6 @@ pub(super) fn tool_kind_for_name(name: &str) -> TurnItemKind {
         return TurnItemKind::FileChange;
     }
     TurnItemKind::ToolCall
-}
-
-pub fn tool_receipt_detail(name: &str, content: &str, secrets: &[String]) -> String {
-    if name == REQUEST_USER_INPUT_TOOL_NAME {
-        REDACTED_USER_INPUT_RECEIPT.to_string()
-    } else {
-        crate::client::redact_model_bound_text(content, secrets)
-    }
-}
-
-pub async fn receipt_secret_values(config: Config) -> Result<Vec<String>> {
-    #[cfg(any(test, feature = "test-support"))]
-    let ticket = crate::test_support::env_scope_ticket();
-    tokio::task::spawn_blocking(move || {
-        #[cfg(any(test, feature = "test-support"))]
-        let _membership = crate::test_support::join_env_scope(ticket);
-        crate::client::active_model_bound_secret_values(&config)
-    })
-    .await
-    .context("Runtime receipt redaction setup failed")
 }
 
 pub fn summarize_text(text: &str, limit: usize) -> String {

@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:6e4e4480960f -->
+<!-- source: README.md sha256:b8cec4430b6b -->
 <div align="center">
 
 <picture>
@@ -6,7 +6,9 @@
   <img src="../../brand/wordmark.svg" alt="Codewhale" width="320">
 </picture>
 
-**터미널용 오픈 소스 Rust 코딩 에이전트. 모든 모델, 멀티 에이전트 Fleet, OS 샌드박스, 검증 가능한 영수증을 지원합니다.**
+**Codewhale은 Rust로 작성된 오픈 소스 코딩 에이전트로, 데스크톱 앱이나 터미널에서 사용할 수 있습니다. 어떤 모델과도 함께 작동하고, 하나의 작업을 여러 에이전트에 나눠 맡길 수 있으며, 에이전트의 모든 코드를 직접 읽을 수 있습니다.**
+
+macOS(Apple silicon 또는 Intel)나 Linux x64용 [데스크톱 앱](https://codewhale.net/install#desktop)을 내려받거나, 다음 명령으로 macOS 또는 Linux에 터미널 앱을 설치하세요(Windows에서는 winget을 사용하세요. [설치](#설치) 참고):
 
 ```bash
 curl -fsSL https://codewhale.net/install.sh | sh
@@ -26,13 +28,19 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 <sub>이 번역은 기계 번역 초안이며 원어민 검토를 아직 받지 않았습니다.</sub>
 
-<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="로컬 Ollama (qwen3:4b)로 실제 작업을 마친 터미널의 Codewhale v0.10.4: ls.py를 편집하고 python3 -m unittest -v test_ls.py 실행 전 승인을 기다린 뒤 2개의 테스트를 통과시켜 결과를 보고합니다.">
+<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="StepFun (step-5)로 실제 작업을 마친 터미널의 Codewhale v0.10.5: ls.py를 편집하고 python3 -m unittest -v test_ls.py 실행 전 승인을 기다린 뒤 2개의 테스트를 통과시켜 결과를 보고합니다.">
 
-<sub>배포된 Codewhale v0.10.4 (48669ad108fa)에서 로컬 Ollama (qwen3:4b)를 Accept Edits 모드로 실행한 실제 세션.</sub>
+<sub>배포된 Codewhale v0.10.5 (fbfb04730783)에서 StepFun의 step-5를 Accept Edits 모드로 실행한 실제 세션.</sub>
 
 </div>
 
 ## 설치
+
+### 데스크톱 앱
+
+Codewhale Desktop은 macOS(Apple silicon 또는 Intel)용으로는 서명 및 공증을 마친 디스크 이미지로, Linux x64용으로는 apt 패키지나 AppImage로 제공됩니다. [codewhale.net/install](https://codewhale.net/install#desktop)에서 내려받으세요. 자체 엔진을 포함하므로 터미널 앱이 필요 없으며, 터미널에 `codewhale` 명령을 추가하지 않습니다. Codewhale Desktop은 Windows용 다운로드를 제공하지 않습니다. Windows에서는 터미널 앱을 설치하세요.
+
+### 터미널 앱
 
 위 설치 스크립트는 macOS와 Linux에서 체크섬이 검증된 `codewhale`과 짧은 별칭 `codew`를 `~/.local/bin`에 설치합니다. 셸에서 `command not found`가 표시되면 `~/.local/bin`을 `PATH`에 추가하세요([자세히](../INSTALL.md#put-it-on-your-path)). `codewhale update`로 바로 업그레이드할 수 있습니다.
 
@@ -45,6 +53,10 @@ cargo install codewhale-cli --locked                              # builds from 
 사전 빌드 바이너리는 Linux, macOS, Windows(x64 및 arm64)를 지원합니다. Scoop, Nix, Linux용 Homebrew, Android/Termux(프리뷰), 수동 다운로드는 [docs/INSTALL.md](../INSTALL.md), 컨테이너 이미지는 [docs/DOCKER.md](../DOCKER.md)에 안내되어 있습니다. `PATH`에서 바이너리가 충돌하지 않도록 머신당 하나의 설치 방법만 사용하세요.
 
 ## 빠른 시작
+
+데스크톱 앱에서는 작업할 폴더를 선택하고, Codewhale이 그 폴더의 파일로 작업해도 되는지 물으면 Trust folder를 선택합니다. 그다음 API 키로 모델 제공자를 연결하거나 컴퓨터에서 실행 중인 Ollama를 선택한 뒤, 메시지 입력란에 작업을 입력합니다([단계별 안내](../INSTALL.md#desktop-app-first-run)).
+
+터미널에서는:
 
 1. 작업 내용을 커밋하거나 스태시한 뒤 git 저장소 루트에서 `codewhale`을 실행합니다.
 2. `/provider`(또는 `F3`)를 실행해 제공자를 선택하고 API 키를 붙여넣은 뒤 모델을 고릅니다. 기본값은 DeepSeek이며, 키가 없고 로컬 Ollama 서버가 응답하면 첫 메시지에서 로컬 모델을 제안합니다.

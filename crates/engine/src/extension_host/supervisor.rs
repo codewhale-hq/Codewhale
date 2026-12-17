@@ -166,6 +166,7 @@ pub struct HostLaunch {
     /// build pins ([`tier::BUILTIN_MODULES`]), which the host bundle embedded
     /// from the same build must agree with ([`check_hello_identity`]).
     pub builtin_modules: &'static [BuiltinModule],
+    pub activate_deadline: Duration,
     #[cfg(not(windows))]
     pub native_snapshot_roots: Vec<PathBuf>,
     /// Exact verified Native LPAC plan; Builtin retains its labelled exception.
@@ -584,6 +585,7 @@ pub fn plan_launch(
             memory_cap,
             memory: MemoryEnforcement::JobObject,
             builtin_modules: tier::BUILTIN_MODULES,
+            activate_deadline: ACTIVATE_DEADLINE,
             windows: Some(sandbox),
         });
     }
@@ -1191,6 +1193,7 @@ fn host_launch(
         memory_cap,
         memory: MemoryEnforcement::planned(runtime.kind),
         builtin_modules: tier::BUILTIN_MODULES,
+        activate_deadline: ACTIVATE_DEADLINE,
         #[cfg(not(windows))]
         native_snapshot_roots: Vec::new(),
         #[cfg(windows)]
@@ -1670,6 +1673,7 @@ pub struct HostProcess {
     /// Runtime version as reported by the host in `host/hello`.
     pub runtime_version: std::sync::OnceLock<String>,
     pub memory_cap: u64,
+    activate_deadline: Duration,
     /// How the cap is enforced for this process, settled at the handshake.
     memory: Arc<std::sync::OnceLock<MemoryEnforcement>>,
     pub sandbox: HostSandbox,
@@ -2064,6 +2068,7 @@ impl HostProcess {
             runtime: launch.runtime.clone(),
             runtime_version: std::sync::OnceLock::new(),
             memory_cap: launch.memory_cap,
+            activate_deadline: launch.activate_deadline,
             memory,
             sandbox: launch.sandbox.clone(),
             #[cfg(not(windows))]
@@ -2156,7 +2161,7 @@ impl HostProcess {
                     max_frame: protocol::MAX_FRAME as u64,
                     max_inflight: protocol::MAX_INFLIGHT as u64,
                     dispose_deadline_ms: DISPOSE_DEADLINE.as_millis() as u64,
-                    activate_deadline_ms: ACTIVATE_DEADLINE.as_millis() as u64,
+                    activate_deadline_ms: launch.activate_deadline.as_millis() as u64,
                 },
             });
             host.call(initialize, None)
@@ -2346,7 +2351,12 @@ impl HostProcess {
         clock: Option<Arc<Mutex<PauseClock>>>,
     ) -> Result<Value, HostCallError> {
         let method = request.method();
-        let deadline = request.deadline();
+        let deadline = match &request {
+            CoreRequest::Activate(_) => self
+                .activate_deadline
+                .saturating_add(Duration::from_secs(1)),
+            _ => request.deadline(),
+        };
         let clock = clock.unwrap_or_else(|| Arc::new(Mutex::new(PauseClock::new())));
         let (id, mut rx) = self.start_request(request, owner)?;
         let mut guard = CancelOnDrop {

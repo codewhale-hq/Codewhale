@@ -51,6 +51,9 @@ impl<'a> TryFrom<SetupAction<'a>> for AppAction {
 }
 
 impl CommandModelSelectionContext for ModelAdapter<'_> {
+    fn uses_literal_auto(&self) -> bool {
+        self.host.app.borrow().uses_literal_auto()
+    }
     fn select_session_model(
         &mut self,
         selection: ModelSelection<'_>,
@@ -142,7 +145,7 @@ fn select_model(
                 ))
                 .then(|| app.active_route_base_url.clone());
                 Some(
-                    codewhale_engine::route_runtime::resolve_route_candidate_with_context_metadata(
+                    codewhale_engine::route_runtime::resolve_provider_snapshot_candidate(
                         app.api_provider,
                         Some(&model_id),
                         None,
@@ -150,6 +153,9 @@ fn select_model(
                         app.active_context_window_override,
                         app.active_model_context_windows.as_ref(),
                         None,
+                        None,
+                        None,
+                        app.uses_literal_auto(),
                     )?,
                 )
             };

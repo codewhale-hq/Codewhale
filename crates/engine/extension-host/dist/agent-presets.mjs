@@ -14311,6 +14311,12 @@ function foldSubagentDescriptor(events) {
   for (const ev of events) {
     if (!ev || typeof ev !== "object") continue;
     if (ev.type === "subagent/start") {
+      if (ev.data?.mode === "continuable" && typeof ev.data.label === "string") {
+        out.mode = ev.data.mode;
+        out.label = ev.data.label;
+        out.agentProvider = ev.data.agentProvider;
+        out.agentModel = ev.data.agentModel;
+      }
       out.status = "running";
       out.count = out.count + 1;
     } else if (ev.type === "subagent/end") {
@@ -16186,7 +16192,385 @@ var init_session_prompt = __esm({
   }
 });
 
+// src/dsh/webserver.ts
+import { AsyncLocalStorage } from "node:async_hooks";
+import { isAbsolute as isAbsolute5, resolve as resolve6 } from "node:path";
+function normalizePath(raw) {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > 1024 || /[\x00-\x1f\x7f]/.test(raw)) {
+    throw new RpcError(ErrorCode.InvalidParams, "route path must be a non-empty single-line string");
+  }
+  const withSlash = raw.startsWith("/") ? raw : `/${raw}`;
+  if (withSlash.length > 1 && withSlash.endsWith("/")) {
+    return withSlash.slice(0, -1);
+  }
+  return withSlash;
+}
+function normalizeMethods(method, methods) {
+  const list2 = [];
+  if (typeof method === "string" && method.trim() !== "") {
+    list2.push(method.trim().toUpperCase());
+  }
+  if (Array.isArray(methods)) {
+    for (const item of methods) {
+      if (typeof item === "string" && item.trim() !== "") {
+        list2.push(item.trim().toUpperCase());
+      }
+    }
+  }
+  return list2.length > 0 ? new Set(list2) : void 0;
+}
+function addOwnerRoute(owner, route) {
+  const ownerToken = owner.ref.owner_token;
+  let list2 = routesByOwner.get(ownerToken);
+  if (!list2) {
+    list2 = [];
+    routesByOwner.set(ownerToken, list2);
+  }
+  if (list2.length >= MAX_ROUTES_PER_OWNER) {
+    throw new RpcError(ErrorCode.Refused, `owner exceeded ${MAX_ROUTES_PER_OWNER} registered routes`);
+  }
+  const stored = { ...route, id: nextRouteId++, owner };
+  list2.push(stored);
+  let disposed = false;
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    const current2 = routesByOwner.get(ownerToken);
+    if (!current2) return;
+    const index = current2.findIndex((entry) => entry.id === stored.id);
+    if (index >= 0) current2.splice(index, 1);
+    if (current2.length === 0) routesByOwner.delete(ownerToken);
+  };
+}
+function isLoopbackHostHeader(raw) {
+  if (!raw) return true;
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed === "") return true;
+  let host = trimmed;
+  if (host.startsWith("[")) {
+    const close = host.indexOf("]");
+    if (close < 0) return false;
+    host = host.slice(1, close);
+  } else {
+    const colon = host.indexOf(":");
+    if (colon >= 0) host = host.slice(0, colon);
+  }
+  if (host === "localhost" || host.endsWith(".localhost") || host === "::1") return true;
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!match) return false;
+  const octets = match.slice(1).map(Number);
+  return octets[0] === 127 && octets.every((n) => n >= 0 && n <= 255);
+}
+function checkRequestRejection(req) {
+  if (!req || !req.headers) return null;
+  const hostHeader = req.headers.host;
+  const host = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
+  if (!isLoopbackHostHeader(host)) {
+    return { status: 403, message: "forbidden: host is not loopback" };
+  }
+  const fetchSiteHeader = req.headers["sec-fetch-site"];
+  const fetchSite = Array.isArray(fetchSiteHeader) ? fetchSiteHeader[0] : fetchSiteHeader;
+  if (typeof fetchSite === "string" && fetchSite.toLowerCase() === "cross-site") {
+    return { status: 403, message: "forbidden: cross-site request rejected" };
+  }
+  return null;
+}
+function teamStateRequest(owner) {
+  const request = stateRequests.getStore();
+  if (!request || owner !== request.owner || owner.state !== "active" || owner.disposing || request.signal.aborted) return void 0;
+  return request;
+}
+function extractSessionId(session2) {
+  if (typeof session2 === "string" && session2.trim() !== "") return session2.trim();
+  if (!session2 || typeof session2 !== "object") return void 0;
+  const obj = session2;
+  if (typeof obj.id === "string" && obj.id.trim() !== "") return obj.id.trim();
+  if (typeof obj.sessionId === "string" && obj.sessionId.trim() !== "") return obj.sessionId.trim();
+  const header = obj.header;
+  if (header && typeof header === "object" && typeof header.id === "string") {
+    const id = header.id.trim();
+    if (id !== "") return id;
+  }
+  return void 0;
+}
+var MAX_REQUEST_BODY_BYTES, MAX_RESPONSE_BODY_BYTES, MAX_ROUTES_PER_OWNER, MAX_SESSION_TITLES, nextRouteId, routesByOwner, stateRequests, webServerAdapter, connectionAdapter, sessionTitleAdapter, profileContextAdapter, DSH_WEBSERVER_ADAPTERS;
+var init_webserver = __esm({
+  "src/dsh/webserver.ts"() {
+    "use strict";
+    init_lib2();
+    init_protocol();
+    init_rpc();
+    MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024;
+    MAX_RESPONSE_BODY_BYTES = 8 * 1024 * 1024;
+    MAX_ROUTES_PER_OWNER = 256;
+    MAX_SESSION_TITLES = 1024;
+    nextRouteId = 1;
+    routesByOwner = /* @__PURE__ */ new Map();
+    stateRequests = new AsyncLocalStorage();
+    webServerAdapter = {
+      service: "webServer",
+      define(host) {
+        class WebServerService extends Service {
+          host = "127.0.0.1";
+          port = 0;
+          basePath = "";
+          constructor(ctx) {
+            super(ctx, "webServer");
+          }
+          getOrigin() {
+            return "http://127.0.0.1";
+          }
+          register(route) {
+            const owner = host.ownerOf(this.ctx);
+            if (!owner) throw new Error("webServer.register called outside a plugin owner");
+            if (!route || typeof route !== "object" || typeof route.handler !== "function") {
+              throw new RpcError(ErrorCode.InvalidParams, "webServer.register requires { path, handler }");
+            }
+            const kind = route.kind === "prefix" ? "prefix" : "exact";
+            const path2 = normalizePath(route.path);
+            const methods = normalizeMethods(route.method, route.methods);
+            return this.ctx.effect(
+              () => addOwnerRoute(owner, { kind, path: path2, methods, mode: "node", nodeHandler: route.handler }),
+              `webServer.register(${kind}:${path2})`
+            );
+          }
+          registerRoute(route) {
+            return this.register(route);
+          }
+          route(path2, handler) {
+            return this.register({ kind: "exact", path: path2, handler });
+          }
+          get(path2, handler) {
+            return this.register({ kind: "exact", path: path2, method: "GET", handler });
+          }
+          post(path2, handler) {
+            return this.register({ kind: "exact", path: path2, method: "POST", handler });
+          }
+          put(path2, handler) {
+            return this.register({ kind: "exact", path: path2, method: "PUT", handler });
+          }
+          patch(path2, handler) {
+            return this.register({ kind: "exact", path: path2, method: "PATCH", handler });
+          }
+          delete(path2, handler) {
+            return this.register({ kind: "exact", path: path2, method: "DELETE", handler });
+          }
+          use(pathOrHandler, maybeHandler) {
+            if (typeof pathOrHandler === "function") {
+              return this.register({ kind: "prefix", path: "/", handler: pathOrHandler });
+            }
+            if (typeof maybeHandler !== "function") {
+              throw new RpcError(ErrorCode.InvalidParams, "webServer.use requires a handler function");
+            }
+            return this.register({ kind: "prefix", path: pathOrHandler, handler: maybeHandler });
+          }
+          registerUpgrade(_spec) {
+            return () => {
+            };
+          }
+          tapIndex(_fn) {
+            return () => {
+            };
+          }
+        }
+        Object.freeze(WebServerService.prototype);
+        return WebServerService;
+      }
+    };
+    connectionAdapter = {
+      service: "connection",
+      define(host) {
+        class ConnectionService extends Service {
+          isLoopback = true;
+          connected = true;
+          baseUrl = "http://127.0.0.1";
+          constructor(ctx) {
+            super(ctx, "connection");
+          }
+          requestRejection(req) {
+            const refusal = checkRequestRejection(req);
+            return host.ownerOf(this.ctx)?.bundledFirstParty ? refusal?.status : refusal;
+          }
+          get fetch() {
+            const ctx = this.ctx;
+            return {
+              register: (route) => {
+                const owner = host.ownerOf(ctx);
+                if (!owner) throw new Error("connection.fetch.register called outside a plugin owner");
+                if (!route || typeof route !== "object" || typeof route.fetch !== "function") {
+                  throw new RpcError(ErrorCode.InvalidParams, "connection.fetch.register requires { path, fetch }");
+                }
+                const path2 = normalizePath(route.path);
+                const methods = normalizeMethods(void 0, route.methods);
+                return ctx.effect(
+                  () => addOwnerRoute(owner, { kind: "prefix", path: path2, methods, mode: "fetch", fetchHandler: route.fetch }),
+                  `connection.fetch.register(${path2})`
+                );
+              }
+            };
+          }
+          get rpc() {
+            const ctx = this.ctx;
+            return {
+              handle: (channel, handler, _options) => {
+                const owner = host.ownerOf(ctx);
+                if (!owner) throw new Error("connection.rpc.handle called outside a plugin owner");
+                if (typeof handler !== "function") {
+                  throw new RpcError(ErrorCode.InvalidParams, "connection.rpc.handle requires a handler function");
+                }
+                const path2 = normalizePath(channel);
+                return ctx.effect(
+                  () => addOwnerRoute(owner, { kind: "prefix", path: path2, methods: /* @__PURE__ */ new Set(["POST"]), mode: "rpc", rpcHandler: handler }),
+                  `connection.rpc.handle(${path2})`
+                );
+              }
+            };
+          }
+          onReady(cb) {
+            if (typeof cb === "function") queueMicrotask(cb);
+            return () => {
+            };
+          }
+          onNotification(_cb) {
+            return () => {
+            };
+          }
+        }
+        Object.freeze(ConnectionService.prototype);
+        return ConnectionService;
+      }
+    };
+    sessionTitleAdapter = {
+      service: "sessionTitle",
+      define(host) {
+        const titlesByOwner = /* @__PURE__ */ new Map();
+        const listenersByOwner = /* @__PURE__ */ new Map();
+        const requireOwnerToken = (ctx) => {
+          const owner = host.ownerOf(ctx);
+          if (!owner || owner.state === "disposed" || owner.disposing) {
+            throw new RpcError(ErrorCode.NotAvailable, "sessionTitle requires an active plugin owner");
+          }
+          return owner.ref.owner_token;
+        };
+        class SessionTitleService extends Service {
+          constructor(ctx) {
+            super(ctx, "sessionTitle");
+          }
+          get(session2) {
+            const ownerToken = requireOwnerToken(this.ctx);
+            const id = extractSessionId(session2);
+            return id ? titlesByOwner.get(ownerToken)?.get(id) : void 0;
+          }
+          rename(session2, title) {
+            const ownerToken = requireOwnerToken(this.ctx);
+            const id = extractSessionId(session2);
+            if (!id) throw new RpcError(ErrorCode.InvalidParams, "sessionTitle.rename requires a session or session id");
+            if (typeof title !== "string") throw new RpcError(ErrorCode.InvalidParams, "sessionTitle.rename requires a string title");
+            const cleaned = title.replace(/[\r\n\t]+/g, " ").trim().slice(0, 256);
+            if (!cleaned) throw new RpcError(ErrorCode.InvalidParams, "sessionTitle.rename requires a non-empty title");
+            let titles = titlesByOwner.get(ownerToken);
+            if (!titles) {
+              titles = /* @__PURE__ */ new Map();
+              titlesByOwner.set(ownerToken, titles);
+            }
+            if (!titles.has(id) && titles.size >= MAX_SESSION_TITLES) {
+              const oldest = titles.keys().next().value;
+              if (oldest !== void 0) titles.delete(oldest);
+            }
+            titles.set(id, cleaned);
+            const listeners = listenersByOwner.get(ownerToken);
+            if (listeners) {
+              for (const listener of listeners) {
+                try {
+                  listener(id, cleaned);
+                } catch {
+                }
+              }
+            }
+            return cleaned;
+          }
+          register(listener) {
+            const ownerToken = requireOwnerToken(this.ctx);
+            if (typeof listener !== "function") {
+              throw new RpcError(ErrorCode.InvalidParams, "sessionTitle.register requires a function");
+            }
+            return this.ctx.effect(() => {
+              let listeners = listenersByOwner.get(ownerToken);
+              if (!listeners) {
+                listeners = /* @__PURE__ */ new Set();
+                listenersByOwner.set(ownerToken, listeners);
+              }
+              listeners.add(listener);
+              return () => {
+                const current2 = listenersByOwner.get(ownerToken);
+                if (!current2) return;
+                current2.delete(listener);
+                if (current2.size === 0) listenersByOwner.delete(ownerToken);
+              };
+            }, "sessionTitle.register");
+          }
+        }
+        Object.freeze(SessionTitleService.prototype);
+        return SessionTitleService;
+      }
+    };
+    profileContextAdapter = {
+      service: "profileContext",
+      define(host) {
+        class ProfileContextService extends Service {
+          name = "codewhale";
+          packageManager = "npm";
+          constructor(ctx) {
+            super(ctx, "profileContext");
+          }
+          get dir() {
+            const owner = host.ownerOf(this.ctx);
+            if (!owner?.dataDir || !isAbsolute5(owner.dataDir)) {
+              throw new RpcError(ErrorCode.NotAvailable, "profileContext requires an active owner with a scoped dataDir");
+            }
+            return resolve6(owner.dataDir);
+          }
+          get installAnchor() {
+            return this.dir;
+          }
+        }
+        Object.freeze(ProfileContextService.prototype);
+        return ProfileContextService;
+      }
+    };
+    DSH_WEBSERVER_ADAPTERS = [
+      webServerAdapter,
+      connectionAdapter,
+      sessionTitleAdapter,
+      profileContextAdapter
+    ];
+  }
+});
+
 // src/dsh/agents.ts
+import { createHash as createHash3, randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync as readFileSync2, rmSync, writeFileSync } from "node:fs";
+import { isAbsolute as isAbsolute6, join as join3 } from "node:path";
+function teamStorageWorkspace(owner, workspace) {
+  if (!owner.bundledFirstParty || !owner.dataDir || !isAbsolute6(owner.dataDir) || !isAbsolute6(workspace)) {
+    throw new RpcError(ErrorCode.NotAvailable, "Agent Teams requires a private data directory and an absolute workspace");
+  }
+  return join3(owner.dataDir, "workspaces", createHash3("sha256").update(workspace).digest("hex"));
+}
+function memberRecordPath(owner, id) {
+  if (!owner.bundledFirstParty || !owner.dataDir || !isAbsolute6(owner.dataDir)) return void 0;
+  return join3(owner.dataDir, "members", `${createHash3("sha256").update(id).digest("hex")}.json`);
+}
+function rememberMember(owner, id, session2, label2, denied) {
+  const path2 = memberRecordPath(owner, id);
+  if (!path2) return;
+  mkdirSync(join3(path2, ".."), { recursive: true });
+  writeFileSync(path2, JSON.stringify({ id, label: label2, denied: [...denied], parentSession: session2.header.parentSession, cwd: session2.header.cwd }));
+}
+function forgetMember(owner, id) {
+  const path2 = memberRecordPath(owner, id);
+  if (path2) rmSync(path2, { force: true });
+}
 function plain2(value, allowed, what) {
   if (value === null || typeof value !== "object" || Array.isArray(value) || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) throw new RpcError(ErrorCode.InvalidParams, `expected a plain ${what} object`);
   const result = /* @__PURE__ */ Object.create(null);
@@ -16215,6 +16599,41 @@ function checkChildId(childId) {
   }
   return childId;
 }
+function assignmentId(prompt) {
+  if (!prompt.startsWith("AgentTeams automatic task assignment from the shared task list.")) return void 0;
+  const id = [...prompt.matchAll(/^Attempt id: (\S+)$/gm)].at(-1)?.[1];
+  if (!id) throw new RpcError(ErrorCode.InvalidParams, "Team task is missing its attempt ID");
+  return id;
+}
+function trackTeamMail(child, prompt) {
+  if (prompt.startsWith("AgentTeams inbox receipt: ")) child.mail.add(prompt);
+}
+function activeFor(invocation) {
+  let active = activeMembers.get(invocation);
+  if (!active) {
+    active = new Set(invocation.teamActiveMembers);
+    activeMembers.set(invocation, active);
+  }
+  return active;
+}
+function memberSession(parent, id, label2) {
+  const { cwd, version: version2 } = parent.session.header;
+  const config = Object.freeze({ ...parent.options });
+  const data2 = Object.freeze({ mode: "continuable", label: label2, agentProvider: config.provider, agentModel: config.model });
+  const events = Object.freeze([Object.freeze({ type: "subagent/start", data: data2 })]);
+  const header = Object.freeze({ id, parentSession: parent.id, origin: "subagent", delegationDepth: 1, cwd, version: version2 });
+  return Object.freeze({ id, header, events, ownEvents: () => events, requestHeader: () => ({ ...header, config }) });
+}
+function bundledChildSession(owner, id) {
+  return children.get(owner)?.get(id)?.session;
+}
+function retireChild(owner, id, forget = true) {
+  if (forget) forgetMember(owner, id);
+  const child = children.get(owner)?.get(id);
+  if (!child) return;
+  children.get(owner).delete(id);
+  for (const dispose of child.disposers) dispose();
+}
 function defineSubagents(host) {
   class SubagentsShim extends Service {
     constructor(ctx) {
@@ -16228,16 +16647,17 @@ function defineSubagents(host) {
     listProviders() {
       return Object.freeze(["spawn", "fork"]);
     }
-    async startActivation(request) {
+    async startActivation(request, savedDenied) {
       const owner = host.ownerOf(this.ctx);
       const input = plain2(request, ["provider", "label", "childId", "request", "signal", "delivery"], "activation");
       if (input.provider !== "spawn" && input.provider !== "fork") throw new RpcError(ErrorCode.NotAvailable, "only the spawn and fork providers are available");
       const spawn = plain2(input.request, ["parent", "prompt", "agentOptions"], "spawn request");
-      const options = spawn.agentOptions === void 0 ? {} : plain2(spawn.agentOptions, ["model"], "agentOptions");
+      const setups = this[BUNDLED_SETUP];
+      const options = spawn.agentOptions === void 0 ? {} : plain2(spawn.agentOptions, setups ? ["model", "provider", "reasoningEffort"] : ["model"], "agentOptions");
       if (options.model !== void 0 && typeof options.model !== "string") throw new RpcError(ErrorCode.InvalidParams, "agentOptions.model must be a string");
       const delivery = input.delivery === void 0 ? "parent" : input.delivery;
       if (delivery !== "caller" && delivery !== "parent") throw new RpcError(ErrorCode.InvalidParams, "delivery must be caller or parent");
-      const childId = checkChildId(input.childId);
+      const childId = checkChildId(setups && input.childId === void 0 ? randomUUID() : input.childId);
       const prompt = promptText(spawn.prompt);
       if (input.signal !== void 0 && !(input.signal instanceof AbortSignal)) throw new RpcError(ErrorCode.InvalidParams, "signal must be an AbortSignal");
       const invocation = host.liveInvocation(this.ctx);
@@ -16248,6 +16668,19 @@ function defineSubagents(host) {
       if (invocation.delegated || invocation.subagentTicket === void 0) throw new RpcError(ErrorCode.NotAvailable, "child agents are only available to a root tool invocation");
       const signal = input.signal === void 0 ? invocation.signal : AbortSignal.any([invocation.signal, input.signal]);
       signal.throwIfAborted();
+      let member;
+      if (setups) {
+        const parent = invocation.agent;
+        if (!owner?.bundledFirstParty || input.provider !== "spawn" || delivery !== "parent" || typeof input.label !== "string" || !MEMBER_LABEL.test(input.label)) {
+          throw new RpcError(ErrorCode.NotAvailable, "expected a bundled Agent Teams spawn with parent delivery");
+        }
+        if (Object.keys(options).some((key) => options[key] !== parent.options?.[key])) {
+          throw new RpcError(ErrorCode.NotAvailable, "team members must use the approved parent model route");
+        }
+        if (children.get(owner)?.has(childId)) throw new RpcError(ErrorCode.InvalidParams, "member already exists");
+        member = { mail: /* @__PURE__ */ new Set(), stopped: false, openAttempt: assignmentId(prompt), session: memberSession(parent, childId, input.label), steps: /* @__PURE__ */ new Set(), disposers: /* @__PURE__ */ new Set() };
+        trackTeamMail(member, prompt);
+      }
       let persona;
       const denied = /* @__PURE__ */ new Set();
       let open = true;
@@ -16256,7 +16689,19 @@ function defineSubagents(host) {
       };
       const child = Object.freeze({
         id: childId,
+        ...member && { session: member.session },
         ctx: Object.freeze({
+          ...member && {
+            on(name, callback) {
+              sealed();
+              if (name !== "agent/pre-step") {
+                if (["agent/error", "agent/request-error", "session/event"].includes(name)) return () => void 0;
+                throw new RpcError(ErrorCode.NotAvailable, "unsupported child lifecycle event");
+              }
+              member.steps.add(callback);
+              return () => member.steps.delete(callback);
+            }
+          },
           systemPrompt: Object.freeze({
             getSectionOrder(name) {
               sealed();
@@ -16291,23 +16736,46 @@ function defineSubagents(host) {
         })
       });
       const listeners = (this.ctx.root?.events?._hooks?.["agent/created"] ?? []).filter((hook) => !hook.global && hook.ctx !== void 0 && host.ownerOf(hook.ctx) === owner).map((hook) => hook.callback);
+      const call = invocation;
+      const rpc = (method, params, abort) => host.rpc.request(method, { owner: call.owner.ref, ticket: call.subagentTicket, child_id: childId, ...params }, abort);
+      let started;
       try {
+        if (member && setups) {
+          const records = children.get(call.owner) ?? /* @__PURE__ */ new Map();
+          children.set(call.owner, records);
+          records.set(childId, member);
+          const childCtx = Object.create(child.ctx, { agent: { value: child, enumerable: true } });
+          for (const setup of setups) member.disposers.add(setup(childCtx));
+          if (!persona || !denied.size || !member.steps.size) {
+            throw new RpcError(ErrorCode.NotAvailable, "Agent Teams did not install the required member policy");
+          }
+          for (const tool of savedDenied ?? []) denied.add(tool);
+          denied.add("agent");
+        }
         await Promise.all(listeners.map(async (callback) => callback({ agent: child })));
+        open = false;
+        signal.throwIfAborted();
+        const memberName = member ? input.label.replace(/^agent-teams:[^:]+:/, "").trim() : "";
+        started = await rpc("subagent/start", {
+          prompt,
+          ...memberName && Buffer.byteLength(memberName) <= 256 && !new RegExp("\\p{Cc}", "u").test(memberName) && { member_name: memberName },
+          ...member || options.model === void 0 ? {} : { model: options.model },
+          ...persona === void 0 ? {} : { persona },
+          denied_tools: [...denied],
+          delivery
+        }, signal);
+        if (started === null || typeof started !== "object" || started.child_id !== childId || typeof started.message_id !== "string") {
+          throw new RpcError(ErrorCode.Internal, "invalid child activation receipt");
+        }
+      } catch (error) {
+        if (member) retireChild(call.owner, childId, false);
+        throw error;
       } finally {
         open = false;
       }
-      signal.throwIfAborted();
-      const call = invocation;
-      const rpc = (method, params, abort) => host.rpc.request(method, { owner: call.owner.ref, ticket: call.subagentTicket, child_id: childId, ...params }, abort);
-      const started = await rpc("subagent/start", {
-        prompt,
-        ...options.model === void 0 ? {} : { model: options.model },
-        ...persona === void 0 ? {} : { persona },
-        denied_tools: [...denied],
-        delivery
-      }, signal);
-      if (started === null || typeof started !== "object" || started.child_id !== childId || typeof started.message_id !== "string") {
-        throw new RpcError(ErrorCode.Internal, "invalid child activation receipt");
+      if (member) {
+        rememberMember(call.owner, childId, member.session, input.label, denied);
+        activeFor(call).add(childId);
       }
       let result;
       let disposed;
@@ -16328,7 +16796,9 @@ function defineSubagents(host) {
           return result;
         },
         dispose() {
-          disposed ??= rpc("subagent/dispose", {}, call.signal).then(() => void 0);
+          disposed ??= rpc("subagent/dispose", {}, call.signal).then(() => {
+            if (member) retireChild(call.owner, childId);
+          });
           return disposed;
         }
       });
@@ -16348,8 +16818,23 @@ function defineAgents(host) {
     }
     get(id) {
       const invocation = host.liveInvocation(this.ctx);
-      if (typeof id === "string" && invocation?.agent && invocation.agent.id === id) {
-        return invocation.agent;
+      if (typeof id !== "string") return void 0;
+      if (!invocation?.agent) {
+        const request = teamStateRequest(host.ownerOf(this.ctx));
+        if (!request?.active.has(id)) return void 0;
+        const member = bundledChildSession(request.owner, id);
+        if (member?.header.parentSession === request.captain && member.header.cwd === teamStorageWorkspace(request.owner, request.workspace)) {
+          return Object.freeze({ id, status: "running" });
+        }
+        return void 0;
+      }
+      const agent = invocation.agent;
+      if (agent.id === id) return invocation.agent;
+      if (!invocation.delegated && invocation.owner.bundledFirstParty && activeFor(invocation).has(id)) {
+        const session2 = bundledChildSession(invocation.owner, id);
+        if (session2?.header.parentSession === agent.id && session2?.header.cwd === agent.session.header.cwd) {
+          return Object.freeze({ id, session: session2, status: "running" });
+        }
       }
       return void 0;
     }
@@ -16357,14 +16842,16 @@ function defineAgents(host) {
   Object.freeze(AgentsShim.prototype);
   return AgentsShim;
 }
-var SPAWN_PROVIDER, FORK_PROVIDER, PERSONA_ORDER, DSH_AGENT_ADAPTERS;
+var MEMBER_LABEL, SPAWN_PROVIDER, FORK_PROVIDER, PERSONA_ORDER, children, BUNDLED_SETUP, activeMembers, DSH_AGENT_ADAPTERS;
 var init_agents = __esm({
   "src/dsh/agents.ts"() {
     "use strict";
+    init_webserver();
     init_lib2();
     init_protocol();
     init_rpc();
     init_dsh_message_compat();
+    MEMBER_LABEL = /^agent-teams:[^:]+:.+$/;
     SPAWN_PROVIDER = Object.freeze({
       name: "spawn",
       inheritsParentContext: false,
@@ -16376,6 +16863,9 @@ var init_agents = __esm({
       capabilities: Object.freeze({ persona: true, toolFilter: true, agentOptions: true, depthLimit: true })
     });
     PERSONA_ORDER = 0;
+    children = /* @__PURE__ */ new WeakMap();
+    BUNDLED_SETUP = /* @__PURE__ */ Symbol("bundledSetup");
+    activeMembers = /* @__PURE__ */ new WeakMap();
     DSH_AGENT_ADAPTERS = Object.freeze([
       { service: "subagents", define: defineSubagents },
       { service: "agents", define: defineAgents }
@@ -16560,13 +17050,14 @@ function usageChunk(usage) {
     }
   };
 }
-var invalid2, notBrokered, llmAdapter;
+var SESSION_PROVIDER, invalid2, notBrokered, llmAdapter;
 var init_llm = __esm({
   "src/dsh/llm.ts"() {
     "use strict";
     init_lib2();
     init_protocol();
     init_rpc();
+    SESSION_PROVIDER = "session";
     invalid2 = (message) => new RpcError(ErrorCode.InvalidParams, message);
     notBrokered = (method) => {
       throw new RpcError(ErrorCode.NotAvailable, `llm.${method} is not available: Codewhale brokers model calls on the session's approved route and registers no plugin adapters, providers or keys`);
@@ -16574,6 +17065,10 @@ var init_llm = __esm({
     llmAdapter = {
       service: "llm",
       define(host) {
+        function captainModel(ctx) {
+          const invocation = host.liveInvocation(ctx);
+          return invocation?.owner.bundledFirstParty && !invocation.delegated ? invocation.model : void 0;
+        }
         class LlmService extends Service {
           constructor(ctx) {
             super(ctx, "llm");
@@ -16602,8 +17097,10 @@ var init_llm = __esm({
             }));
           }
           async listModels(provider) {
+            const model = captainModel(this.ctx);
+            if (model) return provider === SESSION_PROVIDER ? [{ provider, id: model, name: model }] : [];
             const catalog = await this.catalog();
-            return catalog.models.filter((model) => model.provider === provider).map(modelInfo);
+            return catalog.models.filter((model2) => model2.provider === provider).map(modelInfo);
           }
           async resolveModelInfo(provider, model) {
             const found = (await this.catalog()).models.find((candidate) => candidate.provider === provider && candidate.id === model);
@@ -16656,7 +17153,8 @@ var init_llm = __esm({
             yield { type: "finish", reason: { kind: "stop" } };
           }
           listProviders() {
-            return notBrokered("listProviders");
+            if (!captainModel(this.ctx)) return notBrokered("listProviders");
+            return [{ id: SESSION_PROVIDER, name: "Session" }];
           }
           registerAdapter() {
             return notBrokered("registerAdapter");
@@ -16676,8 +17174,14 @@ var init_llm = __esm({
           prepareCall() {
             return notBrokered("prepareCall");
           }
-          resolveCallConfig() {
-            return notBrokered("resolveCallConfig");
+          resolveCallConfig(input, signal) {
+            const model = captainModel(this.ctx);
+            if (!model) return notBrokered("resolveCallConfig");
+            signal?.throwIfAborted();
+            if (!input || typeof input !== "object" || !("provider" in input) || input.provider !== SESSION_PROVIDER || !("model" in input) || input.model !== model || Object.keys(input).some((key) => key !== "provider" && key !== "model")) {
+              throw invalid2("Agent Teams members must use the approved session provider and model without overrides");
+            }
+            return { provider: SESSION_PROVIDER, model };
           }
         }
         Object.freeze(LlmService.prototype);
@@ -17285,6 +17789,8 @@ var init_host_services = __esm({
     init_protocol();
     init_rpc();
     init_network();
+    init_agents();
+    init_webserver();
     agentPresetsAdapter = {
       service: "agentPresets",
       define(host) {
@@ -17414,11 +17920,14 @@ var init_host_services = __esm({
       define(host) {
         function currentWorkspace(ctx) {
           const invocation = host.liveInvocation(ctx);
-          const cwd = invocation?.session?.header?.cwd;
+          const owner = host.ownerOf(ctx);
+          const requested = teamStateRequest(owner)?.workspace;
+          const cwd = requested && owner ? teamStorageWorkspace(owner, requested) : invocation?.session?.header?.cwd;
           if (!cwd) return void 0;
           return Object.freeze({
             id: cwd,
             path: cwd,
+            title: requested ?? cwd,
             status: async () => "available"
           });
         }
@@ -17850,353 +18359,6 @@ var init_host_services = __esm({
   }
 });
 
-// src/dsh/webserver.ts
-import { isAbsolute as isAbsolute5, resolve as resolve6 } from "node:path";
-function normalizePath(raw) {
-  if (typeof raw !== "string" || raw.length === 0 || raw.length > 1024 || /[\x00-\x1f\x7f]/.test(raw)) {
-    throw new RpcError(ErrorCode.InvalidParams, "route path must be a non-empty single-line string");
-  }
-  const withSlash = raw.startsWith("/") ? raw : `/${raw}`;
-  if (withSlash.length > 1 && withSlash.endsWith("/")) {
-    return withSlash.slice(0, -1);
-  }
-  return withSlash;
-}
-function normalizeMethods(method, methods) {
-  const list2 = [];
-  if (typeof method === "string" && method.trim() !== "") {
-    list2.push(method.trim().toUpperCase());
-  }
-  if (Array.isArray(methods)) {
-    for (const item of methods) {
-      if (typeof item === "string" && item.trim() !== "") {
-        list2.push(item.trim().toUpperCase());
-      }
-    }
-  }
-  return list2.length > 0 ? new Set(list2) : void 0;
-}
-function addOwnerRoute(owner, route) {
-  const ownerToken = owner.ref.owner_token;
-  let list2 = routesByOwner.get(ownerToken);
-  if (!list2) {
-    list2 = [];
-    routesByOwner.set(ownerToken, list2);
-  }
-  if (list2.length >= MAX_ROUTES_PER_OWNER) {
-    throw new RpcError(ErrorCode.Refused, `owner exceeded ${MAX_ROUTES_PER_OWNER} registered routes`);
-  }
-  const stored = { ...route, id: nextRouteId++, ownerToken };
-  list2.push(stored);
-  let disposed = false;
-  return () => {
-    if (disposed) return;
-    disposed = true;
-    const current2 = routesByOwner.get(ownerToken);
-    if (!current2) return;
-    const index = current2.findIndex((entry) => entry.id === stored.id);
-    if (index >= 0) current2.splice(index, 1);
-    if (current2.length === 0) routesByOwner.delete(ownerToken);
-  };
-}
-function isLoopbackHostHeader(raw) {
-  if (!raw) return true;
-  const trimmed = raw.trim().toLowerCase();
-  if (trimmed === "") return true;
-  let host = trimmed;
-  if (host.startsWith("[")) {
-    const close = host.indexOf("]");
-    if (close < 0) return false;
-    host = host.slice(1, close);
-  } else {
-    const colon = host.indexOf(":");
-    if (colon >= 0) host = host.slice(0, colon);
-  }
-  if (host === "localhost" || host.endsWith(".localhost") || host === "::1") return true;
-  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (!match) return false;
-  const octets = match.slice(1).map(Number);
-  return octets[0] === 127 && octets.every((n) => n >= 0 && n <= 255);
-}
-function checkRequestRejection(req) {
-  if (!req || !req.headers) return null;
-  const hostHeader = req.headers.host;
-  const host = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
-  if (!isLoopbackHostHeader(host)) {
-    return { status: 403, message: "forbidden: host is not loopback" };
-  }
-  const fetchSiteHeader = req.headers["sec-fetch-site"];
-  const fetchSite = Array.isArray(fetchSiteHeader) ? fetchSiteHeader[0] : fetchSiteHeader;
-  if (typeof fetchSite === "string" && fetchSite.toLowerCase() === "cross-site") {
-    return { status: 403, message: "forbidden: cross-site request rejected" };
-  }
-  return null;
-}
-function extractSessionId(session2) {
-  if (typeof session2 === "string" && session2.trim() !== "") return session2.trim();
-  if (!session2 || typeof session2 !== "object") return void 0;
-  const obj = session2;
-  if (typeof obj.id === "string" && obj.id.trim() !== "") return obj.id.trim();
-  if (typeof obj.sessionId === "string" && obj.sessionId.trim() !== "") return obj.sessionId.trim();
-  const header = obj.header;
-  if (header && typeof header === "object" && typeof header.id === "string") {
-    const id = header.id.trim();
-    if (id !== "") return id;
-  }
-  return void 0;
-}
-var MAX_REQUEST_BODY_BYTES, MAX_RESPONSE_BODY_BYTES, MAX_ROUTES_PER_OWNER, MAX_SESSION_TITLES, nextRouteId, routesByOwner, webServerAdapter, connectionAdapter, sessionTitleAdapter, profileContextAdapter, DSH_WEBSERVER_ADAPTERS;
-var init_webserver = __esm({
-  "src/dsh/webserver.ts"() {
-    "use strict";
-    init_lib2();
-    init_protocol();
-    init_rpc();
-    MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024;
-    MAX_RESPONSE_BODY_BYTES = 8 * 1024 * 1024;
-    MAX_ROUTES_PER_OWNER = 256;
-    MAX_SESSION_TITLES = 1024;
-    nextRouteId = 1;
-    routesByOwner = /* @__PURE__ */ new Map();
-    webServerAdapter = {
-      service: "webServer",
-      define(host) {
-        class WebServerService extends Service {
-          host = "127.0.0.1";
-          port = 0;
-          basePath = "";
-          constructor(ctx) {
-            super(ctx, "webServer");
-          }
-          getOrigin() {
-            return "http://127.0.0.1";
-          }
-          register(route) {
-            const owner = host.ownerOf(this.ctx);
-            if (!owner) throw new Error("webServer.register called outside a plugin owner");
-            if (!route || typeof route !== "object" || typeof route.handler !== "function") {
-              throw new RpcError(ErrorCode.InvalidParams, "webServer.register requires { path, handler }");
-            }
-            const kind = route.kind === "prefix" ? "prefix" : "exact";
-            const path2 = normalizePath(route.path);
-            const methods = normalizeMethods(route.method, route.methods);
-            return this.ctx.effect(
-              () => addOwnerRoute(owner, { kind, path: path2, methods, mode: "node", nodeHandler: route.handler }),
-              `webServer.register(${kind}:${path2})`
-            );
-          }
-          registerRoute(route) {
-            return this.register(route);
-          }
-          route(path2, handler) {
-            return this.register({ kind: "exact", path: path2, handler });
-          }
-          get(path2, handler) {
-            return this.register({ kind: "exact", path: path2, method: "GET", handler });
-          }
-          post(path2, handler) {
-            return this.register({ kind: "exact", path: path2, method: "POST", handler });
-          }
-          put(path2, handler) {
-            return this.register({ kind: "exact", path: path2, method: "PUT", handler });
-          }
-          patch(path2, handler) {
-            return this.register({ kind: "exact", path: path2, method: "PATCH", handler });
-          }
-          delete(path2, handler) {
-            return this.register({ kind: "exact", path: path2, method: "DELETE", handler });
-          }
-          use(pathOrHandler, maybeHandler) {
-            if (typeof pathOrHandler === "function") {
-              return this.register({ kind: "prefix", path: "/", handler: pathOrHandler });
-            }
-            if (typeof maybeHandler !== "function") {
-              throw new RpcError(ErrorCode.InvalidParams, "webServer.use requires a handler function");
-            }
-            return this.register({ kind: "prefix", path: pathOrHandler, handler: maybeHandler });
-          }
-          registerUpgrade(_spec) {
-            return () => {
-            };
-          }
-          tapIndex(_fn) {
-            return () => {
-            };
-          }
-        }
-        Object.freeze(WebServerService.prototype);
-        return WebServerService;
-      }
-    };
-    connectionAdapter = {
-      service: "connection",
-      define(host) {
-        class ConnectionService extends Service {
-          isLoopback = true;
-          connected = true;
-          baseUrl = "http://127.0.0.1";
-          constructor(ctx) {
-            super(ctx, "connection");
-          }
-          requestRejection(req) {
-            return checkRequestRejection(req);
-          }
-          get fetch() {
-            const ctx = this.ctx;
-            return {
-              register: (route) => {
-                const owner = host.ownerOf(ctx);
-                if (!owner) throw new Error("connection.fetch.register called outside a plugin owner");
-                if (!route || typeof route !== "object" || typeof route.fetch !== "function") {
-                  throw new RpcError(ErrorCode.InvalidParams, "connection.fetch.register requires { path, fetch }");
-                }
-                const path2 = normalizePath(route.path);
-                const methods = normalizeMethods(void 0, route.methods);
-                return ctx.effect(
-                  () => addOwnerRoute(owner, { kind: "prefix", path: path2, methods, mode: "fetch", fetchHandler: route.fetch }),
-                  `connection.fetch.register(${path2})`
-                );
-              }
-            };
-          }
-          get rpc() {
-            const ctx = this.ctx;
-            return {
-              handle: (channel, handler, _options) => {
-                const owner = host.ownerOf(ctx);
-                if (!owner) throw new Error("connection.rpc.handle called outside a plugin owner");
-                if (typeof handler !== "function") {
-                  throw new RpcError(ErrorCode.InvalidParams, "connection.rpc.handle requires a handler function");
-                }
-                const path2 = normalizePath(channel);
-                return ctx.effect(
-                  () => addOwnerRoute(owner, { kind: "prefix", path: path2, methods: /* @__PURE__ */ new Set(["POST"]), mode: "rpc", rpcHandler: handler }),
-                  `connection.rpc.handle(${path2})`
-                );
-              }
-            };
-          }
-          onReady(cb) {
-            if (typeof cb === "function") queueMicrotask(cb);
-            return () => {
-            };
-          }
-          onNotification(_cb) {
-            return () => {
-            };
-          }
-        }
-        Object.freeze(ConnectionService.prototype);
-        return ConnectionService;
-      }
-    };
-    sessionTitleAdapter = {
-      service: "sessionTitle",
-      define(host) {
-        const titlesByOwner = /* @__PURE__ */ new Map();
-        const listenersByOwner = /* @__PURE__ */ new Map();
-        const requireOwnerToken = (ctx) => {
-          const owner = host.ownerOf(ctx);
-          if (!owner || owner.state === "disposed" || owner.disposing) {
-            throw new RpcError(ErrorCode.NotAvailable, "sessionTitle requires an active plugin owner");
-          }
-          return owner.ref.owner_token;
-        };
-        class SessionTitleService extends Service {
-          constructor(ctx) {
-            super(ctx, "sessionTitle");
-          }
-          get(session2) {
-            const ownerToken = requireOwnerToken(this.ctx);
-            const id = extractSessionId(session2);
-            return id ? titlesByOwner.get(ownerToken)?.get(id) : void 0;
-          }
-          rename(session2, title) {
-            const ownerToken = requireOwnerToken(this.ctx);
-            const id = extractSessionId(session2);
-            if (!id) throw new RpcError(ErrorCode.InvalidParams, "sessionTitle.rename requires a session or session id");
-            if (typeof title !== "string") throw new RpcError(ErrorCode.InvalidParams, "sessionTitle.rename requires a string title");
-            const cleaned = title.replace(/[\r\n\t]+/g, " ").trim().slice(0, 256);
-            if (!cleaned) throw new RpcError(ErrorCode.InvalidParams, "sessionTitle.rename requires a non-empty title");
-            let titles = titlesByOwner.get(ownerToken);
-            if (!titles) {
-              titles = /* @__PURE__ */ new Map();
-              titlesByOwner.set(ownerToken, titles);
-            }
-            if (!titles.has(id) && titles.size >= MAX_SESSION_TITLES) {
-              const oldest = titles.keys().next().value;
-              if (oldest !== void 0) titles.delete(oldest);
-            }
-            titles.set(id, cleaned);
-            const listeners = listenersByOwner.get(ownerToken);
-            if (listeners) {
-              for (const listener of listeners) {
-                try {
-                  listener(id, cleaned);
-                } catch {
-                }
-              }
-            }
-            return cleaned;
-          }
-          register(listener) {
-            const ownerToken = requireOwnerToken(this.ctx);
-            if (typeof listener !== "function") {
-              throw new RpcError(ErrorCode.InvalidParams, "sessionTitle.register requires a function");
-            }
-            return this.ctx.effect(() => {
-              let listeners = listenersByOwner.get(ownerToken);
-              if (!listeners) {
-                listeners = /* @__PURE__ */ new Set();
-                listenersByOwner.set(ownerToken, listeners);
-              }
-              listeners.add(listener);
-              return () => {
-                const current2 = listenersByOwner.get(ownerToken);
-                if (!current2) return;
-                current2.delete(listener);
-                if (current2.size === 0) listenersByOwner.delete(ownerToken);
-              };
-            }, "sessionTitle.register");
-          }
-        }
-        Object.freeze(SessionTitleService.prototype);
-        return SessionTitleService;
-      }
-    };
-    profileContextAdapter = {
-      service: "profileContext",
-      define(host) {
-        class ProfileContextService extends Service {
-          name = "codewhale";
-          packageManager = "npm";
-          constructor(ctx) {
-            super(ctx, "profileContext");
-          }
-          get dir() {
-            const owner = host.ownerOf(this.ctx);
-            if (!owner?.dataDir || !isAbsolute5(owner.dataDir)) {
-              throw new RpcError(ErrorCode.NotAvailable, "profileContext requires an active owner with a scoped dataDir");
-            }
-            return resolve6(owner.dataDir);
-          }
-          get installAnchor() {
-            return this.dir;
-          }
-        }
-        Object.freeze(ProfileContextService.prototype);
-        return ProfileContextService;
-      }
-    };
-    DSH_WEBSERVER_ADAPTERS = [
-      webServerAdapter,
-      connectionAdapter,
-      sessionTitleAdapter,
-      profileContextAdapter
-    ];
-  }
-});
-
 // src/dsh/plugin-manager.ts
 var init_plugin_manager = __esm({
   "src/dsh/plugin-manager.ts"() {
@@ -18263,12 +18425,12 @@ var init_core = __esm({
 });
 
 // src/shims/git.ts
-import { AsyncLocalStorage } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage2 } from "node:async_hooks";
 var gitInvocations;
 var init_git = __esm({
   "src/shims/git.ts"() {
     "use strict";
-    gitInvocations = new AsyncLocalStorage();
+    gitInvocations = new AsyncLocalStorage2();
   }
 });
 
@@ -18325,7 +18487,7 @@ var init_commands = __esm({
 });
 
 // src/root.ts
-import { AsyncLocalStorage as AsyncLocalStorage2 } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage3 } from "node:async_hooks";
 var CORDIS_SERVICES, ownerStorage;
 var init_root = __esm({
   "src/root.ts"() {
@@ -18334,6 +18496,7 @@ var init_root = __esm({
     init_agent_presets();
     init_adapters();
     init_agents();
+    init_llm();
     init_session_prompt();
     init_protocol();
     init_rpc();
@@ -18356,7 +18519,7 @@ var init_root = __esm({
     init_tier();
     init_commands();
     CORDIS_SERVICES = new Set(compatibility_default.provided_services.cordis);
-    ownerStorage = new AsyncLocalStorage2();
+    ownerStorage = new AsyncLocalStorage3();
   }
 });
 
@@ -18399,7 +18562,7 @@ var init_persona = __esm({
 });
 
 // src/dsh/upstream/agent-presets/metadata.ts
-import { join as join3 } from "node:path";
+import { join as join4 } from "node:path";
 function text3(value) {
   if (typeof value !== "string") return void 0;
   const trimmed = value.trim();
@@ -18408,7 +18571,7 @@ function text3(value) {
 async function readPresetMetadata(directory, readFile3) {
   let raw;
   try {
-    raw = await readFile3(join3(directory, METADATA_FILE), "utf8");
+    raw = await readFile3(join4(directory, METADATA_FILE), "utf8");
   } catch {
     return {};
   }
@@ -18448,13 +18611,13 @@ var init_preset = __esm({
 });
 
 // src/dsh/upstream/agent-presets/specifier.ts
-import { isAbsolute as isAbsolute6 } from "node:path";
+import { isAbsolute as isAbsolute7 } from "node:path";
 import { pathToFileURL as pathToFileURL3 } from "node:url";
 function classifyRowSpecifier(name) {
   if (name.startsWith("cordis:")) return { kind: "builtin", specifier: name };
   if (name.startsWith(".")) return { kind: "preset", specifier: name };
   if (name.startsWith("file:")) return { kind: "file", specifier: name };
-  if (isAbsolute6(name)) return { kind: "file", specifier: pathToFileURL3(name).href };
+  if (isAbsolute7(name)) return { kind: "file", specifier: pathToFileURL3(name).href };
   return { kind: "package", specifier: name };
 }
 var init_specifier = __esm({
@@ -18465,7 +18628,7 @@ var init_specifier = __esm({
 
 // src/dsh/upstream/agent-presets/discovery.ts
 import { isBuiltin as isBuiltin2 } from "node:module";
-import { join as join4, resolve as resolve7 } from "node:path";
+import { join as join5, resolve as resolve7 } from "node:path";
 import { fileURLToPath as fileURLToPath4, pathToFileURL as pathToFileURL4 } from "node:url";
 function entryListProblem(rows, at2 = "") {
   if (!Array.isArray(rows)) {
@@ -18550,18 +18713,18 @@ async function isFile(path2, io) {
 }
 async function scanRoot(root, harnessBase, resolves, io) {
   const dir = resolve7(root.path);
-  let children;
+  let children2;
   try {
-    children = await io.readdir(dir, { withFileTypes: true });
+    children2 = await io.readdir(dir, { withFileTypes: true });
   } catch (error) {
     if (error.code === "ENOENT") return [];
     throw new Error(`agent-presets: cannot read preset root ${dir}: ${String(error)}`, { cause: error });
   }
   const found = [];
-  for (const child of children) {
+  for (const child of children2) {
     if (!child.isDirectory() || !PRESET_ID.test(child.name)) continue;
-    const directory = join4(dir, child.name);
-    const path2 = join4(directory, COMPOSITION_FILE);
+    const directory = join5(dir, child.name);
+    const path2 = join5(directory, COMPOSITION_FILE);
     const broken = await isFile(path2, io) ? await compositionProblem(path2, harnessBase, resolves, io) : `the composition file ${COMPOSITION_FILE} is missing — the directory still occupies the id; delete it or restore the file`;
     const metadata = await readPresetMetadata(directory, io.readFile);
     found.push({
@@ -18673,7 +18836,7 @@ var init_composition_inventory = __esm({
 });
 
 // src/dsh/agent-presets.ts
-import { createHash as createHash3, randomBytes as randomBytes2 } from "node:crypto";
+import { createHash as createHash4, randomBytes as randomBytes2 } from "node:crypto";
 import { resolve as resolve8, relative as relative3, dirname as dirname5, sep as sep3 } from "node:path";
 import { fileURLToPath as fileURLToPath5, pathToFileURL as pathToFileURL5 } from "node:url";
 function plain3(path2) {
@@ -18824,8 +18987,8 @@ async function reviewAgentPresets(input) {
   const rows = [];
   const inventory = /* @__PURE__ */ Object.create(null);
   for (const preset of found) {
-    let resolveRows2 = function(children) {
-      for (const row of children) {
+    let resolveRows2 = function(children2) {
+      for (const row of children2) {
         if (Boolean(row.disabled) && !isJsExpr(row.disabled)) continue;
         if (row.group === true || row.name === "cordis:group" || row.name === "@deepseek-ai/cordis-plugin-group") {
           resolveRows2(row.config ?? []);
@@ -18889,7 +19052,7 @@ async function reviewAgentPresets(input) {
 }
 function issuePresetReceipt(snapshot2) {
   const payload = JSON.stringify(snapshot2);
-  const receipt = createHash3("sha256").update(randomBytes2(32)).update(payload).digest("hex");
+  const receipt = createHash4("sha256").update(randomBytes2(32)).update(payload).digest("hex");
   activePresetReceipts.set(receipt, payload);
   return receipt;
 }
@@ -18988,7 +19151,7 @@ var init_agent_presets = __esm({
     init_src();
     AGENT_PRESETS = "@deepseek-ai/dsh-agent-presets";
     MAX_PRESETS = 64;
-    hash = (bytes) => createHash3("sha256").update(bytes).digest("hex");
+    hash = (bytes) => createHash4("sha256").update(bytes).digest("hex");
     SHA = /^[a-f0-9]{64}$/;
     activePresetReceipts = /* @__PURE__ */ new Map();
     REVIEWED_AGENT_PRESETS_BRAND = /* @__PURE__ */ Symbol("codewhale.reviewedAgentPresets");

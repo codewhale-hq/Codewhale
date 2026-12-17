@@ -181,7 +181,7 @@ fn provider_guesses_are_written_only_when_no_layer_sets_provider() {
     )));
 
     let (root, _) = canonical("base_url = \"https://api.deepseeki.com/v1\"\n");
-    assert_eq!(at(&root, &["provider"]), Some("deepseek-cn"));
+    assert_eq!(at(&root, &["provider"]), None);
     assert_eq!(
         at(&root, &["providers", "deepseek", "base_url"]),
         Some("https://api.deepseeki.com/v1")

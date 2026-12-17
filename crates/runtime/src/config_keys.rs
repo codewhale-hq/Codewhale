@@ -182,10 +182,62 @@ pub fn nearest_key<'a>(
         .map(|(_, candidate)| candidate)
 }
 
+fn likely_config_typo(key: &str) -> Option<&'static str> {
+    if !(5..=64).contains(&key.len())
+        || !key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        || config_key_home(key) != ConfigKeyHome::Unknown
+    {
+        return None;
+    }
+    let query = key.to_ascii_lowercase().replace('-', "_");
+    tui_config_fields()
+        .iter()
+        .chain(OTHER_READER_ROOT_KEYS)
+        .copied()
+        .find(|candidate| {
+            if candidate.len().abs_diff(query.len()) > 1
+                || candidate.contains('.')
+                || candidate.bytes().any(|b| b.is_ascii_uppercase())
+            {
+                return false;
+            }
+            let common = query
+                .bytes()
+                .zip(candidate.bytes())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let a = &query.as_bytes()[common..];
+            let b = &candidate.as_bytes()[common..];
+            match a.len().cmp(&b.len()) {
+                std::cmp::Ordering::Greater => &a[1..] == b,
+                std::cmp::Ordering::Less => a == &b[1..],
+                std::cmp::Ordering::Equal => {
+                    a.is_empty()
+                        || a[1..] == b[1..]
+                        || (a.len() > 1 && a[0] == b[1] && a[1] == b[0] && a[2..] == b[2..])
+                }
+            }
+        })
+}
+
+#[must_use]
+pub fn config_typo_warning(key: &str, value: &toml::Value) -> Option<String> {
+    if value.is_table() || value.is_array() {
+        return None;
+    }
+    let candidate = likely_config_typo(key)?;
+    Some(format!(
+        "config.toml key `{key}` is ignored; did you mean `{candidate}`?"
+    ))
+}
+
 /// The refusal `config set` gives for a key nothing reads.
 #[must_use]
 pub fn unknown_config_key_message(key: &str) -> String {
-    let hint = nearest_key(key, settable_keys())
+    let hint = likely_config_typo(key)
+        .or_else(|| nearest_key(key, settable_keys()))
         .map(|candidate| format!(" Did you mean `{candidate}`?"))
         .unwrap_or_default();
     format!(
@@ -393,7 +445,8 @@ pub fn unread_config_keys<'a>(root_keys: impl IntoIterator<Item = &'a str>) -> V
                      `codewhale config unset {key}`)"
                 )
             } else {
-                let hint = nearest_key(key, settable_keys())
+                let hint = likely_config_typo(key)
+                    .or_else(|| nearest_key(key, settable_keys()))
                     .map(|candidate| format!("; did you mean `{candidate}`?"))
                     .unwrap_or_default();
                 format!("`{key}` is not read by anything{hint}")
@@ -698,6 +751,38 @@ mod tests {
                 .expect("documented block parses");
         let unread = unread_config_keys(documented.keys().map(String::as_str));
         assert!(unread.is_empty(), "{unread:#?}");
+    }
+
+    #[test]
+    fn config_typo_warnings_are_narrow_and_preserve_extensions() {
+        let value = toml::Value::String("never-print-me".into());
+        for (key, expected) in [
+            ("approval_polcy", "approval_policy"),
+            ("sandbox_mdoe", "sandbox_mode"),
+            ("allow_shel", "allow_shell"),
+            ("default_text_modle", "default_text_model"),
+            ("max_subagentss", "max_subagents"),
+        ] {
+            let warning = config_typo_warning(key, &value).expect(key);
+            assert!(
+                warning.contains(expected) && !warning.contains("never-print-me"),
+                "{warning}"
+            );
+            assert!(unread_config_keys([key])[0].contains(expected));
+        }
+        for key in [
+            "approval_policy",
+            "provider",
+            "calm_mode",
+            "custom_extension",
+            "model\n",
+        ] {
+            assert_eq!(config_typo_warning(key, &value), None, "{key}");
+        }
+        assert!(
+            config_typo_warning("sandbox_mod", &toml::Value::Table(toml::Table::new())).is_none()
+        );
+        assert!(config_typo_warning("sandbox_mod", &toml::Value::Array(vec![])).is_none());
     }
 
     #[test]

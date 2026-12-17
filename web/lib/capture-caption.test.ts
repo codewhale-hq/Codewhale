@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { captureCaption } from "./capture-caption";
 import { RELEASED_CAPTURE_FRAMES, RELEASED_CAPTURE_META, type ReleasedCaptureFrame } from "./released-capture.generated";
+import { displayWidth } from "../scripts/terminal-frame.mjs";
 
 const released = RELEASED_CAPTURE_FRAMES as Record<string, ReleasedCaptureFrame>;
 const dir = new URL("./terminal-captures/released/", import.meta.url);
@@ -14,7 +15,7 @@ const visibleText = (frame: ReleasedCaptureFrame) => frame.lines.map((runs) => r
 const stripped = (file: string) =>
   readFileSync(new URL(file, dir), "utf8")
     .replace(/\n$/, "")
-    .replace(/\x1b\[[0-9;]*m/g, "")
+    .replace(/\x1b\]8;[^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;]*m/g, "")
     .split("\n");
 
 describe("capture caption", () => {
@@ -59,15 +60,27 @@ describe("released capture", () => {
       const frame = released[entry.id];
       const text = visibleText(frame);
       expect(text).toHaveLength(entry.rows);
-      text.forEach((row) => expect([...row]).toHaveLength(entry.columns));
+      text.forEach((row) => expect(displayWidth(row)).toBe(entry.columns));
       expect(text.map((row) => row.trimEnd()), entry.id).toEqual(stripped(entry.file).map((row) => row.trimEnd()));
+    }
+  });
+
+  it("shows no path from the machine that recorded it", () => {
+    const sources = [
+      "provenance.json",
+      ...provenance.frames.map((entry) => entry.file),
+      "../../../data/desktop-media.json",
+      "../../../../docs/public-surface-facts.json",
+    ];
+    for (const file of sources) {
+      expect(readFileSync(new URL(file, dir), "utf8"), file).not.toMatch(/\/Volumes\/|\/Users\/|\/home\//);
     }
   });
 
   it("records what each frame shows to match its own text", () => {
     for (const frame of Object.values(released)) {
       const text = visibleText(frame).join("\n");
-      expect(frame.shows.askPosture, frame.id).toBe(text.includes("● accept edits"));
+      expect(frame.shows.askPosture, frame.id).toBe(text.includes("● Accept Edits"));
       expect(frame.shows.modelName, frame.id).toBe(text.includes(provenance.model.model));
       expect(frame.shows.testRun, frame.id).toBe(/Ran \d+ tests? in [0-9.]+s/.test(text) && /\bOK\b/.test(text));
     }

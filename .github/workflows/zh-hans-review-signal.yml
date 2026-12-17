@@ -1,0 +1,19 @@
+name: zh-hans review signal
+
+on:
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions: {}
+
+jobs:
+  signal:
+    if: github.event.review.user.login == 'SparkofSpike'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Emit review signal
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          printf 'zh-hans review signal emitted for PR #%s\n' "${PR_NUMBER}"

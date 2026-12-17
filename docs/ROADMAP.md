@@ -32,15 +32,15 @@ report is most likely to change the outcome.
 One Rust engine runs the turn, the tools, permissions, sessions and receipts.
 The terminal app, `codewhale exec`, the local web UI, the
 [Runtime API](RUNTIME_API.md), editors over the Agent Client Protocol and the
-desktop app in development are all clients of it. A fix in the engine reaches
+desktop app are all clients of it. A fix in the engine reaches
 every client, and no client grows a second agent loop.
 
 What is still open: the largest crates still need to be split
 ([#5316](https://github.com/codewhale-hq/CodeWhale/issues/5316),
 [#5586](https://github.com/codewhale-hq/CodeWhale/issues/5586)), and the desktop
 app is still being completed
-([#4986](https://github.com/codewhale-hq/CodeWhale/issues/4986)); Desktop 0.10.4
-is downloadable for macOS and Linux from `codewhale.net/app`.
+([#4986](https://github.com/codewhale-hq/CodeWhale/issues/4986)); Desktop is
+downloadable for macOS and Linux from `codewhale.net/app`.
 
 ### 2. Every model is a peer
 

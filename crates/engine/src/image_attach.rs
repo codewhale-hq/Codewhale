@@ -76,8 +76,7 @@ pub const MAX_IMAGE_PIXELS: u64 = 33_554_432;
 /// Memory allocation limit for image decoding (64 MiB).
 pub const MAX_DECODE_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_TOOL_RESULT_IMAGES: usize = 1;
-pub const ACCEPTED_IMAGE_MEDIA_TYPES: &[&str] =
-    &["image/png", "image/jpeg", "image/webp", "image/gif"];
+pub use codewhale_config::models_dev::ACCEPTED_IMAGE_MEDIA_TYPES;
 
 pub(crate) fn decode_limits() -> Limits {
     let mut limits = Limits::default();
@@ -922,6 +921,63 @@ pub fn is_attachment_tag_block(block: &ContentBlock) -> bool {
     };
     let text = text.trim();
     text == "</image>" || (text.starts_with("<image path=\"") && text.ends_with("\">"))
+}
+
+const SCREEN_SCOPE: &str = "_codewhale_screen_route";
+
+fn screen_scope(provider: &str, url: &str, model: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let route = [provider, url.trim_end_matches('/'), model].join("\0");
+    codewhale_runtime::hashing::hex_bytes(Sha256::digest(route.as_bytes()))
+}
+
+pub(crate) fn bind_screen_images(
+    blocks: &mut [serde_json::Value],
+    provider: &str,
+    url: &str,
+    model: &str,
+) {
+    let scope = screen_scope(provider, url, model);
+    for block in blocks {
+        if block["type"] == "image" {
+            block[SCREEN_SCOPE] = serde_json::Value::String(scope.clone());
+        }
+    }
+}
+
+pub(crate) fn project_screen_images(
+    messages: &mut [codewhale_models::Message],
+    provider: &str,
+    url: &str,
+    model: &str,
+) {
+    let mut scope = None;
+    for block in messages.iter_mut().flat_map(|message| &mut message.content) {
+        let ContentBlock::ToolResult {
+            content,
+            content_blocks: Some(images),
+            ..
+        } = block
+        else {
+            continue;
+        };
+        let before = images.len();
+        images.retain_mut(|image| {
+            let Some(tag) = image
+                .as_object_mut()
+                .and_then(|obj| obj.remove(SCREEN_SCOPE))
+            else {
+                return true;
+            };
+            let expected = scope.get_or_insert_with(|| screen_scope(provider, url, model));
+            tag.as_str() == Some(expected.as_str())
+        });
+        if images.len() != before {
+            content.push_str(
+                "\n[Screen image withheld after a route change. Ask for a new capture if needed.]",
+            );
+        }
+    }
 }
 
 /// Replace every image in a request with text when the route cannot see them.

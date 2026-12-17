@@ -150,7 +150,7 @@ use super::app::{
     ComposerSubmitAction, ComposerSubmitChord, GoalControlIntent, OnboardingState,
     PendingGoalControl, PendingProviderSwitch, QueuedMessage, RedactionGateNotice, StatusToast,
     StatusToastKind, StatusToastLevel, SubmitDisposition, TaskPanelEntry, TaskPanelEntryKind,
-    ToolEvidence, TuiOptions, bound_agent_activity_text, is_stop_word,
+    ToolEvidence, TuiOptions, WorkProjectionPublish, bound_agent_activity_text, is_stop_word,
     looks_like_slash_command_input, shell_command_from_bang_input,
 };
 use super::approval::{
@@ -512,6 +512,7 @@ async fn spawn_tui_engine(
         mcp_handoff,
     )
     .await;
+    handle.enable_terminal_transcripts();
     app.mcp_snapshot_generation = 0;
     app.mcp_snapshot_generation_invalidated = false;
     // Prime durable agent + coordination state through the same engine event

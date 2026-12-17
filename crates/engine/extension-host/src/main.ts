@@ -171,6 +171,7 @@ rpc.onRequest('host/initialize', (params: any) => {
     setImmediate(() => realExit(78))
     throw new RpcError(ErrorCode.InvalidParams, `unsupported protocol ${params.protocol}`)
   }
+  host.configureLimits(params.limits)
   initialized = true
   setImmediate(() => rpc.notify('host/ready', {}))
   return {}

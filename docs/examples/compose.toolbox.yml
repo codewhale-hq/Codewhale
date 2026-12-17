@@ -4,7 +4,7 @@
 # Dockerfile when testing unreleased source.
 #
 # Usage:
-#   CODEWHALE_IMAGE=ghcr.io/hmbown/codewhale:latest \
+#   CODEWHALE_IMAGE=ghcr.io/codewhale-hq/codewhale:latest \
 #   CODEWHALE_TOOLBOX_IMAGE=codewhale-toolbox:my-project \
 #   CODEWHALE_HOME_VOLUME=codewhale-my-project-home \
 #   CODEWHALE_WORKSPACE="$PWD" \
@@ -20,7 +20,7 @@ services:
       context: ../..
       dockerfile: docs/examples/Dockerfile.toolbox
       args:
-        CODEWHALE_IMAGE: ${CODEWHALE_IMAGE:-ghcr.io/hmbown/codewhale:latest}
+        CODEWHALE_IMAGE: ${CODEWHALE_IMAGE:-ghcr.io/codewhale-hq/codewhale:latest}
         TOOLBOX_PACKAGES: ${TOOLBOX_PACKAGES:-git openssh-client curl build-essential pkg-config python3 python3-pip nodejs npm}
     environment:
       - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY:?set DEEPSEEK_API_KEY}

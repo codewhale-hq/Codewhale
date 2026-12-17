@@ -198,10 +198,7 @@
         "urls": [
           "https://api.deepseek.com",
           "https://api.deepseek.com/v1",
-          "https://api.deepseek.com/beta",
-          "https://api.deepseeki.com",
-          "https://api.deepseeki.com/v1",
-          "https://api.deepseeki.com/beta"
+          "https://api.deepseek.com/beta"
         ]
       },
       "profile": "deepseek_stateless_plain_reasoning"

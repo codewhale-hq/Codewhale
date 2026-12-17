@@ -100,6 +100,7 @@ pub type OwnerAccountingOriginLookup =
 
 #[derive(Clone)]
 pub struct RuntimeToolServices {
+    pub fleet_authority: Option<FleetToolAuthority>,
     pub accounting_origin: Option<crate::cost_status::NativeUsageOrigin>,
     pub owner_accounting_origin: Option<OwnerAccountingOriginLookup>,
     pub runtime_mcp_servers: Option<(PathBuf, crate::mcp::SharedRuntimeMcpServers)>,
@@ -134,6 +135,7 @@ pub struct RuntimeToolServices {
 impl Default for RuntimeToolServices {
     fn default() -> Self {
         Self {
+            fleet_authority: None,
             accounting_origin: None,
             owner_accounting_origin: None,
             runtime_mcp_servers: None,
@@ -370,7 +372,6 @@ impl ToolAuthorityEnvelope {
             .normalized()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     fn is_within(&self, outer: &Self) -> bool {
         if self.shell > outer.shell
             || self.verification > outer.verification
@@ -424,7 +425,21 @@ impl ToolAuthorityEnvelope {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone)]
+pub struct FleetToolAuthority(Arc<ToolAuthorityEnvelope>);
+
+impl FleetToolAuthority {
+    pub(crate) fn new(envelope: ToolAuthorityEnvelope) -> Result<Self, String> {
+        let envelope = envelope.normalized()?;
+        if let Some(outer) = process_tool_authority()
+            && !envelope.is_within(&outer)
+        {
+            return Err("Fleet worker scope exceeds the process authority".to_string());
+        }
+        Ok(Self(Arc::new(envelope)))
+    }
+}
+
 fn authority_path_is_within_root(path: &str, root: &str) -> bool {
     root == "."
         || path == root
@@ -601,6 +616,7 @@ pub struct ToolExecutionState {
     pub child_host: Option<Arc<crate::tools::subagent::engine::ChildAuthority>>,
     /// Set only on the context of one call a person approved on a card.
     pub human_decision: Option<crate::core::engine::HumanDecision>,
+    pub(crate) team_approval: std::sync::Weak<crate::extension_host::TeamApproval>,
     /// Carried authorization for a changing `plugin_manager` call.
     pub creator_decision: Option<crate::extension_host::creator_policy::CreatorDecisionCarrier>,
     pub mcp_always_binding: Option<u64>,
@@ -796,6 +812,7 @@ impl ToolContext {
                 acp_host: None,
                 child_host: None,
                 human_decision: None,
+                team_approval: std::sync::Weak::new(),
                 creator_decision: None,
                 mcp_always_binding: None,
                 account_fence: None,
@@ -872,6 +889,10 @@ impl ToolContext {
     /// Attach durable runtime services to tools.
     #[must_use]
     pub fn with_runtime_services(mut self, runtime: RuntimeToolServices) -> Self {
+        if let Some(cap) = &runtime.fleet_authority {
+            self.tool_authority = Some(cap.0.clone());
+            self.shell_policy = self.authority_clamped_shell_policy(self.shell_policy);
+        }
         self.runtime = runtime;
         self
     }
@@ -981,6 +1002,12 @@ impl ToolContext {
     }
 
     fn authority_clamped_shell_policy(&self, policy: ShellPolicy) -> ShellPolicy {
+        if !self
+            .features
+            .enabled(codewhale_runtime::features::Feature::ShellTool)
+        {
+            return ShellPolicy::None;
+        }
         let policy = match self.tool_authority.as_deref() {
             Some(cap) => policy.min_with(cap.shell.shell_policy()),
             None => policy,
@@ -1386,6 +1413,7 @@ impl ToolContext {
     /// Set feature flags for tool execution.
     pub fn with_features(mut self, features: Features) -> Self {
         self.features = features;
+        self.set_shell_policy(self.shell_policy);
         self
     }
 
@@ -1953,6 +1981,10 @@ pub fn resolve_home_path_with(
 /// The core trait that all tools must implement.
 #[async_trait]
 pub trait ToolSpec: Send + Sync {
+    fn native_user_input(&self) -> bool {
+        false
+    }
+
     fn delegated_mcp_read(&self) -> Option<Arc<crate::mcp::DelegatedMcpRead>> {
         None
     }
@@ -2074,6 +2106,10 @@ pub trait ToolSpec: Send + Sync {
     /// and MCP tool) changes nothing.
     fn extension_caller(&self) -> Option<crate::tools::codemode::ExtensionCaller> {
         None
+    }
+
+    fn allows_team_member(&self, _internal_id: &str, _workspace: &std::path::Path) -> bool {
+        false
     }
 
     /// Returns whether this tool should be excluded from the model-visible

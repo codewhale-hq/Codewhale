@@ -39,6 +39,7 @@ fn call(name: &str) -> ContentBlock {
 
 fn result(content: &str, is_error: Option<bool>) -> ContentBlock {
     ContentBlock::ToolResult {
+        execution: None,
         execution_id: None,
         tool_use_id: "call-golden".into(),
         content: content.into(),

@@ -92,6 +92,7 @@ impl NativeFleetExecutor {
         let reasoning_effort = runtime.route.reasoning_effort.clone();
         let objective = runtime.launch_spec.objective.clone();
 
+        let attempt = request.attempt.clone();
         let turn = handle
             .block_on(async move {
                 let existing = runtime_threads.load_thread_record(&thread_id).ok();
@@ -129,7 +130,7 @@ impl NativeFleetExecutor {
                         .await?;
                 }
                 runtime_threads
-                    .start_turn(
+                    .start_native_worker_turn(
                         &thread_id,
                         StartTurnRequest {
                             prompt: objective,
@@ -143,6 +144,8 @@ impl NativeFleetExecutor {
                             allowed_tools,
                             ..Default::default()
                         },
+                        runtime,
+                        attempt,
                     )
                     .await
             })
@@ -196,17 +199,23 @@ impl NativeFleetExecutor {
 
     fn build_terminal_event(&self, state: &NativeWorkerState) -> Option<FleetWorkerTerminalEvent> {
         let turn = self.runtime_threads.load_turn_record(&state.turn_id).ok()?;
-        if turn.status.is_active_work() {
+        if turn.status.is_active_work()
+            || turn.thread_id != state.thread_id
+            || turn.id != state.turn_id
+        {
             return None;
         }
         let thread = self
             .runtime_threads
             .load_thread_record(&state.thread_id)
             .ok();
+        let mut changes = super::outcome::ObservedChanges::default();
         let answer_text = turn
             .item_ids
             .iter()
             .filter_map(|item_id| self.runtime_threads.load_item_record(item_id).ok())
+            .filter(|item| item.turn_id == state.turn_id)
+            .inspect(|item| changes.observe_native(item))
             .filter(|item| item.kind == TurnItemKind::AgentMessage)
             .filter_map(|item| {
                 let text = item.detail.unwrap_or(item.summary);
@@ -240,7 +249,7 @@ impl NativeFleetExecutor {
                 summary: final_answer.as_ref().map(|answer| answer.excerpt.clone()),
             },
             RuntimeTurnStatus::Interrupted | RuntimeTurnStatus::Canceled => {
-                FleetWorkerEventPayload::Interrupted { signal: None }
+                FleetWorkerEventPayload::Cancelled { cancelled_by: None }
             }
             RuntimeTurnStatus::Failed => FleetWorkerEventPayload::Failed {
                 reason: turn
@@ -252,6 +261,7 @@ impl NativeFleetExecutor {
             RuntimeTurnStatus::Queued | RuntimeTurnStatus::InProgress => return None,
         };
         Some(FleetWorkerTerminalEvent {
+            changes,
             payload,
             exit_code: Some(if matches!(turn.status, RuntimeTurnStatus::Completed) {
                 0
@@ -424,30 +434,94 @@ mod tests {
     use crate::runtime_threads::manager::{RuntimeThreadManager, RuntimeThreadManagerConfig};
     use codewhale_config::FleetExecConfig;
     use codewhale_protocol::fleet::{
-        FleetHostSpec, FleetRunId, FleetTaskSpec, FleetTaskWorkerProfile, FleetWorkerSpec,
+        FleetHostSpec, FleetTaskSpec, FleetTaskWorkerProfile, FleetWorkerSpec,
     };
     use codewhale_runtime::config::Config;
     use std::sync::Arc;
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn native_executor_launches_local_worker_on_runtime_thread_with_parent() -> Result<()> {
+    struct NativeLease {
+        tmp: tempfile::TempDir,
+        workspace: PathBuf,
+        config: Config,
+        runtime_threads: Arc<RuntimeThreadManager>,
+        mock: Arc<MockLlmClient>,
+        coord: crate::runtime_threads::ThreadRecord,
+        run: crate::fleet::manager::FleetRunReport,
+        ledger: crate::fleet::ledger::FleetLedger,
+        runtime: crate::fleet::worker_runtime::ResolvedFleetWorkerRuntime,
+        command: crate::fleet::host::FleetWorkerCommand,
+    }
+
+    fn open_threads(
+        config: &Config,
+        workspace: &Path,
+        data: PathBuf,
+    ) -> Result<Arc<RuntimeThreadManager>> {
+        let plugins = Arc::new(codewhale_plugins::PluginRegistry::empty(workspace));
+        Ok(Arc::new(RuntimeThreadManager::open_owner_host(
+            config.clone(),
+            workspace.to_path_buf(),
+            RuntimeThreadManagerConfig::from_task_data_dir(data),
+            plugins,
+            None,
+            None,
+        )?))
+    }
+
+    fn executor_for(lease: &NativeLease) -> NativeFleetExecutor {
+        NativeFleetExecutor::new(
+            &lease.workspace,
+            lease.runtime_threads.clone(),
+            Some(lease.coord.id.clone()),
+            FleetExecutor::new(&lease.workspace),
+        )
+    }
+
+    async fn launch(
+        mut executor: NativeFleetExecutor,
+        lease: NativeLease,
+    ) -> Result<(NativeFleetExecutor, FleetWorkerLaunchReceipt, NativeLease)> {
+        tokio::task::spawn_blocking(move || {
+            let receipt = executor
+                .launch_worker(FleetWorkerLaunchRequest {
+                    worker_id: "w-native",
+                    host: &FleetHostSpec::Local,
+                    runtime: &lease.runtime,
+                    command: lease.command.clone(),
+                    cwd: Some(lease.workspace.clone()),
+                    attempt: FleetExecutorAttempt {
+                        run_id: lease.run.run_id.clone(),
+                        task_id: "task-native".to_string(),
+                        attempt: 1,
+                    },
+                })
+                .map_err(|err| anyhow::anyhow!(err.message))?;
+            Ok((executor, receipt, lease))
+        })
+        .await?
+    }
+
+    async fn wait_for_turn(threads: &RuntimeThreadManager, turn_id: &str) -> Result<()> {
+        for _ in 0..400 {
+            if !threads.load_turn_record(turn_id)?.status.is_active_work() {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        anyhow::bail!("turn {turn_id} did not settle")
+    }
+
+    async fn native_lease() -> Result<NativeLease> {
         let tmp = tempfile::tempdir()?;
         let workspace = tmp.path().join("workspace");
-        std::fs::create_dir_all(&workspace)?;
+        crate::test_support::trust_workspace(&workspace);
         let mut config = Config::default().with_legacy_root(
             Some("test-key".to_string()),
             Some("http://127.0.0.1:1/v1".to_string()),
         );
         config.set_feature("mcp", false)?;
-        let plugins = Arc::new(codewhale_plugins::PluginRegistry::empty(&workspace));
-        let runtime_threads = Arc::new(RuntimeThreadManager::open_owner_host(
-            config,
-            workspace.clone(),
-            RuntimeThreadManagerConfig::from_task_data_dir(tmp.path().join("threads")),
-            plugins,
-            None,
-            None,
-        )?);
+        let manager = FleetManager::open(&workspace)?.with_route_config(config.clone());
+        let runtime_threads = open_threads(&config, &workspace, tmp.path().join("threads"))?;
         let sub_agent_manager =
             crate::tools::subagent::new_exclusive_runtime_subagent_manager(workspace.clone(), 4)?;
         runtime_threads
@@ -498,9 +572,29 @@ mod tests {
             capabilities: Vec::new(),
             max_concurrent_tasks: Some(1),
         };
+        let run = manager.create_queued_run(
+            crate::fleet::task_spec::FleetTaskSpecDocument {
+                name: Some("Native Lease".to_string()),
+                labels: BTreeMap::new(),
+                security_policy: None,
+                workers: vec![worker_spec.clone()],
+                tasks: vec![task_spec.clone()],
+                usage_ceiling: None,
+            },
+            1,
+        )?;
+        let ledger = crate::fleet::ledger::FleetLedger::open(&workspace)?;
+        ledger.lease_task(
+            &run.run_id,
+            "task-native",
+            "w-native",
+            "2026-12-04T00:00:01Z",
+            None,
+        )?;
+        let run_id = run.run_id.clone();
         let launch_spec = crate::fleet::worker_runtime::fleet_task_to_worker_spec_with_profiles(
             "w-native",
-            "run-native",
+            &run_id.0,
             &task_spec,
             &worker_spec,
             "auto",
@@ -525,30 +619,141 @@ mod tests {
             &runtime,
             &FleetExecConfig::default(),
         );
-        let subprocess = FleetExecutor::new(&workspace);
-        let mut executor = NativeFleetExecutor::new(
-            &workspace,
-            runtime_threads.clone(),
-            Some(coord.id.clone()),
-            subprocess,
-        );
-        let (mut executor, receipt) = tokio::task::spawn_blocking(move || {
-            let receipt = executor.launch_worker(FleetWorkerLaunchRequest {
-                worker_id: "w-native",
-                host: &FleetHostSpec::Local,
-                runtime: &runtime,
-                command,
-                cwd: Some(workspace),
-                attempt: FleetExecutorAttempt {
-                    run_id: FleetRunId::from("run-native"),
-                    task_id: "task-native".to_string(),
-                    attempt: 1,
-                },
-            })?;
-            Ok::<_, crate::fleet::host::FleetHostError>((executor, receipt))
+        Ok(NativeLease {
+            tmp,
+            workspace,
+            config,
+            runtime_threads,
+            mock,
+            coord,
+            run,
+            ledger,
+            runtime,
+            command,
         })
-        .await?
-        .map_err(|err| anyhow::anyhow!(err.message))?;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn native_authority_survives_a_restart_without_a_second_dispatch() -> Result<()> {
+        let lease = native_lease().await?;
+        let executor = executor_for(&lease);
+        let (executor, receipt, lease) = launch(executor, lease).await?;
+        let thread_id = receipt.thread_id.expect("native worker thread");
+        let first_turn = executor.workers["w-native"].turn_id.clone();
+        wait_for_turn(&lease.runtime_threads, &first_turn).await?;
+        assert_eq!(lease.mock.call_count(), 1);
+
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let gate = std::sync::Mutex::new(gate);
+        lease.mock.push_factory(move |_| {
+            let _ = gate.lock().unwrap().recv();
+            canned::simple_text_turn("continued")
+        });
+        let continued = lease
+            .runtime_threads
+            .continue_thread_from_checkpoint(
+                &thread_id,
+                StartTurnRequest {
+                    prompt: "Continue from checkpoint.".to_string(),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        let (adopting, again, lease) = launch(executor_for(&lease), lease).await?;
+        assert_eq!(again.thread_id.as_deref(), Some(thread_id.as_str()));
+        assert_eq!(adopting.workers["w-native"].turn_id, continued.id);
+        release.send(()).unwrap();
+        wait_for_turn(&lease.runtime_threads, &continued.id).await?;
+        assert_eq!(lease.mock.call_count(), 2);
+        drop((executor, adopting));
+
+        let NativeLease {
+            tmp,
+            workspace,
+            config,
+            runtime_threads,
+            run,
+            ledger,
+            ..
+        } = lease;
+        runtime_threads.shutdown_and_wait().await?;
+        drop(runtime_threads);
+        let restarted = open_threads(&config, &workspace, tmp.path().join("threads"))?;
+        let mock = Arc::new(MockLlmClient::new(vec![canned::simple_text_turn(
+            "after restart",
+        )]));
+        restarted.set_test_model_client(mock.clone());
+        let plain = restarted
+            .start_turn(
+                &thread_id,
+                StartTurnRequest {
+                    prompt: "Unbound turn".to_string(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect_err("an old thread alone cannot authorize new work");
+        assert!(
+            plain.to_string().contains("Restart this Fleet assignment"),
+            "{plain:#}"
+        );
+        assert_eq!(mock.call_count(), 0);
+        let recovered = restarted
+            .continue_thread_from_checkpoint(
+                &thread_id,
+                StartTurnRequest {
+                    prompt: "Continue from checkpoint.".to_string(),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        wait_for_turn(&restarted, &recovered.id).await?;
+        assert_eq!(mock.call_count(), 1);
+        assert_eq!(
+            restarted.get_thread(&thread_id).await?.task_id.as_deref(),
+            Some("task-native")
+        );
+
+        assert!(ledger.cancel_task_if_active(
+            &run.run_id,
+            "task-native",
+            Some("w-native"),
+            "2026-12-04T00:00:02Z",
+            None,
+            None
+        )?);
+        let stale = restarted
+            .continue_thread_from_checkpoint(
+                &thread_id,
+                StartTurnRequest {
+                    prompt: "Continue from checkpoint.".to_string(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect_err("a cancelled lease cannot be revived");
+        assert!(
+            stale.to_string().contains("no longer holds this attempt"),
+            "{stale:#}"
+        );
+        assert_eq!(mock.call_count(), 1);
+        restarted.shutdown_and_wait().await?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn native_executor_launches_local_worker_on_runtime_thread_with_parent() -> Result<()> {
+        let lease = native_lease().await?;
+        let executor = executor_for(&lease);
+        let (mut executor, receipt, lease) = launch(executor, lease).await?;
+        let NativeLease {
+            runtime_threads,
+            mock,
+            coord,
+            run,
+            ledger,
+            ..
+        } = &lease;
         let worker_thread_id = receipt.thread_id.expect("native worker thread_id");
         let worker_thread = runtime_threads.get_thread(&worker_thread_id).await?;
         assert_eq!(
@@ -598,6 +803,28 @@ mod tests {
                 .map(|answer| answer.excerpt.as_str()),
             Some("native worker output")
         );
+        assert!(ledger.cancel_task_if_active(
+            &run.run_id,
+            "task-native",
+            Some("w-native"),
+            "2026-12-04T00:00:02Z",
+            None,
+            None
+        )?);
+        let refused = runtime_threads
+            .start_turn(
+                &worker_thread_id,
+                StartTurnRequest {
+                    prompt: "Try a stale worker turn".to_string(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect_err("a cancelled lease cannot run another worker turn");
+        assert!(
+            refused.to_string().contains("no longer holds this attempt"),
+            "{refused:#}"
+        );
         Ok(())
     }
 
@@ -605,7 +832,7 @@ mod tests {
     async fn revive_native_worker_restores_live_ledger_and_rejects_retired() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let workspace = tmp.path().join("workspace");
-        std::fs::create_dir_all(&workspace)?;
+        crate::test_support::trust_workspace(&workspace);
         let config = Config::default().with_legacy_root(
             Some("test-key".to_string()),
             Some("http://127.0.0.1:1/v1".to_string()),
@@ -658,7 +885,8 @@ mod tests {
             crate::fleet::ledger::FleetTaskLedgerStatus::Cancelled
         );
 
-        let revived = manager.revive_native_worker("w-1")?;
+        let lease = manager.begin_native_revive("w-1")?;
+        let revived = manager.confirm_native_revive(&lease)?;
         assert_eq!(revived.worker_id, "w-1");
         assert_eq!(
             revived.status,

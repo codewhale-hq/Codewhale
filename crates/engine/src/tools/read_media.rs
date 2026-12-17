@@ -247,7 +247,7 @@ impl ToolSpec for ReadMediaTool {
                 "detail": {
                     "type": "string",
                     "enum": ["auto", "low", "high", "original"],
-                    "description": "Resolution/detail preference. 'auto' (default) downscales large images to max 2048px; 'low' to max 1024px; 'high' / 'original' preserves resolution up to max 4096px within the 5 MiB payload limit."
+                    "description": "Resolution/detail preference. 'auto' (default) downscales large images to max 2048px; 'low' to max 1024px. Both fit a 256 KiB delivery budget; 'high' / 'original' (max 4096px) and crop reads keep the full 5 MiB payload limit."
                 }
             },
             "required": ["path"]
@@ -1029,6 +1029,28 @@ mod tests {
         assert_eq!(tool.approval_requirement(), ApprovalRequirement::Auto);
     }
 
+    #[test]
+    fn read_media_detail_pins_the_delivery_budget() {
+        let tool = ReadMediaTool;
+        let description = tool.description();
+        assert!(
+            !description.contains("delivery budget"),
+            "the main copy must stay compact; the budget lives in the detail schema: {description}"
+        );
+        let schema = tool.input_schema();
+        let detail = schema["properties"]["detail"]["description"]
+            .as_str()
+            .expect("detail description");
+        assert!(
+            detail.contains("256 KiB delivery budget"),
+            "detail must keep the auto/low delivery budget: {detail}"
+        );
+        assert!(
+            detail.contains("crop reads keep the full 5 MiB payload limit"),
+            "detail must keep the high/original/crop wire budget: {detail}"
+        );
+    }
+
     #[tokio::test]
     async fn read_media_success_png_roundtrip() {
         let dir = tempdir().unwrap();
@@ -1474,6 +1496,7 @@ mod tests {
             codewhale_models::Message {
                 role: Role::User,
                 content: vec![codewhale_models::ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "call_read_media".to_string(),
                     content: rich.content.clone(),

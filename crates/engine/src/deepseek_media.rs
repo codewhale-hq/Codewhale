@@ -1,3 +1,6 @@
+mod asr;
+
+pub(crate) use asr::AsrFile;
 use std::path::Path;
 use std::time::Duration;
 
@@ -14,6 +17,9 @@ pub const DEEPSEEK_OCR_MODEL: &str = "deepseek-ocr";
 pub const DEEPSEEK_ASR_MAX_BYTES: usize = 8 * 1024 * 1024;
 pub const DEEPSEEK_OCR_MAX_BYTES: usize = 10 * 1024 * 1024;
 pub const DEEPSEEK_TTS_MAX_CHARS: usize = 10_000;
+const DEEPSEEK_TTS_MAX_JSON_BYTES: usize = 64 * 1024;
+const DEEPSEEK_TTS_STREAM_MAX_BYTES: usize = 30 * 60 * 24_000 * 2;
+const PCM_CHUNK_BYTES: usize = 16 * 1024;
 pub const DEEPSEEK_TTS_VOICES: &[&str] = &["stella", "tide"];
 const DEEPSEEK_ASR_RESPONSE_MAX_BYTES: usize = 1024 * 1024;
 const DEEPSEEK_TTS_RESPONSE_MAX_BYTES: usize = 32 * 1024 * 1024;
@@ -179,29 +185,6 @@ pub fn resolve_deepseek_config_auth(config: &Config) -> Option<(String, String)>
             return Some((deepseek_root_url(&config.active_route_base_url()), api_key));
         }
 
-        if codewhale_runtime::config::cli_api_key_source().as_deref() == Some("cli")
-            || codewhale_runtime::config::explicit_cli_api_key_override().is_some()
-        {
-            return None;
-        }
-
-        for candidate in [ProviderKind::Deepseek, ProviderKind::DeepseekAnthropic] {
-            let mut scoped = config.clone();
-            scoped.provider = Some(candidate.as_str().to_string());
-            let Ok(identity) = scoped.active_provider_identity() else {
-                continue;
-            };
-            let Some(api_key) = scoped
-                .active_route_api_key_read_only()
-                .ok()
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty())
-            else {
-                continue;
-            };
-            let base_url = scoped.base_url_for_route(&identity);
-            return Some((deepseek_root_url(&base_url), api_key));
-        }
         None
     };
     #[cfg(any(test, feature = "test-support"))]
@@ -318,8 +301,14 @@ fn build_multipart_body(
 }
 
 fn standalone_http_client() -> Result<reqwest::Client, String> {
+    media_client(Duration::from_secs(60))
+}
+
+fn media_client(timeout: Duration) -> Result<reqwest::Client, String> {
     crate::platform_client_builder()
-        .timeout(Duration::from_secs(60))
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(60))
+        .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .build()
@@ -416,6 +405,21 @@ fn format_error_response(status: reqwest::StatusCode, body: &str, api_key: &str)
     }
 }
 
+pub fn deepseek_tts_billed_characters(text: &str) -> usize {
+    text.chars()
+        .map(|ch| match ch as u32 {
+            0x3007
+            | 0x3400..=0x4dbf
+            | 0x4e00..=0x9fff
+            | 0xf900..=0xfaff
+            | 0x20000..=0x2ee5f
+            | 0x2f800..=0x2fa1f
+            | 0x30000..=0x3347f => 2,
+            _ => 1,
+        })
+        .sum()
+}
+
 pub fn validate_deepseek_tts_inputs(
     model: Option<&str>,
     text: &str,
@@ -427,9 +431,9 @@ pub fn validate_deepseek_tts_inputs(
     if trimmed_text.is_empty() {
         return Err("speech text cannot be empty".to_string());
     }
-    if text.chars().count() > DEEPSEEK_TTS_MAX_CHARS {
+    if deepseek_tts_billed_characters(text) > DEEPSEEK_TTS_MAX_CHARS {
         return Err(format!(
-            "DeepSeek TTS text exceeds maximum of {DEEPSEEK_TTS_MAX_CHARS} characters"
+            "DeepSeek TTS text exceeds maximum of {DEEPSEEK_TTS_MAX_CHARS} billed characters"
         ));
     }
     if instruction.is_some_and(|value| !value.trim().is_empty()) {
@@ -443,7 +447,7 @@ pub fn validate_deepseek_tts_inputs(
         return Err("DeepSeek TTS does not support voice cloning data URIs".to_string());
     }
     let normalized_model = match model.unwrap_or("").trim().to_ascii_lowercase().as_str() {
-        "" | "auto" | "deepseek-tts" | "mimo-v2.5-tts" | "mimo-v2-tts" => DEEPSEEK_TTS_MODEL,
+        "" | "auto" | "deepseek-tts" => DEEPSEEK_TTS_MODEL,
         other if other.contains("voiceclone") || other.contains("voicedesign") => {
             return Err(format!(
                 "DeepSeek TTS does not support model '{other}'; use '{DEEPSEEK_TTS_MODEL}'"
@@ -469,42 +473,23 @@ pub async fn transcribe_deepseek_bytes(
     base_url: &str,
     api_key: &str,
     audio_bytes: &[u8],
-    file_name: &str,
+    _file_name: &str,
     mime_type: &str,
-    language: Option<&str>,
+    _language: Option<&str>,
+) -> Result<DeepseekAsrResponse, String> {
+    let file = AsrFile::parse(audio_bytes, mime_type)?;
+    transcribe_deepseek_file(base_url, api_key, file).await
+}
+
+pub(crate) async fn transcribe_deepseek_file(
+    base_url: &str,
+    api_key: &str,
+    file: AsrFile<'_>,
 ) -> Result<DeepseekAsrResponse, String> {
     if api_key.trim().is_empty() {
         return Err("DeepSeek ASR requires a configured API key".to_string());
     }
-    if audio_bytes.is_empty() {
-        return Err("DeepSeek ASR audio payload cannot be empty".to_string());
-    }
-    if audio_bytes.len() > DEEPSEEK_ASR_MAX_BYTES {
-        return Err(format!(
-            "DeepSeek ASR audio payload exceeds maximum of {DEEPSEEK_ASR_MAX_BYTES} bytes"
-        ));
-    }
-    let canonical_mime = normalize_deepseek_asr_mime(mime_type)?;
-    let default_name = if canonical_mime == "audio/ogg" {
-        "voice.ogg"
-    } else {
-        "voice.wav"
-    };
-    let chosen_name = if file_name.trim().is_empty() {
-        default_name
-    } else {
-        file_name
-    };
-    let mut fields = Vec::new();
-    let cleaned_language = language
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
-    if let Some(ref lang) = cleaned_language {
-        fields.push(("language", lang.as_str()));
-    }
-    let (content_type, body) =
-        build_multipart_body(&fields, "file", chosen_name, canonical_mime, audio_bytes);
+    let (content_type, body) = file.multipart();
     let url = deepseek_tools_url(base_url, "asr");
     let client = standalone_http_client()?;
     let response = client
@@ -559,9 +544,6 @@ pub async fn synthesize_deepseek_with_client_and_options(
     request: crate::client::SpeechSynthesisRequest,
     filter_markdown: bool,
 ) -> anyhow::Result<crate::client::SpeechSynthesisResponse> {
-    if api_key.trim().is_empty() {
-        anyhow::bail!("DeepSeek TTS requires a configured API key");
-    }
     let (model, voice_id, wire_format, _content_type) = validate_deepseek_tts_inputs(
         Some(request.model.as_str()),
         &request.text,
@@ -570,17 +552,52 @@ pub async fn synthesize_deepseek_with_client_and_options(
         &request.audio_format,
     )
     .map_err(anyhow::Error::msg)?;
-    let url = deepseek_tools_url(base_url, "tts");
     let payload = DeepseekTtsPayload {
         text: &request.text,
         voice_id,
         format: wire_format,
         filter_markdown,
     };
+    let response = request_deepseek_tts(http_client, base_url, api_key, payload).await?;
+    let audio_bytes = read_bounded_response_bytes(
+        response,
+        DEEPSEEK_TTS_RESPONSE_MAX_BYTES,
+        "DeepSeek TTS",
+        api_key,
+    )
+    .await
+    .map_err(anyhow::Error::msg)?;
+    if audio_bytes.is_empty() || (wire_format == "pcm" && !audio_bytes.len().is_multiple_of(2)) {
+        anyhow::bail!("DeepSeek TTS response audio was empty or incomplete");
+    }
+    Ok(crate::client::SpeechSynthesisResponse {
+        model,
+        audio_format: wire_format.to_string(),
+        audio_bytes,
+        transcript: None,
+        voice: Some(voice_id.to_string()),
+    })
+}
+
+async fn request_deepseek_tts(
+    http_client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    payload: DeepseekTtsPayload<'_>,
+) -> anyhow::Result<reqwest::Response> {
+    if api_key.trim().is_empty() {
+        anyhow::bail!("DeepSeek TTS requires a configured API key");
+    }
+    let url = deepseek_tools_url(base_url, "tts");
+    let body = serde_json::to_vec(&payload)?;
+    if body.len() > DEEPSEEK_TTS_MAX_JSON_BYTES {
+        anyhow::bail!("DeepSeek TTS request body exceeds 64 KiB");
+    }
     let response = http_client
         .post(&url)
         .bearer_auth(api_key)
-        .json(&payload)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body)
         .send()
         .await
         .map_err(|err| {
@@ -598,24 +615,74 @@ pub async fn synthesize_deepseek_with_client_and_options(
         .await;
         anyhow::bail!("{}", format_error_response(status, &body, api_key));
     }
-    let audio_bytes = read_bounded_response_bytes(
-        response,
-        DEEPSEEK_TTS_RESPONSE_MAX_BYTES,
-        "DeepSeek TTS",
-        api_key,
-    )
-    .await
-    .map_err(anyhow::Error::msg)?;
-    if audio_bytes.is_empty() {
-        anyhow::bail!("DeepSeek TTS response audio body was empty");
+    let mime = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let valid = match payload.format {
+        "pcm" => mime == "audio/pcm",
+        "wav" => matches!(
+            mime.as_str(),
+            "audio/wav" | "audio/x-wav" | "application/octet-stream" | ""
+        ),
+        _ => false,
+    };
+    if !valid {
+        anyhow::bail!("DeepSeek TTS returned an unexpected audio content type");
     }
-    Ok(crate::client::SpeechSynthesisResponse {
-        model,
-        audio_format: wire_format.to_string(),
-        audio_bytes,
-        transcript: None,
-        voice: Some(voice_id.to_string()),
-    })
+    Ok(response)
+}
+
+pub(crate) async fn stream_pcm(
+    base_url: &str,
+    api_key: &str,
+    text: &str,
+    voice_id: &str,
+    filter_markdown: bool,
+) -> Result<crate::voice::DeepseekPcmStream, String> {
+    let client = media_client(Duration::from_secs(30 * 60))?;
+    let payload = DeepseekTtsPayload {
+        text,
+        voice_id,
+        format: "pcm",
+        filter_markdown,
+    };
+    let mut response = request_deepseek_tts(&client, base_url, api_key, payload)
+        .await
+        .map_err(|err| err.to_string())?;
+    if let Some(len) = response.content_length()
+        && (len == 0 || len > DEEPSEEK_TTS_STREAM_MAX_BYTES as u64 || !len.is_multiple_of(2))
+    {
+        return Err("invalid DeepSeek TTS PCM response length".into());
+    }
+    Ok(Box::pin(async_stream::try_stream! {
+        let mut received = 0usize;
+        let mut carry = None;
+        while let Some(chunk) = response.chunk().await.map_err(|_| std::io::Error::other("DeepSeek TTS PCM stream interrupted"))? {
+            received = received.saturating_add(chunk.len());
+            if received > DEEPSEEK_TTS_STREAM_MAX_BYTES {
+                Err(std::io::Error::other("DeepSeek TTS PCM stream exceeds 30 minutes"))?;
+            }
+            for part in chunk.chunks(PCM_CHUNK_BYTES) {
+                let mut samples = Vec::with_capacity(part.len() + 1);
+                samples.extend(carry.take());
+                samples.extend_from_slice(part);
+                if !samples.len().is_multiple_of(2) {
+                    carry = samples.pop();
+                }
+                if !samples.is_empty() {
+                    yield samples;
+                }
+            }
+        }
+        if carry.is_some() || received == 0 {
+            Err(std::io::Error::other("DeepSeek TTS PCM stream was empty or incomplete"))?;
+        }
+    }))
 }
 
 pub async fn synthesize_deepseek_bytes(
@@ -838,8 +905,8 @@ mod tests {
         let res = transcribe_deepseek_bytes(
             &format!("{}/v1", server.uri()),
             "ds-secret",
-            b"RIFFdata",
-            "voice.wav",
+            &crate::voice::encode_wav(&[0; 320]),
+            "private-recording.wav",
             "audio/x-wav",
             Some("en"),
         )
@@ -850,7 +917,9 @@ mod tests {
         assert_eq!(res.duration_ms, Some(1240));
         let received = server.received_requests().await.expect("requests");
         let raw = String::from_utf8_lossy(&received[0].body);
-        assert!(raw.contains("name=\"language\"\r\n\r\nen\r\n"));
+        assert_eq!(raw.matches("Content-Disposition: form-data").count(), 1);
+        assert!(!raw.contains("language"));
+        assert!(!raw.contains("private-recording"));
         assert!(raw.contains("name=\"file\"; filename=\"voice.wav\""));
         assert!(raw.contains("Content-Type: audio/wav"));
     }
@@ -902,6 +971,109 @@ mod tests {
         );
         let too_long = "a".repeat(DEEPSEEK_TTS_MAX_CHARS + 1);
         assert!(validate_deepseek_tts_inputs(None, &too_long, None, None, "wav").is_err());
+    }
+
+    #[test]
+    fn tts_counts_billed_characters_before_sending() {
+        assert_eq!(deepseek_tts_billed_characters("a漢𠀀字。👍"), 9);
+        let max_text = "中".repeat(5000);
+        assert!(validate_deepseek_tts_inputs(None, &max_text, None, None, "pcm").is_ok());
+        assert!(validate_deepseek_tts_inputs(None, &(max_text + "a"), None, None, "pcm").is_err());
+        assert!(
+            validate_deepseek_tts_inputs(Some("mimo-v2-tts"), "text", None, None, "wav").is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn tts_rejects_oversized_serialized_json_without_a_request() {
+        let server = MockServer::start().await;
+        let result = request_deepseek_tts(
+            &standalone_http_client().unwrap(),
+            &server.uri(),
+            "synthetic",
+            DeepseekTtsPayload {
+                text: &"\0".repeat(DEEPSEEK_TTS_MAX_JSON_BYTES / 6),
+                voice_id: "tide",
+                format: "pcm",
+                filter_markdown: true,
+            },
+        )
+        .await;
+        assert!(result.unwrap_err().to_string().contains("64 KiB"));
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn pcm_stream_delivers_samples_before_eof_and_reassembles_split_samples() {
+        use futures_util::StreamExt;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (resume, wait) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut connection, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"}") {
+                let mut buf = [0; 2048];
+                let count = connection.read(&mut buf).await.unwrap();
+                assert!(count > 0 && request.len() < 4096);
+                request.extend_from_slice(&buf[..count]);
+            }
+            let request = String::from_utf8(request).unwrap();
+            assert!(request.starts_with("POST /v1/tools/tts "));
+            let body: Value =
+                serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(
+                body,
+                serde_json::json!({"text":"Hello","voice_id":"tide","format":"pcm","filter_markdown":false})
+            );
+            connection.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: audio/pcm\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n").await.unwrap();
+            wait.await.unwrap();
+            connection
+                .write_all(b"3\r\ndef\r\n0\r\n\r\n")
+                .await
+                .unwrap();
+        });
+        let mut audio = stream_pcm(&url, "test-only", "Hello", "tide", false)
+            .await
+            .unwrap();
+        let first = tokio::time::timeout(Duration::from_secs(3), audio.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(first, b"ab");
+        resume.send(()).unwrap();
+        let mut rest = Vec::new();
+        while let Some(chunk) = audio.next().await {
+            let chunk = chunk.unwrap();
+            assert!(chunk.len().is_multiple_of(2));
+            rest.extend(chunk);
+        }
+        assert_eq!(rest, b"cdef");
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn pcm_stream_rejects_odd_length_wrong_mime_and_http_errors() {
+        for (status, mime, body) in [
+            (200, "audio/pcm", "abc"),
+            (200, "application/json", "{}"),
+            (429, "application/json", "test-only"),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/v1/tools/tts"))
+                .respond_with(ResponseTemplate::new(status).set_body_raw(body, mime))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let result = stream_pcm(&server.uri(), "test-only", "Hello", "stella", true).await;
+            let error = result.err().expect("mock should be refused");
+            assert!(!error.contains("test-only"));
+        }
     }
 
     #[tokio::test]
@@ -998,8 +1170,9 @@ mod tests {
         let _legacy_cli_source =
             EnvVarGuard::remove(codewhale_config::LEGACY_CLI_API_KEY_SOURCE_ENV);
         let _cli_key = EnvVarGuard::remove(codewhale_config::CLI_API_KEY_ENV);
+        assert_eq!(resolve_deepseek_config_auth(&openai_with_ds), None);
         let anthropic_only: Config = toml::from_str(
-            "provider = \"openai\"\n\n[providers.deepseek-anthropic]\napi_key = \"ds-ant\"\nbase_url = \"https://api.deepseek.com/anthropic/v1\"\n",
+            "provider = \"deepseek-anthropic\"\n\n[providers.deepseek-anthropic]\napi_key = \"ds-ant\"\nbase_url = \"https://api.deepseek.com/anthropic/v1\"\n",
         )
         .expect("deepseek-anthropic config parses");
         assert_eq!(

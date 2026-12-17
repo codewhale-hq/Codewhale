@@ -69,7 +69,7 @@ pub(crate) use composer::{
     MAX_SUBMITTED_INPUT_CHARS, next_grapheme_boundary, prev_grapheme_boundary,
 };
 pub(crate) use status::StatusToastKind;
-pub use status::{StatusToast, StatusToastLevel};
+pub use status::{StatusToast, StatusToastLevel, WorkProjectionPublish};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RedactionGateNotice {
@@ -678,6 +678,10 @@ pub struct LaunchRecentSession {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchRowId {
     ConnectModel,
+    /// An unanswered `request_user_input` question. Its card can sit behind
+    /// another view or be gone from the stack while the engine still waits,
+    /// so the card's rows are the way back to it.
+    AnswerQuestion,
     NewSession,
     ReturnToSession,
     Recent(String),
@@ -1832,6 +1836,7 @@ pub struct App {
     /// Persisted model selections by provider name. Loaded from settings so
     /// `/model` and the picker can surface saved provider-specific choices.
     pub provider_models: HashMap<String, String>,
+    literal_auto_providers: std::collections::HashSet<String>,
     /// Which routes this person actually used recently (#6533): built from
     /// saved sessions off the UI thread at startup, bumped on route switches.
     /// The `/model` picker's default view ranks by it.
@@ -2227,6 +2232,7 @@ pub struct App {
     /// The child whose full transcript currently owns the main conversation
     /// area and whose fork the composer addresses (`None` = main session).
     pub agent_focus: Option<crate::tui::agent_focus::AgentFocus>,
+    pub(crate) agent_scroll_positions: VecDeque<(String, usize)>,
     /// Follow-ups a running child has not yet taken at its next round
     /// boundary (`agent_id` → count), from the latest `AgentList` refresh.
     pub agent_queued_follow_ups: HashMap<String, usize>,
@@ -2494,6 +2500,7 @@ pub struct App {
     /// Linked context references keyed by the visible user history cell that
     /// introduced them.
     pub context_references_by_cell: HashMap<usize, Vec<SessionContextReference>>,
+    pub(crate) submit_rewrites_by_cell: HashMap<usize, String>,
     /// Session-wide context references persisted with saved sessions.
     pub session_context_references: Vec<SessionContextReference>,
     /// In-flight tool/exec group for the current turn. Mutated in place as
@@ -2705,6 +2712,7 @@ pub struct App {
     pub workspace_notes: Vec<String>,
     /// Cached background tasks for sidebar rendering.
     pub task_panel: Vec<TaskPanelEntry>,
+    pub live_shell_previews: HashMap<String, String>,
     pub task_panel_session_id: Option<String>,
     pub task_panel_unavailable: bool,
     /// Live scheduled-work projection for the activity band
@@ -5589,6 +5597,10 @@ impl App {
             .into_iter()
             .filter_map(|(idx, refs)| remap(idx).map(|idx| (idx, refs)))
             .collect();
+        self.submit_rewrites_by_cell = std::mem::take(&mut self.submit_rewrites_by_cell)
+            .into_iter()
+            .filter_map(|(idx, recorded)| remap(idx).map(|idx| (idx, recorded)))
+            .collect();
         self.rebuild_session_context_references();
         self.subagent_card_index.retain(|_, idx| match remap(*idx) {
             Some(new) => {
@@ -5615,6 +5627,12 @@ impl App {
         self.active_turn_user_index = self.active_turn_user_index.and_then(remap);
         self.collapsed_cell_map.clear();
         self.streaming_message_index = self.streaming_message_index.and_then(remap);
+        // The pinned header names a cell by history index, so folding must
+        // carry it along with every other per-cell map: an unremapped index
+        // would make a click jump to whatever now sits on the stale position.
+        // A prompt inside the folded range has no line left to return to, so
+        // the pin drops rather than pointing at the placeholder.
+        self.viewport.pinned_prompt_message = self.viewport.pinned_prompt_message.and_then(remap);
         self.streaming_source_receipt = None;
         self.ocean_turn_history_start = self.ocean_turn_history_start.saturating_sub(n) + 1;
         self.ocean_receipt_settle_start = self
@@ -5980,6 +5998,8 @@ impl App {
             self.agent_counter = 0;
             self.agent_label_map.clear();
             self.agent_focus = None;
+            self.agent_scroll_positions.clear();
+            self.live_shell_previews.clear();
             self.agent_queued_follow_ups.clear();
             self.agent_roster.clear();
             self.agent_roster_session_id = None;
@@ -6198,6 +6218,7 @@ impl App {
         self.pending_thinking_translation_cells
             .retain(|_, idx| *idx < len);
         self.collapsed_cells.retain(|idx| *idx < len);
+        self.submit_rewrites_by_cell.retain(|idx, _| *idx < len);
         self.cell_folds.retain(|idx, _| *idx < len);
         self.expanded_tool_runs.retain(|idx| *idx < len);
         self.turn_work_durations.retain(|idx, _| *idx < len);
@@ -6669,6 +6690,13 @@ impl App {
             .insert(history_cell, records.clone());
         self.rebuild_session_context_references();
         self.needs_redraw = true;
+    }
+
+    pub(crate) fn record_submit_rewrite(&mut self, history_cell: usize, content: &str) {
+        if let Some(recorded) = codewhale_models::turn_classify::submit_rewrite_text(content) {
+            self.submit_rewrites_by_cell
+                .insert(history_cell, recorded.to_string());
+        }
     }
 
     pub fn sync_context_references_from_session(
@@ -7447,7 +7475,9 @@ impl App {
         let delta = i32::try_from(amount).unwrap_or(i32::MAX);
         self.viewport.pending_scroll_delta =
             self.viewport.pending_scroll_delta.saturating_sub(delta);
-        self.user_scrolled_during_stream = true;
+        if self.agent_focus.is_none() {
+            self.user_scrolled_during_stream = true;
+        }
         self.needs_redraw = true;
     }
 
@@ -7455,15 +7485,15 @@ impl App {
         let delta = i32::try_from(amount).unwrap_or(i32::MAX);
         self.viewport.pending_scroll_delta =
             self.viewport.pending_scroll_delta.saturating_add(delta);
-        self.user_scrolled_during_stream = true;
+        if self.agent_focus.is_none() {
+            self.user_scrolled_during_stream = true;
+        }
         self.needs_redraw = true;
     }
 
     pub fn scroll_to_bottom(&mut self) {
-        self.viewport.transcript_scroll = TranscriptScroll::to_bottom();
         self.viewport.pending_scroll_delta = 0;
         self.viewport.jump_to_latest_button_area = None;
-        self.user_scrolled_during_stream = false;
         // While a worker's transcript owns the conversation area, the
         // jump-to-bottom affordances (Ctrl+End, Alt+G, the jump-to-latest
         // button, sending a follow-up) must release its pin too: the two
@@ -7471,6 +7501,9 @@ impl App {
         // to mean the tail the user is actually looking at.
         if let Some(focus) = self.agent_focus.as_mut() {
             focus.scroll_top = None;
+        } else {
+            self.viewport.transcript_scroll = TranscriptScroll::to_bottom();
+            self.user_scrolled_during_stream = false;
         }
         self.needs_redraw = true;
     }
@@ -7901,16 +7934,22 @@ impl App {
         &mut self,
         owner: Option<&str>,
         state: Option<&SessionWorkState>,
-    ) -> Result<bool, String> {
+    ) -> Result<WorkProjectionPublish, String> {
         let Some(work) = self.runtime_services.work.as_ref() else {
-            return Ok(false);
+            self.retire_work_projection_pending();
+            return Ok(WorkProjectionPublish::Unchanged);
         };
         let published = work
             .publish_pending_sync_matching(owner, state.and_then(|state| state.graph.as_ref()))?;
-        if !published && work.has_pending_publish() {
-            return Err("a newer Work update remains pending".to_string());
+        if published {
+            self.retire_work_projection_pending();
+            return Ok(WorkProjectionPublish::Published);
         }
-        Ok(published)
+        if work.has_pending_publish() {
+            return Ok(WorkProjectionPublish::PendingNewerUpdate);
+        }
+        self.retire_work_projection_pending();
+        Ok(WorkProjectionPublish::Unchanged)
     }
 
     pub fn update_model_compaction_budget(&mut self) {
@@ -8005,8 +8044,23 @@ impl App {
             })
     }
 
+    pub(crate) fn refresh_model_settings(&mut self, config: &Config) {
+        self.configured_models = config.custom_models.clone().unwrap_or_default();
+        self.literal_auto_providers = config
+            .provider_identities()
+            .into_iter()
+            .filter(|identity| config.literal_auto_for(identity))
+            .map(|identity| identity.key.to_string())
+            .collect();
+    }
+
+    pub(crate) fn uses_literal_auto(&self) -> bool {
+        self.literal_auto_providers
+            .contains(self.provider_identity_for_persistence())
+    }
+
     pub fn set_model_selection(&mut self, model: String) {
-        let auto_model = model.trim().eq_ignore_ascii_case("auto");
+        let auto_model = !self.uses_literal_auto() && model.trim().eq_ignore_ascii_case("auto");
         let model_changed = self.model != model || self.auto_model != auto_model;
         self.model = if auto_model {
             "auto".to_string()
@@ -8054,7 +8108,9 @@ impl App {
     }
 
     pub fn model_selection_for_persistence(&self) -> String {
-        if self.auto_model || self.model.trim().eq_ignore_ascii_case("auto") {
+        if self.auto_model
+            || (!self.uses_literal_auto() && self.model.trim().eq_ignore_ascii_case("auto"))
+        {
             "auto".to_string()
         } else {
             self.model.clone()
@@ -8477,7 +8533,8 @@ impl App {
     pub(crate) fn cache_replay_target(&self) -> Option<CacheReplayTarget> {
         if !self.auto_model {
             let model = self.model.trim();
-            if model.is_empty() || model.eq_ignore_ascii_case("auto") {
+            if model.is_empty() || (!self.uses_literal_auto() && model.eq_ignore_ascii_case("auto"))
+            {
                 return None;
             }
             let base_url = (!self.active_route_base_url.trim().is_empty())

@@ -23,7 +23,7 @@ jobs:
     timeout-minutes: 5
     permissions: {}
     steps:
-      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         id: app-token
         with:
           app-id: ${{ vars.CODEWHALE_APP_ID }}
@@ -47,10 +47,10 @@ jobs:
     outputs:
       findings: ${{ steps.review.outputs.findings }}
     steps:
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '22'
-      - uses: codewhale-hq/Codewhale@836ba652729f526d1727ebde7f66c3caf5656184
+      - uses: codewhale-hq/Codewhale@0c95c0321b2804b26c918ca37ba61fb682140b09
         id: review
         with:
           version: 'v0.10.2'
@@ -87,21 +87,21 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '22'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: codewhale-findings-${{ github.run_id }}-${{ github.run_attempt }}
           path: findings
-      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         id: app-token
         with:
           app-id: ${{ vars.CODEWHALE_APP_ID }}
           private-key: ${{ secrets.CODEWHALE_APP_PRIVATE_KEY }}
           permission-contents: read
           permission-pull-requests: write
-      - uses: codewhale-hq/Codewhale/scripts/github-action/publish@43c87b459914d58e056e207b99b270ba5ddebe74
+      - uses: codewhale-hq/Codewhale/scripts/github-action/publish@0c95c0321b2804b26c918ca37ba61fb682140b09
         id: publish
         with:
           findings: findings/findings.json

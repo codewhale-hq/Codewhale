@@ -1,4 +1,3 @@
-
 async fn assert_zai_request_truth(streaming: bool) {
     for base_url in [
         codewhale_config::descriptors::defaults::DEFAULT_ZAI_BASE_URL,
@@ -274,6 +273,7 @@ async fn assert_kimi_code_raw_off_replays_tool_history(streaming: bool) {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "call-k3-replay".to_string(),
                 content: "file contents".to_string(),

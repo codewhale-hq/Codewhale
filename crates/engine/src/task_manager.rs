@@ -31,6 +31,8 @@ use crate::runtime_threads::{
 use codewhale_runtime::config::Config;
 use codewhale_util::utils::spawn_supervised;
 
+mod runtime_authority;
+
 const DEFAULT_WORKERS: usize = 2;
 const MAX_WORKERS: usize = 8;
 const TIMELINE_SUMMARY_LIMIT: usize = 240;
@@ -2313,12 +2315,6 @@ impl TaskManager {
         let mut config = runtime.read_config().clone();
         edit(&mut config);
         runtime.reload_config(config).await.map(|_| ())
-    }
-
-    pub fn session_store_binding(&self) -> Option<crate::runtime_threads::RuntimeStoreBinding> {
-        self.runtime_threads
-            .as_ref()
-            .map(|runtime| runtime.session_store_binding())
     }
 
     /// In-memory approvals, user-input prompts, and dynamic tool calls still

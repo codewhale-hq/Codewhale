@@ -1894,6 +1894,32 @@ fn cycle_effort_scenario() {
 }
 
 #[test]
+fn literal_auto_selection_preserves_case_on_save_replay_and_route_changes() {
+    let mut config = Config::default();
+    config
+        .providers
+        .get_or_insert_with(Default::default)
+        .deepseek
+        .literal_auto = Some(true);
+    let mut app = App::new(test_options(false), &config);
+    app.set_provider_identity(ProviderKind::Deepseek, "deepseek");
+    for id in ["Auto", "AUTO", "auto"] {
+        app.set_model_selection(id.to_string());
+        assert!(!app.auto_model);
+        assert_eq!(app.model_selection_for_persistence(), id);
+        assert_eq!(app.cache_replay_target().unwrap().model, id);
+    }
+    app.set_provider_identity(ProviderKind::Openai, "openai");
+    app.set_model_selection("Auto".to_string());
+    assert!(app.auto_model);
+    assert_eq!(app.model_selection_for_persistence(), "auto");
+    app.set_provider_identity(ProviderKind::Deepseek, "deepseek");
+    app.refresh_model_settings(&Config::default());
+    app.set_model_selection("Auto".to_string());
+    assert!(app.auto_model);
+}
+
+#[test]
 fn set_model_selection_normalizes_codex_fixed_model_effort() {
     let mut app = App::new(test_options(false), &Config::default());
     app.api_provider = ProviderKind::OpenaiCodex;
@@ -2086,6 +2112,7 @@ fn codex_startup_threads_fresh_roster_context_into_active_route_limits() {
             id: codewhale_config::descriptors::defaults::DEFAULT_OPENAI_CODEX_MODEL.to_string(),
             display_name: None,
             context_window: Some(128_000),
+            image_input: None,
             reasoning: Some(true),
             efforts: vec!["high".to_string()],
         }],
@@ -5005,6 +5032,47 @@ fn expanded_tool_scenario() {
 
         assert_eq!(app.expanded_tool_runs, std::collections::HashSet::from([1]));
     }
+}
+
+#[test]
+fn a_rewritten_prompt_follows_the_cells_folding_removes() {
+    let mut app = App::new(test_options(false), &Config::default());
+    app.submit_rewrites_by_cell =
+        std::collections::HashMap::from([(2, "folded".to_string()), (6, "kept".to_string())]);
+
+    app.shift_history_maps_down(3);
+
+    assert_eq!(
+        app.submit_rewrites_by_cell,
+        std::collections::HashMap::from([(4, "kept".to_string())])
+    );
+}
+
+#[test]
+fn a_pinned_prompt_follows_the_cells_folding_removes() {
+    let mut app = App::new(test_options(false), &Config::default());
+    app.viewport.pinned_prompt_message = Some(6);
+
+    app.shift_history_maps_down(3);
+
+    assert_eq!(
+        app.viewport.pinned_prompt_message,
+        Some(4),
+        "the pin must still name the same cell after the prefix folds"
+    );
+}
+
+#[test]
+fn a_pinned_prompt_inside_the_folded_range_is_dropped() {
+    let mut app = App::new(test_options(false), &Config::default());
+    app.viewport.pinned_prompt_message = Some(2);
+
+    app.shift_history_maps_down(3);
+
+    assert_eq!(
+        app.viewport.pinned_prompt_message, None,
+        "a prompt with no line left must not point at the folded placeholder"
+    );
 }
 
 #[test]
@@ -8661,7 +8729,6 @@ async fn whale_name_and_colour_survive_a_restart_and_follow_another_writer() {
         settings.set("whale_color", "#0a141e")
     })
     .unwrap();
-    restored.pet_watch.detach_for_test();
     restored.pet_watch.enabled = true;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let mut now = std::time::Instant::now() + std::time::Duration::from_secs(3);

@@ -473,7 +473,14 @@ fn render_info_row(
     // The metrics line no longer pins `/help` forever (founder, 2026-09-08).
     // The route still appears until its binding has been used, then retires
     // with the other footer hints so the row stays quiet once help is learned.
-    let help_hint = if app.chrome_density == codewhale_runtime::settings::ChromeDensity::Quiet {
+    let help_hint = if app.is_loading
+        || !app.input.is_empty()
+        || !app.view_stack.is_empty()
+        || app.work_surface.focused
+        || app.is_history_search_active()
+    {
+        String::new()
+    } else if app.chrome_density == codewhale_runtime::settings::ChromeDensity::Quiet {
         format!(
             "/ {}",
             app.tr(codewhale_localization::MessageId::CommandPaletteTitle)
@@ -965,7 +972,19 @@ pub(crate) fn build_preview_request_inputs(
         PreviewNextTurn, PreviewRequestInputs, PreviewUnresolved,
     };
 
-    let requested_model = if app.auto_model {
+    // Providers with `literal_auto` give `auto` a provider-specific meaning:
+    // any spelling stays a fixed model selection instead of routing. Resolve
+    // the scoped config up front so the preview agrees with turn dispatch.
+    let scoped_route = app_scoped_runtime_config(app, config);
+    let auto_model_enabled = match &scoped_route {
+        Ok((identity, route_config)) => {
+            auto_router::effective_auto_model_selection(app, route_config, identity)
+        }
+        // The async plan path reports the failure; keep the spelling-only
+        // semantics until then.
+        Err(_) => app.auto_model,
+    };
+    let requested_model = if auto_model_enabled {
         "auto".to_string()
     } else {
         app.model.clone()
@@ -982,19 +1001,19 @@ pub(crate) fn build_preview_request_inputs(
         provenance: codewhale_engine::core::ops::UserInputProvenance::ExternalUser,
         requested_model,
         requested_reasoning: app.reasoning_effort.as_setting().to_string(),
-        auto_model: app.auto_model,
+        auto_model: auto_model_enabled,
         hypothetical_prompt_supplied: prompt_supplied,
         next_turn: None,
         unresolved: PreviewUnresolved::NoPrompt,
     };
 
     let Some(prompt) = hypothetical_prompt else {
-        if app.auto_model {
+        if auto_model_enabled {
             inputs.unresolved = PreviewUnresolved::AutoRouteNeedsPrompt;
         }
         return Box::pin(std::future::ready(inputs));
     };
-    if auto_router::should_resolve_auto_model_selection(app) {
+    if auto_model_enabled {
         inputs.unresolved = PreviewUnresolved::AutoRouteClassificationNotExecuted;
         return Box::pin(std::future::ready(inputs));
     }
@@ -1016,6 +1035,7 @@ pub(crate) fn build_preview_request_inputs(
         approved_plan: None,
         owner_input: false,
         history_echoed: false,
+        submit_rewrite: None,
     };
     let context =
         super::dispatch::MentionContext::capture(app, &message, std::env::current_dir().ok());
@@ -1025,7 +1045,7 @@ pub(crate) fn build_preview_request_inputs(
     let goal_budget = app.goal.token_budget;
     let translation = app.translation_enabled;
     let verbosity = app.verbosity.clone();
-    let route = app_scoped_runtime_config(app, config);
+    let route = scoped_route;
     let provider = app.api_provider;
     let app_model = app.model.clone();
     let reasoning_effort = app.reasoning_effort;
@@ -1141,7 +1161,7 @@ pub(crate) fn build_engine_config(app: &App, config: &Config) -> EngineConfig {
         trust_mode: app.trust_mode,
         extra_trusted_paths: config.extra_trusted_paths.clone(),
         mcp_config_path: config.mcp_config_path(),
-        mcp_auth_context: Default::default(),
+        mcp_auth_context: app.runtime_services.tui_mcp_auth(&app.workspace, config),
         mcp_oauth_callback_port: config.mcp_oauth_callback_port,
         mcp_oauth_callback_url: config.mcp_oauth_callback_url.clone(),
         skills_dir: app.skills_dir.clone(),
@@ -1259,7 +1279,7 @@ pub(crate) fn build_engine_config(app: &App, config: &Config) -> EngineConfig {
             config.workshop.clone()
         },
         search_provider: config.search_provider(),
-        search_api_key: config.search.as_ref().and_then(|s| s.api_key.clone()),
+        search_api_key: config.active_search_key().map(str::to_owned),
         search_base_url: config.search.as_ref().and_then(|s| s.base_url.clone()),
         search_native: config.search_native(),
         search_third_party: config.search.as_ref().and_then(|search| search.third_party),
@@ -3568,7 +3588,7 @@ mod tests {
     }
 
     #[test]
-    fn default_compact_footer_keeps_measured_performance_at_working_widths() {
+    fn compact_footer_keeps_measured_performance_on_demand() {
         use ratatui::{Terminal, backend::TestBackend};
         let mut app = app_with_context_percent(60);
         app.ui_locale = codewhale_localization::Locale::En;
@@ -3576,6 +3596,16 @@ mod tests {
         app.metrics_line = codewhale_runtime::config::ChromeRowPreset::Compact;
         app.session_metrics
             .record_model_call(120, 4_800, Some(1_000), Some(5_000));
+        let summary = crate::tui::session_metrics::full_text(
+            crate::tui::session_metrics::snapshot_from_app(&app),
+            app.ui_locale,
+            false,
+        );
+        assert!(summary.contains("24 avg tok/s"), "{summary}");
+        let row = metrics_row(&app, 140);
+        assert!(!row.contains("ttft") && !row.contains("tok/s"), "{row}");
+        app.status_items
+            .extend([StatusItem::Ttft, StatusItem::OutputRate]);
         for width in [80, 100, 140] {
             let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
             terminal

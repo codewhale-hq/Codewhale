@@ -8,10 +8,14 @@ export interface HeroSurfacePreviewProps {
   desktopLabel: string;
   terminal: ReactNode;
   desktop: ReactNode;
+  first?: SurfaceKey;
 }
 
-const SURFACES = ["terminal", "desktop"] as const;
-type SurfaceKey = (typeof SURFACES)[number];
+type SurfaceKey = "terminal" | "desktop";
+const ORDER: Record<SurfaceKey, readonly SurfaceKey[]> = {
+  terminal: ["terminal", "desktop"],
+  desktop: ["desktop", "terminal"],
+};
 
 export function HeroSurfacePreview({
   label,
@@ -19,8 +23,10 @@ export function HeroSurfacePreview({
   desktopLabel,
   terminal,
   desktop,
+  first = "terminal",
 }: HeroSurfacePreviewProps) {
-  const [active, setActive] = useState<SurfaceKey>("terminal");
+  const surfaces = ORDER[first];
+  const [active, setActive] = useState<SurfaceKey>(first);
   const tabs = useRef<(HTMLButtonElement | null)[]>([]);
   const id = useId();
   const labels: Record<SurfaceKey, string> = {
@@ -30,7 +36,7 @@ export function HeroSurfacePreview({
 
   const move = (event: KeyboardEvent<HTMLDivElement>) => {
     const rtl = getComputedStyle(event.currentTarget).direction === "rtl";
-    const current = SURFACES.indexOf(active);
+    const current = surfaces.indexOf(active);
     const step: Record<string, number> = {
       ArrowRight: rtl ? -1 : 1,
       ArrowLeft: rtl ? 1 : -1,
@@ -39,18 +45,18 @@ export function HeroSurfacePreview({
     };
     let next: number;
     if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = SURFACES.length - 1;
-    else if (event.key in step) next = (current + step[event.key] + SURFACES.length) % SURFACES.length;
+    else if (event.key === "End") next = surfaces.length - 1;
+    else if (event.key in step) next = (current + step[event.key] + surfaces.length) % surfaces.length;
     else return;
     event.preventDefault();
-    setActive(SURFACES[next]);
+    setActive(surfaces[next]);
     tabs.current[next]?.focus();
   };
 
   return (
     <div className="home-session" data-hero-surface-preview="">
       <div className="home-session-tabs" role="tablist" aria-label={label} onKeyDown={move}>
-        {SURFACES.map((surface, index) => (
+        {surfaces.map((surface, index) => (
           <button
             key={surface}
             ref={(node) => {

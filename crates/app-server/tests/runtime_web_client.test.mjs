@@ -768,6 +768,42 @@ test("user-input answers stay bound to the selected live thread and pending requ
   );
 });
 
+test("typed questions distinguish free text, explicit skips and a literal Other choice", () => {
+  const request = {
+    require_typed_answers: true,
+    questions: [
+      { id: "name", question: "Name?", allow_free_text: true },
+      { id: "tags", question: "Tags?", multi_select: true, allow_free_text: true, options: [{ label: "Other" }] },
+      { id: "later", question: "When?", allow_free_text: true },
+    ],
+  };
+  const choices = new Map([["tags", ["Other"]]]);
+  const text = new Map([["name", " Ada "], ["tags", "Other"]]);
+  assert.deepEqual(answersForUserInput(request, choices, text, new Set(["later"])), {
+    ok: true,
+    answers: [
+      { id: "name", kind: "custom", label: "", value: "Ada" },
+      { id: "tags", kind: "choice", label: "Other", value: "Other" },
+      { id: "tags", kind: "custom", label: "", value: "Other" },
+      { id: "later", kind: "skipped", label: "", value: "" },
+    ],
+  });
+  assert.equal(answersForUserInput(request, choices, text).reason, "missing-answer");
+  assert.equal(answersForUserInput(request, choices, text, new Set(["tags"])).reason, "multiple-answers");
+});
+
+test("typed answers honor choice-only questions and single selection", () => {
+  const question = { id: "plan", question: "Proceed?", options: [{ label: "Yes" }], allow_free_text: false };
+  const request = { require_typed_answers: true, questions: [question] };
+  assert.equal(answersForUserInput(request, {}, { plan: "Yes" }).reason, "invalid-option");
+  assert.deepEqual(answersForUserInput(request, { plan: ["Yes"] }), {
+    ok: true,
+    answers: [{ id: "plan", kind: "choice", label: "Yes", value: "Yes" }],
+  });
+  question.allow_free_text = true;
+  assert.equal(answersForUserInput(request, { plan: ["Yes"] }, { plan: "No" }).reason, "multiple-answers");
+});
+
 test("user-input payloads preserve TUI custom-answer parity and single-select cardinality", () => {
   const single = {
     questions: [{

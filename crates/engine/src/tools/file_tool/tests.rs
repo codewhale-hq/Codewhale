@@ -21,6 +21,123 @@ async fn lowercase_read_returns_a_typed_image_block() {
         codewhale_tools::ToolResultContentBlock::Image { mime_type, data }
             if mime_type == "image/png" && !data.is_empty()
     ));
+    let budgeted = ReadTool
+        .execute_rich(
+            json!({ "path": "shot.png", "max_bytes": READ_MIN_REQUEST_BYTES }),
+            &context,
+        )
+        .await
+        .expect("text budget does not change image delivery");
+    assert_eq!(budgeted.result.content, rich.result.content);
+    assert_eq!(budgeted.content_blocks, rich.content_blocks);
+}
+
+#[tokio::test]
+async fn lowercase_read_byte_budget_retries_omitted_lines_with_utf8_safe_progress() {
+    let temporary = tempdir().expect("tempdir");
+    let path = temporary.path().join("lines.txt");
+    let large_line = "🙂".repeat(2_500);
+    std::fs::write(&path, format!("head\r\n{large_line}\r\ntail")).expect("fixture");
+    let path = path.canonicalize().expect("verified path");
+    let context = ToolContext::new(temporary.path());
+
+    let first = ReadTool
+        .execute(json!({"path": "lines.txt", "max_bytes": 64}), &context)
+        .await
+        .expect("first window");
+    assert!(first.content.contains("\n1: head\n\n[Showing"));
+    assert!(first.content.ends_with("Continue with offset=2.]"));
+    context
+        .require_fresh_file_read(&path, "lines.txt")
+        .expect("observe a successful budgeted read");
+
+    let second = ReadTool
+        .execute(
+            json!({"path": "lines.txt", "offset": 2, "max_bytes": 64}),
+            &context,
+        )
+        .await
+        .expect("the first omitted line is retried");
+    let (body_with_header, footer) = second.content.rsplit_once("\n\n").expect("footer");
+    let (_, body) = body_with_header.split_once('\n').expect("header");
+    assert_eq!(
+        body,
+        format!("2: {}... [line truncated by byte budget]", "🙂".repeat(6))
+    );
+    assert!(body.len() <= 64);
+    assert!(footer.ends_with("Continue with offset=3.]"));
+
+    let last = ReadTool
+        .execute(
+            json!({"path": "lines.txt", "offset": 3, "max_bytes": 64}),
+            &context,
+        )
+        .await
+        .expect("final window");
+    assert!(last.content.ends_with("truncated=false]\n3: tail"));
+}
+
+#[tokio::test]
+async fn lowercase_read_byte_budget_validates_input_and_leaves_legacy_unchanged() {
+    let temporary = tempdir().expect("tempdir");
+    let path = temporary.path().join("lines.txt");
+    std::fs::write(&path, "one\ntwo\n").expect("fixture");
+    let path = path.canonicalize().expect("verified path");
+    let context = ToolContext::new(temporary.path());
+    let schema = ReadTool.input_schema();
+    assert_eq!(schema["properties"]["max_bytes"]["type"], "integer");
+    assert_eq!(schema["properties"]["max_bytes"]["minimum"], 64);
+    assert_eq!(schema["properties"]["max_bytes"]["maximum"], 2_097_152);
+    assert!(
+        !schema["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("max_bytes"))
+    );
+    assert!(
+        ReadFileTool.input_schema()["properties"]
+            .get("max_bytes")
+            .is_none()
+    );
+
+    for invalid in [
+        json!(0),
+        json!(63),
+        json!(2_097_153),
+        json!(-1),
+        json!(64.5),
+        json!("64"),
+    ] {
+        let error = ReadTool
+            .execute(json!({"path": "lines.txt", "max_bytes": invalid}), &context)
+            .await
+            .expect_err("invalid budget");
+        assert!(matches!(error, ToolError::InvalidInput { .. }));
+        assert!(error.to_string().contains("max_bytes"));
+    }
+    let legacy = ReadFileTool
+        .execute(json!({"path": "lines.txt", "max_bytes": 64}), &context)
+        .await
+        .expect_err("legacy schema rejects the new budget");
+    assert!(legacy.to_string().contains("max_bytes"));
+    assert!(context.require_fresh_file_read(&path, "lines.txt").is_err());
+
+    let exact_float = ReadTool
+        .execute(json!({"path": "lines.txt", "max_bytes": 64.0}), &context)
+        .await
+        .expect("integral floats use the existing provider normalization");
+    assert!(exact_float.content.ends_with("1: one\n2: two"));
+
+    let explicit_null = ReadTool
+        .execute(json!({"path": "lines.txt", "max_bytes": null}), &context)
+        .await
+        .expect("nullable provider schema is equivalent to omission");
+    let omitted = ReadTool
+        .execute(json!({"path": "lines.txt"}), &context)
+        .await
+        .expect("omitted budget");
+    assert_eq!(explicit_null.content, omitted.content);
+    assert_eq!(explicit_null.metadata, omitted.metadata);
 }
 
 /// `fuzz` belongs to `apply_patch` alone; `edit_file` must not advertise a
@@ -374,6 +491,17 @@ fn every_required_parameter_is_also_an_allowed_one() {
 }
 
 #[test]
+fn edit_description_discloses_only_the_contract_fallback() {
+    let d = EditTool.description();
+    assert!(d.contains("NFKC"));
+    assert!(d.contains("punctuation"));
+    assert!(d.contains("Unicode spaces"));
+    assert!(d.contains("trailing whitespace"));
+    assert!(d.contains("indentation is preserved"));
+    assert!(!d.contains("leading-whitespace-tolerant"));
+}
+
+#[test]
 fn primitive_schemas_are_separate_and_small_contract_shaped() {
     assert_eq!(ReadTool.name(), "read");
     assert_eq!(WriteTool.name(), "write");
@@ -385,7 +513,7 @@ fn primitive_schemas_are_separate_and_small_contract_shaped() {
             .keys()
             .cloned()
             .collect::<std::collections::BTreeSet<_>>(),
-        ["limit", "offset", "pages", "path"]
+        ["column", "limit", "max_bytes", "offset", "pages", "path"]
             .into_iter()
             .map(str::to_string)
             .collect()
@@ -397,7 +525,7 @@ fn primitive_schemas_are_separate_and_small_contract_shaped() {
             .keys()
             .cloned()
             .collect::<std::collections::BTreeSet<_>>(),
-        ["content", "line_ending", "path"]
+        ["content", "dry_run", "expected_hash", "line_ending", "path"]
             .into_iter()
             .map(str::to_string)
             .collect()
@@ -405,6 +533,66 @@ fn primitive_schemas_are_separate_and_small_contract_shaped() {
     assert_eq!(
         EditTool.input_schema()["required"],
         json!(["path", "edits"])
+    );
+    let edit = EditTool.input_schema();
+    assert_eq!(edit["properties"]["expected_hash"]["type"], "string");
+    assert_eq!(edit["properties"]["dry_run"]["type"], "boolean");
+}
+
+#[tokio::test]
+async fn primitive_tools_accept_their_advertised_guard_and_preview_parameters() {
+    let tmp = tempdir().expect("tempdir");
+    std::fs::write(tmp.path().join("doc.txt"), "alpha\n").expect("write");
+    let ctx = ToolContext::new(tmp.path().to_path_buf());
+
+    let read = ReadTool
+        .execute(json!({"path": "doc.txt", "column": 2}), &ctx)
+        .await
+        .expect("read with column");
+    assert!(read.content.ends_with("1: lpha"), "{}", read.content);
+    let hash = read.metadata.expect("read metadata")["content_hash"]
+        .as_str()
+        .expect("content_hash")
+        .to_string();
+
+    let preview = EditTool
+        .execute(
+            json!({"path": "doc.txt", "edits": [{"oldText": "alpha", "newText": "beta"}], "dry_run": true}),
+            &ctx,
+        )
+        .await
+        .expect("edit dry run");
+    assert!(
+        preview.content.starts_with("Dry run:"),
+        "{}",
+        preview.content
+    );
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("doc.txt")).unwrap(),
+        "alpha\n"
+    );
+
+    EditTool
+        .execute(
+            json!({"path": "doc.txt", "edits": [{"oldText": "alpha", "newText": "beta"}], "expected_hash": hash}),
+            &ctx,
+        )
+        .await
+        .expect("guarded edit");
+    let stale = WriteTool
+        .execute(
+            json!({"path": "doc.txt", "content": "gamma\n", "expected_hash": hash}),
+            &ctx,
+        )
+        .await
+        .expect_err("the pre-edit hash is stale");
+    assert!(
+        stale.to_string().contains("changed since it was read"),
+        "{stale}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("doc.txt")).unwrap(),
+        "beta\n"
     );
 }
 

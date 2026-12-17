@@ -1,25 +1,58 @@
 # 安装 Codewhale
 
 > 英文原文：[INSTALL.md](../INSTALL.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-10-19。按当前英文源码复核；下文 v0.10.0 安装记录与附录的原始测试范围保留，不能当作 v0.10.1 发布安装回执。
+> 最后与英文同步日期（last synced with English revision）：2026-12-14。按当前英文源码复核；下文 v0.10.0 安装记录与附录的原始测试范围保留，不能当作后续发布安装回执。
 
-Codewhale 是一个在终端里运行的开源编码智能体（coding agent）。你交给它一个任务（"修复失败的测试"、"加一个 CLI 参数"），它会读取你的仓库、编辑文件并运行命令。在默认的 **Accept Edits**（接受编辑）权限级别下，它会立即应用仓库内的文件编辑（并给你看 diff），每条 shell 命令之前仍会询问，所以请先提交或暂存你在意的改动。**Ask**（询问；用 `Shift+Tab` 拨盘或 `/config` 选择）在每次编辑之前也会询问。它支持多家模型提供商，默认是 **DeepSeek**。
+Codewhale 是一个开源编码智能体（coding agent），可在桌面应用或终端中使用。你交给它一个任务（"修复失败的测试"、"加一个 CLI 参数"），它会读取你的仓库、编辑文件并运行命令。终端应用默认使用 **Accept Edits**（接受编辑）权限姿态，会立即应用仓库内的文件编辑（并给你看 diff），每条 shell 命令之前仍会询问，所以请先提交你在意的改动，或用 `git stash` 保存它们。**Ask**（询问；在桌面应用中用 Permissions 控件选择，在终端中用 `Shift+Tab` 拨盘或 `/config` 选择）在每次编辑之前也会询问。它支持多家模型提供商。终端应用默认使用 **DeepSeek**；桌面应用会让你选择提供商。
 
-命令是 `codewhale`。`codew` 是同一个程序的较短别名。
+在终端中，命令是 `codewhale`。`codew` 是同一个程序的较短别名。
 
-安装路径最初是在一台全新的 **Ubuntu 24.04 x86_64** 机器上使用 **v0.10.0**（2026-09-22 发布）验证的。带日期的[安装回执](https://github.com/codewhale-hq/Codewhale/blob/37ecdfcc49bc68a9b0d058b97c3946e62c34bd31/docs/install-report/v0.10.0-2026-09-23/RECEIPTS.md)记录了当时实际运行的命令和核对的输出。在那台机器上无法运行的步骤标注为 **（该虚拟机上未测试：原因）**。macOS、Windows 和 Android 不在测试范围内，只有少量说明。第二轮在 **macOS 26.1（Apple silicon）** 上重新运行了安装器、手动下载、压缩包和 npm 路径、无密钥检查以及 zsh 补全，见 [macOS 说明](#macos-说明)。需要调用模型的步骤没有在 macOS 上重跑。
+终端应用的安装路径最初是在一台全新的 **Ubuntu 24.04 x86_64** 机器上使用 **v0.10.0**（2026-09-22 发布）验证的。带日期的[安装回执](https://github.com/codewhale-hq/Codewhale/blob/37ecdfcc49bc68a9b0d058b97c3946e62c34bd31/docs/install-report/v0.10.0-2026-09-23/RECEIPTS.md)记录了当时实际运行的命令和核对的输出。在那台机器上无法运行的步骤标注为 **（该虚拟机上未测试：原因）**。macOS、Windows 和 Android 不在测试范围内，只有少量说明。第二轮在 **macOS 26.1（Apple silicon）** 上重新运行了安装器、手动下载、压缩包和 npm 路径、无密钥检查以及 zsh 补全，见 [macOS 说明](#macos-说明)。需要调用模型的步骤没有在 macOS 上重跑。
 
 使用 `latest` 的安装命令会解析到最新**已发布**的 GitHub Release 或包。两次发布之间，`main` 可能已经在描述下一个版本（例如尚未打标签的源码候选版）。预编译候选版只有在标签、校验和与发布资源齐备后，才可通过官方安装器获取；贡献者可以先从 `main` 构建源码。
 
 ## 无需账号
 
 Codewhale 不需要账号。你通过 `/provider` 或 `codewhale auth set` 保存的密钥只留在你的机器上，见
-[API 密钥与提供商](#8-api-密钥与提供商)。新的 Codewhale 账号暂未开放，因此本指南不再介绍账号密钥存储。
+[API 密钥与提供商](#8-api-密钥与提供商)。新的 Codewhale 账号暂未开放，因此本指南不介绍账号密钥存储。
+
+<a id="desktop-app"></a>
+
+## 桌面应用
+
+桌面应用与终端应用基于同一个智能体构建。它自带引擎，因此不需要终端应用；安装桌面应用也不会在终端中添加 `codewhale` 命令。`codewhale update` 只更新终端应用，不会更改桌面应用。本节之后的各节介绍终端应用。
+
+### macOS 桌面应用
+
+从 [codewhale.net/install](https://codewhale.net/install#desktop) 下载适合你的 Mac（Apple silicon 或 Intel）的磁盘映像。两个磁盘映像都使用 Developer ID 签名，并经过 Apple 公证。应用需要 macOS 13 或更高版本。
+
+### Linux 桌面应用（x64）
+
+Linux x64 桌面应用以 apt 软件包和 AppImage 两种形式提供。[codewhale.net/install](https://codewhale.net/install#desktop) 列出了添加 apt 仓库及其签名密钥的命令，并提供 AppImage 的下载链接。请从该页面复制这些命令，不要从本指南复制，这样才能与当前发布版本一致。apt 软件包会随你的其他软件包一起更新。
+
+### Windows 桌面应用
+
+Codewhale Desktop 没有 Windows 版下载。在 Windows 上，请安装终端应用；见 [Windows](#windows)。
+
+<a id="desktop-app-first-run"></a>
+
+### 桌面应用首次运行
+
+开始之前，你需要：一台 Mac（macOS 13 或更高版本）或 Linux x64 电脑、一个项目文件夹，以及模型提供商的 API 密钥（或在你的电脑上运行的 Ollama）。
+
+1. 打开 Codewhale，选择你要工作的文件夹。
+2. Codewhale 询问能否使用这个文件夹中的文件时，如果这是你了解的文件夹，请选择 Trust folder。
+3. 选择一个模型提供商并用它的 API 密钥连接，或者在你的电脑上运行着 Ollama 时选择 Ollama。
+4. 在消息框中输入任务。模型名称旁边的 Permissions 决定智能体无需询问就能做什么：Ask、Accept Edits、Plan、Auto-Review 或 Full Access。
+5. Codewhale 请求运行命令时，选择 Allow 或 Deny。
+
+要检查已完成的改动，请在 Review 面板中打开它。提交之前，你可以在那里暂存（stage）或放弃改动。
 
 ## 使用当前源码参与测试与贡献
 
 `latest` 表示最新已发布版本；想测试尚未发布的修复，请使用权威 GitHub
 `main`，或确认与它提交一致的 CNB `main`。不要把仓库版本号当作发布证明。
+未发布的源码候选版不一定能从注册表或发布页获取；分发之前请先确认。
 
 ```bash
 git clone --branch main https://github.com/codewhale-hq/CodeWhale.git
@@ -51,7 +84,7 @@ curl -fsSL https://codewhale.net/install.sh | sh
 #    how to undo it; --no-modify-path skips that). Shells that are already open do not
 #    reread the profile, so use it in this one now, then check it.
 export PATH="$HOME/.local/bin:$PATH"; hash -r
-codewhale --version          # -> codewhale 0.10.0 (1be1a703b975)
+codewhale --version          # -> codewhale <version> (<release-commit>)
 
 # 3. Give it a DeepSeek API key (from https://platform.deepseek.com/api_keys).
 codewhale auth set --provider deepseek    # prompts for the key; nothing is echoed
@@ -75,6 +108,8 @@ Codewhale 会写出文件、给你看 diff，然后询问 **APPROVAL: bash pytho
 ---
 
 ## 目录
+
+以下各节介绍终端应用。桌面应用见上文的[桌面应用](#桌面应用)。
 
 1. [开始之前](#1-开始之前)
 2. [安装：推荐的安装器](#2-推荐的安装器curl--sh)
@@ -136,9 +171,9 @@ curl -fsSL https://codewhale.net/install.sh | sh
   `codew-<platform>`。只要有一个摘要不匹配，就会在安装任何东西之前停止
   （`codewhale install: checksum mismatch for …`）。
 * 先安装 `~/.local/bin/codewhale`，然后在两者字节一致且文件系统支持硬链接时，
-  将 `~/.local/bin/codew` 安装为指向 `~/.local/bin/codewhale` 的硬链接（不支
-  持或失败时退回单独副本），确保更新后两者不会停留在不同版本。
-* **从不使用 sudo。** 当安装目录不在 `PATH` 上时，它会向你的 shell 配置文件追加一个带标记的三行块（见[把它加入 PATH](#把它加入-path)），原样打印它加了什么，并可用 `--no-modify-path` 跳过。它拒绝安装到系统或包管理器目录（`/usr/bin`、`~/.cargo/bin`、Homebrew 与 MacPorts 的 bin 目录、`node_modules`、`/nix/store` 等）、你的主目录或 `/`，以及其他用户或用户组可写的目录（你自己的目录可用 `chmod go-w <目录>` 修复）；也拒绝覆盖一个*不同的*已有 `codewhale`。
+  将 `~/.local/bin/codew` 安装为指向 `~/.local/bin/codewhale` 的硬链接
+  （不支持或失败时退回单独副本），确保更新后两者不会停留在不同版本。
+* **从不使用 sudo。** 当安装目录不在 `PATH` 上时，它会向你的 shell 配置文件追加一个带标记的三行块（见[把它加入 PATH](#把它加入-path)），原样打印它加了什么，并可用 `--no-modify-path` 跳过。它拒绝安装到系统或包管理器目录（`/usr/bin`、`~/.cargo/bin`、Homebrew 与 MacPorts 的 bin 目录、`node_modules`、`/nix/store` 等）、你的主目录或 `/`，以及其他用户或用户组可写的目录（你自己的目录可用 `chmod go-w <目录>` 修复）；也拒绝覆盖一个不是 Codewhale 发布二进制的已有 `codewhale`；`CODEWHALE_FORCE_REINSTALL=1` 只会替换属于你的普通文件（见[重新运行安装器](#重新运行安装器)）。
 
 预期输出：
 
@@ -169,7 +204,7 @@ Then check it:
   codewhale --version
 ```
 
-PATH 代码块始终是安装器打印的最后内容。如果你的 PATH 已经选中了这次安装，最后一行是 `Next: codewhale --version`。
+PATH 代码块始终是安装器打印的最后内容。如果你的 PATH 已经选中了这次安装，最后一行是 `Next: codewhale --version`。如果你安装的版本带有 `uninstall` 命令，输出还会说明 `codewhale uninstall` 会移除添加的块；v0.10.2 没有该命令，请用打印出的 `sed` 命令撤销，或手动删除带标记的三行。
 
 ### macOS 说明
 
@@ -197,19 +232,20 @@ PATH 代码块始终是安装器打印的最后内容。如果你的 PATH 已经
 * 配置文件是符号链接、不是可写的普通文件，或其所在目录不存在，此时改为打印命令；
 * 你的 shell 是 fish 或其他它没有对应配置文件的 shell、`$SHELL` 为空，或目录名含有引号、`$`、反引号或反斜杠。安装器会告诉你该自己添加什么（fish 用 `fish_add_path ~/.local/bin`）。
 
-v0.10.2 发布压缩包（`releases/latest` 在 0.10.3 发布前提供的版本）不会这样做：其 `install.sh` 不接受任何选项、从不修改配置文件，只打印当前 shell 用的 `export` 行，其 `install.ps1` 则提示你自行添加目录。请自行把同样的三行（`# >>> codewhale PATH >>>`、`export PATH="$HOME/.local/bin:$PATH"`、`# <<< codewhale PATH <<<`）追加到配置文件末尾。
+早于 0.10.3 的发布压缩包不会这样做：其 `install.sh` 不接受任何选项、从不修改配置文件，只打印当前 shell 用的 `export` 行；其 `install.ps1` 则提示你自行添加目录。请运行下方代码块中的 `printf` 行，手动添加同样的三行。
 
 重复运行安装器不会再加第二个块：它看到标记行就保持文件原样。配置文件的改动不会影响已经打开的 shell，所以安装器的最后几行会给出当前 shell 用的 `export` 命令和 `codewhale --version`。
 
 要手动撤销，请删除两个标记行之间（含标记行）的三行，或运行安装器打印的命令：
 
 ```bash
+printf '%s\n' '# >>> codewhale PATH >>>' 'export PATH="$HOME/.local/bin:$PATH"' '# <<< codewhale PATH <<<' >> ~/.bashrc   # what the installer appended (bash; zsh: ~/.zshrc)
 cw_tmp="$(mktemp)" && sed -e '/^# >>> codewhale PATH >>>$/{$!N;$!N;/\n# <<< codewhale PATH <<<$/d;}' ~/.bashrc > "$cw_tmp" && cat "$cw_tmp" > ~/.bashrc; rm -f "$cw_tmp"   # undo
 export PATH="$HOME/.local/bin:$PATH"; hash -r   # this shell only
 command -v codewhale codew
 ```
 
-在 Linux 桌面上，新开的终端**窗口**（GNOME Terminal、Ghostty 等）启动的是非登录 shell，读取 `~/.bashrc` 而不是 `~/.profile`，所以块写在 Linux 的 `~/.bashrc` 里。
+在 Ubuntu 和 Debian 上，`~/.profile` 会把 `~/.local/bin` 加入 PATH，但前提是你*登录时*该目录已经存在；而桌面上新开的终端**窗口**（GNOME Terminal、Ghostty 等）启动的是非登录 shell，读取 `~/.bashrc` 而不是 `~/.profile`。所以在 Linux 上，这个块写在 `~/.bashrc` 里。
 
 这个三行块带有标记，`codewhale uninstall`（0.10.3 及更高版本）之后可以精确地移除它；0.10.2 请用上面的命令或自行删除这三行。你自己加的裸 `export PATH=…`
 行归你自己管理：卸载从不改动它，因为 `~/.local/bin` 也被其他工具共用。
@@ -230,7 +266,7 @@ curl -fsSL https://codewhale.net/install.sh | sh -s -- --help
 ### 验证
 
 ```bash
-codewhale --version     # codewhale 0.10.0 (1be1a703b975)
+codewhale --version     # codewhale <version> (<release-commit>)
 codew --version         # same
 codewhale doctor        # diagnostics; see the note in §8 about what it does NOT check
 ```
@@ -238,14 +274,14 @@ codewhale doctor        # diagnostics; see the note in §8 about what it does NO
 ### 重新运行安装器
 
 * 已安装的就是同一版本：无害。它会打印 `Already installed: …` 并以 0 退出。
-* 已安装的是不同版本：它会**拒绝**（`codewhale install: refusing to replace existing …/codewhale`），以 1 退出，并且不改动任何东西。拒绝之前它已经下载了发布包。请改用 [`codewhale update`](#7-更新与回滚)。
-* 是同一版本但不是发布构建（本地 `cargo build` 会报告 `0.10.2 (dev)`）：`codewhale update` 仍会用发布产物覆盖它，因为这种构建没有需要保留的发布溯源信息。
-* 主动替换：`CODEWHALE_FORCE_REINSTALL=1` 会替换安装目录中不同的 `codewhale`/`codew`，并把每个旧文件保留在同目录的 `<名称>.bak-<UTC 时间戳>`。它绝不替换符号链接或非普通文件，也绝不替换受管目录中的文件。
+* 已安装的是较早的 Codewhale（属于你的普通文件，且是 Codewhale 发布二进制，无论有没有安装回执）：安装器会**升级**它。旧的 `codewhale`、`codew` 和回执会移到 `~/.codewhale/recovery/<UTC 时间戳>/`（保留 30 天，绝不会留在 PATH 上的命令旁边），新版本会连同新回执一起安装，最后几行会打印撤销命令（`codewhale doctor --restore <时间戳>`）和本机其他副本的简短报告（`codewhale doctor --installs --brief`）。
+* 目标位置是符号链接、其他用户拥有的文件，或不是 Codewhale 二进制的文件：安装器会**拒绝**，并保持原样。请安装到全新的目录，或设置 `CODEWHALE_FORCE_REINSTALL=1`，把属于你的普通文件移到恢复文件夹后再安装。受管目录（npm、Cargo、Homebrew、系统路径）始终会被拒绝。
+* 是同一版本但不是发布构建（本地 `cargo build` 会报告 `<version> (dev)`）：`codewhale update` 仍会用发布产物覆盖它，因为这种构建没有需要保留的发布溯源信息。
 
 ### 升级 / 卸载
 
 * 升级：此安装会自动更新（见 §7），也可以立即运行 `codewhale update`。
-* 卸载（0.10.3 及更高版本）：`~/.local/bin/codewhale uninstall` 预览该安装收据所拥有的文件；加上
+* 卸载（0.10.3 及更高版本）：`~/.local/bin/codewhale uninstall` 预览该安装回执所拥有的文件；加上
   `--yes` 才会删除。0.10.2 及更早版本没有这个命令（输入它会开启一次对话，并把这个词发给模型），请运行 `rm ~/.local/bin/codewhale ~/.local/bin/codew ~/.local/bin/.codewhale-install.sha256`。数据的清理见 §12。
 
 ---
@@ -297,9 +333,9 @@ cd codewhale-linux-x64 && ./install.sh               # -> ~/.local/bin; PREFIX=/
 
 （注意：校验清单是 *bundles*，不是 *artifacts*。）
 
-压缩包里的 `install.sh` 不用 sudo，不动内容不同的已有文件，也不提问；0.10.3 起的压缩包与网页安装器一样，当目录不在 `PATH` 上时会向 shell 配置文件追加带标记的 PATH 块（`./install.sh --no-modify-path` 可跳过）。v0.10.2 压缩包不会：其 `install.sh` 不接受任何选项，只打印当前 shell 用的 `export` 行，请自行添加该块（见[把它加入 PATH](#把它加入-path)）。
+压缩包里的 `install.sh` 不用 sudo，也不提问；它会就地升级较早的 Codewhale（旧文件移到恢复文件夹），遇到不是 Codewhale 发布二进制的文件则拒绝，并保持原样；0.10.3 起的压缩包与网页安装器一样，当目录不在 `PATH` 上时会向 shell 配置文件追加带标记的 PATH 块（`./install.sh --no-modify-path` 可跳过）。早于 0.10.3 的压缩包不会：其 `install.sh` 不接受任何选项，只打印当前 shell 用的 `export` 行，请自行添加该块（见[把它加入 PATH](#把它加入-path)）。
 
-**升级：** `codewhale update` 对 3a 和 3b 都适用，因为它们都属于"直接二进制"安装。**卸载：** 删除那两个文件（见 §12）。
+**升级：** `codewhale update` 对 3a 和 3b 都适用，因为它们都属于"直接二进制"安装。**卸载：** 3a 请删除那两个文件；3b（0.10.3 或更高版本）请运行该副本的 `codewhale uninstall --yes`（见 §12）。
 
 ---
 
@@ -462,7 +498,7 @@ nix run github:codewhale-hq/CodeWhale -- --version
 Nix 2.35 安装正常；单用户模式需要先由 root 创建一次 `/nix`。flakes 解析成功。我在停止之前了解到：
 
 * **没有二进制缓存**，所以这是对 **main 分支**的完整源码构建，而不是 v0.10.0 发布版。该二进制报告 `codewhale 0.10.0 (dev)`。
-* 构建步骤在 4 核上用了 30 分钟。之后这个包会运行它的**测试套件**（`doCheck`），以测试模式重新编译 workspace。这花了超过 70 分钟，单个 rustc 进程占用超过 8 GB 内存，我在 105 分钟时停止了。因此 `nix run` 跑完、`nix build` 以及 `nix profile install/remove` 都**（该虚拟机上未测试：构建没能在时间预算内完成；该虚拟机的代理还需要 `--override-input fenix …` 这个变通办法）**。
+* 构建步骤在 4 核上用了 30 分钟。之后这个包会运行它的**测试套件**（`doCheck`），以测试模式重新编译 workspace。这花了超过 70 分钟，单个 rustc 进程占用超过 8 GB 内存，我在 105 分钟时停止了。因此 `nix run` 跑完、`nix build` 以及 `nix profile install/remove` 都**（该虚拟机上未测试：构建没能在时间预算内完成；该虚拟机的代理服务器还需要 `--override-input fenix …` 这个变通办法）**。
 * Nix 只提供 `codewhale`，没有 `codew`（它只构建 `codewhale-cli` 包）。
 
 除非你本来就用 Nix，否则请改用 §2。
@@ -471,7 +507,7 @@ Nix 2.35 安装正常；单用户模式需要先由 root 创建一次 `/nix`。f
 
 ## 7. 更新与回滚
 
-这些适用于通过 §2 和 §3 安装的（直接二进制）。由包管理器安装的（npm、Cargo、Homebrew）必须用各自的工具更新。
+这些适用于通过 §2 和 §3 安装的（直接二进制）。由包管理器安装的（npm、Cargo、Homebrew）必须用各自的工具更新；Codewhale 桌面应用内的引擎由应用自行更新（Codewhale > Check for Updates），`codewhale update` 会拒绝写入那里。
 
 ```bash
 codewhale update --check
@@ -488,9 +524,9 @@ codewhale update
 #     - /home/you/.local/bin/codew (codewhale-linux-x64)
 ```
 
-它会把 `codewhale` **和** `codew` 一起更新，在测试机上用了 10 秒。再运行一次会得到 `Already up to date; no download needed.`。其他选项：`--beta` 和 `--proxy <URL>`。
+它会把 `codewhale` **和** `codew` 一起更新。如果 `codew` 与 `codewhale` 不是同一个 Codewhale 构建，旧的 `codew` 会移到恢复文件夹并被替换，更新不会因此拒绝。没有回执的旧安装会得到一份回执（`.codewhale-install.sha256`），之后 `codewhale uninstall` 就能移除它。在测试机上用了 10 秒。再运行一次会得到 `Already up to date; no download needed.`。其他选项：`--beta` 和 `--proxy <URL>`。
 
-不是发布构建的构建会在 `codewhale --version` 中显示自己的来源（本地构建是 `0.10.2 (dev)`，发布构建是提交哈希）。`codewhale update` 比较的是发布产物而不只是版本号，因此同版本的 `(dev)` 构建会被发布产物替换，而不是永远报告 "Already up to date"。
+不是发布构建的构建会在 `codewhale --version` 中显示自己的来源（本地构建是 `<version> (dev)`，发布构建是提交哈希）。`codewhale update` 比较的是发布产物而不只是版本号，因此同版本的 `(dev)` 构建会被发布产物替换，而不是永远报告 "Already up to date"。
 
 <a id="automatic-updates"></a>
 
@@ -499,12 +535,12 @@ codewhale update
 发布版二进制安装支持自动更新：
 
 1. 启动 TUI 时，最多每 6 小时检查一次新版本（`[update] check_interval_hours`）。离线或触发限流时会保留上次结果并在约一小时后重试，不会在每次启动时重复请求。
-2. 若发现新版本，会在后台通过低影响独立进程（`codewhale update --stage`）下载并校验到 `~/.codewhale/updates/staged/`，顶部标题栏会提示已就绪的版本。
-3. 下次启动 `codewhale` 时，在打开任何会话前用暂存的二进制替换当前安装（绝不触碰运行中的会话），并打印包含更新说明和回滚命令（`codewhale update --rollback`）的单行提示；若目标旧版本不兼容已迁移的工作区状态，则提示 `No rollback: …`（`codewhale doctor` 亦会如实报告）。
+2. 若发现新版本，会在后台通过低影响独立进程（`codewhale update --stage`）下载并校验到 `~/.codewhale/updates/staged/`，顶部标题栏会显示 `↑ v0.10.4 ready`。
+3. 下次启动 `codewhale` 时，在打开任何会话前用暂存的二进制替换当前安装（绝不触碰运行中的会话），并打印包含更新说明和回滚命令（`codewhale update --rollback`）的单行提示。只有保留的旧版本可以回滚时才会显示回滚命令：v0.10.3 及更高版本拒绝回滚到 v0.10.3 或更早版本，因为无法针对这些版本检查它们已迁移的工作区状态；此时该行改为显示 `No rollback: …`，`codewhale doctor` 也会给出同样的说明。
 
-**已签名的发布版会自动应用；未签名的构建会等待你的确认。** 自 v0.10.5 起，Codewhale 将发布版 Ed25519 公钥编译进二进制文件中，在安装前校验 `codewhale-artifacts-sha256.txt.sig`，拒绝任何缺少签名或签名验证失败的发布版。未内置发布公钥的旧构建仍会校验 SHA-256 校验和，并在下次启动时询问一次（`Install v0.10.5 now? [y/N]`，未输入 `y` 则不安装）；你也可以运行 `/update install` 或 `codewhale update`。选择否后，该版本不会再次询问。校验和清单始终来自 GitHub Releases；CNB 镜像只能提供其 SHA-256 已列在该清单中的二进制文件。非交互式启动绝不弹出提示，也绝不应用未签名的更新。
+**自动更新需要有效的签名。** Codewhale v0.10.5 及更高版本内置发布版 Ed25519 公钥。更新程序在安装前校验 `codewhale-artifacts-sha256.txt.sig`，拒绝任何缺少签名或签名验证失败的发布版。未内置发布公钥的旧构建仍会校验 SHA-256 校验和，并在下次启动时询问一次（`Install v0.10.5 now? [y/N]`，未输入 `y` 则不安装）；你也可以运行 `/update install` 或 `codewhale update`。选择否后，该版本不会再次询问。校验和清单始终来自 GitHub Releases；CNB 镜像只能提供其 SHA-256 已列在该清单中的二进制文件。非交互式启动绝不弹出提示，也绝不应用未签名的更新。
 
-调低频率或关闭自动更新（需要 Codewhale 0.10.3 及以上版本）：
+减少或关闭自动更新（需要 Codewhale 0.10.3 及以上版本）：
 
 ```bash
 codewhale config set update.mode notify   # 仅提示有更新，不下载
@@ -514,22 +550,37 @@ export CODEWHALE_UPDATE_MODE=notify       # 按环境设置
 
 `CODEWHALE_NO_UPDATE_CHECK=1` 以及 CI 环境也会关闭更新检查。
 
+**组织**可以用一份由 root 拥有、且同组和其他用户不可写的策略文件，为机器上的所有用户设定更新模式；它优先于用户设置：`/Library/Application Support/Codewhale/policy.toml`（macOS）、`/etc/codewhale/policy.toml`（Linux 和 macOS）或 `%ProgramData%\Codewhale\policy.toml`（Windows）：
+
+```toml
+[update]
+mode = "off"   # auto | notify | off
+```
+
+策略文件无法读取或格式错误时按 `off` 处理。`codewhale doctor` 会显示当前生效的模式及其来源、已暂存的更新，以及为回滚保留的版本。
+
+由包管理器管理的副本和桌面应用内的副本绝不会下载或替换任何内容；提示会改为给出它们各自的更新命令。
+
 <a id="roll-back-to-a-previous-release"></a>
 
 ### 回滚（例如回到 v0.9.13）
 
-`codewhale update` 从不降级，`CODEWHALE_VERSION=0.9.13 codewhale update` 也只会说 "Already up to date"。要回滚，请替换文件：
+每次更新（无论自动还是手动）都会把被替换的版本保留在 `~/.codewhale/updates/previous/`。要退回一个版本：
 
 ```bash
-dir="$(dirname "$(command -v codewhale)")"     # the install PATH actually selects
-rm "$dir/codewhale" "$dir/codew"
-curl -fsSL https://codewhale.net/install.sh | CODEWHALE_VERSION=v0.9.13 CODEWHALE_INSTALL_DIR="$dir" sh
-hash -r; codewhale --version      # codewhale 0.9.13 (a0b81f619b66)
+codewhale update --rollback
+#   Rolled back to v0.10.4. v0.10.5 will not be installed automatically again; the next newer release will.
 ```
 
-（注释含义：`dir` 是 PATH 实际选中的安装目录。）
+再运行一次可换回较新的版本。`codewhale update` 从不降级，`CODEWHALE_VERSION=0.9.13 codewhale update` 也只会说 "Already up to date"。要退回不止一个版本，请用安装器安装你想要的版本。它会把当前的 `codewhale` 和 `codew` 移到 `~/.codewhale/recovery/<UTC 时间戳>/`，安装失败时再放回原处：
 
-默认的 `~/.local/bin` 和自定义的 `CODEWHALE_INSTALL_DIR` 都测试过。只对通过安装器、手动下载或压缩包安装的使用它。绝不要把它指向 npm、Cargo 或 Homebrew 的目录。
+```bash
+dir="$(dirname "$(command -v codewhale)")"
+curl -fsSL https://codewhale.net/install.sh | CODEWHALE_VERSION=v0.9.13 CODEWHALE_INSTALL_DIR="$dir" sh
+hash -r; codewhale --version
+```
+
+`dir` 是 PATH 实际选中的安装目录。最后一行会打印 `codewhale 0.9.13 (a0b81f619b66)`。安装器打印的撤销命令（`doctor --restore`）需要 0.10.3 或更高版本；在更早的版本中，请运行 `codewhale update` 回到最新版。只对通过安装器、手动下载或压缩包安装的副本使用它，绝不要用于 npm、Cargo 或 Homebrew 的目录。
 
 或者让两个版本并存，把旧版本放在 PATH 最前面：
 
@@ -541,6 +592,41 @@ export PATH="$HOME/.local/codewhale-0.9.13:$PATH"; hash -r
 原地回滚之后要回到最新版，运行 `codewhale update`。（已测试：0.9.13 → 0.10.0。）
 
 npm：`npm install -g codewhale@0.9.13`。Cargo：`cargo install codewhale-cli --version 0.9.13 --locked --force` **（该虚拟机上未测试：只构建过 0.10.0）**。
+
+<a id="clean-up-old-copies"></a>
+
+### 清理旧副本
+
+`codewhale doctor` 有一个 **Installations** 部分，并且只简要列出常规路径和机密后端信息。用 `codewhale doctor --all` 显示每个解析后的路径和机密后端的结构信息。
+
+`codewhale doctor --installs` 只打印安装情况（`--json` 供机器读取，`--brief` 在没有问题的机器上不输出任何内容）。它会列出 `PATH`、`~/.local/bin`、`~/.cargo/bin` 以及当前运行的二进制旁边的每个 `codewhale`、`codew`、`codewhale-tui`、`deepseek` 和 `deepseek-tui`，说明你的 shell 实际运行哪一个，并逐一分类：有安装回执、没有安装回执的 Codewhale、备份、由包管理器管理（附该包管理器的确切移除命令）、属于桌面应用，或不作处理（符号链接、`codewhale-go` 等其他程序、其他用户的文件）。它绝不会运行找到的文件；内容与当前运行版本不同的副本会报告为 “version unknown”。
+
+`codewhale doctor --fix` 会给出一份计划并只询问一次（`[Y/n]`）。对于安装，它可以：
+
+- 把旧备份（`codewhale.bak-…`、`codewhale-0.8.60.bak`、`codewhale.pre-v…`、`codewhale.old-<pid>`、`.codewhale-backup-*` 文件夹等）移到 `~/.codewhale/recovery/<UTC 时间戳>/`；
+- 让没有安装回执的 `codew` 与旁边的 `codewhale` 保持一致（旧副本移到恢复文件夹），并为该目录记录安装回执。
+
+每次移动都会打印对应的撤销命令；`codewhale doctor --restore <时间戳>`（或用 `--restore` 恢复最新一次）会把整个文件夹放回原处。恢复文件夹会在 30 天后由之后的 `doctor --fix` 删除，`doctor` 会显示具体时间。任何内容都不会当场删除，用户数据（`~/.codewhale`、`~/.deepseek`）绝不会被改动，由包管理器管理的文件、桌面应用的文件和其他程序的文件只会被报告。
+
+<a id="release-signing"></a>
+
+### 发布签名（维护者）
+
+引擎校验 `codewhale-artifacts-sha256.txt.sig`，这是对 `codewhale-release-manifest-v1\n<version>\n<manifest bytes>` 的 base64 编码 Ed25519 签名（`crates/release/src/signing.rs`）。Codewhale 0.10.5 及更高版本在 `TRUSTED_RELEASE_KEYS` 中包含发布公钥。
+
+- 带有该密钥的构建会在 `codewhale update` 和自动更新中拒绝缺少签名或签名验证失败的发布版。不会安装任何内容，提示信息会指出签名文件。
+- 0.10.5 之前的构建不信任任何密钥，因此更新到 0.10.5 时仍会在安装前询问一次。
+- 启用自动更新时，带有该密钥的构建会直接安装已通过验证的发布版，不再询问。
+
+因此，0.10.5 之后的每个发布版都必须用该密钥签名。macOS 桌面应用的更新不使用它，而是通过 Developer ID 签名建立信任。
+
+密钥的设置方式：
+
+1. 用 OpenSSL 3 离线创建密钥，私钥始终保存在任何仓库之外：`openssl genpkey -algorithm ed25519 -out codewhale-release-ed25519.pem`
+2. PEM 文件的内容保存为引擎仓库的 GitHub Actions 机密 `CODEWHALE_RELEASE_SIGNING_KEY`。发布工作流（`release-artifacts.yml` 的 assemble 任务）随后运行 `scripts/release/sign-release-manifest.sh`，并把 `.sig` 与清单一起发布；没有该机密时会跳过签名并明确说明。
+3. 用 `CODEWHALE_RELEASE_SIGNING_KEY="$(cat codewhale-release-ed25519.pem)" scripts/release/sign-release-manifest.sh --public-key` 打印公钥，并把它列入 `crates/release/src/signing.rs` 的 `TRUSTED_RELEASE_KEYS`（构建时可以用 `CODEWHALE_RELEASE_PUBLIC_KEY=<hex>` 再添加一个）。
+
+轮换密钥时，先把新公钥加在旧公钥旁边并发布一个版本，再切换机密，并在之后的一个版本中移除旧密钥。
 
 ---
 
@@ -652,7 +738,7 @@ codewhale
 * 输入框（composer）在底部。页脚显示权限拨盘的当前档位（`accept edits`）和模型（`DeepSeek · deepseek-flash`）。
 * **Shift+Tab** 切换权限拨盘：Ask → Accept Edits（接受编辑）→ Plan → Auto-Review（自动审核）→ Full Access（完全访问）。Plan 是只读规划；其余每一档都是 Work。**Tab** 只补全命令和文件提及。
 * 在 **Ask** 下，文件编辑和 shell 命令都会停在 **APPROVAL** 提示：`y` 允许本次，`a` 在本次会话中允许，`n` 拒绝，`Esc` 中止当前回合。在 **Accept Edits** 下，仓库内的文件编辑会被直接应用并以 diff 显示，shell 命令仍会提示。
-* 常用按键：**F1** 帮助（或 `/help`），**Ctrl-K** 命令面板，**F3** 提供商/模型选择器，**Ctrl-R** 恢复过去的会话，**Ctrl-U** 清空输入（**Ctrl-Z** 可恢复），**Ctrl-C** 取消或退出，**Ctrl-D** 在输入为空时退出。完整列表见 [KEYBINDINGS.md](./KEYBINDINGS.md)。
+* 常用按键：**F1** 帮助（或 `/help`），**Ctrl-K** 命令面板，**F3** 提供商/模型选择器，**Ctrl-R** 恢复过去的会话，**Ctrl-U** 清空输入（**Ctrl-Z** 可恢复），**Ctrl-C** 取消、清空草稿或退出，**Ctrl-D** 在输入为空时退出。完整列表见 [KEYBINDINGS.md](./KEYBINDINGS.md)。
 * 退出时它会打印 `To resume this session, run codewhale resume <id>`。
 
 Codewhale 会在你的仓库里创建一个 `.codewhale/` 目录。请忽略它的内容，但保留可提交的 `constitution.json`（这些规则与 `/init` 写入的相同）：
@@ -711,7 +797,7 @@ TUI 会话、恢复的 exec 会话，以及向模型提供工具的 exec 运行�
 | 窗口标题显示状态（`waiting on you…`、`✓ done`） | ✅ |
 | 退出后终端恢复正常（回到普通屏幕、光标正常、没有鼠标上报的乱码） | ✅ |
 
-Linux 上的 Ghostty 启动的是**非登录** shell，所以它读取 `~/.bashrc` 而不是 `~/.profile`。这就是为什么 安装器把 PATH 块写进 `~/.bashrc`（§2）。
+Linux 上的 Ghostty 启动的是**非登录** shell，所以它读取 `~/.bashrc` 而不是 `~/.profile`。这就是为什么安装器把 PATH 块写进 `~/.bashrc`（§2）。
 
 你可能会注意到，一个回合结束后，一些小圆点和淡淡的标签（例如 `other · drift`）在空白区域飘动。那是 Codewhale 装饰性的"环境生命（ambient life）"小鲸鱼，不是渲染故障。
 
@@ -728,35 +814,50 @@ tmux 会吃掉 **F1**，所以在 tmux 里请用 `/help`。有些组合键（Ctr
 程序卸载不会自动清除系统钥匙串。先针对实际使用的提供商运行：
 
 ```bash
-codewhale auth clear --provider <id>
+codewhale auth clear --provider deepseek
 ```
 
 ### 第 2 步：预览并删除所选安装
 
-先运行 `codewhale doctor --installs` 查看每个副本的路径、所有者和删除方式。`uninstall` 命令从 0.10.3 起提供；0.10.2 及更早版本请手动删除文件：`rm <目录>/codewhale <目录>/codew <目录>/.codewhale-install.sha256`。
+先运行 `codewhale doctor --installs` 查看每个副本的路径、所有者和删除方式。`uninstall` 命令从 0.10.3 起提供；在 0.10.2 及更早版本中它不是命令，输入它会开始一次对话，并把这个词发送给你的模型。这些版本请手动删除文件：`rm <目录>/codewhale <目录>/codew <目录>/.codewhale-install.sha256`。
 使用要移除的程序的完整路径运行 `uninstall` 查看计划，确认后再加 `--yes`。
 普通卸载保留会话、配置和文件快照。
 
 | 安装方式 | 删除方法 |
 |---|---|
 | 当前 Unix 安装器 | 用完整路径运行 `codewhale uninstall`，确认计划后再运行 `uninstall --yes`。 |
-| Windows 发布归档（`install.ps1`） | 用完整路径运行 `codewhale.exe uninstall`，再加 `--yes`；已知旧安装可核对命令字节后建立收据，其他无收据副本会保留。 |
+| Windows 发布归档（`install.ps1`） | 用完整路径运行 `codewhale.exe uninstall`，再加 `--yes`；并把 `%USERPROFILE%\bin` 从用户 PATH 中移除（`install.ps1` 默认会添加它）。 |
 | Windows 安装程序（NSIS） | 在“设置 > 应用”中卸载，或运行该安装目录的 `Uninstall.exe`。 |
 | WinGet / Scoop | `winget uninstall --id HunterBown.CodeWhale` / `scoop uninstall codewhale`。 |
 | npm | `npm uninstall -g codewhale`；`codewhale uninstall` 会显示该副本所属的 `--prefix`。 |
 | Cargo | `cargo uninstall codewhale-cli`；`codewhale uninstall` 会显示所属的 `--root`。 |
 | Homebrew | `brew uninstall codewhale`；不再使用该 tap 时才执行 untap。 |
-| 旧 curl 安装或其他手动副本 | 已知旧安装目录内、与当前程序字节完全一致且确属当前用户的文件可建立收据后移除；其他来源不明的文件会保留，需先核实具体路径和来源。 |
+| 没有回执的旧 `curl \| sh` 安装 | 先运行 `~/.local/bin/codewhale --version` 查看版本。0.10.2 或更早版本请按上文手动删除文件；0.10.3 或更高版本请用完整路径运行你要移除的那个副本，例如 `~/.local/bin/codewhale uninstall`，先查看计划，再加 `--yes`。如果它位于已知的旧安装目录（`~/.local/bin`、`~/.local/codewhale/bin`、`~/.local/codewhale-release.*`，Windows 为 `%USERPROFILE%\bin`），该命令会为字节与当前程序一致的命令建立回执，再只移除这些命令。其中若有符号链接、硬链接或不属于你的文件，会在写入任何回执之前停止。 |
+| 其他位置的手动副本（§3） | 自动卸载会保留它们；请先核实确切的命令路径和来源，再手动移除。 |
 
-卸载移除所选安装收据拥有的命令、宿主文件和收据；对带收据的发布版安装，还会移除
+卸载移除所选安装回执拥有的命令、宿主文件和回执；对带回执的发布版安装，还会移除
 该安装在 shell 配置文件中的精确三行 `# >>> codewhale PATH >>>` 块，以及文档中
 约定路径上由 Codewhale 生成的补全文件（`~/.local/share/bash-completion/completions/codewhale`、
 `~/.zfunc/_codewhale`、`~/.config/fish/completions/codewhale.fish`，并遵循
 `XDG_DATA_HOME` 和 `XDG_CONFIG_HOME`）。配置文件中的其他内容一概不动；符号链接或
 无法读取的配置文件留给你手动修改；只要 PATH 上还有其他 Codewhale 副本，补全文件
 就会保留。这部分清理若有失败，命令会如实报告并以非零状态退出，即使程序本身已经删除。
-Windows 正在运行的程序会先改名，退出后由辅助进程删除。Windows 分支已通过编译检查，仍需在真实 Windows 主机上验证。
-重复卸载不会取得其他副本的所有权；重新安装会创建新的收据。
+该命令在读取配置、迁移凭据和遥测之前运行，因此配置损坏不会阻止它。
+
+卸载只接受字节与回执一致的现有普通文件；在 Unix 上，这些文件的硬链接还必须全部属于该目录中
+回执列出的命令，且回执、所选文件及其所在目录必须属于当前用户，同组和其他用户不可写。所有文件
+都通过检查后才会开始删除，正在运行的命令最后删除。已修改的文件、符号链接、外部硬链接、含义不明的
+回执、共享可写目录、没有回执的旧安装和无关文件都会保留，也不会递归删除目录。若有文件删除失败，
+命令会报告哪些条目已移除、剩余的恢复路径，以及任何持久化失败。如果命令回执已移除而可执行文件仍在，
+恢复时只会把回执写回空闲的回执文件名。
+
+成功的自更新会更新已有的回执，并为刚装好命令、但原来没有回执的目录写入一份；它绝不会认领来源不明的同级文件。
+
+在 Windows 上，正在运行的程序会先改名，退出后由辅助进程删除；输出会给出该文件名，以防它残留。较早的自更新
+留下的 `codewhale.old-…` 文件只会列出，不会删除。没有回执的其他压缩包副本会保留；请先用当前的
+`install.ps1` 重新安装以获得回执，再自动卸载。Windows 分支已通过编译检查，仍需在真实 Windows 主机上验证。
+
+重复卸载不会取得其他副本的所有权；重新安装会创建新的回执。
 
 ### 第 3 步：可选的数据清理
 
@@ -765,7 +866,7 @@ Windows 正在运行的程序会先改名，退出后由辅助进程删除。Win
 `~/.deepseek/snapshots`；显式设置后只考虑该目录，保留旧快照。
 自定义目录必须名为 `.codewhale` 才可自动清理。
 
-数据清理必须与成功移除带收据安装的 `--yes` 操作在同一次运行中完成。
+数据清理必须与成功移除带回执安装的 `--yes` 操作在同一次运行中完成。
 包管理器安装、仅预览或移除失败时均保留数据。程序删除前会检查所有目标，拒绝
 符号链接、其他用户拥有的目录、主目录及其父目录，以及包含安装目录的目标。
 清理会删除这些目标内的会话、工作区快照和恢复副本；确认前应先核对预览并保留
@@ -773,9 +874,11 @@ Windows 正在运行的程序会先改名，退出后由辅助进程删除。Win
 
 每个工作区的 `.codewhale` 和系统钥匙串不在自动清理范围内；你自己加的裸 `export PATH=…`
 行，以及约定路径之外的补全文件，也由你自己检查。请逐项检查已知路径；卸载不会扫描整个主目录。远程服务和桌面应用也有
-各自的安装所有权，不由所选 CLI 安装的收据代管。
+各自的安装所有权，不由所选 CLI 安装的回执代管。
 
 ---
+
+<a id="13-troubleshooting"></a>
 
 ## 13. 故障排查
 
@@ -797,10 +900,28 @@ Windows 正在运行的程序会先改名，退出后由辅助进程删除。Win
 密钥错误或已被吊销。运行 `codewhale auth status --provider deepseek` 查看*究竟*用的是哪个来源。请记住，配置文件和密钥存储优先于环境变量。用 `codewhale auth set --provider deepseek` 修复，或者用 `codewhale auth clear --provider deepseek` 回退到环境变量。在 TUI 里，无效的密钥会把你带到"Choose your model provider"界面，并把 DeepSeek 标为 `last check failed (authentication)`。
 
 **`error: Network error: SSE stream request failed after HTTP/1.1 fallback: Responses API request failed. … on Windows or proxy networks, try CODEWHALE_FORCE_HTTP1=1 …`。**
-尽管措辞如此，在 Linux 上这通常只意味着**无法连接到 `api.deepseek.com`**。用 `curl -sI https://api.deepseek.com` 检查（返回 `401` 是正常的，说明主机可达）。如果你在代理后面，请确认已导出 `HTTPS_PROXY`。`codewhale doctor --probe-api` 对错误的密钥和网络问题都只会说 `✗ API connection failed`。
+尽管措辞如此，在 Linux 上这通常只意味着**无法连接到 `api.deepseek.com`**。用 `curl -sI https://api.deepseek.com` 检查（返回 `401` 是正常的，说明主机可达）。如果你在代理服务器后面，请确认已导出 `HTTPS_PROXY`。`codewhale doctor --probe-api` 对错误的密钥和网络问题都只会说 `✗ API connection failed`。
 
-**`codewhale install: refusing to replace existing ~/.local/bin/codewhale`。**
-那里已经装了不同版本。运行 `codewhale update`，或者先删除那两个文件（见 §7 回滚），或者安装到一个全新的 `CODEWHALE_INSTALL_DIR`。
+### 会话开始后本地代理服务器关闭
+
+reqwest 在创建客户端时读取 `HTTP_PROXY`、`HTTPS_PROXY` 和 `ALL_PROXY`，而一个会话只创建一次客户端。如果没有回退机制，Codewhale 启动后本地代理服务器（Clash、v2rayN、sing-box）一旦停止，每个请求都会继续连接一个不再响应的端口，包括发往根本不需要代理服务器的提供商的请求。
+
+现在，Codewhale 会在下面列出的路径上监视该端口。端口拒绝连接时，这些路径上的请求改为直连；端口恢复响应后，重新通过代理服务器。检测在后台运行，在端口开始拒绝连接后的几秒内生效，因此在这段间隔内发出的请求仍可能失败一次。丢弃数据包而不是拒绝连接的端口不会被视为已关闭。
+
+启用监视的路径：模型客户端和 API 密钥验证探测、模型列表和目录客户端、HTTP/1.1 回退、网页搜索、web run、视觉、MCP 注册表、`models.dev`、配置档宪章检查、TUI 余额轮询，以及远程控制中继。`doctor --probe-api` 和 `doctor --probe-local` 通过模型客户端发出请求，因此也包括在内。
+
+其他探测保持原有行为，本地代理服务器关闭时仍可能失败：`doctor` 的搜索探测和运行时 API 的 runtime-info 探测会自行读取代理服务器环境变量，`cloud-facts` 的刷新方式相同，沙箱客户端也不在范围内。开发服务器就绪探测始终直连，因此完全不受影响。
+
+只监视回环地址上的代理服务器，并且按端口分别监视：可用的 `HTTP_PROXY` 不会让已关闭的 `HTTPS_PROXY` 继续留在路径中；同一配置中的远程代理服务器仍完全按原来的方式使用，绝不会被绕过。端口有响应时，`NO_PROXY`、代理服务器凭据以及 `ALL_PROXY` / `HTTP_PROXY` / `HTTPS_PROXY` 的优先级都不变。检测方式是 TCP 探测而不是代理服务器握手，因此占用端口但不转发流量的进程仍会被视为可用。
+
+代理服务器环境变量只在创建第一个客户端时读取一次。在会话中途导出不同的 `HTTPS_PROXY` 需要重启才能生效。
+
+直连意味着连接从你自己的地址发出。如果你依靠代理服务器隐藏地址，请设置下面的变量，不要使用回退；无论哪种设置，匹配 `NO_PROXY` 的请求都会直连。
+
+设置 `CODEWHALE_LOCAL_PROXY_FALLBACK=0` 可保持原有行为。
+
+**`codewhale install: ~/.local/bin/codewhale is not a Codewhale release file this installer can upgrade`。**
+那里的文件是符号链接、属于其他用户，或是另一个程序；安装器没有改动它。请安装到一个全新的 `CODEWHALE_INSTALL_DIR`，或设置 `CODEWHALE_FORCE_REINSTALL=1`，把属于你的普通文件移到恢复文件夹后再安装。
 
 **`codewhale install: checksum mismatch for codew-linux-x64`。**
 下载被损坏或被篡改。什么都没有安装。重试；如果反复出现，就不要使用镜像。
@@ -856,7 +977,7 @@ Android / Termux 与 Linux arm64 不是同一个目标。不要在 Termux 里安
 
 表中的这一行只指原生鸿蒙。在 Linux 子系统（融合开发引擎，一台 openEuler 虚拟机）里，用上面的 Linux ARM64 资源即可。
 
-当前 Linux 的 **x64 和 arm64** 资源都是**静态 musl 构建**。x64 发布路径自 v0.8.65 起使用 musl；v0.9.6 把同样的构建与静态启动检查扩展到了 arm64。这些二进制没有 glibc 依赖，可在匹配的架构上跨 Ubuntu、Debian、RHEL/CentOS 和 Alpine/musl 运行。SQLite 通过 `rusqlite` 内置，因此无需单独的 `libsqlite3` 运行时包。
+当前 Linux 的 **x64 和 arm64** 资源都是**静态 musl 构建**。x64 和 arm64 的发布路径都使用静态 musl 链接，并通过静态启动检查。这些二进制没有 glibc 依赖，可在匹配的架构上跨 Ubuntu、Debian、RHEL/CentOS 和 Alpine/musl 运行。SQLite 通过 `rusqlite` 内置，因此无需单独的 `libsqlite3` 运行时包。
 
 #### Linux ARM64 可移植性
 
@@ -880,7 +1001,7 @@ cargo install codewhale-cli --locked   # installs `codewhale`
 
 包管理器继续拥有自己的文件。对于 npm、Cargo、Homebrew 和 Omarchy，`codewhale update` 会给出迁移说明，而不是覆盖它们。已知的系统/包目录也受到保护。`CODEWHALE_INSTALL_METHOD=binary` 覆盖项无法绕过已识别的受管路径。
 
-当 `~/.local/bin` 已被占用，或者同级命令的内容不同，就创建一个全新的目标目录。这样每个已有的安装都原样保留：
+重新运行安装器会就地升级 `~/.local/bin` 中较早的 Codewhale（旧文件移到恢复文件夹）。只有想让每个已有安装都原样保留时，才需要创建全新的目标目录：
 
 ```bash
 mkdir -p "$HOME/.local"
@@ -895,7 +1016,7 @@ command -v codewhale codew
 
 `--no-modify-path` 让安装器不去改动你的配置文件。确认版本和命令路径之后，把该目录放在 shell 配置里 PATH 的最前面。在 PowerShell 里，用 `Get-Command codewhale, codew -All` 检查解析结果；运行所选可执行文件时使用它的完整路径。一次成功的更新只会改动它自己所在的安装目录，所以 PATH 上更靠前的其他条目仍可能启动旧副本。
 
-现代的、成对匹配的 `codewhale`、`codew` 以及兼容性副本，都从同一份已校验的字节更新。指向正在运行的二进制的符号链接会被保留。内容不同或不相关的同级文件会在错误里被点名并原样保留；不会仅仅为了猜测其归属而执行任何同级文件。对于带有独立 dispatcher/TUI 二进制的旧安装，请使用上面的新目录迁移方式。
+现代的、成对匹配的 `codewhale`、`codew` 以及兼容性副本，都从同一份已校验的字节更新。指向正在运行的二进制的符号链接会被保留。属于其他 Codewhale 构建的同级文件会移到恢复文件夹并被替换；不相关的同级文件会在错误中被点名并原样保留。不会仅仅为了猜测归属而执行任何同级文件。
 
 如果要保留一份由包管理器管理的次要安装，请用它自己的管理器：
 
@@ -1045,7 +1166,7 @@ Scoop 清单维护在本仓库的发布工作流之外，可能落后于 GitHub/
 
 WinGet 将 **`HunterBown.CodeWhale`** 安装为便携式 x64 命令 `codewhale`。
 它下载 `codewhale-tui-windows-x64.exe`，并声明依赖 Microsoft Visual C++ 2015+ x64 运行库。
-[已发布的 0.10.2 清单](https://github.com/microsoft/winget-pkgs/tree/master/manifests/h/HunterBown/CodeWhale/0.10.2)
+[Published manifests](https://github.com/microsoft/winget-pkgs/tree/master/manifests/h/HunterBown/CodeWhale)
 
 ```powershell
 winget install HunterBown.CodeWhale
@@ -1065,7 +1186,7 @@ winget 方式的已知限制：
 OS、终端兼容性目标与当前验收记录见
 [Windows 支持与发布验收](ENVIRONMENTS.md#windows-支持与发布验收)。
 
-从 v0.8.50 起，为喜欢传统双击安装的 Windows 用户提供了独立的、基于 NSIS 的安装器（无需 npm、Scoop 或 Cargo）。
+为喜欢传统双击安装的 Windows 用户提供了独立的、基于 NSIS 的安装器（无需 npm、Scoop 或 Cargo）。
 
 NSIS 安装器目前包含 Windows x64 二进制。Windows ARM64 用户应通过在原生 ARM64 Node.js 下运行的 npm 安装，或从同一个发布下载 `codewhale-windows-arm64.zip`；这两条路径使用的都是原生 ARM64 二进制。
 
@@ -1081,7 +1202,7 @@ NSIS 安装器目前包含 Windows x64 二进制。Windows ARM64 用户应通过
 
 卸载会移除二进制、`codewhale.bat`、开始菜单快捷方式和用户 `PATH` 条目。
 
-自 0.10.3 起，发布压缩包里的 `install.ps1` 默认把 `%USERPROFILE%\bin` 加入**用户** PATH（只写注册表值 `HKCU\Environment\Path`，不动系统 PATH），打印加了什么以及只移除该条目的 PowerShell 命令；目录已在 PATH 上时什么都不做；加 `-NoModifyPath`（或 `CODEWHALE_NO_MODIFY_PATH=1`）可跳过（`install.bat -NoModifyPath` 会把该参数传给它），此时改为打印命令；重复运行不会重复添加。已打开的窗口看不到这个改动，所以最后几行给出当前窗口用的命令和 `codewhale --version`。v0.10.2 的 `install.ps1` 不做这些，只提示你自行添加目录。该路径尚未在 Windows 主机上运行过。
+自 0.10.3 起，发布压缩包里的 `install.ps1` 默认把 `%USERPROFILE%\bin` 加入**用户** PATH（只写注册表值 `HKCU\Environment\Path`，不动系统 PATH），打印加了什么以及只移除该条目的 PowerShell 命令；目录已在 PATH 上时什么都不做；加 `-NoModifyPath`（或 `CODEWHALE_NO_MODIFY_PATH=1`）可跳过（`install.bat -NoModifyPath` 会把该参数传给它），此时改为打印命令；重复运行不会重复添加。已打开的窗口看不到这个改动，所以最后几行给出当前窗口用的命令和 `codewhale --version`。早于 0.10.3 的 `install.ps1` 不做这些，只提示你自行添加目录。该路径尚未在 Windows 主机上运行过。
 
 **静默安装**（供 IT 管理员、SCCM、Intune 使用）：
 
@@ -1103,9 +1224,9 @@ makensis /DVERSION=<version> codewhale.nsi
 
 （注释含义：把 codewhale.exe 和 codew.exe 放到这里，单二进制，没有 codewhale-tui.exe，然后运行 makensis。）
 
-**手动回退**——如果安装器被组策略阻止，请参见 [CLASSROOM_INSTALL.md](../CLASSROOM_INSTALL.md) 指南中的分步 PowerShell 命令。
+**手动回退**——如果安装器被组策略阻止，请参见 [CLASSROOM_INSTALL.md](./CLASSROOM_INSTALL.md) 指南中的分步 PowerShell 命令。
 
-> **要部署到教室或实验室？** 请参见完整的[教室安装清单](../CLASSROOM_INSTALL.md)，其中涵盖静默安装、API 密钥配发、系统镜像（imaging）说明和故障排查。
+> **要部署到教室或实验室？** 请参见完整的[教室安装清单](./CLASSROOM_INSTALL.md)，其中涵盖静默安装、API 密钥配发、系统镜像（imaging）说明和故障排查。
 
 <a id="freebsd"></a>
 
@@ -1249,8 +1370,9 @@ codewhale update
 镜像目录必须包含 `codewhale-artifacts-sha256.txt` 以及来自 GitHub 发布的各平台二进制。旧的 `DEEPSEEK_TUI_RELEASE_BASE_URL` 镜像变量仍作为别名受支持。
 
 `codewhale update` 只接受 HTTPS，允许 GitHub 发布主机、CNB 镜像以及
-`CODEWHALE_RELEASE_BASE_URL` 指定的主机；每一次重定向也检查相同规则。
-私有镜像若重定向到另一个 CDN 或对象存储域名，还需显式列出该下载主机：
+`CODEWHALE_RELEASE_BASE_URL` 指定的主机；每一次重定向也检查相同规则，
+因此普通 `http://` 镜像会被拒绝。base URL 为 HTTPS 的私有镜像可直接使用；若它把下载
+重定向到另一个 CDN 或对象存储域名，还需列出该主机：
 
 ```bash
 CODEWHALE_UPDATE_ALLOWED_HOSTS=cdn.your-mirror.example.com,objects.example.net \
@@ -1259,7 +1381,7 @@ CODEWHALE_VERSION=X.Y.Z \
 codewhale update
 ```
 
-被拒绝的主机和允许主机变量会出现在错误信息里。不要关闭校验或改用 HTTP。
+主机被拒绝时，错误信息会给出该主机和这个变量。
 
 ### Windows 与 npm 下载故障排查
 
@@ -1314,7 +1436,7 @@ target/debug/build/libsqlite3-sys-*/build-script-build
 
 请使用以下路径之一：
 
-1. 设置代理并重试：
+1. 设置代理服务器并重试：
 
    ```bash
    export HTTPS_PROXY=http://your-proxy:port

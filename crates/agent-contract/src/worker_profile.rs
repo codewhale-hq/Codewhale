@@ -632,6 +632,8 @@ pub enum ChildActivationDelivery {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FrozenChildConfiguration {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_name: Option<String>,
     pub persona: Option<String>,
     pub denied_tools: Vec<String>,
     pub delivery: ChildActivationDelivery,

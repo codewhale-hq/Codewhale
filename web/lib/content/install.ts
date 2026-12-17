@@ -39,11 +39,47 @@ export const PATH_MARKER_END = "# <<< codewhale PATH <<<";
 export const INSTALL_COPY = {
   windowsNote: { en: "Windows x64. Winget updates can lag behind GitHub releases; npm is another option.", zh: "适用于 Windows x64。Winget 更新可能晚于 GitHub 发布；也可以通过 npm 安装。" },
   cargoNote: { en: "Builds from source. Requires current stable Rust and build tools. The Cargo package can lag behind GitHub releases.", zh: "从源码构建，需要当前稳定版 Rust 和构建工具。Cargo 包可能晚于 GitHub 发布。" },
-  metaTitle: { en: "Install Codewhale", zh: "安装 Codewhale" },
+  metaTitle: { en: "Download or install Codewhale", zh: "下载或安装 Codewhale" },
   metaDescription: {
+    en: "Download the Codewhale desktop app for macOS or Linux, or install the terminal app on macOS, Linux or Windows. You need no account.",
+    zh: "下载适用于 macOS 或 Linux 的 Codewhale 桌面应用，或在 macOS、Linux 或 Windows 上安装终端应用。你无需账号。",
+  },
+  metaTitleTerminal: { en: "Install Codewhale", zh: "安装 Codewhale" },
+  metaDescriptionTerminal: {
     en: "Install Codewhale on macOS, Linux or Windows. You need no account.",
     zh: "在 macOS、Linux 或 Windows 上安装 Codewhale。你无需账号。",
   },
+
+  desktopTitle: { en: "Download the desktop app", zh: "下载桌面应用" },
+  desktopNeedTitle: { en: "What you need", zh: "你需要准备什么" },
+  desktopNeed: {
+    en: "To start, you need a Mac with macOS 13 or later, or a Linux x64 computer, a project folder, and an API key from a model provider or Ollama running on your computer.",
+    zh: "开始之前，你需要一台装有 macOS 13 或更高版本的 Mac，或一台 Linux x64 电脑，一个项目文件夹，以及模型提供商的 API 密钥或在你电脑上运行的 Ollama。",
+  },
+  desktopNeedMac: {
+    en: "To start, you need a Mac with macOS 13 or later, a project folder, and an API key from a model provider or Ollama running on your computer.",
+    zh: "开始之前，你需要一台装有 macOS 13 或更高版本的 Mac，一个项目文件夹，以及模型提供商的 API 密钥或在你电脑上运行的 Ollama。",
+  },
+  desktopWindows: {
+    en: "Codewhale Desktop has no Windows download. On Windows, install the terminal app.",
+    zh: "Codewhale Desktop 没有 Windows 版下载。在 Windows 上，请安装终端应用。",
+  },
+  desktopFirstTitle: { en: "Your first task in the app", zh: "在应用中完成第一个任务" },
+  desktopStep1: { en: "Open Codewhale and choose the folder you want to work in.", zh: "打开 Codewhale，选择你要工作的文件夹。" },
+  desktopStep2: {
+    en: "When Codewhale asks whether it can work with the files in that folder, choose Trust folder for a folder you know.",
+    zh: "Codewhale 询问能否使用这个文件夹中的文件时，如果这是你了解的文件夹，请选择 Trust folder。",
+  },
+  desktopStep3: {
+    en: "Choose a model provider and connect it with its API key, or choose Ollama while it is running on your computer.",
+    zh: "选择一个模型提供商并用它的 API 密钥连接，或者在你的电脑上运行着 Ollama 时选择 Ollama。",
+  },
+  desktopStep4: {
+    en: "Type a task in the message box. Permissions, next to the model name, sets what the agent may do without asking: Ask, Accept Edits, Plan, Auto-Review or Full Access.",
+    zh: "在消息框中输入任务。模型名称旁边的 Permissions 决定智能体无需询问就能做什么：Ask、Accept Edits、Plan、Auto-Review 或 Full Access。",
+  },
+  desktopStep5: { en: "When Codewhale asks to run a command, choose Allow or Deny.", zh: "Codewhale 请求运行命令时，选择 Allow 或 Deny。" },
+  terminalTitle: { en: "Install the terminal app", zh: "安装终端应用" },
 
   scriptLink: { en: "View install script", zh: "查看安装脚本" },
   releaseLine: { en: "This installs the latest published release, v{version}.", zh: "这会安装最新已发布版本 v{version}。" },
@@ -262,3 +298,17 @@ export const INSTALL_COPY = {
 
   fullGuide: { en: "Read the full installation guide on GitHub", zh: "在 GitHub 上阅读完整安装指南" },
 } as const;
+
+export const DESKTOP_FIRST_STEPS = [
+  INSTALL_COPY.desktopStep1,
+  INSTALL_COPY.desktopStep2,
+  INSTALL_COPY.desktopStep3,
+  INSTALL_COPY.desktopStep4,
+  INSTALL_COPY.desktopStep5,
+] as const;
+
+export function installMeta(hasDesktop: boolean) {
+  return hasDesktop
+    ? { title: INSTALL_COPY.metaTitle, description: INSTALL_COPY.metaDescription }
+    : { title: INSTALL_COPY.metaTitleTerminal, description: INSTALL_COPY.metaDescriptionTerminal };
+}

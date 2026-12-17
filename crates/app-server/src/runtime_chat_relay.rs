@@ -683,7 +683,7 @@ impl RuntimeChatRelayHost {
             })
         });
         if !exact_operation_replay {
-            self.validate_route(command)?;
+            self.validate_route(command).await?;
         }
         if !exact_operation_replay && self.has_unsettled_turns_for_run(&command.run_id) {
             return Err(
@@ -1083,16 +1083,19 @@ impl RuntimeChatRelayHost {
             .len()
     }
 
-    fn validate_route(&self, command: &RuntimeChatPrompt) -> Result<(), String> {
+    async fn validate_route(&self, command: &RuntimeChatPrompt) -> Result<(), String> {
         if let Some(owner) = &command.account_model_owner {
             let expected = owner_scope_fingerprint(owner, &self.target_ref, &self.session_id);
             if self.state.lock().owner_scope_fingerprint.as_deref() != Some(expected.as_str()) {
                 return Err("The agent model belongs to another account.".to_string());
             }
-            let mut config = (*self.config).clone();
-            return config
-                .bind_account_model_owner(owner)
-                .map_err(|error| error.to_string());
+            return codewhale_engine::client::CodewhaleClient::bind_account_model_owner(
+                (*self.config).clone(),
+                owner,
+            )
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string());
         }
         let catalog = self.catalog("a2345678901234567890123456789012")?;
         let provider = catalog

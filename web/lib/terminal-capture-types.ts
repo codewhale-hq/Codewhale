@@ -6,6 +6,7 @@ export type TerminalCaptureStyle = {
   dim?: boolean;
   underline?: boolean;
   strike?: boolean;
+  wide?: boolean;
 };
 
 export type TerminalCaptureFrame = {

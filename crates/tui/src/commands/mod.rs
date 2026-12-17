@@ -890,6 +890,11 @@ mod tests {
     #[test]
     fn login_slash_command_reports_status_and_key_opens_picker() {
         let mut app = create_test_app();
+        assert!(command_infos().iter().any(|info| info.name == "login"));
+        assert_eq!(
+            execute("/connect account", &mut app).action,
+            Some(AppAction::StartAccountConnect)
+        );
         let status = execute("/login status", &mut app);
         assert!(!status.is_error);
         let message = status.message.expect("login status");

@@ -2452,6 +2452,124 @@ fn searchapi_search_provider_parses_aliases_and_round_trips() {
 }
 
 #[test]
+fn deepseek_search_provider_switch_drops_only_the_old_session_key() {
+    let _lock = lock_test_env();
+    let _code = EnvVarGuard::remove("CODEWHALE_SEARCH_PROVIDER");
+    let _legacy = EnvVarGuard::remove("DEEPSEEK_SEARCH_PROVIDER");
+    let mut config = Config {
+        search: Some(SearchConfig {
+            provider: Some(SearchProvider::DeepSeek),
+            api_key: Some("synthetic".into()),
+            ..SearchConfig::default()
+        }),
+        ..Config::default()
+    };
+    config.set_search_provider(SearchProvider::DeepSeek);
+    assert!(config.search.as_ref().unwrap().api_key.is_some());
+    assert_eq!(
+        config.set_search_provider(SearchProvider::Firecrawl),
+        SearchProvider::Firecrawl
+    );
+    assert!(config.search.as_ref().unwrap().api_key.is_none());
+}
+
+#[test]
+fn deepseek_search_provider_switch_by_environment_cannot_relabel_a_saved_key() {
+    let _lock = lock_test_env();
+    let _env_key = EnvVarGuard::remove("CODEWHALE_SEARCH_API_KEY");
+    let _legacy_env_key = EnvVarGuard::remove("DEEPSEEK_SEARCH_API_KEY");
+    let _code = EnvVarGuard::set("CODEWHALE_SEARCH_PROVIDER", "deepseek");
+    let mut config = Config::default();
+    for owner in [
+        None,
+        Some(SearchProvider::Tavily),
+        Some(SearchProvider::Firecrawl),
+    ] {
+        config.search = Some(SearchConfig {
+            provider: owner,
+            api_key: Some("synthetic".into()),
+            ..SearchConfig::default()
+        });
+        assert_eq!(config.search_provider(), SearchProvider::DeepSeek);
+        assert_eq!(config.active_search_key(), None);
+        config.set_search_provider(SearchProvider::DeepSeek);
+        assert_eq!(config.active_search_key(), None);
+    }
+    config.search.as_mut().unwrap().api_key = Some("synthetic-new".into());
+    assert_eq!(config.active_search_key(), Some("synthetic-new"));
+    let _override = EnvVarGuard::set("CODEWHALE_SEARCH_PROVIDER", "firecrawl");
+    assert_eq!(config.active_search_key(), None);
+}
+
+#[test]
+fn search_environment_pair_works_for_every_listed_provider() {
+    let _lock = lock_test_env();
+    let _legacy_provider = EnvVarGuard::remove("DEEPSEEK_SEARCH_PROVIDER");
+    let _legacy_key = EnvVarGuard::remove("DEEPSEEK_SEARCH_API_KEY");
+    let _key = EnvVarGuard::set("CODEWHALE_SEARCH_API_KEY", "synthetic-env");
+    for name in SearchProvider::names_hint().split(", ") {
+        let provider = SearchProvider::parse(name).expect("listed provider");
+        let _provider = EnvVarGuard::set("CODEWHALE_SEARCH_PROVIDER", name);
+        for saved in [
+            None,
+            Some(SearchProvider::Tavily),
+            Some(SearchProvider::Firecrawl),
+        ] {
+            let mut config = Config {
+                search: saved.map(|owner| SearchConfig {
+                    provider: Some(owner),
+                    api_key: Some("synthetic-saved".into()),
+                    ..SearchConfig::default()
+                }),
+                ..Config::default()
+            };
+            apply_env_overrides(&mut config, ConfigEnvironmentPolicy::Runtime);
+            assert_eq!(config.search_provider(), provider, "{name}");
+            assert_eq!(config.active_search_key(), Some("synthetic-env"), "{name}");
+            assert_eq!(config.set_search_provider(SearchProvider::Bocha), provider);
+            assert_eq!(config.active_search_key(), Some("synthetic-env"), "{name}");
+        }
+    }
+}
+
+#[test]
+fn search_environment_key_is_not_handed_to_another_provider() {
+    let _lock = lock_test_env();
+    let _tavily = EnvVarGuard::remove("TAVILY_API_KEY");
+    let _provider = EnvVarGuard::remove("CODEWHALE_SEARCH_PROVIDER");
+    let _legacy_provider = EnvVarGuard::remove("DEEPSEEK_SEARCH_PROVIDER");
+    let _legacy_key = EnvVarGuard::remove("DEEPSEEK_SEARCH_API_KEY");
+    let with_saved_provider = |provider| {
+        let mut config = Config {
+            search: Some(SearchConfig {
+                provider: Some(provider),
+                ..SearchConfig::default()
+            }),
+            ..Config::default()
+        };
+        apply_env_overrides(&mut config, ConfigEnvironmentPolicy::Runtime);
+        config
+    };
+
+    let _key = EnvVarGuard::set("CODEWHALE_SEARCH_API_KEY", "synthetic-env");
+    let mut config = with_saved_provider(SearchProvider::Serply);
+    assert_eq!(config.active_search_key(), Some("synthetic-env"));
+    config.set_search_provider(SearchProvider::Bocha);
+    assert_eq!(config.active_search_key(), None);
+
+    let _tavily_shaped = EnvVarGuard::set("CODEWHALE_SEARCH_API_KEY", "tvly-env");
+    for (name, expected) in [
+        ("tavily", Some("tvly-env")),
+        ("firecrawl", None),
+        ("baidu", None),
+    ] {
+        let _selected = EnvVarGuard::set("CODEWHALE_SEARCH_PROVIDER", name);
+        let config = with_saved_provider(SearchProvider::Bocha);
+        assert_eq!(config.active_search_key(), expected, "{name}");
+    }
+}
+
+#[test]
 fn live_search_provider_update_preserves_environment_precedence() {
     let _guard = lock_test_env();
     let previous_codewhale = env::var_os("CODEWHALE_SEARCH_PROVIDER");
@@ -3656,6 +3774,27 @@ fn save_api_key_writes_config_file_under_cfg_test() -> Result<()> {
         assert_eq!(fs::metadata(&expected)?.permissions().mode() & 0o777, 0o600);
     }
     Ok(())
+}
+
+#[test]
+fn policy_control_blocks_edits_with_invalid_project_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("workspace");
+    let project = workspace.join(".codewhale");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("config.toml"), "sandbox_mode = 'readonly'").unwrap();
+    let config = Config {
+        requirements_path: Some(dir.path().join("missing.toml").display().to_string()),
+        ..Config::default()
+    };
+    assert_eq!(
+        config.approval_policy_control(None, None, &workspace),
+        ApprovalPolicyControl::Ambiguous
+    );
+    assert_eq!(
+        config.runtime_preset_blocker(None, None, &workspace),
+        Some("project runtime configuration")
+    );
 }
 
 #[test]

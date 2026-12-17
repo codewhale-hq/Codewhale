@@ -551,19 +551,22 @@ mod fleet_permission_denial_tests {
     }
 
     #[test]
-    fn fleet_denial_observations_exclude_cancellation_and_untyped_failures() {
+    fn fleet_denial_observations_exclude_cancellation_and_non_file_failures() {
         let mut guard = FleetDenialGuard::default();
         for _ in 0..20 {
-            for result in [
-                Err(ToolError::execution_failed("changing failure payload")),
-                Err(ToolError::path_escape(PathBuf::from("../outside"))),
-                Ok(ToolResult::error("returned failure")),
+            for (name, result) in [
+                (
+                    "other",
+                    Err(ToolError::execution_failed("changing failure payload")),
+                ),
+                (
+                    "read_file",
+                    Err(ToolError::path_escape(PathBuf::from("../outside"))),
+                ),
+                ("other", Ok(ToolResult::error("returned failure"))),
             ] {
                 assert_eq!(
-                    observation(
-                        &mut guard,
-                        &[("read_file", json!({"path":"proof.txt"}), result)]
-                    ),
+                    observation(&mut guard, &[(name, json!({"path":"proof.txt"}), result)]),
                     FleetDenialAction::Continue
                 );
             }
@@ -580,6 +583,60 @@ mod fleet_permission_denial_tests {
         );
         assert_eq!(guard.finish_batch(batch), FleetDenialAction::Continue);
         assert!(!guard.report_only());
+    }
+
+    #[test]
+    fn fleet_file_failures_have_a_separate_retry_limit_and_reset_on_progress() {
+        let mut guard = FleetDenialGuard::default();
+        let path = json!({"path":"proof.txt"});
+        for expected in [
+            FleetDenialAction::Continue,
+            FleetDenialAction::RepeatedFailure,
+            FleetDenialAction::Continue,
+            FleetDenialAction::StopFailures,
+        ] {
+            let failed = Err(ToolError::execution_failed("missing file"));
+            let returned = Ok(ToolResult::error("read failed"));
+            assert_eq!(
+                observation(
+                    &mut guard,
+                    &[
+                        ("read_file", path.clone(), failed),
+                        ("read_file", path.clone(), returned),
+                    ]
+                ),
+                expected
+            );
+            assert!(!guard.awaiting_strategy_change());
+            assert!(!guard.report_only());
+        }
+        assert_eq!(
+            observation(
+                &mut guard,
+                &[(
+                    "read_file",
+                    path.clone(),
+                    Ok(ToolResult::success("new bytes"))
+                )]
+            ),
+            FleetDenialAction::Continue
+        );
+        for expected in [
+            FleetDenialAction::Continue,
+            FleetDenialAction::RepeatedFailure,
+        ] {
+            assert_eq!(
+                observation(
+                    &mut guard,
+                    &[(
+                        "read_file",
+                        path.clone(),
+                        Ok(ToolResult::error("read failed"))
+                    )]
+                ),
+                expected
+            );
+        }
     }
 
     #[test]

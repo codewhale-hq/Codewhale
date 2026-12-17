@@ -33,6 +33,7 @@ mod native_runtime;
 mod owner_bootstrap;
 mod plugin_audit;
 mod plugin_index;
+mod plugin_installation;
 mod plugin_ui;
 mod profile_constitution;
 mod remote_pairing;
@@ -575,6 +576,7 @@ fn session_detail_scenario() {
     {
         let detail = session_to_detail(saved_session_with_blocks(vec![
             codewhale_models::ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "tool-1".to_string(),
                 content: "fallback text".to_string(),
@@ -636,6 +638,7 @@ fn messages_from_thread_detail_batches_tool_results() {
         executor: None,
         environment: None,
         agent_preset: None,
+        pull_request: None,
         disallowed_tools: Vec::new(),
     };
     let turn = TurnRecord {
@@ -879,6 +882,7 @@ fn legacy_exact_thread_export_normalizes_provider_kind_and_id() {
             executor: None,
             environment: None,
             agent_preset: None,
+            pull_request: None,
             disallowed_tools: Vec::new(),
         },
         turns: Vec::new(),
@@ -3341,11 +3345,22 @@ fn test_fleet_route_config() -> codewhale_runtime::config::Config {
     .with_legacy_root(Some("test-key".to_string()), None)
 }
 
+#[test]
+fn fleet_interrupt_changed_lease_returns_conflict() {
+    for action in ["interrupt", "stop"] {
+        let err = codewhale_engine::fleet::manager::FleetControlError::LeaseChanged {
+            worker_id: "worker".into(),
+        };
+        let response = fleet_interrupt_error(action, "worker", err.into());
+        assert_eq!(response.status, StatusCode::CONFLICT);
+    }
+}
+
 #[tokio::test]
 async fn fleet_status_runtime_api_exposes_state_and_actions() -> Result<()> {
     let root = std::env::temp_dir().join(format!("codewhale-fleet-api-{}", Uuid::new_v4()));
     let workspace = root.join("workspace");
-    fs::create_dir_all(&workspace)?;
+    codewhale_engine::test_support::trust_workspace(&workspace);
     let sub_agent_manager = runtime_api_sub_agent_manager(&workspace, 2)?;
     let manager = FleetManager::open(&workspace)?
         .with_sub_agent_manager(sub_agent_manager.clone())
@@ -3405,7 +3420,7 @@ async fn fleet_status_runtime_api_exposes_state_and_actions() -> Result<()> {
             None,
             false,
             workspace,
-            Some(sub_agent_manager),
+            Some(sub_agent_manager.clone()),
             Some(fake_codewhale.display().to_string()),
         )
         .await?
@@ -3508,10 +3523,37 @@ async fn fleet_status_runtime_api_exposes_state_and_actions() -> Result<()> {
     assert_eq!(interrupted["action"], "interrupt");
     assert_eq!(interrupted["worker"]["last_error"], "cancelled by operator");
 
+    for action in ["interrupt", "stop"] {
+        for (id, status) in [
+            (worker_id.as_str(), reqwest::StatusCode::CONFLICT),
+            ("unknown", reqwest::StatusCode::BAD_REQUEST),
+        ] {
+            let response = client
+                .post(format!("http://{addr}/v1/fleet/workers/{id}/{action}"))
+                .send()
+                .await?;
+            assert_eq!(response.status(), status, "{action} {id}");
+        }
+    }
+
+    let restart_url = format!("http://{addr}/v1/fleet/workers/{worker_id}/restart");
+    let guard = sub_agent_manager.read().await;
+    let busy = client
+        .post(&restart_url)
+        .timeout(ci_scaled(Duration::from_secs(5)))
+        .send()
+        .await?;
+    drop(guard);
+    assert_eq!(busy.status(), reqwest::StatusCode::CONFLICT);
+    assert!(busy.text().await?.contains("coordination state is busy"));
+    let missing = client
+        .post(format!("http://{addr}/v1/fleet/workers/unknown/restart"))
+        .send()
+        .await?;
+    assert_eq!(missing.status(), reqwest::StatusCode::BAD_REQUEST);
+
     let restarted: serde_json::Value = client
-        .post(format!(
-            "http://{addr}/v1/fleet/workers/{worker_id}/restart"
-        ))
+        .post(restart_url)
         .send()
         .await?
         .error_for_status()?
@@ -3630,6 +3672,14 @@ fn fleet_worker_json_includes_runtime_state_projection() {
         receipt_summary: None,
         last_error: None,
         alert_state: None,
+        presentation: codewhale_engine::fleet::manager::FleetWorkerPresentation {
+            display_name: "Local worker 1".to_string(),
+            assignment_name: Some("Make the counter work".to_string()),
+            file_scope: vec!["behavior".to_string()],
+            title: Some("Make the counter work · behavior".to_string()),
+            lifecycle: "working",
+            status: FleetWorkerStatus::Busy,
+        },
         runtime_state: Some(FleetWorkerRuntimeProjection {
             agent_status: "running".to_string(),
             steps_taken: 3,
@@ -3646,6 +3696,12 @@ fn fleet_worker_json_includes_runtime_state_projection() {
     assert_eq!(worker["runtime_state"]["steps_taken"], 3);
     assert_eq!(worker["runtime_state"]["latest_message"], "reading files");
     assert_eq!(worker["runtime_state"]["has_session"], true);
+    assert_eq!(worker["display_name"], "Local worker 1");
+    assert_eq!(worker["title"], "Make the counter work · behavior");
+    assert_eq!(worker["assignment_name"], "Make the counter work");
+    assert_eq!(worker["file_scope"], json!(["behavior"]));
+    assert_eq!(worker["lifecycle"], "working");
+    assert_eq!(worker["objective_kind"], "brief");
 }
 
 #[tokio::test]
@@ -3768,6 +3824,7 @@ async fn agent_runs_runtime_api_exposes_persisted_worker_receipts() -> Result<()
             step: Some(2),
             tool_name: None,
         }]),
+        parent_outcome: None,
     };
     let state_payload = json!({
         "schema_version": 1,
@@ -3810,6 +3867,18 @@ async fn agent_runs_runtime_api_exposes_persisted_worker_receipts() -> Result<()
     );
     assert!(runs["governor"].get("status").is_none());
     assert_eq!(runs["runs"][0]["follow_up"]["tool"], "handle_read");
+    assert_eq!(runs["runs"][0]["report_kind"], "result");
+    assert_eq!(runs["runs"][0]["objective_kind"], "brief");
+    let mut briefed = serde_json::from_value::<AgentWorkerRecord>(runs["runs"][0].clone())?;
+    briefed.result_summary = None;
+    assert_eq!(agent_run_json(&briefed)["report_kind"], "progress");
+    briefed.latest_message = None;
+    let briefed = agent_run_json(&briefed);
+    assert_eq!(briefed["report_kind"], "brief");
+    assert_eq!(
+        briefed["spec"]["objective"],
+        "Verify run receipt projection"
+    );
     assert_eq!(
         runs["runs"][0]["verification"]["status"],
         "self_report_only"
@@ -11785,7 +11854,12 @@ async fn runtime_info_reports_bind_state() -> Result<()> {
     assert!(info["account"].get("refresh_token").is_none());
     assert!(info["account"].get("email").is_none());
     assert!(info["experimental"].is_object());
-    assert!(info["sandbox"]["kind"].is_string());
+    let sandbox =
+        codewhale_sandbox::SandboxManager::with_bwrap_preference(Config::default().prefers_bwrap());
+    assert_eq!(
+        info["sandbox"]["kind"],
+        sandbox.configured_sandbox().unwrap_or_default().to_string()
+    );
     assert_eq!(info["sandbox"]["tool_launcher"], false);
 
     handle.abort();
@@ -14931,6 +15005,163 @@ async fn get_settings_schema(client: &reqwest::Client, addr: &SocketAddr) -> ser
 }
 
 #[tokio::test]
+async fn settings_default_mode_reset_removes_only_the_observed_override() -> Result<()> {
+    let _lock = lock_test_env();
+    let root = tempfile::tempdir()?;
+    let config = root.path().join("config.toml");
+    fs::write(
+        &config,
+        "provider = \"deepseek\"\napi_key = \"runtime-api-test-key\"\nbase_url = \"http://127.0.0.1:1/v1\"\n",
+    )?;
+    let config_before = fs::read(&config)?;
+    let settings = root.path().join("settings.toml");
+    let siblings = "calm_mode = false # retained\nfuture_preference = 'retained'\n";
+    fs::write(&settings, format!("default_mode = 'plan'\n{siblings}"))?;
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", root.path());
+    let _config = EnvVarGuard::set("CODEWHALE_CONFIG_PATH", &config);
+    let (addr, _runtime_threads, handle) = spawn_test_server_with_config_path(config.clone())
+        .await?
+        .context("could not start the Default mode loopback fixture")?;
+    let client = codewhale_release::tls::reqwest_client();
+    let config_url = format!("http://{addr}/v1/config");
+    let threads_url = format!("http://{addr}/v1/threads");
+    let reset = |value: &str| {
+        client.post(&config_url).json(&json!({
+            "key": "default_mode",
+            "reset_if_value": value,
+            "persist": true,
+        }))
+    };
+    let mode_row = |schema: Value| {
+        schema["settings"]
+            .as_array()
+            .expect("settings schema rows")
+            .iter()
+            .find(|row| row["key"] == "default_mode")
+            .expect("Default mode row")
+            .clone()
+    };
+
+    let existing: Value = client
+        .post(&threads_url)
+        .json(&json!({"model": "test-model", "mode": "plan"}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(existing["mode"], "plan");
+    let existing_id = existing["id"].as_str().context("missing thread id")?;
+
+    for value in ["plan", "agent"] {
+        fs::write(&settings, format!("default_mode = '{value}'\n{siblings}"))?;
+        let schema = get_settings_schema(&client, &addr).await;
+        assert!(
+            schema["settings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| { row["key"] == "default_mode" || row.get("can_reset").is_none() })
+        );
+        let row = mode_row(schema);
+        assert_eq!(row["value"], value);
+        assert_eq!(row["persisted"], true);
+        assert_eq!(row["can_reset"], true);
+        assert_eq!(row["scope"], "engine_settings");
+        assert_eq!(row["applies_to"], "new_sessions");
+
+        let receipt: Value = reset(value)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(receipt["key"], "default_mode");
+        assert_eq!(receipt["value"], "agent");
+        assert_eq!(receipt["persisted"], true);
+        assert_eq!(receipt["requires_reload"], false);
+        assert_eq!(fs::read_to_string(&settings)?, siblings);
+
+        let inherited = mode_row(get_settings_schema(&client, &addr).await);
+        assert_eq!(inherited["value"], "agent");
+        assert_eq!(inherited["persisted"], false);
+        assert_eq!(reset(value).send().await?.status(), StatusCode::CONFLICT);
+        assert_eq!(fs::read_to_string(&settings)?, siblings);
+    }
+
+    let existing: Value = client
+        .get(format!("{threads_url}/{existing_id}"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(existing["thread"]["mode"], "plan");
+    let mode = mode_row(get_settings_schema(&client, &addr).await);
+    let new_session: Value = client
+        .post(&threads_url)
+        .json(&json!({"model": "test-model", "mode": mode["value"]}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(new_session["mode"], "agent");
+
+    let legacy_write: Value = client
+        .post(&config_url)
+        .json(&json!({"key": "default_mode", "value": "plan", "persist": true}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(legacy_write["persisted"], true);
+    assert_eq!(legacy_write["requires_reload"], true);
+    assert_eq!(
+        mode_row(get_settings_schema(&client, &addr).await)["value"],
+        "plan"
+    );
+    let saved_plan = fs::read(&settings)?;
+    assert_eq!(reset("agent").send().await?.status(), StatusCode::CONFLICT);
+    assert_eq!(fs::read(&settings)?, saved_plan);
+
+    fs::write(&settings, format!("default_mode = 'agent'\n{siblings}"))?;
+    assert_eq!(
+        mode_row(get_settings_schema(&client, &addr).await)["can_reset"],
+        true
+    );
+    let legacy = format!("default_mode = 'yolo'\n{siblings}");
+    fs::write(&settings, &legacy)?;
+    assert_eq!(reset("agent").send().await?.status(), StatusCode::CONFLICT);
+    let legacy_mode = mode_row(get_settings_schema(&client, &addr).await);
+    assert_eq!(legacy_mode["value"], "agent");
+    assert_eq!(legacy_mode["persisted"], true);
+    assert!(legacy_mode.get("can_reset").is_none());
+    assert_eq!(fs::read_to_string(&settings)?, legacy);
+
+    let unsupported = client
+        .post(&config_url)
+        .json(&json!({"key": "permission_posture", "reset_if_value": "agent", "persist": true}))
+        .send()
+        .await?;
+    assert_eq!(unsupported.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(fs::read_to_string(&settings)?, legacy);
+
+    fs::write(&settings, "default_mode = [")?;
+    let unknown = mode_row(get_settings_schema(&client, &addr).await);
+    assert_eq!(unknown["editable"], false);
+    assert!(unknown.get("can_reset").is_none());
+    assert!(unknown.get("persisted").is_none());
+    assert_eq!(reset("agent").send().await?.status(), StatusCode::CONFLICT);
+    assert_eq!(fs::read_to_string(&settings)?, "default_mode = [");
+    assert_eq!(fs::read(&config)?, config_before);
+
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn settings_schema_allow_shell_reports_interactive_default_and_explicit_opt_out() -> Result<()>
 {
     let _lock = lock_test_env();
@@ -15890,6 +16121,7 @@ fn provider_reasoning_metadata_keeps_exact_roster_levels_and_unknown_boundaries(
                 id: id.into(),
                 display_name: None,
                 context_window: None,
+                image_input: None,
                 reasoning,
                 efforts: efforts.into_iter().map(str::to_string).collect(),
             },
@@ -18825,6 +19057,7 @@ async fn runtime_info_advertises_thread_goals_capability() -> Result<()> {
 fn fleet_receipt_json_pass_result_has_no_failure_fields() {
     use codewhale_protocol::fleet::{FleetReceipt, FleetRunId, FleetTaskResult};
     let receipt = FleetReceipt {
+        outcome: None,
         run_id: FleetRunId::from("run-1"),
         task_id: "task-a".to_string(),
         worker_id: "worker-1".to_string(),
@@ -18860,6 +19093,7 @@ fn fleet_receipt_json_exposes_native_and_external_resolved_route() {
         FleetReceipt, FleetResolvedRoute, FleetRunId, FleetTaskResult,
     };
     let native_receipt = FleetReceipt {
+        outcome: None,
         run_id: FleetRunId::from("run-1"),
         task_id: "task-native".to_string(),
         worker_id: "worker-native".to_string(),
@@ -18903,6 +19137,7 @@ fn fleet_receipt_json_exposes_native_and_external_resolved_route() {
     assert!(native_json["resolved_route"]["external_agent"].is_null());
 
     let acp_receipt = FleetReceipt {
+        outcome: None,
         run_id: FleetRunId::from("run-1"),
         task_id: "task-acp".to_string(),
         worker_id: "worker-acp".to_string(),
@@ -18951,6 +19186,7 @@ fn fleet_receipt_json_verifier_failure_is_not_retry_eligible() {
         FleetReceipt, FleetRunId, FleetTaskFailureKind, FleetTaskResult,
     };
     let receipt = FleetReceipt {
+        outcome: None,
         run_id: FleetRunId::from("run-v"),
         task_id: "task-v".to_string(),
         worker_id: "worker-v".to_string(),
@@ -18983,6 +19219,7 @@ fn fleet_receipt_json_transport_failure_is_retry_eligible() {
         FleetReceipt, FleetRunId, FleetTaskFailureKind, FleetTaskResult,
     };
     let receipt = FleetReceipt {
+        outcome: None,
         run_id: FleetRunId::from("run-t"),
         task_id: "task-t".to_string(),
         worker_id: "worker-t".to_string(),
@@ -19009,6 +19246,7 @@ fn fleet_receipt_json_receipt_artifact_sets_evidence_available() {
     };
     use std::path::PathBuf;
     let receipt = FleetReceipt {
+        outcome: None,
         run_id: FleetRunId::from("run-e"),
         task_id: "task-e".to_string(),
         worker_id: "worker-e".to_string(),
@@ -19043,6 +19281,7 @@ fn fleet_receipt_json_receipt_artifact_sets_evidence_available() {
 
 #[tokio::test]
 async fn fleet_home_create_provisions_a_coordinator_for_valid_tasks() -> Result<()> {
+    let home = codewhale_engine::test_support::SealedHome::new();
     let root = tempfile::tempdir()?;
     let workspace = root.path().join("workspace");
     fs::create_dir_all(&workspace)?;
@@ -19079,6 +19318,43 @@ async fn fleet_home_create_provisions_a_coordinator_for_valid_tasks() -> Result<
             }
         })
     };
+    let ledger = codewhale_engine::fleet::ledger::fleet_ledger_path(&workspace);
+    let list = client.get(&endpoint).send().await?.error_for_status()?;
+    assert_eq!(list.json::<Value>().await?["runs"], json!([]));
+    for absent in [
+        format!("{endpoint}/missing"),
+        format!("{endpoint}/missing/workers"),
+        format!("{endpoint}/missing/receipts"),
+        format!("{endpoint}/missing/receipts/task-1"),
+        format!("{endpoint}/missing/receipts/task-1/evidence"),
+        format!("http://{addr}/v1/fleet/workers/missing"),
+    ] {
+        let resp = client.get(&absent).send().await?;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{absent}");
+    }
+    assert!(!ledger.exists());
+    let blocked = client
+        .post(&endpoint)
+        .json(&request("reviewer"))
+        .send()
+        .await?;
+    assert_eq!(blocked.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        blocked.json::<Value>().await?["error"]["code"],
+        "workspace_trust_required"
+    );
+    assert!(!ledger.exists());
+    let trust = |trusted: bool| {
+        client
+            .post(format!("http://{addr}/v1/workspace/trust"))
+            .json(&json!({ "trusted": trusted }))
+    };
+    let granted: Value = trust(true).send().await?.error_for_status()?.json().await?;
+    assert_eq!(granted["workspace_trusted"], true);
+    assert_eq!(
+        granted["config_path"],
+        json!(home.codewhale_home().join("config.toml"))
+    );
     let unscoped = client
         .post(&endpoint)
         .json(&request("general"))
@@ -19154,6 +19430,54 @@ async fn fleet_home_create_provisions_a_coordinator_for_valid_tasks() -> Result<
         threads.events_since_async(coordinator, None).await?.len(),
         1
     );
+    let revoked: Value = trust(false)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(revoked["workspace_trusted"], false);
+    assert_eq!(revoked["config_path"], granted["config_path"]);
+    let before = fs::read(&ledger)?;
+    let denied = client
+        .post(format!("{endpoint}/{run_id}/start"))
+        .send()
+        .await?;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    let denied_mail = client
+        .post(format!("{endpoint}/{run_id}/board"))
+        .json(&json!({
+            "message_id": "mail_denied_trust_1",
+            "source_thread_id": coordinator,
+            "destination_thread_id": coordinator,
+            "sender": {"identity": coordinator, "display_label": "Coordinator"},
+            "summary": "Blocked when untrusted",
+            "delivery_mode": "queue_only",
+            "trigger_turn": false
+        }))
+        .send()
+        .await?;
+    assert_eq!(denied_mail.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        denied_mail.json::<Value>().await?["error"]["code"],
+        "workspace_trust_required"
+    );
+    let denied_patch = client
+        .patch(format!("http://{addr}/v1/fleet/workers/missing"))
+        .json(&json!({ "model": "deepseek-chat" }))
+        .send()
+        .await?;
+    assert_eq!(denied_patch.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        denied_patch.json::<Value>().await?["error"]["code"],
+        "workspace_trust_required"
+    );
+    assert_eq!(fs::read(&ledger)?, before);
+    client
+        .get(format!("{endpoint}/{run_id}"))
+        .send()
+        .await?
+        .error_for_status()?;
     handle.abort();
     Ok(())
 }
@@ -19163,7 +19487,7 @@ async fn fleet_native_worker_runs_in_process_thread_with_membership_mail_interru
 -> Result<()> {
     let root = tempfile::tempdir()?;
     let workspace = root.path().join("workspace");
-    fs::create_dir_all(&workspace)?;
+    codewhale_engine::test_support::trust_workspace(&workspace);
     let Some((addr, threads, handle)) = spawn_test_server_with_root_token_mobile_workspace(
         root.path().to_owned(),
         root.path().join("sessions"),
@@ -19271,6 +19595,60 @@ async fn fleet_native_worker_runs_in_process_thread_with_membership_mail_interru
         }
     };
     let worker_id = worker_id.context("worker_id")?;
+    let listed: Value = client
+        .get(url(&format!("/v1/fleet/runs/{run_id}/workers")))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let shown = listed["workers"]
+        .as_array()
+        .and_then(|workers| {
+            workers
+                .iter()
+                .find(|w| w["worker_id"] == worker_id.as_str())
+        })
+        .context("listed worker")?;
+    let lifecycle = shown["lifecycle"].as_str().context("lifecycle")?;
+    assert!(
+        ["starting", "working", "finished", "failed", "interrupted"].contains(&lifecycle),
+        "{shown}"
+    );
+    assert!(
+        shown["status"] != "unknown" || !["starting", "working"].contains(&lifecycle),
+        "{shown}"
+    );
+    let display_name = shown["display_name"].as_str().context("display_name")?;
+    assert!(
+        !display_name.is_empty() && display_name != worker_id,
+        "{shown}"
+    );
+    assert!(
+        shown["title"]
+            .as_str()
+            .is_some_and(|title| !title.is_empty()),
+        "{shown}"
+    );
+    assert_eq!(shown["objective_kind"], "brief");
+    let detail: Value = client
+        .get(url(&format!("/v1/fleet/runs/{run_id}")))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(
+        detail["agent_counts"]["total"]
+            .as_u64()
+            .is_some_and(|n| n >= 1),
+        "{detail}"
+    );
+    assert!(
+        detail["tasks"][0]["name"]
+            .as_str()
+            .is_some_and(|name| !name.is_empty())
+    );
     let reverse: Value = client
         .get(url(&format!("/v1/threads/{worker_thread_id}/fleet-runs")))
         .send()
@@ -19333,8 +19711,9 @@ async fn fleet_native_worker_runs_in_process_thread_with_membership_mail_interru
         .await?;
     assert!(
         restart.status().is_success() || restart.status() == reqwest::StatusCode::CONFLICT,
-        "unexpected restart status {}",
-        restart.status()
+        "unexpected restart status {}: {}",
+        restart.status(),
+        restart.text().await?
     );
 
     handle.abort();
@@ -19491,7 +19870,7 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
 
     let root = std::env::temp_dir().join(format!("codewhale-receipt-api-{}", Uuid::new_v4()));
     let workspace = root.join("workspace");
-    fs::create_dir_all(&workspace)?;
+    codewhale_engine::test_support::trust_workspace(&workspace);
 
     let sessions_dir = root.join("sessions");
     let Some((addr, _runtime_threads, handle)) =
@@ -19586,10 +19965,11 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
         },
         1,
     )?;
+    let leased_worker = report.worker_ids[0].clone();
     let verification_input = FleetTaskVerificationInput {
         run_id: run_id.clone(),
         task_id: "task-receipt".to_string(),
-        worker_id: "worker-1".to_string(),
+        worker_id: leased_worker.clone(),
         attempt: 1,
         exit_code: Some(0),
         artifacts: Vec::new(),
@@ -19614,6 +19994,13 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
     )?;
     let evidence_path = workspace.join(&receipt.artifacts.last().unwrap().path);
     let original_evidence = fs::read(&evidence_path)?;
+    ledger.mark_task_terminal_status(
+        &run_id,
+        "task-receipt",
+        Some(&leased_worker),
+        "2026-12-13T00:00:01Z",
+        codewhale_engine::fleet::ledger::FleetTaskLedgerStatus::Completed,
+    )?;
     ledger.record_receipt(receipt)?;
 
     let text_message = |role, text: &str| Message {
@@ -19853,7 +20240,7 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
         .await?;
     assert_eq!(detail["run_id"], run_id.0.as_str());
     assert_eq!(detail["task_id"], "task-receipt");
-    assert_eq!(detail["worker_id"], "worker-1");
+    assert_eq!(detail["worker_id"], leased_worker.as_str());
     assert_eq!(detail["attempt"], 1);
     assert_eq!(detail["result"], "pass");
     assert!(detail["failure_kind"].is_null());
@@ -21842,141 +22229,6 @@ async fn terminal_output_for_an_unknown_session_is_not_found_and_creates_nothing
     assert_eq!(retired.status(), reqwest::StatusCode::GONE);
     let body: serde_json::Value = retired.json().await?;
     assert_eq!(body["error"]["code"], "terminal_route_retired");
-
-    handle.abort();
-    Ok(())
-}
-
-#[tokio::test]
-async fn plugin_lifecycle_over_http_installs_reviews_enables_and_uninstalls() -> Result<()> {
-    let tmp = tempfile::tempdir()?;
-    let root = tmp.path().join("runtime");
-    let workspace = tmp.path().join("ws");
-    fs::create_dir_all(&root)?;
-    let source = write_plugin_source_bundle(tmp.path(), "demo")?;
-
-    let Some((addr, handle)) = spawn_plugin_api_server(root, workspace).await? else {
-        return Ok(());
-    };
-    let client = codewhale_release::tls::reqwest_client();
-    let base = format!("http://{addr}/v1/apps/plugins");
-
-    // Empty inventory to start.
-    let list: serde_json::Value = client
-        .get(&base)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    assert!(list["plugins"].as_array().is_some_and(Vec::is_empty));
-
-    // Install from a local path: lands disabled and untrusted.
-    let install: serde_json::Value = client
-        .post(format!("{base}/install"))
-        .json(&serde_json::json!({
-            "source": format!("path:{}", source.display())
-        }))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    assert_eq!(install["outcome"], "installed");
-    assert_eq!(install["name"], "demo");
-    assert_eq!(install["plugin"]["state"], "disabled");
-    assert_eq!(install["plugin"]["trust_status"], "not-reviewed");
-    assert!(
-        install["note"]
-            .as_str()
-            .is_some_and(|n| n.contains("untrusted")),
-        "install note must route to review: {}",
-        install["note"]
-    );
-
-    // Detail carries the structured review payload and token. The summary is
-    // flattened into the detail object.
-    let detail: serde_json::Value = client
-        .get(format!("{base}/demo"))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    assert_eq!(detail["inventory"]["skills"], 1);
-    assert_eq!(detail["review"]["token"], {
-        let summary = &detail;
-        format!(
-            "{}.{}",
-            summary["content_hash"].as_str().unwrap(),
-            summary["capability_hash"].as_str().unwrap()
-        )
-    });
-    assert!(
-        detail["review"]["capabilities"]
-            .as_array()
-            .is_some_and(|c| c.iter().any(|label| label == "skills"))
-    );
-
-    // Trust requires the exact review token.
-    let wrong = client
-        .post(format!("{base}/demo/trust"))
-        .json(&serde_json::json!({"token": "not-the-token"}))
-        .send()
-        .await?;
-    assert_eq!(wrong.status(), StatusCode::BAD_REQUEST);
-
-    let token = detail["review"]["token"].as_str().unwrap().to_string();
-    let trusted: serde_json::Value = client
-        .post(format!("{base}/demo/trust"))
-        .json(&serde_json::json!({"token": token}))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    assert_eq!(trusted["action"], "trusted");
-    assert_eq!(trusted["state"], "disabled");
-
-    // Enable only works after trust; the bundle becomes active.
-    let enabled: serde_json::Value = client
-        .post(format!("{base}/demo/enable"))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    assert_eq!(enabled["action"], "enabled");
-    assert_eq!(enabled["state"], "active");
-
-    let disabled: serde_json::Value = client
-        .post(format!("{base}/demo/disable"))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    assert_eq!(disabled["action"], "disabled");
-    assert_eq!(disabled["state"], "disabled");
-
-    // Uninstall removes it.
-    let uninstalled: serde_json::Value = client
-        .delete(format!("{base}/demo"))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    assert_eq!(uninstalled["outcome"], "uninstalled");
-
-    let list: serde_json::Value = client
-        .get(&base)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    assert!(list["plugins"].as_array().is_some_and(Vec::is_empty));
 
     handle.abort();
     Ok(())
@@ -26922,7 +27174,11 @@ async fn voice_routes_report_capability_and_fail_closed_without_a_recorder() -> 
     assert_eq!(outcome["ok"], false);
     assert_eq!(outcome["reason"], "no_recorder");
 
-    for path in ["/v1/voice/transcribe", "/v1/voice/tts"] {
+    for path in [
+        "/v1/voice/transcribe",
+        "/v1/voice/tts",
+        "/v1/voice/tts/stream",
+    ] {
         let unauthorized = client.post(format!("{base}{path}")).send().await?.status();
         assert_eq!(unauthorized, StatusCode::UNAUTHORIZED, "POST {path}");
     }
@@ -26951,6 +27207,15 @@ async fn voice_upload_transcribe_and_tts_use_deepseek_even_when_host_mic_disable
             "text": "ship the branch send it",
             "duration_ms": 880
         })))
+        .mount(&upstream)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/tools/tts"))
+        .and(wiremock::matchers::body_partial_json(
+            json!({"format":"pcm","voice_id":"tide"}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(vec![1, 2, 3, 4], "audio/pcm"))
+        .expect(1)
         .mount(&upstream)
         .await;
     Mock::given(method("POST"))
@@ -27008,6 +27273,24 @@ async fn voice_upload_transcribe_and_tts_use_deepseek_even_when_host_mic_disable
     assert_eq!(status["available"], false);
     assert_eq!(status["upload_available"], true);
     assert_eq!(status["tts_available"], true);
+    assert_eq!(status["tts_stream_available"], true);
+    let response = client
+        .post(format!("{base}/v1/voice/tts/stream"))
+        .bearer_auth("voice-ds-token")
+        .json(&json!({"text":"synthetic","voice":"tide","format":"pcm"}))
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let events = response.text().await?;
+    assert!(
+        events.contains("event: speech.pcm") && events.contains("AQIDBA=="),
+        "{events}"
+    );
+    assert!(
+        events.contains("event: speech.done") && !events.contains("synthetic"),
+        "{events}"
+    );
     assert_eq!(status["asr"]["kind"], "deepseek");
     assert_eq!(status["tts_voices"], json!(["stella", "tide"]));
 
@@ -28539,10 +28822,15 @@ async fn mcp_management_selected_connection_and_retry_preserve_siblings() -> Res
     }
     let one = Arc::new(AtomicUsize::new(0));
     let two = Arc::new(AtomicUsize::new(0));
+    let added = Arc::new(AtomicUsize::new(0));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let fixture_addr = listener.local_addr()?;
     let app = axum::Router::new()
         .route("/one", axum::routing::post(fixture).with_state(one.clone()))
+        .route(
+            "/added",
+            axum::routing::post(fixture).with_state(added.clone()),
+        )
         .route("/two", axum::routing::post(fixture).with_state(two.clone()));
     let fixture_task = tokio::spawn(async move { axum::serve(listener, app).await });
     let root = tempfile::tempdir()?;
@@ -28643,6 +28931,50 @@ async fn mcp_management_selected_connection_and_retry_preserve_siblings() -> Res
     }
     let mut changed: Value =
         serde_json::from_str(&fs::read_to_string(root.path().join("mcp.json"))?)?;
+    let path = root.path().join("mcp.json");
+    changed["servers"]["added"] = json!({
+        "url": format!("http://{fixture_addr}/added"),
+        "transport": "streamable_http",
+    });
+    fs::write(&path, changed.to_string())?;
+    let added_url = format!("{base}/tools?server=added&connect=true");
+    let stale_revision = client
+        .get(&added_url)
+        .header("if-match", listing["revision"].as_str().unwrap())
+        .send()
+        .await?;
+    assert_eq!(stale_revision.status(), StatusCode::CONFLICT);
+    let unpinned: Value = client
+        .get(&added_url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(unpinned["tools"], json!([]));
+    let revision = codewhale_engine::mcp::read_config_revision(&path)?;
+    assert_eq!(added.load(Ordering::SeqCst), 0);
+    let admitted: Value = client
+        .get(&added_url)
+        .header("if-match", format!("\"{revision}\""))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(admitted["connections"][0]["connected"], true, "{admitted}");
+    assert_eq!(admitted["tools"][0]["server"], "added");
+    let sibling: Value = client
+        .get(format!("{base}/tools?server=two&connect=true"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(sibling["connections"][0]["connected"], true, "{sibling}");
+    assert_eq!(added.load(Ordering::SeqCst), 1);
+    assert_eq!(one.load(Ordering::SeqCst), 2);
+    assert_eq!(two.load(Ordering::SeqCst), 1);
     changed["servers"]["one"]["enabled"] = json!(false);
     fs::write(root.path().join("mcp.json"), changed.to_string())?;
     let disabled: Value = client
@@ -28667,6 +28999,31 @@ async fn mcp_management_selected_connection_and_retry_preserve_siblings() -> Res
     changed["servers"]["one"]["enabled"] = json!(true);
     changed["servers"]["one"]["url"] = json!(format!("http://{fixture_addr}/two"));
     fs::write(root.path().join("mcp.json"), changed.to_string())?;
+    let revision = codewhale_engine::mcp::read_config_revision(&path)?;
+    let replacement = client
+        .get(format!("{base}/tools?server=one&connect=true"))
+        .header("if-match", &revision)
+        .send()
+        .await?;
+    assert_eq!(replacement.status(), StatusCode::CONFLICT);
+    let detail: Value = client
+        .get(format!("{base}/servers/one"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(detail["connected"], false, "{detail}");
+    let passive: Value = client
+        .get(format!("{base}/tools"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let tools = passive["tools"].as_array().unwrap();
+    assert!(tools.iter().all(|tool| tool["server"] != "one"));
+    assert!(tools.iter().any(|tool| tool["server"] == "two"));
     let stale: Value = client
         .post(format!("{base}/servers/one/reconnect"))
         .send()
@@ -30259,6 +30616,8 @@ mod thread_snapshot_ownership {
     /// restores.
     #[tokio::test]
     async fn a_concurrent_writers_change_is_never_undone_as_the_turns() -> Result<()> {
+        use codewhale_sandbox::shell_dispatcher::{ShellKind, global_dispatcher};
+
         let _env = lock_test_env();
         let root = test_root("concurrent");
         let _home = EnvVarGuard::set("CODEWHALE_HOME", root.join("home"));
@@ -30324,10 +30683,17 @@ mod thread_snapshot_ownership {
             .as_str()
             .context("thread id")?
             .to_string();
+        let command = match global_dispatcher().kind() {
+            kind if kind.is_powershell() => {
+                "Set-Content -LiteralPath shell.txt -Value shell -NoNewline -Encoding ascii"
+            }
+            ShellKind::Cmd => r#">shell.txt <NUL set /p "=shell" & ver >NUL"#,
+            _ => "printf shell > shell.txt",
+        };
         fx.mock.push_turn(canned::tool_call_turn(
             "call_shell_write",
             "bash",
-            &json!({ "command": "printf shell > shell.txt" }).to_string(),
+            &json!({ "command": command }).to_string(),
         ));
         fx.mock.push_turn(canned::simple_text_turn("done"));
         let shell_turn = scripted_turn(&fx, &shell_thread, "run a command").await?;
@@ -30772,20 +31138,9 @@ async fn session_export_keeps_execution_identity_and_rejects_invalid_item_correl
 }
 
 /// The two halves a client needs to settle workspace trust, over HTTP.
-///
-/// The write is asserted through the *response* rather than a second request,
-/// because the response's `workspace_trusted` is the gate's verdict read back
-/// inside the same request: the handler writes with `config::set_workspace_trust`
-/// and re-reads with `config::is_workspace_trusted`, so a `true` here is proof the
-/// record landed where that gate looks. A second GET cannot add to that proof in
-/// this harness and would only be flaky — `unsealed_test_state_root` hands a
-/// thread that resolves the config through `with_test_env_lock` a root keyed by
-/// *its own* thread id, so two requests served by different blocking workers
-/// legitimately resolve two different test config files (verified by probe).
-/// `workspace_bootstrap_status_reports_the_trust_gate` covers the projection
-/// deterministically on one thread.
 #[tokio::test]
 async fn workspace_trust_is_reported_and_written_through_the_api() -> Result<()> {
+    let home = codewhale_engine::test_support::SealedHome::new();
     let root = std::env::temp_dir().join(format!("codewhale-workspace-trust-{}", Uuid::new_v4()));
     let sessions_dir = root.join("sessions");
     let workspace = root.join("workspace");
@@ -30864,6 +31219,9 @@ async fn workspace_trust_is_reported_and_written_through_the_api() -> Result<()>
         .json()
         .await?;
     assert_eq!(revoked["workspace_trusted"], json!(false));
+    for response in [&before, &granted, &revoked] {
+        assert_eq!(response["canonical_workspace"], json!(expected_workspace));
+    }
     let revoked_config = revoked["config_path"]
         .as_str()
         .context("the revoke response must name its document")?;
@@ -30874,6 +31232,19 @@ async fn workspace_trust_is_reported_and_written_through_the_api() -> Result<()>
         "revoking must rewrite the same record: {revoked_config}"
     );
 
+    assert_eq!(granted_config, revoked_config);
+    assert_eq!(
+        std::path::Path::new(granted_config),
+        home.codewhale_home().join("config.toml")
+    );
+    let after: Value = client
+        .get(format!("http://{addr}/v1/workspace/status"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(after["workspace_trusted"], false);
     handle.abort();
     Ok(())
 }
@@ -33076,6 +33447,7 @@ async fn agent_run_followup_and_fleet_revive_contracts() -> Result<()> {
     let sessions_dir = root.join("sessions");
     fs::create_dir_all(workspace.join(".codewhale/state")).context("create state dir")?;
 
+    codewhale_engine::test_support::trust_workspace(&workspace);
     let base_record =
         |run_id: &str, worker_id: &str, owner_session_id: &str, status: AgentWorkerStatus| {
             AgentWorkerRecord {
@@ -33165,6 +33537,7 @@ async fn agent_run_followup_and_fleet_revive_contracts() -> Result<()> {
                 steps_taken: 1,
                 parked_at_turn_end: false,
                 events: VecDeque::new(),
+                parent_outcome: None,
             }
         };
 
@@ -33512,7 +33885,7 @@ async fn fleet_native_worker_revive_keeps_ids_restores_ledger_and_refuses_retire
 -> Result<()> {
     let root = tempfile::tempdir()?;
     let workspace = root.path().join("workspace");
-    fs::create_dir_all(&workspace)?;
+    codewhale_engine::test_support::trust_workspace(&workspace);
     let Some((addr, threads, handle)) = spawn_test_server_with_root_token_mobile_workspace(
         root.path().to_owned(),
         root.path().join("sessions"),
@@ -33693,10 +34066,146 @@ async fn fleet_native_worker_revive_keeps_ids_restores_ledger_and_refuses_retire
 }
 
 #[tokio::test]
+async fn fleet_revive_that_cannot_start_keeps_the_finished_result() -> Result<()> {
+    use codewhale_engine::fleet::ledger::{FleetLedger, FleetTaskLedgerStatus};
+    use codewhale_engine::llm_client::mock::{MockLlmClient, canned};
+
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("workspace");
+    codewhale_engine::test_support::trust_workspace(&workspace);
+    let Some((addr, threads, handle)) = spawn_test_server_with_root_token_mobile_workspace(
+        root.path().to_owned(),
+        root.path().join("sessions"),
+        None,
+        false,
+        workspace.clone(),
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    threads.set_test_model_client(Arc::new(MockLlmClient::new(vec![
+        canned::simple_text_turn("worker finished turn"),
+        canned::simple_text_turn("worker revived turn"),
+    ])));
+
+    let client = codewhale_release::tls::reqwest_client();
+    let url = |path: &str| format!("http://{addr}{path}");
+    let created: Value = client
+        .post(url("/v1/fleet/runs"))
+        .json(&json!({
+            "name": "Revive Refusal Mission",
+            "target": "this_computer",
+            "roles": [{"name": "reviewer"}],
+            "workflow": {
+                "id": "review",
+                "kind": "parallel",
+                "tasks": [{
+                    "id": "review-1",
+                    "name": "Review 1",
+                    "instructions": "Review the fixture",
+                    "worker": {"role": "reviewer"}
+                }]
+            }
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let run_id = created["run"]["id"].as_str().context("run id")?.to_string();
+    client
+        .post(url(&format!("/v1/fleet/runs/{run_id}/start")))
+        .send()
+        .await?
+        .error_for_status()?;
+
+    let receipt_url = url(&format!("/v1/fleet/runs/{run_id}/receipts/review-1"));
+    let deadline = tokio::time::Instant::now() + ci_scaled(Duration::from_secs(20));
+    let finished: Value = loop {
+        let response = client.get(&receipt_url).send().await?;
+        if response.status().is_success() {
+            break response.json().await?;
+        }
+        let body = response.text().await?;
+        anyhow::ensure!(
+            tokio::time::Instant::now() < deadline,
+            "the worker never finished: {body}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let run_loop = fs::File::open(
+        workspace
+            .join(".codewhale")
+            .join("fleet")
+            .join(format!("manager-{run_id}.lock")),
+    )?;
+    while !codewhale_util::lock::try_lock_file_exclusive(&run_loop)? {
+        anyhow::ensure!(
+            tokio::time::Instant::now() < deadline,
+            "the run loop never exited"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    drop(run_loop);
+
+    let worker_id = finished["worker_id"]
+        .as_str()
+        .context("worker id")?
+        .to_string();
+    let revive_url = url(&format!("/v1/fleet/workers/{worker_id}/revive"));
+    let ledger = FleetLedger::open(&workspace)?;
+    let before = ledger.rebuild_state()?;
+    let run = before.runs.get(&run_id).context("finished run")?;
+    let mut detached = run.clone();
+    detached.coordinator_thread_id = Some("thr_replaced".to_string());
+    ledger.create_run(&detached)?;
+    let refused = client
+        .post(&revive_url)
+        .json(&json!({ "prompt": "Continue from checkpoint" }))
+        .send()
+        .await?;
+    assert!(!refused.status().is_success(), "{}", refused.text().await?);
+    ledger.create_run(run)?;
+
+    let after: Value = client
+        .get(&receipt_url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(after, finished);
+    let state = ledger.rebuild_state()?;
+    let key = format!("{run_id}:review-1");
+    let (task, earlier) = (&state.tasks[&key], &before.tasks[&key]);
+    assert_ne!(task.status, FleetTaskLedgerStatus::Leased);
+    assert_eq!(task.status, earlier.status);
+    assert_eq!(task.entry.attempts, earlier.entry.attempts);
+    assert_eq!(task.leased_at, earlier.leased_at);
+    assert_eq!(task.completed_at, earlier.completed_at);
+    assert_eq!(
+        state.run_status_overrides.get(&run_id),
+        before.run_status_overrides.get(&run_id)
+    );
+
+    let revived = client
+        .post(&revive_url)
+        .json(&json!({ "prompt": "Continue from checkpoint" }))
+        .send()
+        .await?;
+    let status = revived.status();
+    assert!(status.is_success(), "{}", revived.text().await?);
+
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn fleet_native_worker_idle_mail_auto_wakes_once_and_reads_never_wake() -> Result<()> {
     let root = tempfile::tempdir()?;
     let workspace = root.path().join("workspace");
-    fs::create_dir_all(&workspace)?;
+    codewhale_engine::test_support::trust_workspace(&workspace);
     let Some((addr, threads, handle)) = spawn_test_server_with_root_token_mobile_workspace(
         root.path().to_owned(),
         root.path().join("sessions"),
@@ -33884,7 +34393,7 @@ async fn fleet_native_worker_patch_hotswitch_preflight_pool_deferral_and_wiremoc
         .await;
 
     let workspace = root.path().join("workspace");
-    fs::create_dir_all(&workspace)?;
+    codewhale_engine::test_support::trust_workspace(&workspace);
     let mut custom_providers = codewhale_runtime::config::ProvidersConfig::default();
     custom_providers.custom.insert(
         "route-a".to_string(),
@@ -34040,10 +34549,15 @@ async fn fleet_native_worker_patch_hotswitch_preflight_pool_deferral_and_wiremoc
         {
             break;
         }
-        anyhow::ensure!(
-            tokio::time::Instant::now() < deadline,
-            "worker turn never settled"
-        );
+        if tokio::time::Instant::now() >= deadline {
+            let worker = client
+                .get(url(&format!("/v1/fleet/workers/{worker_id}")))
+                .send()
+                .await?
+                .text()
+                .await?;
+            anyhow::bail!("worker turn never settled: {worker}");
+        }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(provider_a.received_requests().await.unwrap().len(), 1);
@@ -34085,18 +34599,41 @@ async fn fleet_native_worker_patch_hotswitch_preflight_pool_deferral_and_wiremoc
     assert_eq!(switched["model"], "claude-sonnet-4-5");
     assert_eq!(switched["thread"]["model_provider_id"], "route-b");
 
-    let turn2: Value = client
-        .post(url(&format!("/v1/threads/{worker_thread_id}/turns")))
-        .json(&json!({ "prompt": "continue on route B" }))
+    let coord_id = created["run"]["coordinator_thread_id"]
+        .as_str()
+        .context("coordinator_thread_id")?;
+    let previous = manager.get_thread(&worker_thread_id).await?.latest_turn_id;
+    let sent: Value = client
+        .post(url(&format!("/v1/fleet/runs/{run_id}/board")))
+        .json(&json!({
+            "message_id": "mail_hotswitch_followup_1",
+            "source_thread_id": coord_id,
+            "destination_thread_id": worker_thread_id,
+            "sender": { "identity": coord_id, "display_label": "Coordinator" },
+            "summary": "continue on route B",
+            "delivery_mode": "wake_at_safe_boundary",
+            "trigger_turn": true
+        }))
         .send()
         .await?
         .error_for_status()?
         .json()
         .await?;
-    let turn2_id = turn2["turn"]["id"]
-        .as_str()
-        .context("turn2 id")?
-        .to_string();
+    assert_eq!(sent["envelope"]["message_id"], "mail_hotswitch_followup_1");
+    let deadline = tokio::time::Instant::now() + ci_scaled(Duration::from_secs(10));
+    let turn2_id = loop {
+        let thread = manager.get_thread(&worker_thread_id).await?;
+        if let Some(id) = thread.latest_turn_id
+            && Some(&id) != previous.as_ref()
+        {
+            break id;
+        }
+        anyhow::ensure!(
+            tokio::time::Instant::now() < deadline,
+            "coordinator follow-up did not wake the switched worker"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
     let terminal2 = wait_for_terminal_turn_status(
         &client,
         addr,
@@ -34299,5 +34836,213 @@ for line in sys.stdin:
     handle.abort();
     let _ = handle.await;
     let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[tokio::test]
+async fn thread_summary_reports_parent_edge_kind_whale_and_pull_request() -> Result<()> {
+    use codewhale_engine::runtime_threads::manager::CreateThreadRequest;
+    use codewhale_engine::runtime_threads::{ThreadEdgeKind, ThreadOrigin};
+    let Some((addr, runtime_threads, handle)) = spawn_test_server().await? else {
+        bail!("loopback test server unavailable");
+    };
+    let client = codewhale_release::tls::reqwest_client();
+    let home = runtime_threads
+        .create_thread(CreateThreadRequest {
+            whale_id: Some("default".into()),
+            ..Default::default()
+        })
+        .await?;
+    let child = |edge: Option<ThreadEdgeKind>, origin: Option<ThreadOrigin>| CreateThreadRequest {
+        parent_thread_id: Some(home.id.clone()),
+        parent_edge_kind: edge,
+        origin,
+        ..Default::default()
+    };
+    let spawned = runtime_threads
+        .create_thread(child(
+            Some(ThreadEdgeKind::Spawned),
+            Some(ThreadOrigin::Subagent),
+        ))
+        .await?;
+    let coordinated = runtime_threads
+        .create_thread(child(
+            Some(ThreadEdgeKind::Coordinates),
+            Some(ThreadOrigin::FleetWorker),
+        ))
+        .await?;
+    let legacy = runtime_threads.create_thread(child(None, None)).await?;
+    let fork = runtime_threads.fork_thread(&home.id).await?;
+
+    let put = client
+        .put(format!(
+            "http://{addr}/v1/threads/{}/pull-request",
+            spawned.id
+        ))
+        .json(&json!({
+            "url": "https://github.com/octo/widgets/pull/43",
+            "repository": "octo/widgets",
+            "number": 43,
+            "state": "draft",
+            "head_sha": "A".repeat(40),
+        }))
+        .send()
+        .await?;
+    assert_eq!(put.status(), StatusCode::OK);
+    let put: serde_json::Value = put.json().await?;
+    assert_eq!(put["pull_request"]["number"], 43);
+    assert_eq!(put["pull_request"]["head_sha"], "a".repeat(40));
+
+    let summary: serde_json::Value = client
+        .get(format!("http://{addr}/v1/threads/summary?limit=100"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let row = |id: &str| {
+        summary
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("summary row {id} missing"))
+    };
+    let home_row = row(&home.id);
+    assert!(home_row.get("parent_edge_kind").is_none());
+    assert!(home_row.get("pull_request").is_none());
+    assert_eq!(home_row["whale_id"], "default");
+    assert_eq!(row(&spawned.id)["parent_edge_kind"], "spawned");
+    assert_eq!(row(&spawned.id)["pull_request"]["state"], "draft");
+    assert_eq!(
+        row(&spawned.id)["pull_request"]["url"],
+        "https://github.com/octo/widgets/pull/43"
+    );
+    assert_eq!(row(&coordinated.id)["parent_edge_kind"], "coordinates");
+    assert_eq!(row(&legacy.id)["parent_edge_kind"], "unknown");
+    assert_eq!(row(&fork.id)["parent_edge_kind"], "fork");
+    assert_ne!(row(&fork.id)["parent_edge_kind"], "spawned");
+    assert!(row(&fork.id).get("pull_request").is_none());
+
+    let raw: serde_json::Value = client
+        .get(format!("http://{addr}/v1/threads/{}", legacy.id))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(raw["thread"]["id"], legacy.id);
+    assert!(raw["thread"].get("parent_edge_kind").is_none());
+
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn thread_pull_request_put_validates_github_identity() -> Result<()> {
+    let Some((addr, runtime_threads, handle)) = spawn_test_server().await? else {
+        bail!("loopback test server unavailable");
+    };
+    let client = codewhale_release::tls::reqwest_client();
+    let thread = runtime_threads
+        .create_thread(codewhale_engine::runtime_threads::manager::CreateThreadRequest::default())
+        .await?;
+    for body in [
+        json!({ "url": "https://gitlab.com/octo/widgets/pull/1" }),
+        json!({ "url": "http://github.com/octo/widgets/pull/1" }),
+        json!({ "url": "https://github.com/octo/widgets/issues/1" }),
+        json!({ "url": "https://github.com/octo/widgets/pull/0" }),
+        json!({ "url": "https://github.com/octo/widgets/pull/1?x=1" }),
+        json!({ "url": "https://github.com/octo/widgets/pull/1", "repository": "other/repo" }),
+        json!({ "url": "https://github.com/octo/widgets/pull/1", "number": 2 }),
+        json!({ "url": "https://github.com/octo/widgets/pull/1", "head_sha": "abc" }),
+        json!({ "url": "https://github.com/octo/widgets/pull/1", "state": "approved" }),
+        json!({ "url": "https://github.com/octo/widgets/pull/1", "extra": true }),
+    ] {
+        let response = client
+            .put(format!(
+                "http://{addr}/v1/threads/{}/pull-request",
+                thread.id
+            ))
+            .json(&body)
+            .send()
+            .await?;
+        assert!(
+            response.status().is_client_error(),
+            "{body} was accepted with {}",
+            response.status()
+        );
+    }
+    let missing = client
+        .put(format!("http://{addr}/v1/threads/thr_missing/pull-request"))
+        .json(&json!({ "url": "https://github.com/octo/widgets/pull/1" }))
+        .send()
+        .await?;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    let stored: serde_json::Value = client
+        .put(format!(
+            "http://{addr}/v1/threads/{}/pull-request",
+            thread.id
+        ))
+        .json(&json!({ "url": "https://github.com/Octo/Widgets/pull/9/" }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(stored["pull_request"]["repository"], "Octo/Widgets");
+    assert_eq!(stored["pull_request"]["number"], 9);
+    assert_eq!(stored["pull_request"]["state"], "open");
+    assert_eq!(
+        stored["pull_request"]["url"],
+        "https://github.com/Octo/Widgets/pull/9"
+    );
+    let reread: serde_json::Value = client
+        .get(format!("http://{addr}/v1/threads/{}", thread.id))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(reread["thread"]["pull_request"]["number"], 9);
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn thread_patch_sets_whale_id_only_from_unset() -> Result<()> {
+    let Some((addr, runtime_threads, handle)) = spawn_test_server().await? else {
+        bail!("loopback test server unavailable");
+    };
+    let client = codewhale_release::tls::reqwest_client();
+    let thread = runtime_threads
+        .create_thread(codewhale_engine::runtime_threads::manager::CreateThreadRequest::default())
+        .await?;
+    let patched: serde_json::Value = client
+        .patch(format!("http://{addr}/v1/threads/{}", thread.id))
+        .json(&json!({ "whale_id": "default" }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(patched["whale_id"], "default");
+    let changed = client
+        .patch(format!("http://{addr}/v1/threads/{}", thread.id))
+        .json(&json!({ "whale_id": "reviewer" }))
+        .send()
+        .await?;
+    assert_eq!(changed.status(), StatusCode::BAD_REQUEST);
+    let info: serde_json::Value = client
+        .get(format!("http://{addr}/v1/runtime/info"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(info["capabilities"]["thread_child_outcomes"], true);
+    assert_eq!(info["capabilities"]["thread_pull_request_refs"], true);
+    handle.abort();
     Ok(())
 }

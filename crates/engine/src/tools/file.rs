@@ -10,7 +10,7 @@ use super::diff_format::make_unified_diff;
 use super::rust_format::{NORMALIZED_NOTE, normalize_edit};
 use super::spec::{
     ApprovalRequirement, RichToolResult, ToolCapability, ToolContext, ToolError, ToolResult,
-    ToolSpec, optional_str, optional_u64, required_str,
+    ToolSpec, optional_bool, optional_str, optional_u64, required_str,
 };
 use super::syntax_check::guard_edit;
 use async_trait::async_trait;
@@ -106,13 +106,33 @@ fn verify_expected_hash(
     )))
 }
 
+fn verify_expected_snapshot(
+    expected: &str,
+    current_bytes: Option<&[u8]>,
+    action: &str,
+    path_str: &str,
+) -> Result<(), ToolError> {
+    let Some(current_bytes) = current_bytes else {
+        return Err(ToolError::execution_failed(format!(
+            "File `{action}` refused: expected_hash was supplied but {path_str} does not exist, so there is no snapshot to verify and nothing was written. Recovery: drop `expected_hash` to create the file, or read the intended path first."
+        )));
+    };
+    verify_expected_hash(Some(expected), current_bytes, action, path_str)
+}
+
+pub(super) const DRY_RUN_DESCRIPTION: &str =
+    "Preview the change as a diff without writing; reports the current content_hash.";
+
+pub(super) const READ_COLUMN_DESCRIPTION: &str =
+    "Start character (1-based) within each line, for continuing a truncated long line.";
+
 /// Shared schema text for the optional guard parameter.
 ///
 /// The hidden compatibility schema still has a byte budget, so this is only the
 /// instruction the legacy caller needs: what to pass and what happens on a
 /// mismatch. The rationale stays in doc comments rather than schema bytes.
 pub(super) const EXPECTED_HASH_DESCRIPTION: &str =
-    "Prior read's content_hash; refuse the write if the file has changed.";
+    "Use content_hash from read metadata or a dry_run preview to refuse a stale write.";
 
 // === Cross-harness parameter aliases ===
 
@@ -565,18 +585,16 @@ pub fn is_codewhale_credential_path(path: &Path) -> bool {
 
 // === small-contract-compatible primitive implementation helpers ===
 
-/// Byte cap on selected output for one `read` call. Bytes are an internal
-/// safety valve, not a model knob: the model's only paging vocabulary is
-/// lines (`offset`/`limit`).
 const READ_DEFAULT_MAX_BYTES: usize = 50 * 1024;
+pub(super) const READ_MIN_REQUEST_BYTES: usize = 64;
 /// Default and maximum number of lines returned by one `read` call.
 const READ_LIMIT_LINES: usize = 2_000;
 /// Maximum characters returned for a single line; overflow is truncated
 /// with a marker suffix.
 const READ_MAX_LINE_CHARS: usize = 2_000;
 /// Outer bound on the operator's process-wide `[workshop] read_result_max_bytes`
-/// override, and therefore on any read result.
-const READ_RESULT_ABSOLUTE_MAX_BYTES: usize = 2 * 1024 * 1024;
+/// override for text windows.
+pub(super) const READ_RESULT_ABSOLUTE_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 /// Whole-source processing bound, independent of the model-visible read budget.
 /// Verified file readers accept only regular, single-link files.
@@ -771,7 +789,7 @@ async fn load_contract_source(
 /// Resolve the byte cap for one `read` call: the operator's process-wide
 /// `[workshop] read_result_max_bytes` override, clamped into
 /// `[READ_DEFAULT_MAX_BYTES, READ_RESULT_ABSOLUTE_MAX_BYTES]` (2 MiB), or
-/// [`READ_DEFAULT_MAX_BYTES`] when unset. The model cannot move it.
+/// [`READ_DEFAULT_MAX_BYTES`] when unset.
 fn effective_read_max_bytes() -> usize {
     codewhale_runtime::active_workshop::active_read_result_max_bytes()
         .map_or(READ_DEFAULT_MAX_BYTES, |configured| {
@@ -1182,6 +1200,42 @@ fn contract_mutation_result(
     }))
 }
 
+fn contract_dry_run_result(
+    requested_path: &str,
+    prior: Option<&[u8]>,
+    before: &str,
+    after: &str,
+    written: &[u8],
+    action: &str,
+) -> ToolResult {
+    let diff = make_unified_diff(requested_path, before, after);
+    let outcome = if prior.is_some() {
+        "updated"
+    } else {
+        "created"
+    };
+    let hash = prior.map(content_hash);
+    let mut summary = format!(
+        "Dry run: `{action}` would {} {requested_path} ({} bytes); nothing was written.",
+        if prior.is_some() { "update" } else { "create" },
+        written.len()
+    );
+    if let Some(hash) = hash.as_deref() {
+        summary.push_str(&format!(
+            " Current content_hash=\"{hash}\"; pass it as expected_hash to apply exactly this change."
+        ));
+    }
+    let content = format_contract_mutation_content(&summary, outcome, after, &diff);
+    ToolResult::success(content).with_metadata(json!({
+        "dry_run": true,
+        "outcome": outcome,
+        "diff": diff,
+        "content_hash": hash,
+        "size": written.len(),
+        "sha256": codewhale_runtime::hashing::sha256_hex(written)
+    }))
+}
+
 pub(super) fn reject_primitive_unknown(
     input: &Value,
     tool: &str,
@@ -1254,6 +1308,16 @@ struct ContractReadWindow {
     shown_lines: usize,
     truncated_by_bytes: bool,
     line_truncated: bool,
+    continue_at: Option<(usize, usize)>,
+}
+
+fn skip_line_chars(line: &str, skip: usize) -> &str {
+    if skip == 0 {
+        return line;
+    }
+    line.char_indices()
+        .nth(skip)
+        .map_or("", |(byte_index, _)| &line[byte_index..])
 }
 
 fn contract_read_window(
@@ -1262,17 +1326,18 @@ fn contract_read_window(
     selected_lines: usize,
     last_line_has_lf: bool,
     max_bytes: usize,
+    skip_chars: usize,
 ) -> ContractReadWindow {
     let mut window = ContractReadWindow {
         content: String::new(),
         shown_lines: 0,
         truncated_by_bytes: false,
         line_truncated: false,
+        continue_at: None,
     };
     if selected_lines == 0 {
         return window;
     }
-    let mut output_bytes = 0usize;
     for (idx, raw_line) in content.split('\n').take(selected_lines).enumerate() {
         let has_lf = idx + 1 < selected_lines || last_line_has_lf;
         let line = if has_lf {
@@ -1280,39 +1345,49 @@ fn contract_read_window(
         } else {
             raw_line
         };
-        let (text, truncated) = truncate_read_line(line);
+        let line = skip_line_chars(line, skip_chars);
+        let mut text = truncate_read_line(line);
+        let mut suffix = if text.len() < line.len() {
+            Cow::Owned(format!(
+                "... [line truncated at {READ_MAX_LINE_CHARS} chars]"
+            ))
+        } else {
+            Cow::Borrowed("")
+        };
         let line_no = first_line + idx;
-        let rendered = format!("{line_no}: {text}");
-        let bytes = rendered.len() + usize::from(window.shown_lines > 0);
-        if window.shown_lines > 0 && output_bytes.saturating_add(bytes) > max_bytes {
-            window.truncated_by_bytes = true;
-            break;
+        let prefix = format!("{line_no}: ");
+        let separator_bytes = usize::from(window.shown_lines > 0);
+        let bytes = separator_bytes + prefix.len() + text.len() + suffix.len();
+        if window.content.len().saturating_add(bytes) > max_bytes {
+            if window.shown_lines > 0 {
+                window.truncated_by_bytes = true;
+                break;
+            }
+            suffix = Cow::Borrowed("... [line truncated by byte budget]");
+            text = truncate_utf8_prefix(text, max_bytes - prefix.len() - suffix.len());
         }
-        output_bytes += bytes;
         if window.shown_lines > 0 {
             window.content.push('\n');
         }
-        window.content.push_str(&rendered);
+        window.content.push_str(&prefix);
+        window.content.push_str(text);
+        window.content.push_str(&suffix);
         window.shown_lines += 1;
-        window.line_truncated |= truncated;
+        if !suffix.is_empty() && window.continue_at.is_none() {
+            window.continue_at = Some((line_no, skip_chars + text.chars().count() + 1));
+        }
+        window.line_truncated |= !suffix.is_empty();
     }
     window
 }
 
-fn truncate_read_line(line: &str) -> (std::borrow::Cow<'_, str>, bool) {
+fn truncate_read_line(line: &str) -> &str {
     if line.len() <= READ_MAX_LINE_CHARS {
-        return (std::borrow::Cow::Borrowed(line), false);
+        return line;
     }
-    match line.char_indices().nth(READ_MAX_LINE_CHARS) {
-        Some((byte_index, _)) => (
-            std::borrow::Cow::Owned(format!(
-                "{}... [line truncated at {READ_MAX_LINE_CHARS} chars]",
-                &line[..byte_index]
-            )),
-            true,
-        ),
-        None => (std::borrow::Cow::Borrowed(line), false),
-    }
+    line.char_indices()
+        .nth(READ_MAX_LINE_CHARS)
+        .map_or(line, |(byte_index, _)| &line[..byte_index])
 }
 
 #[cfg(target_vendor = "apple")]
@@ -2272,7 +2347,7 @@ pub(super) fn open_verified_search_file(
 async fn load_verified_contract_read_bytes(
     plan: ReadOpenPlan,
     context: &ToolContext,
-) -> Result<Option<(Vec<u8>, PathBuf)>, ToolError> {
+) -> Result<Option<(Vec<u8>, PathBuf, String)>, ToolError> {
     check_file_operation_cancelled(context)?;
     let cancel = context.cancel_token.clone();
     let mut worker = tokio::task::spawn_blocking(move || {
@@ -2290,7 +2365,8 @@ async fn load_verified_contract_read_bytes(
             check_contract_file_size(CONTRACT_FILE_MAX_BYTES + 1)?;
         }
         let bytes = read_contract_source(&mut file, cancel.as_ref())?;
-        Ok(Some((bytes, fd_path)))
+        let hash = content_hash(&bytes);
+        Ok(Some((bytes, fd_path, hash)))
     });
     let result = if let Some(cancel) = context.cancel_token.as_ref() {
         tokio::select! {
@@ -2308,8 +2384,8 @@ async fn load_verified_contract_read_bytes(
 pub struct ReadFileTool;
 
 impl ReadFileTool {
-    /// Execute the lowercase `read` primitive without leaking the hidden
-    /// Codewhale hash/snapshot protocol into its small-contract-shaped model contract.
+    /// Execute the lowercase `read` primitive. The whole-file `content_hash`
+    /// rides in result metadata, outside the small-contract-shaped text.
     pub(super) async fn execute_contract_read(
         input: Value,
         context: &ToolContext,
@@ -2327,21 +2403,37 @@ impl ReadFileTool {
         context: &ToolContext,
         pdf_command: super::pdf::PdfTextCommand<'_>,
     ) -> Result<RichToolResult, ToolError> {
-        reject_primitive_unknown(&input, "read", &["path", "offset", "limit", "pages"])?;
+        reject_primitive_unknown(
+            &input,
+            "read",
+            &["path", "offset", "limit", "pages", "max_bytes", "column"],
+        )?;
         let path_str = required_str(&input, "path")?;
         let offset = contract_nonnegative_int(&input, "offset")?;
         let limit = contract_nonnegative_int(&input, "limit")?;
+        let skip_chars = contract_nonnegative_int(&input, "column")?
+            .unwrap_or(1)
+            .saturating_sub(1);
         let pages = optional_str(&input, "pages")?;
         if limit.is_some_and(|limit| limit > READ_LIMIT_LINES) {
             return Err(ToolError::execution_failed(format!(
                 "limit must be less than or equal to {READ_LIMIT_LINES}"
             )));
         }
-        let max_bytes = effective_read_max_bytes();
+        let operator_max_bytes = effective_read_max_bytes();
+        let requested_bytes = optional_u64(&input, "max_bytes", operator_max_bytes as u64)?;
+        if !(READ_MIN_REQUEST_BYTES as u64..=READ_RESULT_ABSOLUTE_MAX_BYTES as u64)
+            .contains(&requested_bytes)
+        {
+            return Err(ToolError::invalid_input(format!(
+                "max_bytes must be between {READ_MIN_REQUEST_BYTES} and {READ_RESULT_ABSOLUTE_MAX_BYTES}"
+            )));
+        }
+        let max_bytes = (requested_bytes as usize).min(operator_max_bytes);
         let plan = resolve_read_open_plan(context, path_str, "read", true, true).await?;
         let planned_path = plan.file_path.clone();
         check_file_operation_cancelled(context)?;
-        let (bytes, file_path) = load_verified_contract_read_bytes(plan, context)
+        let (bytes, file_path, hash) = load_verified_contract_read_bytes(plan, context)
             .await?
             .ok_or_else(|| {
                 ToolError::execution_failed(format!(
@@ -2374,7 +2466,8 @@ impl ReadFileTool {
             context.note_file_read(&file_path);
             return Ok(RichToolResult::with_content_blocks(
                 ToolResult::success(prepared.note).with_metadata(json!({
-                    "evidence_routing": "inline"
+                    "evidence_routing": "inline",
+                    "content_hash": hash
                 })),
                 prepared.block.into_iter().collect(),
             ));
@@ -2435,7 +2528,8 @@ impl ReadFileTool {
                     "read_budget_bytes": max_bytes,
                     "size": size_bytes,
                     "truncated": false,
-                    "line_count": 0
+                    "line_count": 0,
+                    "content_hash": hash
                 })),
             ));
         }
@@ -2473,6 +2567,7 @@ impl ReadFileTool {
             selected_lines,
             last_line_has_lf,
             max_bytes,
+            skip_chars,
         );
         // Truncated means the file holds more than this response shows: the
         // byte cap stopped the window, a line was char-truncated, or the
@@ -2495,25 +2590,29 @@ impl ReadFileTool {
             format!("{header}\n{}", window.content)
         };
 
-        // Continuation speaks only in lines: the next offset is the whole
-        // instruction.
+        let column_hint = window.continue_at.map_or(String::new(), |(line, column)| {
+            format!(" Line {line} continues at offset={line} limit=1 column={column}.")
+        });
         if window.truncated_by_bytes {
             let last_display = first_display + window.shown_lines.saturating_sub(1);
             output.push_str(&format!(
-                "\n\n[Showing lines {first_display}-{last_display} of {line_count}; output cap reached. Continue with offset={}.]",
+                "\n\n[Showing lines {first_display}-{last_display} of {line_count}; output cap reached.{column_hint} Continue with offset={}.]",
                 last_display + 1
             ));
         } else if start + selected_lines < line_count && selected_lines > 0 {
             let last_display = start + selected_lines;
             output.push_str(&format!(
-                "\n\n[Showing lines {first_display}-{last_display} of {line_count}. Continue with offset={}.]",
+                "\n\n[Showing lines {first_display}-{last_display} of {line_count}.{column_hint} Continue with offset={}.]",
                 last_display + 1
+            ));
+        } else if let Some((line, column)) = window.continue_at {
+            output.push_str(&format!(
+                "\n\n[Line {line} is truncated. Continue with offset={line} limit=1 column={column}.]"
             ));
         }
 
-        // This internal observation keeps hidden legacy edit replay working,
-        // but no hash or read-before-edit ceremony reaches the lowercase
-        // schema or result.
+        // This internal observation keeps hidden legacy edit replay working;
+        // the snapshot hash stays in metadata, not the lowercase text.
         context.note_file_read(&file_path);
         let mut metadata = json!({
                 "evidence_routing": "inline",
@@ -2536,7 +2635,8 @@ impl ReadFileTool {
                 // holds more than this response shows.
                 "size": size_bytes,
                 "truncated": truncated,
-                "line_count": line_count
+                "line_count": line_count,
+                "content_hash": hash
         });
         if window.shown_lines != 0
             && let Some(skill) = super::skill::implicit_skill_read(&file_path, context).await
@@ -3131,16 +3231,22 @@ async fn read_pdf_bytes_with_command(
 pub struct WriteFileTool;
 
 impl WriteFileTool {
-    /// Execute the small-contract-shaped lowercase writer. Compatibility-only hash
-    /// arguments remain on the hidden `write_file` path.
+    /// Execute the small-contract-shaped lowercase writer, with optional
+    /// `expected_hash` and `dry_run`.
     pub(super) async fn execute_contract_write(
         input: Value,
         context: &ToolContext,
     ) -> Result<ToolResult, ToolError> {
-        reject_primitive_unknown(&input, "write", &["path", "content", "line_ending"])?;
+        reject_primitive_unknown(
+            &input,
+            "write",
+            &["path", "content", "line_ending", "expected_hash", "dry_run"],
+        )?;
         let line_ending = requested_line_ending(&input)?;
         let path_str = required_str(&input, "path")?;
         let file_content = required_str(&input, "content")?;
+        let expected_hash = optional_str(&input, "expected_hash")?;
+        let dry_run = optional_bool(&input, "dry_run", false)?;
         check_contract_file_size(file_content.len())?;
         let confined_target = if write_uses_confined_io(context) {
             Some(resolve_confined_target_async(context, path_str, false).await?)
@@ -3155,14 +3261,23 @@ impl WriteFileTool {
                         "write cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection",
                     ));
                 }
+                if expected_hash.is_some() {
+                    enforce_read_denylist(Path::new(path_str), "write")?;
+                    enforce_read_denylist_with_display(&path, Path::new(path_str), "write")?;
+                }
                 (path, None)
             }
             None => {
-                let plan = resolve_write_preread_plan(context, path_str, "write").await?;
+                let plan = if expected_hash.is_some() {
+                    resolve_read_open_plan(context, path_str, "write", false, false).await?
+                } else {
+                    resolve_write_preread_plan(context, path_str, "write").await?
+                };
                 let path = plan.file_path.clone();
                 (path, Some(plan))
             }
         };
+        let recheck_plan = expected_hash.and_then(|_| non_strict_plan.clone());
         let mutation_guard = acquire_file_mutation(&file_path, context).await?;
         check_file_operation_cancelled(context)?;
 
@@ -3192,7 +3307,9 @@ impl WriteFileTool {
             ),
         };
         let existed_before = prior.is_some();
-        if existed_before {
+        if let Some(expected) = expected_hash {
+            verify_expected_snapshot(expected, prior.as_deref(), "write", path_str)?;
+        } else if existed_before {
             context.require_fresh_read_before_write(&file_path, path_str)?;
         }
         let prior_bytes = prior.unwrap_or_default();
@@ -3219,6 +3336,45 @@ impl WriteFileTool {
         }
         check_contract_file_size(written.len())?;
         check_file_operation_cancelled(context)?;
+        if dry_run {
+            drop(mutation_guard);
+            return Ok(contract_dry_run_result(
+                path_str,
+                existed_before.then_some(prior_bytes.as_slice()),
+                prior_contents.as_ref(),
+                &written,
+                written.as_bytes(),
+                "write",
+            ));
+        }
+        if let Some(expected) = expected_hash {
+            let current = match confined_target.as_ref() {
+                Some((workspace_canonical, relative)) => match load_confined_prior_file(
+                    workspace_canonical,
+                    relative,
+                    &file_path,
+                    "write",
+                    path_str,
+                    Some(CONTRACT_FILE_MAX_BYTES),
+                    context,
+                )
+                .await?
+                {
+                    ConfinedPrior::Missing => None,
+                    ConfinedPrior::Existing { bytes, .. } => Some(bytes),
+                },
+                None => {
+                    load_contract_source(
+                        recheck_plan.expect("expected_hash recheck plan"),
+                        false,
+                        context,
+                    )
+                    .await?
+                }
+            };
+            verify_expected_snapshot(expected, current.as_deref(), "write", path_str)?;
+            check_file_operation_cancelled(context)?;
+        }
         if let Some((workspace_canonical, relative)) = confined_target.as_ref() {
             commit_confined_write(
                 workspace_canonical,
@@ -3868,11 +4024,11 @@ fn contract_edit_not_found(
 ) -> ToolError {
     let header = if total == 1 {
         format!(
-            "Could not find the exact text in {path}. The old text must match exactly including all whitespace and newlines."
+            "Could not find the text in {path}. The old text must match the file exactly; only NFKC Unicode folding, punctuation and Unicode-space mapping, line endings, and per-line trailing whitespace are normalized automatically."
         )
     } else {
         format!(
-            "Could not find edits[{index}] in {path}. The oldText must match exactly including all whitespace and newlines."
+            "Could not find edits[{index}] in {path}. The oldText must match the file exactly; only NFKC Unicode folding, punctuation and Unicode-space mapping, line endings, and per-line trailing whitespace are normalized automatically."
         )
     };
     let display_base: Cow<'_, str> = if has_raw_bytes {
@@ -4437,10 +4593,17 @@ impl EditFileTool {
         context: &ToolContext,
     ) -> Result<ToolResult, ToolError> {
         let input = prepare_contract_edit_input(input)?;
-        reject_primitive_unknown(&input, "edit", &["path", "edits"])?;
+        reject_primitive_unknown(
+            &input,
+            "edit",
+            &["path", "edits", "expected_hash", "dry_run"],
+        )?;
         let path_str = required_str(&input, "path")?;
+        let expected_hash = optional_str(&input, "expected_hash")?;
+        let dry_run = optional_bool(&input, "dry_run", false)?;
         let edits = parse_contract_edits(&input)?;
         let read_plan = resolve_read_open_plan(context, path_str, "edit", false, false).await?;
+        let recheck_plan = expected_hash.map(|_| read_plan.clone());
         let file_path = read_plan.file_path.clone();
         let mutation_guard = acquire_file_mutation(&file_path, context).await?;
         check_file_operation_cancelled(context)?;
@@ -4452,6 +4615,7 @@ impl EditFileTool {
                     "Could not edit file {path_str}: file not found"
                 ))
             })?;
+        verify_expected_hash(expected_hash, &raw_bytes, "edit", path_str)?;
         check_file_operation_cancelled(context)?;
         // Bytes that are not UTF-8 ride through the edit as placeholders and
         // are written back unchanged (B6), instead of becoming U+FFFD.
@@ -4489,6 +4653,22 @@ impl EditFileTool {
         };
         check_contract_file_size(bytes.len())?;
         check_file_operation_cancelled(context)?;
+        if dry_run {
+            drop(mutation_guard);
+            return Ok(contract_dry_run_result(
+                path_str,
+                Some(raw_bytes.as_slice()),
+                &raw,
+                &final_content,
+                &bytes,
+                "edit",
+            ));
+        }
+        if let (Some(expected), Some(plan)) = (expected_hash, recheck_plan) {
+            let current = load_contract_source(plan, false, context).await?;
+            verify_expected_snapshot(expected, current.as_deref(), "edit", path_str)?;
+            check_file_operation_cancelled(context)?;
+        }
         // The mutation worker owns completion after atomic replacement starts.
         run_blocking_write_atomic(&file_path, bytes.clone()).await?;
         context.note_file_read(&file_path);
@@ -4519,7 +4699,7 @@ impl ToolSpec for EditFileTool {
     }
 
     fn description(&self) -> &'static str {
-        "Replace text in a single file via exact search/replace after the file has been read with `read` in this session. It makes one unambiguous in-place edit, the counterpart of `sed -i` in `bash`. `search` must match exactly one location by default; when no exact match is found the tool retries with leading-whitespace-tolerant fuzzy matching automatically. Returns a compact unified diff, not the full file. Pass `expected_hash` (the `content_hash` from that `read`) to have the edit refused, with the file untouched, if it changed in between. `apply_patch` handles structural, multi-block, or cross-file changes, and `write` replaces a whole file."
+        "Open the file with `read` in this session before exact search/replace. By default `search` must match once. Misses trigger leading-whitespace-tolerant fuzzy matching and punctuation/line-ending normalization fallbacks. Set `expected_hash` to the prior `content_hash` to reject stale edits. Returns a compact unified diff. `apply_patch` handles structural or multi-file edits. Use `write` for whole files."
     }
 
     fn input_schema(&self) -> Value {
@@ -5368,7 +5548,7 @@ impl ToolSpec for ListDirTool {
     }
 
     fn description(&self) -> &'static str {
-        "List entries in a workspace directory, bounded and sandbox-aware."
+        "List a workspace directory. Over 500 entries, returns an object with `entries`, `listed_entries`, `total_entries` and `truncated`."
     }
 
     fn input_schema(&self) -> Value {

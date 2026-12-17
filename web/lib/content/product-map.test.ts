@@ -36,9 +36,9 @@ const desktopRelease: DesktopReleaseFact = {
 const states = (rows: ReturnType<typeof productMap>) => Object.fromEntries(rows.map((row) => [row.id, row.state]));
 
 describe("the labelled product map", () => {
-  it("lists the six parts in order with today's states, and drops the desktop sentence written before its release", () => {
+  it("lists the six parts in order with today's states, and every sentence holds for its state", () => {
     const rows = productMap({ capabilities: released, features: FEATURES });
-    expect(rows.map((row) => row.id)).toEqual([...PRODUCT_MAP_IDS]);
+    expect(rows.map((row) => row.id)).toEqual(["desktop", "terminal", "localBrowser", "manyAgents", "cloud", "oneSession"]);
     expect(states(rows)).toEqual({
       terminal: "released",
       localBrowser: "released",
@@ -47,19 +47,32 @@ describe("the labelled product map", () => {
       cloud: "inviteOnly",
       oneSession: "beingBuilt",
     });
-    expect(rows.filter((row) => !row.sentenceHolds).map((row) => row.id)).toEqual(["desktop"]);
+    expect(rows.filter((row) => !row.sentenceHolds).map((row) => row.id)).toEqual([]);
   });
 
   it("turns only the desktop row to released when a desktop release object is valid", () => {
-    const before = productMap({ capabilities: released, features: FEATURES });
+    const before = productMap({ capabilities: released, features: FEATURES, surface: { desktopRelease: null } });
     const after = productMap({ capabilities: released, features: FEATURES, surface: { desktopRelease } });
+    expect(states(before).desktop).toBe("developing");
     expect(states(after)).toEqual({ ...states(before), desktop: "released" });
-    expect(after.find((row) => row.id === "desktop")!.sentenceHolds).toBe(false);
+    expect(before.find((row) => row.id === "desktop")!.sentenceHolds).toBe(false);
+    expect(after.find((row) => row.id === "desktop")!.sentenceHolds).toBe(true);
   });
 
-  it("keeps the desktop row in development for an invalid release object", () => {
+  it("leads with the desktop app only while a desktop release is valid, and otherwise keeps the terminal-first order", () => {
+    const order = (release: DesktopReleaseFact | null) =>
+      productMap({ capabilities: released, features: FEATURES, surface: { desktopRelease: release } }).map((row) => row.id);
+    expect(order(desktopRelease)).toEqual(["desktop", "terminal", "localBrowser", "manyAgents", "cloud", "oneSession"]);
+    const terminalFirst = ["terminal", "localBrowser", "manyAgents", "desktop", "cloud", "oneSession"];
+    expect(order(null)).toEqual(terminalFirst);
+    expect(order({ ...desktopRelease, assets: [] })).toEqual(terminalFirst);
+  });
+
+  it("keeps the desktop row in development for an invalid release object, without the download sentence", () => {
     const invalid = { ...desktopRelease, assets: [] };
-    expect(states(productMap({ capabilities: released, features: FEATURES, surface: { desktopRelease: invalid } })).desktop).toBe("developing");
+    const desktop = productMap({ capabilities: released, features: FEATURES, surface: { desktopRelease: invalid } }).find((row) => row.id === "desktop")!;
+    expect(desktop.state).toBe("developing");
+    expect(desktop.sentenceHolds).toBe(false);
   });
 
   it("reads many agents as released only when sub-agents, Fleets and workflows are all in the published release", () => {

@@ -33,7 +33,7 @@ codewhale auth status --provider deepseek     # which key is in use`,
           rows: [
             ["`codewhale: command not found`", "当前终端的 PATH 中没有 `~/.local/bin`。把 `export PATH=\"$HOME/.local/bin:$PATH\"` 加入 shell 配置文件，然后打开一个新终端。"],
             ["`npm error code EACCES`", "你的 Node 由系统管理。不要用 sudo：用 `npm config set prefix \"$HOME/.npm-global\"` 让 npm 安装到你自己的目录，把其中的 `bin` 加入 PATH，再重新安装。"],
-            ["`refusing to replace existing ~/.local/bin/codewhale`", "那里已经装了另一个版本。运行 `codewhale update`，或者先删除旧的二进制文件。"],
+            ["`is not a Codewhale release file this installer can upgrade`", "该路径上的文件是符号链接、属于其他用户，或是另一个程序；安装器没有改动它。请用 `CODEWHALE_INSTALL_DIR` 安装到一个新文件夹。"],
             ["`checksum mismatch`", "下载的文件损坏或被篡改，因此没有安装任何东西。请重试；如果一再出现，不要使用镜像源。"],
             ["`Not updated: use the command above.`", "你是通过 npm、Cargo 或 Homebrew 安装的。请运行这一行上方打印的命令，例如 `npm install -g codewhale`。`codewhale uninstall` 也以同样的方式结束：`Not removed: use the command above.`。0.10.5 之前的版本打印的是 `The package-managed executable was not changed.`。"],
           ],
@@ -111,7 +111,7 @@ docker run --rm -it \\
   -e DEEPSEEK_API_KEY="$DEEPSEEK_API_KEY" \\
   -v codewhale-home:/home/codewhale/.codewhale \\
   -v "$PWD:/workspace" -w /workspace \\
-  ghcr.io/hmbown/codewhale:latest`,
+  ghcr.io/codewhale-hq/codewhale:latest`,
           lang: "终端",
         },
         {

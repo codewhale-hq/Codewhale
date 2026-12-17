@@ -1,4 +1,5 @@
 import { OUTBOUND_TIMEOUT_MS } from "./bounded-body";
+import { withPublicFallback } from "./github-auth";
 import snapshot from "../data/repo-stats-snapshot.json";
 import type { RepoStats } from "./types";
 
@@ -11,14 +12,19 @@ function isProductionBuild(): boolean {
   return process.env.NEXT_PHASE === "phase-production-build";
 }
 
-function headers(token?: string): HeadersInit {
-  const h: Record<string, string> = {
-    Accept: "application/vnd.github+json",
-    "X-GitHub-Api-Version": "2022-11-28",
-    "User-Agent": "codewhale-web",
-  };
-  if (token) h.Authorization = `Bearer ${token}`;
-  return h;
+function read(url: string, token: string | undefined, revalidate: number): Promise<Response> {
+  return withPublicFallback(token, (auth) =>
+    fetch(url, {
+      headers: {
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "codewhale-web",
+        ...auth,
+      },
+      signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
+      next: { revalidate },
+    }),
+  );
 }
 
 const UNKNOWN_STATS: RepoStats = {
@@ -57,12 +63,9 @@ export async function fetchRepoStats(token?: string): Promise<RepoStats> {
 
   try {
     const [repoRes, contribRes, releaseRes] = await Promise.all([
-      fetch(`${GH}/repos/${REPO}`, { headers: headers(token), signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS), next: { revalidate: 1800 } }),
-      fetch(`${GH}/repos/${REPO}/contributors?per_page=1&anon=true`, {
-        headers: headers(token), signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
-        next: { revalidate: 3600 },
-      }),
-      fetch(`${GH}/repos/${REPO}/releases/latest`, { headers: headers(token), signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS), next: { revalidate: 3600 } }),
+      read(`${GH}/repos/${REPO}`, token, 1800),
+      read(`${GH}/repos/${REPO}/contributors?per_page=1&anon=true`, token, 3600),
+      read(`${GH}/repos/${REPO}/releases/latest`, token, 3600),
     ]);
 
     const repo = repoRes.ok ? await repoRes.json().catch(() => null) : null;
@@ -71,10 +74,7 @@ export async function fetchRepoStats(token?: string): Promise<RepoStats> {
     const repoOpenCount = numberField(repo, "open_issues_count");
     const contributors = contribRes.ok ? (lastPageFromLink(contribRes.headers.get("link")) ?? null) : null;
 
-    const prRes = await fetch(
-      `${GH}/search/issues?q=${encodeURIComponent(`repo:${REPO} is:pr is:open`)}&per_page=1`,
-      { headers: headers(token), signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS), next: { revalidate: 1800 } }
-    );
+    const prRes = await read(`${GH}/search/issues?q=${encodeURIComponent(`repo:${REPO} is:pr is:open`)}&per_page=1`, token, 1800);
     const prJson = prRes.ok ? ((await prRes.json().catch(() => null)) as { total_count?: unknown } | null) : null;
     const openPulls = count(prJson?.total_count);
     const openIssues = repoOpenCount !== null && openPulls !== null ? Math.max(0, repoOpenCount - openPulls) : null;
@@ -150,9 +150,10 @@ export interface OpenIssue {
 
 export async function fetchLabelled(label: string, token?: string, limit = 6): Promise<OpenIssue[]> {
   if (isProductionBuild()) return [];
-  const res = await fetch(
+  const res = await read(
     `${GH}/repos/${REPO}/issues?state=open&labels=${encodeURIComponent(label)}&per_page=${limit}&sort=updated&direction=desc`,
-    { headers: headers(token), signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS), next: { revalidate: 1800 } },
+    token,
+    1800,
   );
   const rows = await responseArray<RawIssue>(res);
   return rows

@@ -1,3 +1,5 @@
+use codewhale_protocol::request::ToolCallKey;
+
 use super::*;
 
 pub(super) fn wall_deadline(runtime: &SubAgentRuntime) -> Option<Instant> {
@@ -36,9 +38,7 @@ pub(super) fn repair_stopped_tool_calls(messages: &mut Vec<Message>, cause: &str
                 matches!(call, ContentBlock::ToolUse { .. }) && call.tool_call_key() == key
             });
         if is_final_call && let ContentBlock::ToolResult { content, .. } = block {
-            *content = format!(
-                "Tool call not executed: task execution stopped at its budget boundary. Terminal status: budget_exhausted. {cause}"
-            );
+            *content = format!("{BUDGET_REPAIR_PREFIX} Terminal status: budget_exhausted. {cause}");
         }
     }
 }
@@ -88,103 +88,253 @@ pub(super) async fn write_digest_artifact(
     }
 }
 
-pub(super) fn preview_partial_text(text: &str) -> String {
-    const MAX_TEXT_CHARS: usize = 4_000;
-    let total = text.chars().count();
-    if total <= MAX_TEXT_CHARS {
-        return text.to_string();
+const MAX_PARTIAL_CHARS: usize = 4_000;
+
+fn append_worker_report(digest: &mut String, report: &str) {
+    if !digest.is_empty() {
+        digest.push_str("\n\n");
     }
-    let preview: String = text.chars().take(MAX_TEXT_CHARS).collect();
-    format!(
-        "[Partial output truncated: {MAX_TEXT_CHARS} of {total} characters shown. To inspect the retained transcript, request agent status with detail and read its transcript_handle.]\n{preview}"
-    )
+    digest.push_str("Worker report (unverified):\n");
+    let remaining = MAX_PARTIAL_CHARS.saturating_sub(digest.chars().count());
+    let total = report.chars().count();
+    if total <= remaining {
+        digest.push_str(report);
+        return;
+    }
+    let notice = |shown| {
+        format!(
+            "[Partial output truncated: {shown} of {total} characters shown. To inspect the retained transcript, request agent status with detail and read its transcript_handle.]\n"
+        )
+    };
+    let shown = remaining.saturating_sub(notice(remaining).chars().count());
+    digest.push_str(&notice(shown));
+    digest.extend(report.chars().take(shown));
 }
 
-/// Everything is bounded; the parent gets evidence, never a report.
-pub fn fallback_partial_text(messages: &[Message]) -> String {
-    const MAX_TOOL_ENTRIES: usize = 12;
-    const MAX_THINKING_BYTES: usize = 1_500;
+fn own_history_start(messages: &[Message], fork_context: bool) -> Option<usize> {
+    if !fork_context {
+        return Some(0);
+    }
+    messages
+        .iter()
+        .rposition(|message| {
+            message.role == Role::System
+                && message.content.iter().any(|block| {
+                    matches!(block, ContentBlock::Text { text, .. }
+                        if text.starts_with(SUBAGENT_CONTEXT_OPEN))
+                })
+        })
+        .map(|index| index + 1)
+}
 
-    if let Some(text) = messages
+pub(crate) fn latest_worker_text(messages: &[Message], fork_context: bool) -> Option<String> {
+    let own_start = own_history_start(messages, fork_context)?;
+    messages[own_start..]
         .iter()
         .rev()
-        .filter(|message| message.role == Role::Assistant)
-        .flat_map(|message| message.content.iter().rev())
-        .find_map(|block| match block {
-            ContentBlock::Text { text, .. } if !text.trim().is_empty() => Some(text),
-            _ => None,
-        })
-    {
-        return preview_partial_text(text);
-    }
-    let mut tools = Vec::new();
-    let mut extra_tools = 0usize;
-    let mut thinking = None;
-    for message in messages.iter().rev() {
-        if message.role != Role::Assistant {
-            continue;
-        }
-        for block in message.content.iter().rev() {
-            match block {
-                ContentBlock::ToolUse { name, input, .. } => {
-                    if tools.len() < MAX_TOOL_ENTRIES {
-                        tools.push(format!("{name} {}", tool_target_preview(input)));
-                    } else {
-                        extra_tools += 1;
+        .filter(|message| message.role.is_assistant_like())
+        .find_map(|message| {
+            let text = message
+                .content
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::Text { text, .. } if !text.trim().is_empty() => {
+                        Some(text.as_str())
                     }
-                }
-                ContentBlock::Thinking { thinking: text, .. }
-                    if thinking.is_none() && !text.trim().is_empty() =>
-                {
-                    thinking = Some(text);
-                }
-                _ => {}
-            }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            (!text.is_empty()).then_some(text)
+        })
+}
+
+pub(super) fn partial_text(
+    messages: &[Message],
+    agent_id: &str,
+    fork_context: bool,
+    report: Option<&str>,
+    redact: impl Fn(&str) -> String,
+) -> String {
+    let own_start = own_history_start(messages, fork_context);
+    let mut digest = tool_activity(messages, agent_id, own_start, &redact);
+    let report = report
+        .filter(|text| !text.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| latest_worker_text(messages, fork_context));
+    if let Some(report) = report {
+        append_worker_report(&mut digest, &redact(&report));
+    } else {
+        if !digest.is_empty() {
+            digest.push_str("\n\n");
         }
-    }
-    if tools.is_empty() && thinking.is_none() {
-        return "No assistant text was recorded; inspect the checkpoint for completed tool work."
-            .to_string();
-    }
-    let mut digest =
-        String::from("No assistant text was recorded. Work recorded before the budget death:");
-    if !tools.is_empty() {
-        digest.push_str("\nTool calls (newest first):");
-        for entry in &tools {
-            digest.push_str(&format!("\n- {entry}"));
+        if own_start.is_some() {
+            digest.push_str("No assistant text was recorded.");
+        } else {
+            digest.push_str("No attributable worker report was retained.");
         }
-        if extra_tools > 0 {
-            digest.push_str(&format!("\n- ...and {extra_tools} more"));
-        }
-    }
-    if let Some(text) = thinking {
-        digest.push_str("\nLatest reasoning (unverified, may be incomplete):\n");
-        digest.push_str(&lifecycle::text_preview(text, MAX_THINKING_BYTES));
+        digest.push_str(" Inspect the retained transcript for details.");
     }
     digest
 }
 
-/// One-line target for a recorded tool call: the well-known path/commandish
-/// key when present, else a truncated rendering of the whole input.
-fn tool_target_preview(input: &serde_json::Value) -> String {
-    const KEYS: [&str; 7] = [
-        "path",
-        "file",
-        "file_path",
-        "command",
-        "pattern",
-        "query",
-        "url",
-    ];
-    for key in KEYS {
-        if let Some(hit) = input.get(key).and_then(serde_json::Value::as_str)
-            && !hit.trim().is_empty()
-        {
-            return lifecycle::text_preview(hit, 120);
+fn tool_activity(
+    messages: &[Message],
+    agent_id: &str,
+    own_start: Option<usize>,
+    redact: &impl Fn(&str) -> String,
+) -> String {
+    const MAX_TOOL_ENTRIES: usize = 12;
+    const MAX_ACTIVITY_MESSAGES: usize = 256;
+    let recent_start = messages.len().saturating_sub(MAX_ACTIVITY_MESSAGES);
+    let activity_start = own_start.unwrap_or(0).max(recent_start);
+    let recent = &messages[activity_start..];
+    let owner_prefix = format!("agent:{agent_id}:approval:");
+    let mut calls = HashMap::new();
+    for message in recent
+        .iter()
+        .filter(|message| message.role.is_assistant_like())
+    {
+        for block in &message.content {
+            if matches!(block, ContentBlock::ToolUse { .. })
+                && let Some(key) = block.tool_call_key()
+            {
+                *calls.entry(key).or_insert(0usize) += 1;
+            }
         }
     }
-    if let Some(hit) = input.as_str() {
-        return lifecycle::text_preview(hit, 120);
+
+    let mut digest = String::new();
+    let mut segment_end = recent.len();
+    let mut count = 0;
+    for (i, message) in recent.iter().enumerate().rev() {
+        if !message.role.is_assistant_like() {
+            continue;
+        }
+        let results = &recent[i + 1..segment_end];
+        segment_end = i;
+        for block in message.content.iter().rev() {
+            let ContentBlock::ToolUse {
+                id, name, input, ..
+            } = block
+            else {
+                continue;
+            };
+            let key = block.tool_call_key().expect("tool call key");
+            let attributable = match key {
+                ToolCallKey::Execution(id) => id
+                    .strip_prefix(&owner_prefix)
+                    .is_some_and(|suffix| Uuid::parse_str(suffix).is_ok()),
+                ToolCallKey::LegacyProvider(id) => own_start.is_some() && !id.trim().is_empty(),
+            };
+            if !attributable {
+                continue;
+            }
+            count += 1;
+            if count > MAX_TOOL_ENTRIES {
+                continue;
+            }
+            if digest.is_empty() {
+                digest.push_str("Recorded tool activity (newest first):");
+            }
+            let (label, target) = tool_label_and_target(name, input);
+            let status = retained_result_status(results, key, id, calls[&key]);
+            digest.push_str("\n- ");
+            digest.push_str(label);
+            if let Some(target) = target {
+                digest.push(' ');
+                digest.push_str(&lifecycle::text_preview(&redact(target), 120));
+            }
+            digest.push_str(" — ");
+            digest.push_str(status);
+        }
     }
-    lifecycle::text_preview(&input.to_string(), 120)
+    if count > MAX_TOOL_ENTRIES {
+        digest.push_str(&format!("\n- ...and {} more", count - MAX_TOOL_ENTRIES));
+    }
+    if !digest.is_empty() && recent_start > own_start.unwrap_or(0) {
+        digest.push_str("\nEarlier history is outside this preview.");
+    }
+    digest
+}
+
+fn retained_result_status(
+    results: &[Message],
+    key: ToolCallKey<'_>,
+    provider_id: &str,
+    call_count: usize,
+) -> &'static str {
+    let mut matching = results
+        .iter()
+        .filter(|message| message.role == Role::User)
+        .flat_map(|message| &message.content)
+        .filter(|block| {
+            matches!(block, ContentBlock::ToolResult { .. }) && block.tool_call_key() == Some(key)
+        });
+    let result = matching.next();
+    if call_count != 1 || matching.next().is_some() {
+        return "ambiguous transcript record";
+    }
+    match result {
+        Some(ContentBlock::ToolResult {
+            tool_use_id,
+            content,
+            is_error,
+            ..
+        }) if tool_use_id == provider_id && !is_synthetic_result(content) => {
+            if *is_error == Some(true) {
+                "error result retained"
+            } else {
+                "result retained"
+            }
+        }
+        _ => "no result evidence",
+    }
+}
+
+const BUDGET_REPAIR_PREFIX: &str =
+    "Tool call not executed: task execution stopped at its budget boundary.";
+
+fn is_synthetic_result(content: &str) -> bool {
+    use codewhale_runtime::tool_history_repair::CRASH_REPAIR_CONTENT;
+
+    content == CRASH_REPAIR_CONTENT
+        || [
+            BUDGET_REPAIR_PREFIX,
+            "Tool not executed:",
+            "Skipped: user steered turn before this tool ran.",
+            "Interrupted: the user steered the turn after this tool had started,",
+            "Tool execution was interrupted before a result was received.",
+        ]
+        .iter()
+        .any(|prefix| content.starts_with(prefix))
+}
+
+fn tool_label_and_target<'a>(
+    name: &str,
+    input: &'a serde_json::Value,
+) -> (&'static str, Option<&'a str>) {
+    let label = match codewhale_execpolicy::canonical_action::canonical_action_alias(name, input) {
+        "read_file" | "Read" => "Read",
+        "list_files" | "Glob" => "List files",
+        "grep_files" | "Grep" => "Search files",
+        "exec_shell" | "Bash" => return ("Shell", None),
+        "write_file" | "Write" => return ("Write", None),
+        "edit_file" | "Edit" => return ("Edit", None),
+        _ => return ("Tool call", None),
+    };
+    let target = input
+        .get("path")
+        .and_then(serde_json::Value::as_str)
+        .map(|path| path.strip_prefix("./").unwrap_or(path))
+        .filter(|path| {
+            path.len() <= 4_096
+                && path
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-/".contains(&byte))
+                && path
+                    .split('/')
+                    .all(|part| !part.is_empty() && !part.starts_with('.'))
+        });
+    (label, target)
 }

@@ -221,7 +221,6 @@ describe("public surface contracts", () => {
     // Pinned to FACTS.version, not a literal: these assertions used to carry
     // the version number by hand, so every release bump broke them and the
     // failure looked like a copy defect rather than a stale test.
-    expect(install).toContain(`v${FACTS.version} source candidate`);
     expect(install).toContain("unpublished source candidate");
     const androidRow = install.split("\n").find((line) => line.startsWith("| Android / Termux |"));
     expect(androidRow).toContain("arm64 (aarch64)");
@@ -399,7 +398,9 @@ done
     const app = text("crates/tui/src/tui/app.rs");
     const init = text("crates/tui/src/tui/app/init.rs");
 
-    expect(matrix.control.scope).toContain(`${FACTS.version} source candidate`);
+    expect([`${FACTS.version} source candidate`, `${FACTS.version} published release`].some(
+      (scope) => matrix.control.scope.includes(scope),
+    )).toBe(true);
     expect(matrix.control.modes).toEqual(["Plan", "Work"]);
     expect(appModes).toMatch(/pub enum AppMode\s*\{\s*Agent,\s*Plan,\s*\}/);
     expect(matrix.control.permissionPostures).toEqual(["Ask", "Accept Edits", "Auto-Review", "Full Access"]);
@@ -441,7 +442,7 @@ done
     expect(nativeNames.length).toBeGreaterThan(0);
     expect(matrix.toolSurface.defaultActive).toEqual(nativeNames);
     expect(matrix.toolSurface.schemas).toEqual({
-      read: ["path", "offset?", "limit?"],
+      read: ["path", "offset?", "limit?", "max_bytes?", "pages?"],
       write: ["path", "content"],
       edit: ["path", "edits"],
       bash: ["command", "timeout?"],
@@ -596,7 +597,7 @@ done
     expect(readmeImage).toEqual(websiteImage);
     expect(statSync(new URL(matrix.screenshot.readme, root)).size).toBeLessThan(500_000);
     expect(matrix.screenshot.terminal).toContain("real PTY capture");
-    expect(matrix.screenshot.capture).toMatch(/published.*release|development build/);
+    expect(matrix.screenshot.capture).toMatch(/published.*release/);
     expect(matrix.screenshot.model).toBe(TERMINAL_SCREENSHOT.model);
     expect(matrix.screenshot.sourceCommit).toBe(TERMINAL_SCREENSHOT.sourceCommit);
     const provenance = JSON.parse(text("web/lib/terminal-captures/released/provenance.json"));

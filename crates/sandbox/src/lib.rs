@@ -1610,7 +1610,7 @@ mod tests {
         let spec = CommandSpec::shell(cmd, PathBuf::from("/tmp"), Duration::from_secs(30));
 
         let dispatcher = crate::shell_dispatcher::global_dispatcher();
-        assert_eq!(spec.program, dispatcher.kind().binary());
+        assert!(std::path::Path::new(&spec.program).ends_with(dispatcher.kind().binary()));
         // The quoted message survives in exactly ONE argv slot, regardless of
         // which shell-specific wrapping (encoding prefix, exit-code capture)
         // the dispatcher added around it. This single-line ASCII command never

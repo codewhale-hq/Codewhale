@@ -81,6 +81,7 @@ export const chrome: ChromeDict = {
   stateInSource: "소스에 있으며 아직 출시되지 않음",
   numbersAsOf: "{date} 기준",
   downloadMacos: "macOS용 다운로드",
+  downloadFile: "다운로드",
   downloadVersion: "버전 {version}",
   downloadSize: "크기 {size}",
   downloadChecksum: "SHA-256 체크섬",

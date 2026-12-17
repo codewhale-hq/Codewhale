@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:6e4e4480960f -->
+<!-- source: README.md sha256:b8cec4430b6b -->
 <div align="center">
 
 <picture>
@@ -6,7 +6,9 @@
   <img src="../../brand/wordmark.svg" alt="Codewhale" width="320">
 </picture>
 
-**ターミナル向けのオープンソース Rust コーディングエージェント。あらゆるモデル、マルチエージェント Fleet、OS サンドボックス、検証可能なレシートに対応。**
+**Codewhale は Rust で書かれたオープンソースのコーディングエージェントで、デスクトップアプリでもターミナルでも使えます。あらゆるモデルで動作し、1 つのタスクを複数のエージェントに分担でき、エージェントのコードはすべて自分で読めます。**
+
+[デスクトップアプリ](https://codewhale.net/install#desktop) を macOS（Apple silicon または Intel）または Linux x64 向けにダウンロードするか、次のコマンドで macOS または Linux にターミナルアプリをインストールしてください（Windows では winget を使います。[インストール](#インストール)を参照）：
 
 ```bash
 curl -fsSL https://codewhale.net/install.sh | sh
@@ -26,13 +28,19 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 <sub>この翻訳は機械翻訳による下書きで、ネイティブによるレビューはまだありません。</sub>
 
-<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="ローカル Ollama (qwen3:4b) で実際のタスクを完了したターミナルの Codewhale v0.10.4：ls.py を編集し、python3 -m unittest -v test_ls.py の実行前に承認を待ち、2 件のテストに合格して結果を報告しています。">
+<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="StepFun (step-5) で実際のタスクを完了したターミナルの Codewhale v0.10.5：ls.py を編集し、python3 -m unittest -v test_ls.py の実行前に承認を待ち、2 件のテストに合格して結果を報告しています。">
 
-<sub>公開版 Codewhale v0.10.4 (48669ad108fa) でローカル Ollama (qwen3:4b) を Accept Edits モードで実行した実際のセッション。</sub>
+<sub>公開版 Codewhale v0.10.5 (fbfb04730783) で StepFun の step-5 を Accept Edits モードで実行した実際のセッション。</sub>
 
 </div>
 
 ## インストール
+
+### デスクトップアプリ
+
+Codewhale Desktop は、macOS（Apple silicon または Intel）向けには署名・公証済みのディスクイメージとして、Linux x64 向けには apt パッケージまたは AppImage として提供されます。[codewhale.net/install](https://codewhale.net/install#desktop) からダウンロードしてください。独自のエンジンを内蔵しているためターミナルアプリは不要で、ターミナルに `codewhale` コマンドも追加しません。Codewhale Desktop には Windows 版のダウンロードはありません。Windows ではターミナルアプリをインストールしてください。
+
+### ターミナルアプリ
 
 上のインストールスクリプトは、macOS と Linux でチェックサム検証済みの `codewhale` と短縮エイリアス `codew` を `~/.local/bin` に配置します。シェルで `command not found` と表示される場合は、`~/.local/bin` を `PATH` に追加してください（[詳細](../INSTALL.md#put-it-on-your-path)）。`codewhale update` でそのままアップグレードできます。
 
@@ -45,6 +53,10 @@ cargo install codewhale-cli --locked                              # builds from 
 ビルド済みバイナリは Linux、macOS、Windows（x64・arm64）向けに提供されます。Scoop、Nix、Linux 版 Homebrew、Android/Termux（プレビュー）、手動ダウンロードは [docs/INSTALL.md](../INSTALL.md)、コンテナイメージは [docs/DOCKER.md](../DOCKER.md) を参照してください。`PATH` 上で別バージョンのバイナリが競合しないよう、1 台につき 1 つのインストール方法のみを使用してください。
 
 ## クイックスタート
+
+デスクトップアプリでは、作業するフォルダーを選び、そのフォルダー内のファイルを扱ってよいか Codewhale に尋ねられたら Trust folder を選び、モデルプロバイダーを API キーで接続するか、コンピューター上で Ollama を実行中なら Ollama を選んでから、メッセージボックスにタスクを入力します（[各手順](../INSTALL.md#desktop-app-first-run)）。
+
+ターミナルでは：
 
 1. 作業内容をコミットまたはスタッシュし、git リポジトリのルートで `codewhale` を起動します。
 2. `/provider`（または `F3`）でプロバイダーを選び、API キーを貼り付けてモデルを指定します。デフォルトは DeepSeek です。キー未設定でもローカルの Ollama サーバーが応答していれば、最初のメッセージ送信時にローカルモデルを提案します。

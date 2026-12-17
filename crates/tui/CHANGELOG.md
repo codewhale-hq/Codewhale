@@ -7,6 +7,188 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.6] - 2026-12-13
+
+Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You can return to an unanswered question from Home, see what a worker finished before reaching its budget, and confirm which worker to stop on the Fleet board. Terminal and Desktop sign-in share the same local profile.
+
+### Added
+
+- With Desktop connectors enabled, agents can offer connector setup or plugin review in the current conversation. You can decline and keep working.
+- Without device enrollment, an interactive `codewhale login` can offer to share selected API and supported plan keys with cloud sessions. Press Enter to skip. Browser sign-ins stay on the device.
+- Remove a provider key from all sessions on one running computer with `codewhale dispatch --thread ID --clear-key PROVIDER`.
+- Web dialogs accept plugin questions with free text, choices and explicit skips. Tool search recognizes requests for definitions and yesterday’s sessions.
+- Restoring an archived Whale home now brings back reports from work delegated while it was archived.
+- When a delegated session ends, its Whale home shows a single report with the result and any recorded pull request. You can open the session from the report.
+
+- Agent Teams shows each teammate’s model and asks you to save pending edits before returning to chat.
+- Review assignments and see each teammate’s progress in one place. Chat identifies teammates by name as they work.
+- Desktop can review and enable the bundled Agent Teams service on a fresh profile. Team activity follows the selected local conversation, and disabling or revoking the plugin retires the previous approval for live requests.
+- Approve an Agent Teams plan once. The team can handle follow-up work within its existing permissions, even after a host restart. Changing the running roster or resuming a stopped team requires your approval.
+- Preview a finished local Fleet mission with `codewhale fleet build <run-id>` or `/fleet build <run-id>`. Combine static web files from task folders, check for changes and keep the last working preview open while you edit.
+- Fleet shows the files an assignment changed on its current attempt, with separate completion and check results. Repeated failed file requests now stop with recovery guidance.
+- Fleet status separates finished work from passed, failed and missing checks. Preview errors point to the failed check, and task details list each log name once.
+- Unrecognized Fleet roles stay read-only even when the assignment lists a file editor and writable paths.
+- Fleet checks the selected project’s trust before agents can work, including when you resume a mission.
+- Fleet status names each agent’s assignment and file scope and shows whether it is starting, working, waiting or finished. A Fleet agent’s permissions are recovered from the mission record after a restart.
+- Preview an edit or write with `dry_run`. Pass the preview’s `content_hash` as `expected_hash` to reject changes to the file since review. Use `column` to continue reading a long line.
+- OpenRouter’s Muse Ember 1.1 free route now has reviewed tool, reasoning and token limits.
+
+- Added GPT-6.3 Astra (`gpt-6.3-astra`) to the OpenAI API catalog and ChatGPT/Codex fallback roster, with low/medium/high/xhigh/max reasoning. The API supports 1.05M context and 128K output. ChatGPT uses a 272K context fallback when account limits are unavailable.
+- Embedded hosts can inspect a model route’s output token ceiling and cancel a specific turn by ID without stopping a later turn. Thanks [@asto18089](https://github.com/asto18089) ([#7783](https://github.com/codewhale-hq/Codewhale/pull/7783), [#7784](https://github.com/codewhale-hq/Codewhale/pull/7784)).
+- `prune_context inspect` suggests up to four older tool-result groups to offload durably and estimates the context space each could free.
+- Lowercase `read` accepts `max_bytes` for a smaller numbered text window and provides the next line offset when more lines remain.
+- Added automated Simplified Chinese documentation and locale review routing (`zh-hans-review` check, PR/issue auto-labeling with `lang:zh` and `area:localization`, automatic `@SparkofSpike` review requests, and `zh-review:bypass` maintainer escape hatch).
+- With device enrollment enabled, use `codewhale login` or `/login` to approve short-lived access to your account models. You can approve account connectors separately for a trusted project. Remote control requires separate approval for each folder. Provider keys stay in your account vault.
+- In Desktop, you can give a reviewed plugin access for the current workspace session and disconnect it from Connectors. Codewhale checks that access is still active before sending each request. The token stays in memory, separate from terminal credentials.
+
+### Changed
+
+- When you sign in with ChatGPT, Codewhale checks the selected model’s image support against the models available to that account.
+- DeepSeek asks before it shares a page address for Markdown extraction, keeps refused replies out of the interface, and supports bounded whole-file dictation and progressive read-aloud playback.
+- DeepSeek’s default `deepseek-flash` now serves V4.1 Flash 1214. The direct DeepSeek providers also accept the release name as a shortcut for that rolling model. OpenRouter lists the exact release as `deepseek/deepseek-v4.1-flash-1214`. Codewhale leaves the estimate blank when the gateway rate varies by time of day. Existing selections stay unchanged.
+
+- CodeMode stays on by default. Tool discovery shows Python examples and nested parameter types. Agent calls explain unsupported fields and suggest corrections. Request receipts include the harness meter when the model sees it.
+- Project settings report invalid permission values. Config checks flag unreachable rules and likely misspellings. Duplicate skills share a single notice, with details in `/skills`.
+- The contributor test helper now accepts sandbox, palette, localization, memory, cloud-facts and app-server-protocol by name or source path.
+- Maintainers can now verify Cargo packages, Windows startup, imports and text paste on hosted runners before signing a release.
+
+- Local benchmark snapshots stay out of Git. The source and checksum for the optional notification sound now live beside the bundled WAV file.
+
+- The default terminal footer shows mode, model, context and cost. Use `/status` for diagnostics or `/statusline` to customize it. Running shell jobs preview the last nonempty line of standard output, falling back to standard error.
+- `/whale` and the completion cue use a compact Codewhale logo. The logo stops animating when work ends.
+- Page through long questions and revisit earlier answers with Shift+Tab. Switching workers restores your scroll position. The rewind preview shows which requests stay and where editing resumes.
+- The website says each thing once. The home, desktop app, plugins, models, Computer Use, Contribute, docs and FAQ pages drop repeated sections, source lists and entries about unreleased features.
+- The website’s home and Contribute pages refresh their GitHub stars, merged pull requests and milestones every six hours and on each deploy. They hide merged work when its data is more than a week old.
+- The CLI preserves a provider’s literal `Auto` model name across route changes, resume and replay. Ollama discovery avoids duplicate probes.
+- The website’s desktop app page now opens with the app and the download for your computer, shows each part of the app at a size you can read, and lists each download file with its checksum. The install page uses the same download list.
+- The website and the docs now start you with the Codewhale desktop app on macOS and Linux x64, and with the terminal app on Windows. The install page has a section for each app, and the README, the install guide and the first-time guide give the desktop app’s first steps.
+- Provider setup distinguishes saved keys from checked connections. In the model picker, an empty provider search can expand across providers with Esc while keeping your search text. The picker previews the session action and shows shorter price estimates.
+- Codewhale gives a progress update only when something changed: a finding, a decision, or a new plan. While the work is simply continuing, it stays quiet and keeps going.
+
+### Fixed
+
+- Website and telemetry ingestion tests now use the patched Vite 8.3.8 development dependency.
+- Cargo installs now include the image the terminal interface needs to compile.
+- After you switch models, screenshots a tool captured earlier are not sent to the new one. Ask for a new capture to share one.
+- `codewhale account computers create NAME --eu-compute-opt-in` now lets members agree to EU compute without requesting a trial.
+- After an extension host restarts, the next turn waits for approved plugin tools to return before asking the model to continue.
+- OpenRouter refreshes no longer quote a flat price for models with time-based rates. Previously cached Flash 1214 rates are also withheld.
+- With no region selected, Bing and DuckDuckGo no longer default to China when a query mixes Han characters with half-width Japanese or Korean text. When a Chinese query returns no results, `web_search` can suggest alternate wording. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7791](https://github.com/codewhale-hq/Codewhale/issues/7791)).
+- If a Fleet worker restarts while Codewhale is cancelling its previous attempt, the replacement keeps running. Stopping an inactive worker reports a conflict.
+- If a Fleet worker cannot be revived, its finished result and build stay as they were.
+- `codewhale model set` saves the name you type when the host has its own list of names, as OpenRouter and Together do. Short names such as `pro` expand on DeepSeek’s own endpoints and on hosts that list only the full name.
+- A saved search key is used only with the provider it was saved for. `CODEWHALE_SEARCH_PROVIDER` and `CODEWHALE_SEARCH_API_KEY` still work together for every provider.
+- `/voice` says when speech recognition is not available with your provider and names the setting to check.
+- The catalog audit now respects the Z.ai default of GLM-5.3 and still detects an accidental change to that default.
+- Restarting a Fleet worker now reports a conflict if its task changed or the worker is busy, so clients can distinguish a retry from an invalid request.
+
+- Changing project trust resolves the project path off the request thread. Tool discovery guidance now accounts for sessions without a direct search tool.
+
+- Local builds configured for one slot start as soon as the preceding build releases the lock.
+- Restoring an archived Whale home collects outstanding session results without waiting for another message.
+- Windows can retire read-only plugin snapshots, start PowerShell when it is missing from PATH and locate Python for Operate checks.
+- Model setup now shows the terminal’s sign-in instructions when your account session expires.
+- A plugin cannot replace a reserved tool name. Reopened conversations keep the original names of retired tools.
+
+- Replayed tool calls now show the arguments a hook changed. When a hook rewrites a message you submit, the conversation shows the replacement and tells the model a hook wrote it. The message still counts as yours: `/undo` and compaction treat it like any other, and a message that could not be sent comes back as you typed it.
+- Sandbox rules cover nested environment files. Telemetry checks its destination before sending and refuses redirects.
+- Truncated worker summaries point to the saved report when available. Invalid handle options and unknown actions now explain how to retry.
+
+- The terminal can save a completed turn while the next goal step is already running, without waiting for the Engine to become idle. Thanks to @7jrxt42BxFZo4iAnN4CX for [#7357](https://github.com/codewhale-hq/Codewhale/issues/7357).
+- The Computer Use page now says that some actions on Windows and Linux use your real mouse and keyboard. In 16 languages it also no longer says the plugin supports only Mac, and it gives the Windows setup steps.
+- The website still reads public GitHub data when GitHub rejects its access token.
+- On a phone, the website’s home page now shows a close-up of the desktop app asking to run a command, where it used to show the whole window too small to read.
+- The Android archive now installs both commands in Termux when Android blocks hard links. The installer keeps existing files intact if another process creates them during installation ([#7756](https://github.com/codewhale-hq/Codewhale/issues/7756)).
+- The Desktop page now offers 0.10.5 for Apple silicon and Intel Macs and Linux x64. Each platform shows the version available for download.
+- The website’s terminal frames and desktop screenshots now come from the released 0.10.5 terminal and desktop app, and their captions name the build and model they were recorded on. A terminal frame no longer shows a folder path from the recording machine, and frames keep emoji and other double-width characters on the character grid. A frame with a colour gradient is drawn in runs of near-identical colour, so the pages that show these frames stay about as light as before.
+- Resuming or branching a session restores answers to the questions you actually saw, even after a hook rewrites a question or the tool output moves to an artifact. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7790](https://github.com/codewhale-hq/Codewhale/issues/7790)).
+- Setting `[features] shell_tool = false` now removes shell tools from Agent, Plan and delegated sessions even when shell access is allowed. Thanks [@Android-Login-Analysis](https://github.com/Android-Login-Analysis) ([#7795](https://github.com/codewhale-hq/Codewhale/issues/7795)).
+- Use `codewhale login` or `/login` to sign in again from the terminal. Desktop shares the session on the same computer and profile. Your selected model and local keys stay in place.
+- CodeMode keeps the original whitespace in multiline Python strings, including content passed to file tools.
+- CodeMode tracebacks point to the lines you entered and omit internal Python wrapper frames.
+- Editor sessions over ACP now honor foreground `tool_call_before` checks before running a tool. Background hooks and completion scripts stay off. Thanks [@Android-Login-Analysis](https://github.com/Android-Login-Analysis) ([#7795](https://github.com/codewhale-hq/Codewhale/issues/7795)).
+- Website builds now install updated translation and Cloudflare tools with the same integrity checks for bundled dependencies. Automated checks use updated checkout and Node.js installers.
+- WeCom reply and timeout checks now run from Windows paths and folders containing spaces or a number sign.
+- The to-do reminder stays in the conversation once, even when a model request also shows the current step and usage.
+- The website's home page now says what the released desktop app does and links it to its downloads, and the account guide, user guide and roadmap no longer describe the app as macOS-only or still in development.
+- Fleet Overview scrolls to the selected worker so you can see who you are about to stop on shorter screens.
+- After a restart, Agent Mail now recognizes a turn that already started on the last delivery attempt and avoids reporting a false failure.
+- Thread graphs now show running external agents, including those waiting on approval. Desktop runtime checks skip unnecessary file lookups when reporting sandbox availability.
+- The `edit_file` description explains exact search and fallback matching. Tool descriptions also explain when images or directory listings are reduced and which terminal output can be lost. Thanks [@asto18089](https://github.com/asto18089) ([#7777](https://github.com/codewhale-hq/Codewhale/pull/7777), [#7779](https://github.com/codewhale-hq/Codewhale/pull/7779), [#7781](https://github.com/codewhale-hq/Codewhale/pull/7781)).
+- Headless startup now refreshes provider-owned model lists in the background, including on a cold start. Thanks [@gaord](https://github.com/gaord) ([#7766](https://github.com/codewhale-hq/Codewhale/pull/7766)).
+- A provider that uses `Auto` as a literal model name can now opt in with `literal_auto`, including in the picker. Thanks [@gaord](https://github.com/gaord) ([#7767](https://github.com/codewhale-hq/Codewhale/pull/7767)).
+- Moonshot Chat requests respect the selected route’s thinking and tool choice rules, including K3.1 aliases. Thanks [@asto18089](https://github.com/asto18089) ([#7786](https://github.com/codewhale-hq/Codewhale/pull/7786)).
+- Return to an unanswered question from Home and jump back to a delivered answer, including after resume when the saved question and reply match. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7762](https://github.com/codewhale-hq/Codewhale/pull/7762), [#7789](https://github.com/codewhale-hq/Codewhale/pull/7789)).
+- Skill and plugin suggestions recognize C++, .NET and Chinese keywords in sentences (#7792). Thanks [@nurlanmnn](https://github.com/nurlanmnn) ([#7793](https://github.com/codewhale-hq/Codewhale/pull/7793)).
+- Windows retries a transient access denial only when opening a private directory it just created. Thanks [@asto18089](https://github.com/asto18089) ([#7782](https://github.com/codewhale-hq/Codewhale/pull/7782)).
+- The latest skill catalog survives automatic compaction. Mixed-length descriptions share the listing budget without losing every preview. When all skill names fit, the catalog summarizes warnings as needed to keep every name visible. Thanks [@laozidabo](https://github.com/laozidabo) and [@7jrxt42BxFZo4iAnN4CX](https://github.com/7jrxt42BxFZo4iAnN4CX) ([#7768](https://github.com/codewhale-hq/Codewhale/pull/7768), [#7432](https://github.com/codewhale-hq/Codewhale/issues/7432)).
+- The stream duration limit now ends a silent model response on time, even during a pending read. Idle timeout records include the turn and request IDs when available. Thanks [@bevis-wong](https://github.com/bevis-wong) ([#6184](https://github.com/codewhale-hq/Codewhale/issues/6184)).
+- Background Work saves now pause after repeated failures, show the cause once, and retry when the work or session changes. Thanks [@SergiuSSoluS](https://github.com/SergiuSSoluS) ([#7794](https://github.com/codewhale-hq/Codewhale/issues/7794)).
+- Unfinished To-do lists now survive conversation summaries. Long tool runs get one reminder to check progress against an unchanged list. Thanks [@wjq2026](https://github.com/wjq2026) ([#7788](https://github.com/codewhale-hq/Codewhale/issues/7788)).
+- Fleet now wakes an idle terminal coordinator when worker updates go unread. Cancelling the turn, leaving Fleet or queuing new work prevents an automatic restart.
+- Child agents can use MCP tools that omit their input schema without sending a null schema to the model.
+- The feature catalog now summarizes context pruning and shell and patch recovery within the display limit.
+- On `/fleet board`, pressing `c` now asks before stopping the selected worker. Press `c` again or Enter to confirm, or Esc to keep the worker running.
+- Inline `/fleet` in your queued follow-up now activates Fleet whether the message starts a new turn or joins a running one.
+- Codewhale no longer treats the misspelled `api.deepseeki.com` as a DeepSeek endpoint or infers `deepseek-cn` from it. Replace the typo in existing configurations and select the intended provider explicitly. Thanks [@asto18089](https://github.com/asto18089) ([#7776](https://github.com/codewhale-hq/Codewhale/pull/7776)).
+- Terminal saves can catch up when the Engine records additional messages before the turn ends. A conflicting session, workspace, turn or transcript still keeps its recovery checkpoint ([#7769](https://github.com/codewhale-hq/Codewhale/issues/7769)). Thanks [@thejayjetson](https://github.com/thejayjetson).
+- Restored `prune_context` for direct calls and Python tool programs, including when the tool is already active. Thanks [@thejayjetson](https://github.com/thejayjetson) ([#7770](https://github.com/codewhale-hq/Codewhale/issues/7770)).
+- Tool errors suggest the correct spelling before unrelated names and avoid recommending the unavailable tool itself. [#7797](https://github.com/codewhale-hq/Codewhale/pull/7797)
+- Provider URL checks now distinguish the host from query and fragment text and handle ambiguous host separators conservatively. Thanks [@asto18089](https://github.com/asto18089) ([#7775](https://github.com/codewhale-hq/Codewhale/pull/7775)).
+- Session exports reject nested destinations inside the session store before creating folders there. Thanks [@asto18089](https://github.com/asto18089) ([#7785](https://github.com/codewhale-hq/Codewhale/pull/7785)).
+- Patch and read-only shell errors now point to the current file tools. Thanks [@asto18089](https://github.com/asto18089) ([#7778](https://github.com/codewhale-hq/Codewhale/pull/7778)).
+- Shell errors now give separate recovery steps for a missing session workspace and an invalid working directory. Thanks [@asto18089](https://github.com/asto18089) ([#7780](https://github.com/codewhale-hq/Codewhale/pull/7780)).
+- The npm release check now rejects launchers reporting a different patch, prerelease or build version. Thanks [@laozidabo](https://github.com/laozidabo) ([#7763](https://github.com/codewhale-hq/Codewhale/pull/7763)).
+- Stop skips local Whale voice loading after cancellation and preserves accepted inputs for hosted turns.
+- Regex tool search skips serializing schemas for name matches and avoids tokenizing the catalog.
+- Instruction-loss notices identify project files by their path relative to the checkout, so files with the same name can be distinguished.
+- Corrected the Simplified Chinese tool guide to describe Python code mode, discovery arguments, and search signatures.
+- Restore lint coverage for the TUI's resumed tool-card regression tests.
+- Clearing an App Server setting such as verbosity preserves unrelated saved settings and leaves inherited defaults implicit.
+- Restore CI coverage for authority recap omissions in /context and session checkpoints during pending Work updates.
+- Workers that reach a budget limit keep a brief handback with their last visible report and recent tool records, with missing results identified.
+- Direct tool errors report terminal status and recorded shell exit codes, with distinct guidance for user-input and command timeouts.
+- The code mode guide now describes Python and its tool discovery arguments (#7765).
+- Settings clients can reset the saved Default mode for new sessions without changing existing sessions or unrelated preferences.
+- Saving unrelated preferences keeps the Default mode inherited when there is no saved override.
+- Restore every persisted tool card (including `read_file`, `grep_files`, `exec_shell`, `write_file`, `review`, MCP, `view_image`, `web_search`, and `update_plan`) when resuming a session, using the resumed session's workspace and honest failed/stopped `view_image` status. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7745](https://github.com/codewhale-hq/Codewhale/pull/7745), [#7755](https://github.com/codewhale-hq/Codewhale/issues/7755)).
+- Distinguish pending Work projection updates from true session save failures in the TUI warning and toast surface while preserving fail-closed `/fork` semantics ([#7752](https://github.com/codewhale-hq/Codewhale/issues/7752)).
+- Skip the dangling `## Authority Recap` trailer (and report it as omitted in `/context`) when an opted-in `prompts/constitution.md` base-prompt override does not declare `### Whose word wins`. Thanks [@asto18089](https://github.com/asto18089) ([#7720](https://github.com/codewhale-hq/Codewhale/issues/7720)).
+- Harden npm and GitHub release gates: pack once and install/execute every declared bin of the exact packed tarball before `npm publish` (supporting npm 12 named-object `pack --json` output), require complete exact-SHA RC and latest full-CI receipts without substituting an earlier green run for a later red one, verify manifest signatures with the release binary's compiled trusted key before draft publication, and propagate scaled `activate_deadline` through Rust and the TypeScript extension host to eliminate Windows remote-pairing cold-start flakes ([#7753](https://github.com/codewhale-hq/Codewhale/issues/7753), [#7757](https://github.com/codewhale-hq/Codewhale/issues/7757)).
+- Clarified repository contribution boundaries and access requirements for Desktop (`codewhale-app`) and the hosted platform (`codewhale-platform`) in `CONTRIBUTING.md` and `docs/WEB.md`. Thanks [@NginxL](https://github.com/NginxL) and [@luochen211](https://github.com/luochen211) ([#7732](https://github.com/codewhale-hq/Codewhale/pull/7732), [#7724](https://github.com/codewhale-hq/Codewhale/issues/7724)).
+- Reconciled curated Models.dev catalog selections and corrections with upstream rows (adding canonical rows for StepFun `step-5`, Z.ai `GLM-5.4`, OrcaRouter `deepseek/deepseek-v4.1-flash-1017`, and Moonshot highspeed variants; updating Z.ai `GLM-5-Turbo` and `GLM-5.1` context windows to 202,752 tokens; and retiring `dots-studio/dots-3-note-preview:free`). Thanks [@laozidabo](https://github.com/laozidabo) ([#7744](https://github.com/codewhale-hq/Codewhale/issues/7744)).
+- Unified Simplified Chinese documentation, website catalog, and TUI `zh-Hans` locale terminology against the expanded glossary (`docs/zh_hans/GLOSSARY.md`). Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7740](https://github.com/codewhale-hq/Codewhale/pull/7740), [#7741](https://github.com/codewhale-hq/Codewhale/pull/7741)).
+- Updated dependencies in the pet lockfile after [#7738](https://github.com/codewhale-hq/Codewhale/issues/7738). Thanks [suki @laozidabo](https://github.com/laozidabo) ([#7742](https://github.com/codewhale-hq/Codewhale/pull/7742)). The Feishu bridge update is tracked separately in [#7758](https://github.com/codewhale-hq/Codewhale/pull/7758).
+- Refreshed release documentation and package metadata for 0.10.5 (#7751), including canonical GHCR image names, published-release facts, current SDK and WinGet versions, and timeless install examples.
+- Fixed Windows npm release smoke checks that could lose track of the npm and npx shims when packing or installing from a different directory.
+- Updated build tooling and dependencies (#7567, #7682, #7686, #7772, #7774).
+- The install guide's manual rollback now uses the installer's own recovery folder, so a failed download or install keeps your current Codewhale. The guide also says which copy `uninstall` removes and how the installer upgrades an older copy, and the workflow example in the Fleet tutorial now runs.
+- Agent Mail checks now wait for delivery confirmation before checking the inbox, including on busy Windows machines.
+- Codewhale keeps screenshots attached when a provider such as OpenCode Go lists supported image formats by MIME type.
+- Desktop can discover connectors added through the CLI while the app is open. It checks the selected server and configuration revision before connecting.
+- Switching or removing a Desktop connector token now retires the previous account's session and tool list, and discards replies still in flight. Desktop can also check whether the current workspace still has access.
+- Screenshots follow the selected account and model even when the provider lists new input types. You can choose a provider's own model named `auto` in a new conversation.
+- Fleet’s workspace checks now verify that revoking trust blocks starts, mail and worker changes using the same saved folder decision.
+- Fleet now shows changes in nested folders on Windows and includes their file hashes in the task result.
+- After you review a plugin or connect an account in Desktop, your conversation can use the new tools without restarting. Desktop keeps your choice when you select **Not now** and shows the source of installed plugins.
+- Plugin installation tests on macOS now work when the temporary directory ends in a slash.
+
+### Security
+
+- Bundled web and extension dependencies move to patched `semver` releases, closing a denial-of-service advisory in version-range parsing (GHSA-rfgr-cjwv-66j6).
+
+### Known issues
+
+- On Windows, browser sign-in with ChatGPT can still fail during identity verification (#7203). The reported Paseo approval behavior remains under investigation (#6992). Check the startup permission summary before starting work.
+- Android support remains a [Termux preview](https://github.com/codewhale-hq/Codewhale/blob/main/docs/TERMUX.md). Windows 10 version 1607 and native Windows ARM64 still need runtime checks for this build (#7756).
+- The stream deadline fix addresses a pending read. Other causes of long session stalls remain under investigation (#6184). The skill catalog changes retain the existing discovery limits (#7432).
+
+### Contributors
+
+Thanks to [@NginxL](https://github.com/NginxL), [Sh1Zuku @SparkofSpike](https://github.com/SparkofSpike), [@asto18089](https://github.com/asto18089), [Ben Gao @gaord](https://github.com/gaord), [suki @laozidabo](https://github.com/laozidabo), and [Nurlan Mammadli @nurlanmnn](https://github.com/nurlanmnn) for patches and reviews.
+
+Thanks to [@7jrxt42BxFZo4iAnN4CX](https://github.com/7jrxt42BxFZo4iAnN4CX), [@Android-Login-Analysis](https://github.com/Android-Login-Analysis), [@SergiuSSoluS](https://github.com/SergiuSSoluS), [bevis huang @bevis-wong](https://github.com/bevis-wong), [JD Stark @jdstark4](https://github.com/jdstark4), [落尘 @luochen211](https://github.com/luochen211), [@thejayjetson](https://github.com/thejayjetson), [@wjq2026](https://github.com/wjq2026), and [Stephen Xu @wlon](https://github.com/wlon) for reports, reproductions and verification. Earlier DeepSeek endpoint reports in #1079 and #5564 informed #7776.
+
 ## [0.10.5] - 2026-12-05
 
 Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan Mode artifacts (`/view-plan`), `.codewhale/worktrees.toml` and `/worktree` lifecycle management, Fleet project context and task boards, named OS sandbox profiles with `.codewhale/sandbox.toml`, the `PreCompact` hook, and `codewhale review init`. It also upgrades the TUI with `codewhale-ratatui` 0.2.2 and `codewhale-design` 5.5.0 Obsidian/Porcelain Whale Dark/Light palettes, ships `StepFun step-5` as StepFun's default alongside live `models.dev` catalog updates and `/model` context overrides, expands DeepSeek Harness `0.2.2-rc.5` compatibility, adds external ACP multi-agent selection in `/model`, introduces `codewhale docs-manifest`, streamlines first-run onboarding and `/config` search parity across all 15 TUI locales, serves the shared `codewhale-app` build from `codewhale web`, aligns telemetry disclosures to first-party-only collection, and lands community security and reliability hardening PRs.
@@ -9419,79 +9601,6 @@ runs against Pi 0.8.41 and by dogfooding repeated manual compaction.
 - Xavier Pestel (@xavierpestel-ai) — Mistral AI provider route (#5295).
 - Ben Younes (@ousamabenyounes) — inherited nested-agent depth cap (#5317).
 - Rafael Cavalheri (@rafaelcavalheri) — ACP agentic tool turns (#5225).
-
-## [0.9.5] - 2026-08-08
-
-Codewhale v0.9.5 consolidates the terminal application into one compiled
-runtime while preserving the familiar `codewhale` and `codew` commands. It
-also expands the managed Runtime API, makes session and Fleet work easier to
-inspect and resume, and removes the hidden local continuation backstop that
-could end productive work without a final assistant response.
-
-### Added
-
-- **`model = "auto"` for prompt-based tier selection**: When set, the
-  dispatcher analyses the user's prompt before delegating to the TUI and
-  selects `deepseek-v4-pro` for complex tasks or `deepseek-v4-flash` for simple
-  tasks (PR #5257).
-- Runtime API controls for persistent goals, bounded memory inspection, MCP
-  server and skill lifecycle management, and durable Fleet receipt evidence.
-- Append-only session-tree history with `/tree`, `/branch`, `/fork`, and
-  `/resume`, plus `/rc` remote control and managed login.
-- A unified Fleet roster for built-in dispatch postures and a pinned indicator
-  that keeps active background work visible above the composer.
-- Incremental MCP registry refreshes that return the local snapshot immediately
-  and update it in the background.
-- Scout and Reviewer agents can use a bounded direct-command evidence shell for
-  read-only workspace, Git, and GitHub inspection, and can keep private working
-  notes in their own To-do while the durable transcript retains their evidence.
-
-### Changed
-
-- `codewhale-cli` now contains the terminal runtime directly. Release installers
-  expose byte-identical `codewhale` and `codew` commands without a separate TUI
-  executable. v0.9.5 introduced deprecated `codewhale-tui-*` release filenames
-  as byte-identical compatibility copies; later releases retain those filenames
-  while installed v0.9.4 clients remain supported upgrade sources.
-- Startup release checks cache successful lookups for one hour. The updater
-  downloads and verifies the primary runtime once, then refreshes any existing
-  `codew` or legacy `codewhale-tui` command paths from the same bytes.
-- Headless `codewhale exec` runs and verifier benchmark rollouts no longer
-  impose a 100-step default. `--max-turns` remains available as an explicit
-  opt-in ceiling; Fleet workers retain their separately configured budget.
-- Goal token and time budgets are telemetry rather than default stop
-  conditions, and automatic goal continuation is unlimited unless the user
-  explicitly configures a continuation ceiling.
-- Command-palette and slash-completion shadowing now share one alias-aware
-  discovery contract.
-- The website install guidance, localized product copy, navigation controls,
-  social metadata, and Cloudflare build pipeline now describe and deploy the
-  same one-runtime release contract.
-
-### Fixed
-
-- The hidden 20-step no-user-input backstop no longer ends productive turns.
-  Tool results, queued steering, child completions, REPL feedback, and goal
-  continuations can all reach the next provider step and a final assistant
-  response; explicit user-configured limits and genuine stuck-loop guards remain.
-- Complete error details are directly inspectable after a failure instead of
-  leaving the terminal with a clipped, unrecoverable error fragment.
-- A newly minted OAuth credential is adopted in the same provider-selection
-  flow instead of requiring a second picker trip.
-- Fresh session titles can replace a stale cached `New Session` placeholder,
-  unknown model context limits fail loudly, and release/source-install fallbacks
-  no longer request binaries removed by the single-runtime conversion.
-
-### Contributors
-
-- [Sh1Zuku](https://github.com/SparkofSpike) (`@SparkofSpike`) fixed stale
-  cached session titles that could pin the `New Session` placeholder.
-- [Paulo Aboim Pinto](https://github.com/aboimpinto) (`@aboimpinto`) built the
-  shared alias-aware command discovery contract and acceptance coverage.
-- [Sun Zhenyuan](https://github.com/bistack) (`@bistack`) contributed the
-  background incremental MCP Registry refresh.
-- [SKY ZHAO](https://github.com/skyzhao1223) (`@skyzhao1223`) contributed
-  prompt-based `model = "auto"` routing in PR #5257.
 
 ---
 

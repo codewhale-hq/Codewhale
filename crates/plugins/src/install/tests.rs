@@ -401,6 +401,57 @@ async fn install_from_local_path_copies_and_marks_the_bundle() {
     assert_ne!(marker["spec"].as_str().unwrap(), "path:");
 }
 
+#[test]
+fn install_source_is_reported_without_credentials() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bundle = write_bundle(tmp.path(), "demo", "demo");
+    assert_eq!(installed_from(&bundle), None);
+    for (spec, shown) in [
+        (
+            "path:/Apps/Codewhale QA.app/marketplace/demo",
+            Some("path:/Apps/Codewhale QA.app/marketplace/demo"),
+        ),
+        ("path://?/C:/WORK/plugin", Some("path://?/C:/WORK/plugin")),
+        (
+            "path:/work/issue#42/plugin",
+            Some("path:/work/issue#42/plugin"),
+        ),
+        (
+            "dsh://?/C:/work/issue#42/plugin",
+            Some("dsh://?/C:/work/issue#42/plugin"),
+        ),
+        (
+            "dsh://?/UNC/Server/Share/work/sub",
+            Some("dsh://?/UNC/Server/Share/work/sub"),
+        ),
+        ("github:someone/demo", Some("github:someone/demo")),
+        (
+            "github:someone/demo?signature=fixture#part",
+            Some("github:someone/demo"),
+        ),
+        ("github:alice:pass@company/demo", None),
+        ("unknown:someone/secret", None),
+        ("path://?/C:/WORK/plugin?signature=fixture", None),
+        (r"path:\\?\C:\WORK\plugin", Some(r"path:\\?\C:\WORK\plugin")),
+        (
+            "path:/home/user@domain/demo",
+            Some("path:/home/user@domain/demo"),
+        ),
+        (
+            "https://user:secret@example.com/demo.tar.gz?signature=secret#part",
+            Some("https://***:***@example.com/demo.tar.gz"),
+        ),
+        ("  ", None),
+    ] {
+        fs::write(
+            bundle.join(INSTALLED_FROM_MARKER),
+            serde_json::json!({ "spec": spec }).to_string(),
+        )
+        .unwrap();
+        assert_eq!(installed_from(&bundle).as_deref(), shown, "{spec}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn exact_local_install_rejects_changed_bytes_before_placement() {
     let tmp = tempfile::tempdir().unwrap();

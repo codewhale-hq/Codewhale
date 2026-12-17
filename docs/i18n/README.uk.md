@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:6e4e4480960f -->
+<!-- source: README.md sha256:b8cec4430b6b -->
 <div align="center">
 
 <picture>
@@ -6,7 +6,9 @@
   <img src="../../brand/wordmark.svg" alt="Codewhale" width="320">
 </picture>
 
-**Агент для програмування на Rust із відкритим вихідним кодом для вашого термінала. Будь-яка модель, мультиагентні флоти, пісочниця ОС і перевірювані квитанції.**
+**Codewhale — агент для програмування з відкритим вихідним кодом, написаний на Rust, яким можна користуватися в десктопному застосунку або в терміналі. Він працює з будь-якою моделлю, може розділити одне завдання між кількома агентами, і кожен рядок коду агента ви можете прочитати.**
+
+Завантажте [десктопний застосунок](https://codewhale.net/install#desktop) для macOS (Apple silicon або Intel) чи Linux x64 або встановіть термінальний застосунок на macOS чи Linux цією командою (у Windows використовуйте winget; див. [Встановлення](#встановлення)):
 
 ```bash
 curl -fsSL https://codewhale.net/install.sh | sh
@@ -24,13 +26,19 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 [English](../../README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [Tiếng Việt](README.vi.md) · [Bahasa Indonesia](README.id.md) · [한국어](README.ko-KR.md) · [Español](README.es-419.md) · [Português](README.pt-BR.md) · [Русский](README.ru.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [繁體中文](README.zh-TW.md) · [हिन्दी](README.hi.md) · [Türkçe](README.tr.md) · [Italiano](README.it.md) · [Polski](README.pl.md) · [العربية](README.ar.md) · [Català](README.ca.md)
 
-<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="Codewhale v0.10.4 у терміналі після реального завдання на локальній Ollama (qwen3:4b): відредагував ls.py, запросив підтвердження перед запуском python3 -m unittest -v test_ls.py, виконав 2 успішні тести та повідомив результат.">
+<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="Codewhale v0.10.5 у терміналі після реального завдання на StepFun (step-5): відредагував ls.py, запросив підтвердження перед запуском python3 -m unittest -v test_ls.py, виконав 2 успішні тести та повідомив результат.">
 
-<sub>Реальний сеанс на опублікованому Codewhale v0.10.4 (48669ad108fa) із локальною Ollama (qwen3:4b) у режимі Accept Edits.</sub>
+<sub>Реальний сеанс на опублікованому Codewhale v0.10.5 (fbfb04730783) із моделлю step-5 на StepFun у режимі Accept Edits.</sub>
 
 </div>
 
 ## Встановлення
+
+### Десктопний застосунок
+
+Codewhale Desktop постачається як підписаний і нотаризований образ диска для macOS (Apple silicon або Intel) та як apt-пакет або AppImage для Linux x64. Завантажте його з [codewhale.net/install](https://codewhale.net/install#desktop). Він містить власний рушій, тому термінальний застосунок йому не потрібен, і він не додає команду `codewhale` у ваш термінал. Codewhale Desktop не має завантаження для Windows. У Windows встановіть термінальний застосунок.
+
+### Термінальний застосунок
 
 Скрипт встановлення вище розміщує перевірені за контрольною сумою `codewhale` і короткий псевдонім `codew` у `~/.local/bin` на macOS та Linux. Якщо оболонка повідомляє `command not found`, додайте `~/.local/bin` до `PATH` ([детальніше](../INSTALL.md#put-it-on-your-path)). Оновлення на місці: `codewhale update`.
 
@@ -43,6 +51,10 @@ cargo install codewhale-cli --locked                              # builds from 
 Готові бінарні файли постачаються для Linux, macOS і Windows (x64 та arm64). Scoop, Nix, Homebrew для Linux, Android/Termux (попередній перегляд) і ручне завантаження описані в [docs/INSTALL.md](../INSTALL.md); образи контейнерів — у [docs/DOCKER.md](../DOCKER.md). Використовуйте один спосіб встановлення на машину, щоб два бінарні файли не перекривали один одного в `PATH`.
 
 ## Швидкий старт
+
+У десктопному застосунку виберіть папку, у якій хочете працювати, виберіть Trust folder, коли Codewhale запитає, чи може він працювати з файлами в цій папці, підключіть провайдера моделі з його API-ключем або виберіть Ollama, поки вона запущена на вашому комп’ютері, потім введіть завдання в поле повідомлення ([кожен крок](../INSTALL.md#desktop-app-first-run)).
+
+У терміналі:
 
 1. Закомітьте або відкладіть (stash) поточну роботу, потім запустіть `codewhale` із кореня git-репозиторію.
 2. Виконайте `/provider` (або натисніть `F3`), щоб обрати провайдера, вставити API-ключ і вибрати модель. За замовчуванням використовується DeepSeek; якщо ключ не налаштовано, а локальний сервер Ollama відповідає, Codewhale запропонує його моделі під час першого повідомлення.

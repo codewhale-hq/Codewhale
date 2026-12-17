@@ -647,6 +647,8 @@ pub struct SubagentStartParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persona: Option<String>,
     #[serde(default)]
     pub denied_tools: Vec<String>,
@@ -1266,6 +1268,12 @@ pub struct ToolCallParams {
     pub broker_tickets: Option<Vec<DshBrokerTicketWire>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller_tools: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub team_active_members: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_roster_approved: Option<bool>,
     /// Per-invocation identity; never cached at activation or by the host root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
@@ -1331,11 +1339,19 @@ pub struct PluginRouteHeaderWire {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PluginRouteDispatchParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub team_active_members: Vec<String>,
     pub owner: OwnerRef,
     pub method: String,
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
     pub headers: Vec<PluginRouteHeaderWire>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_base64: Option<String>,
@@ -1437,7 +1453,7 @@ impl CoreRequest {
     /// | `host/initialize` | `HANDSHAKE_DEADLINE` (30 s) | the whole handshake has the same budget |
     /// | `host/ping` | `PING_DEADLINE` (10 s) | the heartbeat supervises pings with its own `ping_timeout`/`hang_timeout` and kills a silent host; this bounds any other caller |
     /// | `host/shutdown` | 2 s | tests only |
-    /// | `ext/activate` | `ACTIVATE_DEADLINE` + 1 s | the host enforces activation's own deadline; 1 s for its answer to arrive |
+    /// | `ext/activate` | `SupervisionOptions::activate_deadline` + 1 s (default `ACTIVATE_DEADLINE` + 1 s) | the host enforces activation's own deadline from `HostLimits.activate_deadline_ms`; 1 s for its answer to arrive |
     /// | `ext/deactivate` | `DISPOSE_DEADLINE` + 500 ms | the same, for disposal |
     /// | `tool/call` | its `deadline_ms` | the host is told the bound the core enforces (`SupervisionOptions::tool_call_deadline`, 120 s) |
     /// | `command/run` | its `deadline_ms` | the same, for a command the user is waiting on (`SupervisionOptions::command_run_deadline`, 30 s) |

@@ -360,7 +360,10 @@ mod tests {
         assert!(info.aliases.is_empty());
         assert!(info.usage.contains("teams"));
         assert!(info.usage.contains("workers"));
-        for advanced in ["save-as", "interrupt", "resume", "models", "status"] {
+        for result in ["status", "changes", "checks", "builds"] {
+            assert!(info.usage.contains(result), "usage must offer {result}");
+        }
+        for advanced in ["save-as", "interrupt", "resume", "models"] {
             assert!(
                 !info.usage.contains(advanced),
                 "usage must not advertise {advanced}"
@@ -423,7 +426,26 @@ mod tests {
         assert_eq!(
             verbs,
             [
-                "<task>", "on", "off", "board", "members", "setup", "teams", "workers", "context",
+                "<task>",
+                "on",
+                "off",
+                "board",
+                "status",
+                "watch",
+                "changes",
+                "checks",
+                "resources",
+                "select",
+                "build",
+                "builds",
+                "compare",
+                "restore",
+                "reopen",
+                "members",
+                "setup",
+                "teams",
+                "workers",
+                "context",
                 "help"
             ],
             "the usage line is exactly the primary set"
@@ -434,6 +456,16 @@ mod tests {
             .message
             .unwrap_or_default();
         for advanced in [
+            "/fleet watch",
+            "/fleet changes",
+            "/fleet checks",
+            "/fleet resources",
+            "/fleet select",
+            "/fleet build",
+            "/fleet builds",
+            "/fleet compare",
+            "/fleet restore",
+            "/fleet reopen",
             "/fleet models",
             "/fleet add",
             "/fleet remove",

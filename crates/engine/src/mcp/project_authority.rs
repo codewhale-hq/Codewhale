@@ -1,8 +1,32 @@
+use super::account_connector::{SERVER, validate_definition};
 use crate::hooks::authority::{
     MCP_FILE, ReviewedProjectFile, approve_project_file, approved_project_file, review_project_file,
 };
+use codewhale_account_cli::AccountClient;
 use sha2::{Digest, Sha256};
 use std::path::Path;
+
+pub(crate) const CONNECTOR_RECEIPT: &str = "mcp_account_sha256";
+
+pub(crate) fn connector_digest(
+    workspace: &Path,
+    digest: &str,
+    owner_id: &str,
+    nonce: &str,
+) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"codewhale-workspace-account-connector-v1\0");
+    hash.update(workspace.as_os_str().as_encoded_bytes());
+    hash.update([0]);
+    hash.update(digest.as_bytes());
+    hash.update(owner_id.as_bytes());
+    hash.update(nonce.as_bytes());
+    codewhale_runtime::hashing::hex_bytes(hash.finalize())
+}
+
+pub(crate) fn opted_in() -> bool {
+    std::env::var_os("CODEWHALE_DEVICE_ENROLLMENT").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProjectMcpStatus {
@@ -22,10 +46,40 @@ pub fn approved_project_mcp(workspace: &Path) -> Result<ReviewedProjectFile, Str
 }
 
 pub fn approve_project_mcp(workspace: &Path, reviewed_digest: &str) -> Result<(), String> {
-    approve_project_file(workspace, MCP_FILE, reviewed_digest, |contents| {
+    approve_with_profile(workspace, reviewed_digest, None)
+}
+
+pub async fn approve_project_mcp_for_profile(
+    workspace: &Path,
+    reviewed_digest: &str,
+    profile: Option<&str>,
+) -> Result<(), String> {
+    let workspace = workspace.to_owned();
+    let digest = reviewed_digest.to_owned();
+    let profile = profile.map(str::to_owned);
+    codewhale_runtime::runtime_control::owner_work(move || {
+        Ok(approve_with_profile(
+            &workspace,
+            &digest,
+            profile.as_deref(),
+        ))
+    })
+    .await
+    .map_err(|_| "Could not approve project MCP servers.".to_owned())?
+}
+
+fn approve_with_profile(
+    workspace: &Path,
+    reviewed_digest: &str,
+    profile: Option<&str>,
+) -> Result<(), String> {
+    approve_project_file(workspace, MCP_FILE, reviewed_digest, |reviewed| {
         let workspace =
             super::checked_workspace_path(workspace).map_err(|error| error.to_string())?;
-        let config: codewhale_mcp::config::McpConfig = serde_json::from_str(contents)
+        if workspace != reviewed.workspace {
+            return Err("Workspace changed during approval.".into());
+        }
+        let config: codewhale_mcp::config::McpConfig = serde_json::from_str(&reviewed.contents)
             .map_err(|_| "Invalid MCP JSON; correct it before approval".to_string())?;
         for server in config.servers.values() {
             if server.command.is_some() && server.url.is_none() {
@@ -33,15 +87,36 @@ pub fn approve_project_mcp(workspace: &Path, reviewed_digest: &str) -> Result<()
                     .map_err(|error| error.to_string())?;
             }
         }
-        Ok(())
+        let Some(server) = config.servers.get(SERVER) else {
+            return Ok(None);
+        };
+        validate_definition(SERVER, server).map_err(|error| error.to_string())?;
+        if !opted_in() {
+            return Err("Enable device enrollment before approving the account connector.".into());
+        }
+        let owner = AccountClient::new(profile, None)
+            .and_then(|client| client.connector_owner())
+            .ok()
+            .flatten()
+            .ok_or("Sign in on an enrolled device before approving the account connector.")?;
+        let nonce = uuid::Uuid::new_v4().to_string();
+        let hash = connector_digest(
+            &reviewed.workspace,
+            &reviewed.digest,
+            &owner.approval_id(),
+            &nonce,
+        );
+        Ok(Some((CONNECTOR_RECEIPT, format!("{nonce}:{hash}"))))
     })
 }
 
 pub fn revoke_project_mcp(workspace: &Path) -> Result<(), String> {
-    codewhale_runtime::config::save_workspace_project_receipt(
+    codewhale_runtime::config::save_workspace_project_receipts(
         workspace,
-        codewhale_runtime::config::MCP_RECEIPT_KEY,
-        "",
+        &[
+            (codewhale_runtime::config::MCP_RECEIPT_KEY, ""),
+            (CONNECTOR_RECEIPT, ""),
+        ],
     )
     .map(|_| ())
     .map_err(|_| "Could not revoke project MCP approval".to_string())

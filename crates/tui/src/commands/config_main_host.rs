@@ -2093,7 +2093,7 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
             // namespace. Provider-only normalization would reject a non-DeepSeek
             // id that the live session is already allowed to use via `/model`.
             // OpenCode Go stays protocol-strict even on a custom host.
-            let auto_select = value.trim().eq_ignore_ascii_case("auto");
+            let auto_select = !app.uses_literal_auto() && value.trim().eq_ignore_ascii_case("auto");
             let model = if auto_select {
                 "auto".to_string()
             } else if app.api_provider == ProviderKind::OpencodeGo {
@@ -2165,7 +2165,7 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
             app.session.last_prompt_tokens = None;
             app.session.last_completion_tokens = None;
             crate::tui::ui::maybe_warn_context_pressure(app);
-            let mut message = if model == "auto" {
+            let mut message = if auto_select {
                 format!(
                     "model = auto (auto-select model per turn; thinking = {})",
                     app.reasoning_effort_display_label()

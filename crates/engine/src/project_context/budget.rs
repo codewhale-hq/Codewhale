@@ -38,7 +38,7 @@
 //!   on, and host-owned prompts (child, isolated, RLM) are measured but never
 //!   trimmed.
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 use codewhale_config::instruction_budget::{
     DEFAULT_FILE_MAX_BYTES, DEFAULT_SCOPE_BUDGET_PERCENT, DEFAULT_SCOPE_BUDGET_TOKENS,
@@ -329,6 +329,28 @@ impl InstructionNotice {
     /// loss covers a whole scope (for example the rules block).
     #[must_use]
     pub fn label(&self) -> String {
+        self.label_at_root(None)
+    }
+
+    #[must_use]
+    pub fn label_at_root(&self, root: Option<&Path>) -> String {
+        if self.scope == InstructionScope::Project
+            && let Some(root) = root
+            && let Some(relative) = self
+                .path
+                .as_deref()
+                .and_then(|path| path.strip_prefix(root).ok())
+            && relative.file_name().is_some()
+            && relative
+                .components()
+                .all(|component| matches!(component, Component::Normal(_)))
+        {
+            return inline_text(
+                &relative
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/"),
+            );
+        }
         self.path
             .as_ref()
             .and_then(|path| path.file_name())
@@ -343,6 +365,15 @@ impl InstructionNotice {
     /// was dropped.
     #[must_use]
     pub fn render(&self, locale: codewhale_localization::Locale) -> String {
+        self.render_at_root(locale, None)
+    }
+
+    #[must_use]
+    pub fn render_at_root(
+        &self,
+        locale: codewhale_localization::Locale,
+        root: Option<&Path>,
+    ) -> String {
         use codewhale_localization::{MessageId, tr};
         if self.limit == InstructionLimit::StaticGuard {
             let tokens = self.tokens_dropped.to_string();
@@ -362,7 +393,7 @@ impl InstructionNotice {
             &tr(locale, MessageId::InstructionNoticeLine),
             &[
                 ("scope", self.scope.as_str()),
-                ("label", &self.label()),
+                ("label", &self.label_at_root(root)),
                 ("origin", self.origin.as_str()),
                 ("action", self.action.as_str()),
                 ("limit", self.limit.as_str()),
@@ -435,10 +466,25 @@ pub enum InstructionRefusal {
 impl InstructionRefusal {
     #[must_use]
     pub fn render(&self, locale_tag: &str) -> String {
+        self.render_at_root(locale_tag, None)
+    }
+
+    #[must_use]
+    pub fn render_for_workspace(&self, locale_tag: &str, workspace: &Path) -> String {
+        let root = match self {
+            Self::Loss(notice) => {
+                super::instruction_notice_root(workspace, std::slice::from_ref(notice))
+            }
+            _ => None,
+        };
+        self.render_at_root(locale_tag, root.as_deref())
+    }
+
+    fn render_at_root(&self, locale_tag: &str, root: Option<&Path>) -> String {
         use codewhale_localization::{MessageId, resolve_locale, tr};
         let locale = resolve_locale(locale_tag);
         let reason = match self {
-            Self::Loss(notice) => notice.render(locale),
+            Self::Loss(notice) => notice.render_at_root(locale, root),
             Self::OverGuard { measured, guard } => fill(
                 &tr(locale, MessageId::InstructionBudgetOverGuard),
                 &[
@@ -460,6 +506,24 @@ impl InstructionRefusal {
 /// Render the whole loss list as the body of the startup notice.
 #[must_use]
 pub fn render_notice_body(notices: &[InstructionNotice], locale_tag: &str) -> Option<String> {
+    render_notice_body_at_root(notices, locale_tag, None)
+}
+
+#[must_use]
+pub fn render_notice_body_for_workspace(
+    notices: &[InstructionNotice],
+    locale_tag: &str,
+    workspace: &Path,
+) -> Option<String> {
+    let root = super::instruction_notice_root(workspace, notices);
+    render_notice_body_at_root(notices, locale_tag, root.as_deref())
+}
+
+fn render_notice_body_at_root(
+    notices: &[InstructionNotice],
+    locale_tag: &str,
+    root: Option<&Path>,
+) -> Option<String> {
     use codewhale_localization::{MessageId, resolve_locale, tr};
     let losses: Vec<&InstructionNotice> = notices.iter().filter(|n| n.is_loss()).collect();
     if losses.is_empty() {
@@ -477,7 +541,7 @@ pub fn render_notice_body(notices: &[InstructionNotice], locale_tag: &str) -> Op
     body.push('\n');
     let mut shown = 0usize;
     for notice in &losses {
-        let line = format!("- {}\n", notice.render(locale));
+        let line = format!("- {}\n", notice.render_at_root(locale, root));
         if shown >= MAX_LINES || body.len() + line.len() + reserve > MAX_BYTES {
             break;
         }

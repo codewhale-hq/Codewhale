@@ -254,7 +254,8 @@ Legacy note: `/set approval_mode ...` was retired in favor of `/config`.
   what the reviewer sees, retries, unattended runs and the design references
   are in [Auto-Review](AUTO_REVIEW.md).
 - `bypass` (**Full Access**): ordinary tool calls do not show approval prompts,
-  while deliberate user questions remain available. The deterministic
+  while deliberate user questions remain available. Sharing a page address with
+  DeepSeek for Markdown extraction still asks. The deterministic
   Auto-Review floor is skipped — publish-like commands, destructive
   background/headless work, and the Windows npm-launcher platform hold do not
   strand a call the person already granted. Non-bypassable registered holds

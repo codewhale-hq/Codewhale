@@ -141,6 +141,10 @@ impl TryFrom<codewhale_command_contract::fleet_lane::FleetAction> for crate::tui
         Ok(match action {
             FleetAction::Coordinate(task) => Self::CoordinateFleet(task),
             FleetAction::EndCoordination => Self::EndFleetCoordination,
+            FleetAction::History(query) => Self::FleetHistory(query),
+            FleetAction::Review(query) => Self::ReviewFleetMission(query),
+            FleetAction::Reopen => Self::ReopenFleetPreview,
+            FleetAction::Build(run_id) => Self::BuildFleetPreview(run_id),
             FleetAction::OpenMissions => Self::OpenFleetMissions,
             FleetAction::OpenRoster => Self::OpenFleetRoster,
             FleetAction::OpenSetup => Self::OpenFleetSetup,

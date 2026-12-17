@@ -143,7 +143,12 @@ impl ChildAuthority {
         owner_agent_name: String,
         explicit_allowed_tools: Option<Vec<String>>,
     ) -> Arc<Self> {
-        let parent_shell = if tool_denied(Some(&runtime.context.disallowed_tools), "bash") {
+        let parent_shell = if !runtime
+            .context
+            .features
+            .enabled(codewhale_runtime::features::Feature::ShellTool)
+            || tool_denied(Some(&runtime.context.disallowed_tools), "bash")
+        {
             ShellPolicy::None
         } else {
             ShellPolicy::from_legacy_allow_shell(runtime.allow_shell)
@@ -457,7 +462,8 @@ impl ChildAuthority {
                 input,
                 spec.as_ref(),
                 self.execution_envelope(),
-                self.bounded_readonly_bash_evidence(name, input),
+                self.bounded_readonly_bash_evidence(name, input)
+                    || self.member_coordination(spec.as_ref()),
             )
             .map_err(admission_denied)?;
         }
@@ -495,6 +501,7 @@ impl ChildAuthority {
             // The typed read-only boundary above already rejected mutation.
             && !self.write_is_denied()
             && !is_internal_coordination_state_tool(name)
+            && !registry.get(name).is_some_and(|spec| self.member_coordination(spec.as_ref()))
             // Shell runs are governed by the execution envelope, sandbox and
             // approval posture. The write claim coordinates bounded file
             // tools; it no longer denies a child its shell while a peer writes.
@@ -654,6 +661,10 @@ impl ChildAuthority {
         )
     }
 
+    fn member_coordination(&self, spec: &dyn crate::tools::spec::ToolSpec) -> bool {
+        spec.allows_team_member(&self.owner_agent_id, &self.runtime.context.workspace)
+    }
+
     pub fn posture_permits_tool(
         &self,
         registry: &ToolRegistry,
@@ -676,6 +687,7 @@ impl ChildAuthority {
                 && input.is_none_or(|input| grant.permits_arguments(input));
         }
         match registry.get(name) {
+            Some(spec) if self.member_coordination(spec.as_ref()) => true,
             Some(spec) => match input.map_or_else(
                 || spec.approval_requirement(),
                 |input| spec.approval_requirement_for(input),
@@ -815,6 +827,9 @@ impl ChildAuthority {
         if self.grant.surface == codewhale_agent_contract::worker_profile::ToolSurface::Evidence
             && lower != "agent"
             && !evidence_tool
+            && !registry
+                .get(name)
+                .is_some_and(|spec| self.member_coordination(spec.as_ref()))
         {
             return true;
         }
@@ -868,7 +883,8 @@ impl ChildAuthority {
                 input,
                 spec.as_ref(),
                 envelope,
-                self.bounded_readonly_bash_evidence(name, input),
+                self.bounded_readonly_bash_evidence(name, input)
+                    || self.member_coordination(spec.as_ref()),
             )
             .is_ok(),
             None => true,
@@ -1597,6 +1613,15 @@ impl ChildJob {
             )
             .await);
         }
+        let partial = (status == SubAgentStatus::BudgetExhausted).then(|| {
+            budget_handback::partial_text(
+                messages,
+                &self.authority.owner_agent_id,
+                self.fork_context,
+                text.as_deref(),
+                |text| self.authority.runtime.client.redact_model_bound_text(text),
+            )
+        });
         let repaired_messages;
         let messages = if status == SubAgentStatus::BudgetExhausted {
             let mut cloned = messages.to_vec();
@@ -1626,7 +1651,7 @@ impl ChildJob {
             &self.authority.agent_type,
             &self.assignment,
             &status,
-            text.as_ref(),
+            partial.as_ref().or(text.as_ref()),
             Some(&checkpoint),
             artifact_metadata,
             messages,
@@ -1668,12 +1693,8 @@ impl ChildJob {
             .worker_records
             .get(&self.authority.owner_agent_id)
             .map(|record| record.usage.clone());
-        if result.status == SubAgentStatus::BudgetExhausted {
+        if let Some(partial) = partial {
             let cause = reason.unwrap_or("child work budget exhausted");
-            let partial = result
-                .result
-                .take()
-                .unwrap_or_else(|| budget_handback::fallback_partial_text(messages));
             let preservation_note = budget_work_preservation_note(
                 &self.authority.runtime.manager,
                 &self.authority.owner_agent_id,

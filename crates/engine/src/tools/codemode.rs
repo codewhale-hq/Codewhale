@@ -142,9 +142,12 @@ pub fn execute_tools_tool_definition() -> Tool {
         tool_type: Some(EXECUTE_TOOLS_TOOL_TYPE.to_string()),
         name: EXECUTE_TOOLS_TOOL_NAME.to_string(),
         description: "Run a Python program over tools; only its return value comes back. \
+             Each call starts fresh. Write Python statements at the top level: no wrapper \
+             function, no `const`/`let`, no braced blocks. Top-level `await` and `return` work, e.g. \
+             `found = await tools.search(\"prune_context\")` then `return found`. \
              Use it for MCP tools, tools not in your list, and dependent or batched calls. \
-             `await tools.search(query)`, `await tools.list(namespace?)` and `await tools.describe(names)` \
-             return names, signatures and summaries; `await tools.call(name, args)` or \
+             `await tools.list()` lists names and summaries. Use `await tools.search(query)` or \
+             `await tools.describe(names)` for Python signatures. `await tools.call(name, args)` or \
              `await tools.<server>.<op>(args)` runs one (use `await gather(..., return_exceptions=True)` \
              for independent parallel batches). Entries marked direct_only cannot run in a \
              program: `await tools.load(names)` adds their schemas to your next step. Every nested call \
@@ -159,7 +162,7 @@ pub fn execute_tools_tool_definition() -> Tool {
             "properties": {
                 "code": {
                     "type": "string",
-                    "description": "Python program (top-level await and return are supported). The return value (or raised exception) becomes the result; use await tools.list/tools.search/tools.describe for discovery and await tools.call(name, args_dict) or await tools.<namespace>.<op>(args_dict) for tool calls."
+                    "description": "Python statements run top to bottom (top-level await and return are supported), e.g. found = await tools.search(\"prune_context\")\nreturn found. The return value (or raised exception) becomes the result; use await tools.list/tools.search/tools.describe for discovery and await tools.call(name, args_dict) or await tools.<namespace>.<op>(args_dict) for tool calls."
                 }
             },
             "required": ["code"]
@@ -207,9 +210,10 @@ pub enum NestedCallVerdict {
         /// on the call's receipt so it reaches the model.
         hook_context: Option<String>,
     },
-    /// The engine answered in place (describe-only `tool_search`, a guard).
+    /// The engine answered in place (discovery, context pruning or a guard).
     Answered {
-        result: ToolResult,
+        result: Result<ToolResult, ToolError>,
+        decision: NestedDecision,
         hook_context: Option<String>,
     },
     /// Do not run it; the error is what the program sees.
@@ -535,11 +539,14 @@ pub fn refusal_before_gate(name: &str, input: &Value) -> Option<String> {
             "`{name}` requests a sandbox escalation, which needs its own exact-call approval; call it directly"
         ));
     }
+    if crate::tools::approval_cache::deepseek_fetch(name, input) {
+        return Some("DeepSeek URL sharing requires a direct call for approval".to_string());
+    }
     if crate::tools::approval_cache::computer_use_user_gate(name, input).is_some()
         || crate::tools::approval_cache::computer_use_batch_hidden_gate(name, input).is_some()
     {
         return Some(format!(
-            "Computer Use call `{name}` grants consent or runs a script; it needs its own approval card, so call it directly and let the user decide"
+            "Computer Use call `{name}` requires human review; it needs its own approval card, so call it directly and let the user decide"
         ));
     }
     if crate::extension_host::creator_policy::is_creator_plugin_manager_name(&lower)
@@ -1109,6 +1116,10 @@ impl CodemodeInvoker {
         }
         if success
             && let Some(call_input) = input
+            && metadata
+                .and_then(|meta| meta.get("dry_run"))
+                .and_then(Value::as_bool)
+                != Some(true)
             && effects.edited_calls.len() < MAX_NESTED_EDITED_CALLS
         {
             effects
@@ -1182,9 +1193,7 @@ impl CodemodeInvoker {
                             .to_api_tools()
                             .into_iter()
                             .find(|tool| tool.name == name)
-                            .map(|tool| {
-                                crate::core::engine::tool_catalog::render_ts_signature(&tool)
-                            });
+                            .map(|tool| python_signature(&tool));
                         let enriched = match signature {
                             Some(sig) => format!("{message} (expected signature: {sig})"),
                             None => message,
@@ -1384,6 +1393,7 @@ impl CodemodeInvoker {
                     } => (name, input, supports_parallel, decision, hook_context),
                     NestedCallVerdict::Answered {
                         result,
+                        decision,
                         hook_context,
                     } => {
                         self.finish(seq, |receipt| receipt.hook_context = hook_context);
@@ -1392,8 +1402,8 @@ impl CodemodeInvoker {
                             started,
                             &tool,
                             None,
-                            NestedDecision::Auto,
-                            Ok(RichToolResult::plain(result)),
+                            decision,
+                            result.map(RichToolResult::plain),
                         );
                     }
                     NestedCallVerdict::Refused { error, decision } => {
@@ -1491,7 +1501,14 @@ impl CodemodeInvoker {
                 decision,
                 hook_context,
                 ..
-            } if name == "agent" && child_activation_input(&input) => {
+            } if name == "agent"
+                && child_activation_input(&input)
+                && input.get("resume_from").and_then(Value::as_str)
+                    == request
+                        .continuation
+                        .as_ref()
+                        .map(|source| source.child_id.as_str()) =>
+            {
                 (input, decision, hook_context)
             }
             NestedCallVerdict::Run { .. } | NestedCallVerdict::Answered { .. } => {
@@ -1524,11 +1541,21 @@ impl CodemodeInvoker {
 pub fn child_activation_input(input: &Value) -> bool {
     input.as_object().is_some_and(|object| {
         object.get("action").and_then(Value::as_str) == Some("start")
-            && object.get("fork_context").and_then(Value::as_bool) == Some(false)
             && object.get("prompt").and_then(Value::as_str).is_some()
-            && object
-                .keys()
-                .all(|key| matches!(key.as_str(), "action" | "prompt" | "model" | "fork_context"))
+            && match (
+                object.get("fork_context").and_then(Value::as_bool),
+                object.get("resume_from"),
+            ) {
+                (Some(false), None) => true,
+                (Some(true), Some(Value::String(id))) => !id.is_empty(),
+                _ => false,
+            }
+            && object.keys().all(|key| {
+                matches!(
+                    key.as_str(),
+                    "action" | "prompt" | "model" | "fork_context" | "resume_from"
+                )
+            })
     })
 }
 
@@ -1607,6 +1634,332 @@ impl WorkflowDriver for CodemodeDriver {
     }
 
     fn cancel_all(&self) {}
+}
+
+const SIGNATURE_TOP_FIELDS: usize = 12;
+const SIGNATURE_NESTED_FIELDS: usize = 6;
+const SIGNATURE_MAX_DEPTH: usize = 3;
+const SIGNATURE_MAX_VARIANTS: usize = 6;
+const SIGNATURE_MAX_BYTES: usize = 1024;
+
+pub(crate) fn python_signature(tool: &Tool) -> String {
+    let signature = format!(
+        "{}(args: {}) -> dict",
+        tool.name,
+        python_fields(&tool.input_schema, 0)
+    );
+    if signature.len() <= SIGNATURE_MAX_BYTES {
+        signature
+    } else {
+        format!("{} ...", char_prefix(&signature, SIGNATURE_MAX_BYTES))
+    }
+}
+
+fn python_fields(schema: &Value, depth: usize) -> String {
+    let Some(props) = schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .filter(|props| !props.is_empty())
+    else {
+        return if depth == 0 {
+            "{}".to_string()
+        } else {
+            "dict".to_string()
+        };
+    };
+    if depth >= SIGNATURE_MAX_DEPTH {
+        return "dict".to_string();
+    }
+    let required: Vec<&str> = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut keys: Vec<&str> = props.keys().map(String::as_str).collect();
+    keys.sort_by_key(|key| (!required.contains(key), *key));
+    let limit = if depth == 0 {
+        SIGNATURE_TOP_FIELDS
+    } else {
+        SIGNATURE_NESTED_FIELDS
+    };
+    let mut fields: Vec<String> = keys
+        .iter()
+        .take(limit)
+        .map(|key| {
+            let ty = python_type(&props[*key], depth + 1);
+            let name = json!(key);
+            if required.contains(key) {
+                format!("{name}: {ty}")
+            } else {
+                format!("{name}: NotRequired[{ty}]")
+            }
+        })
+        .collect();
+    if keys.len() > limit {
+        fields.push(format!("... (+{} more)", keys.len() - limit));
+    }
+    format!("{{{}}}", fields.join(", "))
+}
+
+fn python_type(schema: &Value, depth: usize) -> String {
+    if depth > SIGNATURE_MAX_DEPTH {
+        return "Any".into();
+    }
+    if let Some(values) = schema
+        .get("enum")
+        .and_then(Value::as_array)
+        .filter(|values| !values.is_empty())
+    {
+        let mut literals: Vec<String> = values
+            .iter()
+            .take(SIGNATURE_MAX_VARIANTS)
+            .map(python_literal)
+            .collect();
+        if values.len() > SIGNATURE_MAX_VARIANTS {
+            literals.push("...".to_string());
+        }
+        return format!("Literal[{}]", literals.join(", "));
+    }
+    if let Some(value) = schema.get("const") {
+        return format!("Literal[{}]", python_literal(value));
+    }
+    for key in ["anyOf", "oneOf"] {
+        if let Some(variants) = schema
+            .get(key)
+            .and_then(Value::as_array)
+            .filter(|variants| !variants.is_empty())
+        {
+            return python_union(
+                variants
+                    .iter()
+                    .take(SIGNATURE_MAX_VARIANTS + 1)
+                    .map(|variant| python_type(variant, depth + 1))
+                    .collect(),
+            );
+        }
+    }
+    match schema.get("type") {
+        Some(Value::String(kind)) => python_kind(kind, schema, depth),
+        Some(Value::Array(kinds)) => python_union(
+            kinds
+                .iter()
+                .take(SIGNATURE_MAX_VARIANTS + 1)
+                .filter_map(Value::as_str)
+                .map(|kind| python_kind(kind, schema, depth))
+                .collect(),
+        ),
+        _ if schema.get("properties").is_some() => python_fields(schema, depth),
+        _ if schema.get("items").is_some() => python_kind("array", schema, depth),
+        _ => "Any".to_string(),
+    }
+}
+
+fn python_kind(kind: &str, schema: &Value, depth: usize) -> String {
+    match kind {
+        "string" => "str".to_string(),
+        "integer" => "int".to_string(),
+        "number" => "float".to_string(),
+        "boolean" => "bool".to_string(),
+        "null" => "None".to_string(),
+        "array" => match schema.get("items") {
+            Some(items) if depth < SIGNATURE_MAX_DEPTH => {
+                format!("list[{}]", python_type(items, depth))
+            }
+            _ => "list".to_string(),
+        },
+        "object" => python_fields(schema, depth),
+        _ => "Any".to_string(),
+    }
+}
+
+fn python_union(parts: Vec<String>) -> String {
+    let mut unique: Vec<String> = Vec::new();
+    for part in parts {
+        if !unique.contains(&part) {
+            unique.push(part);
+        }
+    }
+    if unique.is_empty() {
+        return "Any".to_string();
+    }
+    if unique.len() > SIGNATURE_MAX_VARIANTS {
+        unique.truncate(SIGNATURE_MAX_VARIANTS);
+        unique.push("...".to_string());
+    }
+    unique.join(" | ")
+}
+
+fn python_literal(value: &Value) -> String {
+    match value {
+        Value::Bool(true) => "True".to_string(),
+        Value::Bool(false) => "False".to_string(),
+        Value::Null => "None".to_string(),
+        Value::String(text) => json!(char_prefix(text, 64)).to_string(),
+        Value::Number(number) => number.to_string(),
+        _ => "...".to_string(),
+    }
+}
+
+const MAX_DID_YOU_MEAN: usize = 4;
+
+const HINT_DECLARE: &str = "Python has no `const`/`let`/`var`: assign at the top level, e.g. `found = await tools.search(\"prune_context\")`.";
+const HINT_FUNCTION: &str =
+    "Top-level statements need no wrapper; define helpers with `def name(args):` or `async def`.";
+const HINT_BRACES: &str =
+    "Python blocks use `:` and indentation, not braces: `if found:` then an indented body.";
+const HINT_ARROW: &str = "Python has no `=>`: use `lambda item: ...` or `def`.";
+const HINT_STRICT_EQ: &str = "Use `==` / `!=` instead of `===` / `!==`.";
+const HINT_LOGIC: &str = "Use `and` / `or` / `not` instead of `&&` / `||` / `!`.";
+const HINT_LITERALS: &str =
+    "Use `None`, `True` and `False` instead of `null`/`undefined`, `true` and `false`.";
+const HINT_TEMPLATE: &str =
+    "Python has no backtick templates: use an f-string such as f\"{name}: {count}\".";
+const HINT_CONSOLE: &str =
+    "Use `print(...)` instead of `console.log(...)`; printed lines come back in `log`.";
+const HINT_PROMISE: &str = "Use `await gather(a, b, return_exceptions=True)` and `await` instead of `Promise.all` or `.then(...)`.";
+const HINT_JSON: &str =
+    "Use `json.dumps(value)` / `json.loads(text)` instead of `JSON.stringify` / `JSON.parse`.";
+const HINT_LENGTH: &str =
+    "Use `len(items)` instead of `.length` and `items.append(x)` instead of `.push(x)`.";
+const HINT_DICT_ATTR: &str = "Tool results are dicts: read `result['content']`, `result['metadata']` and `result['truncated']`, not `result.content`.";
+const HINT_AWAIT: &str = "Tool helpers are async: write `await tools.call(name, args)`.";
+const HINT_CONTENT_SHAPE: &str = "`content` is parsed JSON when the tool returned JSON and text otherwise: check `isinstance(result['content'], dict)` before indexing.";
+
+fn did_you_mean(code: &str, error: &str) -> Vec<&'static str> {
+    let code = python_code_only(code);
+    let mut hints: Vec<&'static str> = Vec::new();
+    let mut add = |hint: &'static str| {
+        if !hints.contains(&hint) {
+            hints.push(hint);
+        }
+    };
+    for line in code.lines() {
+        let trimmed = line.trim();
+        if ["const ", "let ", "var "]
+            .iter()
+            .any(|keyword| trimmed.starts_with(keyword))
+        {
+            add(HINT_DECLARE);
+        }
+        if trimmed.starts_with("function ") || trimmed.starts_with("async function ") {
+            add(HINT_FUNCTION);
+        }
+        let opens_block = [
+            "if ", "if(", "for ", "for(", "while ", "while(", "else", "try", "}",
+        ]
+        .iter()
+        .any(|keyword| trimmed.starts_with(keyword));
+        if (opens_block && trimmed.ends_with('{')) || trimmed == "}" {
+            add(HINT_BRACES);
+        }
+    }
+    if code.contains("=>") {
+        add(HINT_ARROW);
+    }
+    if code.contains("===") || code.contains("!==") {
+        add(HINT_STRICT_EQ);
+    }
+    let bang_not = code
+        .char_indices()
+        .any(|(index, ch)| ch == '!' && !code[index + 1..].starts_with('='));
+    if code.contains("&&") || code.contains("||") || bang_not {
+        add(HINT_LOGIC);
+    }
+    if ["null", "undefined", "true", "false"]
+        .iter()
+        .any(|word| contains_word(&code, word))
+    {
+        add(HINT_LITERALS);
+    }
+    if code.contains('`') {
+        add(HINT_TEMPLATE);
+    }
+    if code.contains("console.") {
+        add(HINT_CONSOLE);
+    }
+    if code.contains("Promise.") || code.contains(".then(") {
+        add(HINT_PROMISE);
+    }
+    if code.contains("JSON.") {
+        add(HINT_JSON);
+    }
+    let dot_length = code.match_indices(".length").any(|(index, _)| {
+        !code[index + ".length".len()..]
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+    });
+    if dot_length || code.contains(".push(") {
+        add(HINT_LENGTH);
+    }
+    if error.contains("has no attribute") {
+        add(HINT_DICT_ATTR);
+    }
+    if error.contains("coroutine") {
+        add(HINT_AWAIT);
+    }
+    if error.contains("indices must be integers") || error.contains("not subscriptable") {
+        add(HINT_CONTENT_SHAPE);
+    }
+    hints.truncate(MAX_DID_YOU_MEAN);
+    hints
+}
+
+fn contains_word(code: &str, word: &str) -> bool {
+    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    code.match_indices(word).any(|(index, _)| {
+        let before = code[..index].chars().next_back();
+        let after = code[index + word.len()..].chars().next();
+        !before.is_some_and(|ch| is_ident(ch) || ch == '.') && !after.is_some_and(is_ident)
+    })
+}
+
+fn python_code_only(code: &str) -> String {
+    let chars: Vec<char> = code.chars().collect();
+    let mut out = String::with_capacity(code.len());
+    let mut index = 0;
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch == '#' {
+            while index < chars.len() && chars[index] != '\n' {
+                index += 1;
+            }
+            continue;
+        }
+        if ch != '\'' && ch != '"' {
+            out.push(ch);
+            index += 1;
+            continue;
+        }
+        let triple = chars.get(index + 1) == Some(&ch) && chars.get(index + 2) == Some(&ch);
+        let width = if triple { 3 } else { 1 };
+        out.push_str("\"\"");
+        index += width;
+        while index < chars.len() {
+            if chars[index] == '\\' {
+                index += 2;
+                continue;
+            }
+            if chars[index] == '\n' {
+                out.push('\n');
+                if !triple {
+                    index += 1;
+                    break;
+                }
+            }
+            if chars[index] == ch
+                && (!triple
+                    || (chars.get(index + 1) == Some(&ch) && chars.get(index + 2) == Some(&ch)))
+            {
+                index += width;
+                break;
+            }
+            index += 1;
+        }
+    }
+    out
 }
 
 /// Longest prefix of `text` within `max_bytes` that ends on a char boundary.
@@ -1874,9 +2227,11 @@ pub async fn execute_tools_tool(
             ));
         }
         Ok(Err(err)) => {
+            let message = err.to_string();
+            let hints = did_you_mean(code, &message);
             let spill_id = format!("{}-error", invoker.spill_prefix);
             let (bounded, truncated) = bound_text(
-                err.to_string(),
+                message,
                 RETURN_CAP_BYTES,
                 &spill_id,
                 &invoker.context.state_namespace,
@@ -1890,6 +2245,9 @@ pub async fn execute_tools_tool(
             let mut body = json!({ "error": bounded });
             if let Some(truncated) = truncated {
                 body["error_truncated"] = json!(truncated);
+            }
+            if !hints.is_empty() {
+                body["did_you_mean"] = json!(hints);
             }
             return Ok(receipt_payload(false, body, &invoker, &driver));
         }
@@ -2065,6 +2423,28 @@ mod tests {
         assert_eq!(receipts.len(), 1);
         assert_eq!(receipts[0].tool, "read");
         assert!(receipts[0].ok);
+    }
+
+    #[test]
+    fn nested_file_dry_runs_are_not_recorded_as_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let invoker = CodemodeInvoker::new(Vec::new(), ToolContext::new(dir.path()));
+        for name in ["write", "edit"] {
+            let input = json!({"path": "note.txt"});
+            invoker.record_effects(
+                name,
+                Some(&input),
+                true,
+                Some(&json!({"dry_run": true})),
+                None,
+            );
+            assert!(invoker.take_effects().edited_calls.is_empty());
+            invoker.record_effects(name, Some(&input), true, None, None);
+            assert_eq!(
+                invoker.take_effects().edited_calls,
+                vec![(name.to_owned(), input)]
+            );
+        }
     }
 
     #[tokio::test]
@@ -2819,5 +3199,218 @@ return await asyncio.gather(
         );
         let hint = parsed["body"]["hint"].as_str().unwrap_or_default();
         assert!(hint.contains("return_exceptions=True"), "{parsed}");
+    }
+
+    fn schema_tool(name: &str, input_schema: Value) -> Tool {
+        Tool {
+            tool_type: None,
+            name: name.to_string(),
+            description: String::new(),
+            input_schema,
+            allowed_callers: None,
+            defer_loading: None,
+            input_examples: None,
+            strict: None,
+            cache_control: None,
+        }
+    }
+
+    #[test]
+    fn definition_shows_top_level_python_with_search_example() {
+        let tool = execute_tools_tool_definition();
+        assert!(
+            tool.description.contains("top level"),
+            "{}",
+            tool.description
+        );
+        assert!(
+            tool.description
+                .contains("found = await tools.search(\"prune_context\")"),
+            "{}",
+            tool.description
+        );
+        let code = tool.input_schema["properties"]["code"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(code.contains("tools.search(\"prune_context\")"), "{code}");
+    }
+
+    #[test]
+    fn python_signature_shows_nested_required_ops_and_optional_fields() {
+        let tool = schema_tool(
+            "edit",
+            json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "limit": {"type": "integer"},
+                    "ops": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "op": {"type": "string", "enum": ["replace", "insert"]},
+                                "start": {"type": "integer"},
+                                "text": {"type": ["string", "null"]}
+                            },
+                            "required": ["op", "start"]
+                        }
+                    }
+                },
+                "required": ["path", "ops"]
+            }),
+        );
+        assert_eq!(
+            python_signature(&tool),
+            "edit(args: {\"ops\": list[{\"op\": Literal[\"replace\", \"insert\"], \"start\": int, \"text\": NotRequired[str | None]}], \"path\": str, \"limit\": NotRequired[int]}) -> dict"
+        );
+    }
+
+    #[test]
+    fn python_signature_stays_bounded_in_width_and_depth() {
+        let wide: serde_json::Map<String, Value> = (0..40)
+            .map(|index| (format!("p{index:02}"), json!({"type": "string"})))
+            .collect();
+        let signature = python_signature(&schema_tool(
+            "wide",
+            json!({"type": "object", "properties": wide}),
+        ));
+        assert!(signature.contains("... (+28 more)"), "{signature}");
+        assert!(signature.len() <= SIGNATURE_MAX_BYTES + 4, "{signature}");
+
+        let escaped = python_signature(&schema_tool(
+            "safe",
+            json!({
+                "properties": {"a\nb": {"enum": ["x\ny"]}}
+            }),
+        ));
+        assert!(!escaped.contains('\n'));
+        assert!(escaped.contains("a\\nb"));
+
+        let deep = schema_tool(
+            "deep",
+            json!({
+                "type": "object",
+                "properties": {"a": {"type": "object", "properties": {
+                    "b": {"type": "object", "properties": {
+                        "c": {"type": "object", "properties": {"d": {"type": "string"}}}
+                    }}
+                }}},
+                "required": ["a"]
+            }),
+        );
+        assert_eq!(
+            python_signature(&deep),
+            "deep(args: {\"a\": {\"b\": NotRequired[{\"c\": NotRequired[dict]}]}}) -> dict"
+        );
+        assert_eq!(
+            python_signature(&schema_tool("bare", json!({"type": "object"}))),
+            "bare(args: {}) -> dict"
+        );
+    }
+
+    #[test]
+    fn did_you_mean_maps_js_habits_and_ignores_strings_and_valid_python() {
+        let hints = did_you_mean(
+            "const found = await tools.search('x');\nif (found === null) {\n  console.log(`${found}`)\n}",
+            "SyntaxError",
+        );
+        assert_eq!(
+            hints,
+            vec![HINT_DECLARE, HINT_BRACES, HINT_STRICT_EQ, HINT_LITERALS]
+        );
+
+        let valid = "x = {'a': 'const === null && true', 'b': not True}\n# let y = z => 1\nif x != None and 7 // 2:\n    return x";
+        assert!(did_you_mean(valid, "boom").is_empty());
+
+        assert_eq!(
+            did_you_mean(
+                "r = await tools.call('read', {})\nreturn r.content",
+                "AttributeError: 'dict' object has no attribute 'content'"
+            ),
+            vec![HINT_DICT_ATTR]
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_js_style_program_gets_hints_without_echoing_its_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = ToolContext::new(dir.path());
+        let registry = ToolRegistryBuilder::new().build(context.clone());
+        let code = "const token = \"sk-test-secret\";\nif (token === undefined) { return 1 }";
+        let result = execute_tools_tool(&json!({ "code": code }), &registry, &context)
+            .await
+            .unwrap();
+        assert!(!result.success, "{}", result.content);
+        let parsed = body(&result);
+        let hints = parsed["body"]["did_you_mean"].as_array().cloned().unwrap();
+        assert!(hints.contains(&json!(HINT_DECLARE)), "{parsed}");
+        assert!(hints.contains(&json!(HINT_STRICT_EQ)), "{parsed}");
+        assert!(
+            !Value::Array(hints).to_string().contains("sk-test-secret"),
+            "{parsed}"
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_nested_input_reports_the_python_signature() {
+        struct StrictTool;
+        #[async_trait]
+        impl ToolSpec for StrictTool {
+            fn name(&self) -> &str {
+                "strict"
+            }
+            fn description(&self) -> &str {
+                "rejects every input"
+            }
+            fn input_schema(&self) -> Value {
+                json!({
+                    "type": "object",
+                    "properties": {"ops": {"type": "array", "items": {
+                        "type": "object",
+                        "properties": {"op": {"type": "string"}},
+                        "required": ["op"]
+                    }}},
+                    "required": ["ops"]
+                })
+            }
+            fn capabilities(&self) -> Vec<crate::tools::spec::ToolCapability> {
+                vec![crate::tools::spec::ToolCapability::ReadOnly]
+            }
+            async fn execute(
+                &self,
+                _input: Value,
+                _context: &ToolContext,
+            ) -> Result<ToolResult, ToolError> {
+                Err(ToolError::invalid_input("every op needs an op name"))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let context = ToolContext::new(dir.path());
+        let registry = ToolRegistryBuilder::new()
+            .with_tool(Arc::new(StrictTool))
+            .build(context.clone());
+        let code = "\
+try:
+    await tools.call('strict', {'ops': [{}]})
+except Exception as err:
+    return str(err)
+";
+        let result = execute_tools_tool(&json!({ "code": code }), &registry, &context)
+            .await
+            .unwrap();
+        assert!(result.success, "{}", result.content);
+        let message = body(&result)["body"]["return"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            message.contains(
+                "expected signature: strict(args: {\"ops\": list[{\"op\": str}]}) -> dict"
+            ),
+            "{message}"
+        );
+        assert!(!message.contains("Promise<"), "{message}");
     }
 }

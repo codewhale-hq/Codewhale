@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { buildInstallGuide } from "../scripts/install-guide-lib.mjs";
 import { FACTS } from "./facts.generated";
 import { CONSTITUTION_SCENES } from "./content/constitution";
+import { INSTALL_COPY } from "./content/install";
+import { desktopDownloads } from "./desktop-release";
 import { describe, expect, it } from "vitest";
 import { getDocSearchSections } from "./docs-article-search";
 import { rankDocSections, searchDocSections } from "./doc-search-match";
@@ -48,10 +50,12 @@ describe("article section search", () => {
   it("finds body-only content on every custom documentation destination at existing anchors", () => {
     for (const locale of ["en", "zh"] as const) {
       const sections = getDocSearchSections(locale);
+      const desktopFirst = desktopDownloads().length > 0;
       const searches = [
-        ["winget install --id", "/install#install-overview"],
+        ["winget install --id", desktopFirst ? "/install#terminal" : "/install#install-overview"],
+        ...(desktopFirst ? [[INSTALL_COPY.desktopStep5[locale], "/install#desktop"]] : []),
         ["codewhale --version", "/install#install-verify"],
-        ["DEEPSEEK_API_KEY", "/models#models-setup"],
+        ["DEEPSEEK_API_KEY", "/models#providers-title"],
         ["/plugin trust <name>", "/plugins#safe-title"],
         ["extension_host", "/plugins#reference-title"],
         [".codewhale/constitution.json", "/constitution#constitution-rank"],

@@ -5,6 +5,7 @@ import { FOUNDER_SWITCH_VALUES } from "@/lib/founder-switches";
 import { navLinks, signInLink, REPO_URL } from "@/lib/i18n/links";
 import { formatStars, readRepoStatsSnapshot } from "@/lib/github";
 import { PROJECT_COPY } from "@/lib/content/project";
+import type { RepoStats } from "@/lib/types";
 import { fill, pickText } from "@/lib/i18n/dictionaries";
 import { Icon } from "./icon";
 import { LocaleSwitcher } from "./locale-switcher";
@@ -18,11 +19,10 @@ import { ArrowLabel } from "./arrow-label";
  * controls: the mark and the wordmark, the page links, quiet icon controls
  * with accessible names and the one primary action, Install.
  */
-export function Nav({ locale = "en" }: { locale?: Locale }) {
+export function Nav({ locale = "en", stats = readRepoStatsSnapshot() }: { locale?: Locale; stats?: RepoStats }) {
   const chrome = getChrome(locale);
   const links = navLinks(locale, chrome);
   const signIn = FOUNDER_SWITCH_VALUES.accountSignInOffered ? signInLink(locale, chrome) : null;
-  const stats = readRepoStatsSnapshot();
   const stars = stats.stars === null ? null : formatStars(stats.stars);
   const asOf = stats.fetchedAt
     ? fill(chrome.numbersAsOf, {

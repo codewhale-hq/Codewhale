@@ -10,9 +10,9 @@ walkthrough, then follow the "Next" links when you need every option.
 
 ## 1. Welcome to Codewhale
 
-Codewhale is a terminal coding agent. You run it from a workspace, give it a
-task, and it can use structured tools to inspect files, run commands, edit
-code, and report back with evidence.
+Codewhale is a coding agent you use from the desktop app or the terminal. You
+run it in a workspace, give it a task, and it can use structured tools to
+inspect files, run commands, edit code, and report back with evidence.
 
 The important difference from a normal chat model is that Codewhale is built
 around a harness:
@@ -45,6 +45,9 @@ runtime model.
 
 ## 2. First Launch
 
+To use the desktop app, follow the [desktop app section](INSTALL.md#desktop-app)
+of the installation guide; the rest of this guide covers the terminal app.
+
 For a new macOS or Linux installation, use the official GitHub release.
 The installer verifies the release checksums and provides the same runtime
 under the `codewhale` and `codew` command names:
@@ -63,7 +66,7 @@ For occupied directories, package-managed installs, and PATH setup, follow
 Android/Termux uses its own [preview archive or source-build path](INSTALL.md#android--termux-arm64).
 
 Docker is also available when you want an isolated runtime. Pull
-`ghcr.io/hmbown/codewhale:latest` or [build it from source](DOCKER.md#building-locally).
+`ghcr.io/codewhale-hq/codewhale:latest` or [build it from source](DOCKER.md#building-locally).
 
 ```bash
 docker volume create codewhale-home
@@ -72,7 +75,7 @@ docker run --rm -it \
   -v codewhale-home:/home/codewhale/.codewhale \
   -v "$PWD:/workspace" \
   -w /workspace \
-  ghcr.io/hmbown/codewhale:latest
+  ghcr.io/codewhale-hq/codewhale:latest
 ```
 
 Once the install directory is on PATH, launch Codewhale from the repository or
@@ -259,6 +262,28 @@ to go back to a previous question, and `Esc` to cancel the whole request.
 Every question offers an "Other" row for a custom response; that text stays on
 screen while you type. Keys for the sheet are in [KEYBINDINGS.md](KEYBINDINGS.md).
 
+If the question sheet is gone from the screen while the request is still
+unanswered (a surface opened over it, or a failed submit), Home is the way
+back. While the request is pending, the card shows an **Action required** row
+above every other row; clicking it, or arrowing onto it and pressing `Enter`,
+brings the sheet back to the front. When the sheet was only buried under
+another surface it returns with the questions you already answered intact;
+when it had been dropped entirely, it is rebuilt from the request and starts
+at the first question again.
+
+Your answer is recorded in the transcript as your own message, directly under
+the call that asked, so a choice stays readable after the sheet closes. It
+behaves like any prompt: the pinned header carries it once it scrolls above the
+viewport, and clicking that header returns to it. When the request asked more
+than one question, each answer is prefixed with the header that asked it;
+skipped questions are left out.
+
+The message is rebuilt when a session is resumed, from the request and the
+answer saved with the call, so the choice and its jump target survive `/resume`
+and a branch switch. It is wording rather than a replayed recording: a saved
+answer that can no longer be read leaves the call and its result on screen
+without that message.
+
 The bottom chrome is configurable. Run `/statusline` to choose what is
 visible, or set `[tui].status_items` in `config.toml`. Each key owns exactly
 one thing on screen: `mode` is the posture bar's plan/work chip, and
@@ -300,9 +325,11 @@ secondary counts and the help hint. `hidden` gives the
 row back to the transcript. A small tmux pane can hide both rows without
 touching what `/statusline` composes.
 
-Both `ttft` and `output_rate` are on by default and work in full or compact
-rows. `/statusline` lets you toggle them separately; Space previews, Enter saves,
-and Esc restores your previous settings. Legacy `session_metrics` still enables
+The default footer keeps mode, model, context and cost. Open `/status` for
+session diagnostics. Use `/statusline` to add `ttft`, `output_rate`, `cache`
+or `tokens`. Both timing readings work in full and compact rows. For cache
+and token counts, choose `/config metrics_line full`. Space previews changes
+in the picker, Enter saves them, and Esc restores your previous settings. Legacy `session_metrics` still enables
 both readings. The pair shows: `ttft 1.5s` — the mean time to first streamed token — and `120 avg tok/s`,
 the session's provider-reported output tokens divided by the measured request
 seconds for those same calls. The rate includes connection setup, time to first
@@ -382,10 +409,9 @@ task can use a direct agent; continued work reuses it through `followup`.
 your account has access. Cloud availability and admission come from the account
 service.
 
-Local work needs no Codewhale account. In 0.10.5 starting a new account
-sign-in is closed until accounts open (see [Account](ACCOUNT.md)); a profile
-that is already signed in keeps working, and `codewhale account status` shows
-its state. When accounts are open, `/login` opens account sign-in inside the
+Local work needs no Codewhale account. In the 0.10.6 preview,
+`codewhale account status` shows the [account](ACCOUNT.md) for this profile.
+`/login` opens account sign-in inside the
 TUI, with a browser link and code, Copy, and Cancel. `/connect` connects a model provider or local model. Signing in
 preserves your selected model and unsent message. An account connection is
 separate from usable model access.
@@ -901,9 +927,8 @@ and TUI log after the error toast expires. The footer then shows `/rc status`;
 run it to inspect the failure and whether retrying must wait for a prior lease.
 
 > Note: the hosted browser app at app.codewhale.net is not open yet. The
-> desktop app (Electron and React, a development build) is the client being
-> built. The local browser client, `codewhale web`, is released and needs no
-> account.
+> desktop app is released, and `codewhale.net/app` lists its downloads. The
+> local browser client, `codewhale web`, is released and needs no account.
 
 ### What should I do when the model gets confused?
 

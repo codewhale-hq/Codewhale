@@ -339,17 +339,17 @@ const REVIEWED: &[(&str, &str, &str)] = &[
     (
         "host_to_core",
         "subagent/result",
-        "opaque live ticket and a child id this invocation started; reads the manager's settled output only; no session, transcript or other child",
+        "opaque live ticket and a child this invocation started or a retained Agent Teams member of this reviewed owner, host generation, workspace and captain; reads the manager's settled output only; no session, transcript or other child",
     ),
     (
         "host_to_core",
         "subagent/dispose",
-        "opaque live ticket and a child id this invocation started; asks the manager to cancel and dispose its own child; no other child, session or turn",
+        "opaque live ticket and a child this invocation started or a retained Agent Teams member of this reviewed owner, host generation, workspace and captain; asks the manager to cancel and dispose its own child; no other child, session or turn",
     ),
     (
         "host_to_core",
         "subagent/prompt",
-        "opaque live root-invocation subagent ticket and a child id this invocation started; delivers a bounded text prompt to that live child through SharedSubAgentManager::followup_child while refusing retired children; no other child, session, approval or model route",
+        "opaque live root-invocation subagent ticket and a child this invocation started or a retained Agent Teams member of this reviewed owner, host generation, workspace and captain; delivers a bounded text prompt to that live child through SharedSubAgentManager::followup_child while refusing retired children; no other child, session, approval or model route",
     ),
     (
         "host_to_core",

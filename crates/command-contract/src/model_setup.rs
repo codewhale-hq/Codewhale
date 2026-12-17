@@ -35,6 +35,9 @@ pub trait CommandProviderRoutesContext {
 }
 
 pub trait CommandModelSelectionContext {
+    fn uses_literal_auto(&self) -> bool {
+        false
+    }
     fn select_session_model(
         &mut self,
         selection: ModelSelection<'_>,

@@ -118,6 +118,32 @@ pub(crate) fn sandbox_mode_rank(value: &str) -> Option<u8> {
     }
 }
 
+#[must_use]
+pub fn project_policy_error(raw: &str, document: &toml::Value) -> Option<String> {
+    for key in ["approval_policy", "sandbox_mode", "allow_shell"] {
+        let Some(value) = document.get(key) else {
+            continue;
+        };
+        let recognised = match key {
+            "approval_policy" => value.as_str().and_then(approval_policy_rank).is_some(),
+            "sandbox_mode" => value.as_str().and_then(sandbox_mode_rank).is_some(),
+            _ => value.is_bool(),
+        };
+        if !recognised {
+            let expected = config_toml_choices(key).map_or_else(
+                || "a boolean".to_owned(),
+                |choices| format!("a string such as {}", choices.join(", ")),
+            );
+            let mut reason = format!("{key} is not a recognised value; expected {expected}");
+            if let Some(offset) = crate::toml_field_offset(raw, &[key]) {
+                reason.push_str(&format!(", {}", crate::masked_toml_location(raw, offset)));
+            }
+            return Some(reason);
+        }
+    }
+    None
+}
+
 /// What [`load_project_config_outcome`] found in the workspace.
 ///
 /// The distinction between "no project config" and "a project config that is
@@ -183,14 +209,21 @@ pub fn load_project_config_outcome(workspace: &Path) -> ProjectConfigOutcome {
                 };
             }
         };
+        let document = toml::from_str::<toml::Value>(&raw).ok();
+        if let Some(reason) = document
+            .as_ref()
+            .and_then(|doc| project_policy_error(&raw, doc))
+        {
+            return ProjectConfigOutcome::Invalid { path, reason };
+        }
         match parse_config_toml_str(&raw) {
             Ok(config) => {
-                let raw_provider = toml::from_str::<toml::Value>(&raw)
-                    .ok()
-                    .and_then(|document| document.get("provider").cloned())
-                    .and_then(|provider| provider.as_str().map(str::to_string));
+                let raw_provider = document
+                    .as_ref()
+                    .and_then(|doc| doc.get("provider"))
+                    .and_then(toml::Value::as_str);
                 if config.provider == ProviderKind::Custom
-                    && raw_provider.as_deref() != Some(ProviderKind::Custom.as_str())
+                    && raw_provider != Some(ProviderKind::Custom.as_str())
                 {
                     // An unrecognized provider name deserializes to `Custom`
                     // rather than failing, so a typo would otherwise be

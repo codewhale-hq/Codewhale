@@ -11,7 +11,7 @@ import { claimAvailability, runtimeCapabilityContext } from "./capabilities";
 import { INSTALL_COMMANDS, INSTALL_COPY, INSTALL_PAGE_COMMANDS } from "./content/install";
 import { PRODUCT_MAP_STATE_KEY, PRODUCT_MAP_TEXT_KEYS, productMap } from "./content/product-map";
 import { REFERENCE_GUIDE_COPY } from "./content/reference-guides";
-import type { DesktopReleaseFact } from "./desktop-release";
+import { DESKTOP_RELEASE, aptInstallLines, linuxDownloads, type DesktopReleaseFact } from "./desktop-release";
 import { DOC_TOPICS, docTopicHref } from "./docs-map";
 import type { RepoFacts } from "./facts";
 import { FACTS } from "./facts.generated";
@@ -80,12 +80,13 @@ describe("llms.txt", () => {
   });
 
   it("names the published release and never the source version", () => {
-    const body = buildLlmsTxt();
+    const body = buildLlmsTxt({ surface: { desktopRelease: null } });
     expect(body).toContain(`The latest release is v${release.version}.`);
     expect(body).toContain(`codewhale ${release.version}`);
     if (FACTS.version && FACTS.version !== release.version) expect(body).not.toContain(FACTS.version);
+    if (FACTS.version && FACTS.version !== release.version && FACTS.version !== DESKTOP_RELEASE?.version) expect(buildLlmsTxt()).not.toContain(FACTS.version);
 
-    const other = buildLlmsTxt({ facts: withRelease("9.8.7") });
+    const other = buildLlmsTxt({ facts: withRelease("9.8.7"), surface: { desktopRelease: null } });
     expect(other).toContain("The latest release is v9.8.7.");
     expect(other).toContain("codewhale 9.8.7");
     expect(other).not.toContain(release.version);
@@ -118,13 +119,56 @@ describe("llms.txt", () => {
       expect(body, row.id).toContain(mapLine(row.id, row.state));
       expect(body.includes(EN_HOME[PRODUCT_MAP_TEXT_KEYS[row.id].sentence]), row.id).toBe(row.sentenceHolds);
     }
-    expect(body).toContain(`${mapLine("desktop", "developing")} ${EN_HOME.mapDesktopSentence}`);
+    expect(body).not.toContain(EN_HOME.mapDesktopSentence);
 
     const flipped = buildLlmsTxt({ surface: { desktopRelease } });
-    expect(flipped).toContain(mapLine("desktop", "released"));
+    expect(flipped).toContain(`${mapLine("desktop", "released")} ${EN_HOME.mapDesktopSentence}`);
     expect(flipped).not.toContain(mapLine("desktop", "developing"));
-    expect(flipped).not.toContain(EN_HOME.mapDesktopSentence);
     for (const row of rows.filter((entry) => entry.id !== "desktop")) expect(flipped, row.id).toContain(mapLine(row.id, row.state));
+  });
+
+  it("puts the desktop downloads from the record before the terminal install, and leaves them out without a record", () => {
+    const desktopTitle = `## ${INSTALL_COPY.desktopTitle.en}`;
+    const terminalTitle = `## ${INSTALL_COPY.terminalTitle.en}`;
+    const shell = `\`${INSTALL_COMMANDS.shell}\``;
+    const surface = { desktopRelease };
+
+    const body = buildLlmsTxt({ surface });
+    const install = buildInstallMarkdown({ surface });
+    expect(body).toContain(fill(EN_HOME.heroIntro, { brand: SITE_NAME }));
+    expect(install.startsWith(`# ${INSTALL_COPY.metaTitle.en}\n\n${EN_HOME.sectionStartHeading} ${EN_HOME.sectionStartBody}\n\n${desktopTitle}\n`)).toBe(true);
+    for (const text of [body, install]) {
+      const desktopAt = text.indexOf(desktopTitle);
+      expect(desktopAt).toBeGreaterThan(0);
+      expect(text.indexOf(terminalTitle)).toBeGreaterThan(desktopAt);
+      expect(text.indexOf(shell)).toBeGreaterThan(text.indexOf(terminalTitle));
+      expect(text).not.toContain("\n## Install\n");
+      const desktopPart = text.slice(desktopAt, text.indexOf(terminalTitle));
+      for (const asset of desktopRelease.assets) {
+        expect(desktopPart).toContain(asset.url);
+        expect(desktopPart).toContain(asset.sha256);
+      }
+      expect(desktopPart).toContain("1.2.3");
+      expect(desktopPart).not.toContain("apt install");
+      expect(desktopPart.match(/^\d\. /gm)).toHaveLength(5);
+    }
+
+    for (const text of [buildLlmsTxt({ surface: { desktopRelease: null } }), buildInstallMarkdown({ surface: { desktopRelease: null } })]) {
+      expect(text).not.toContain(desktopTitle);
+      expect(text).not.toContain(terminalTitle);
+      expect(text).not.toContain(INSTALL_COPY.desktopNeed.en);
+      expect(text).not.toContain(".dmg");
+      expect(text).not.toContain(EN_HOME.sectionStartBody);
+    }
+    const linux = linuxDownloads(DESKTOP_RELEASE);
+    if (linux?.apt) expect(buildInstallMarkdown()).toContain(`\`\`\`\n${aptInstallLines(linux.apt)}\n\`\`\``);
+    if (linux?.appImage) expect(buildInstallMarkdown()).toContain(`(${linux.appImage.url})`);
+
+    const terminalOnly = buildLlmsTxt({ surface: { desktopRelease: null } });
+    expect(terminalOnly).toContain(`\n${fill(EN_HOME.heroIntroTerminal, { brand: SITE_NAME })}\n`);
+    expect(terminalOnly).toContain("\n## Install\n");
+    expect(terminalOnly).toContain(INSTALL_COPY.metaDescriptionTerminal.en);
+    expect(buildInstallMarkdown({ surface: { desktopRelease: null } }).startsWith(`# ${INSTALL_COPY.metaTitleTerminal.en}\n\n${EN_HOME.sectionStartHeading} ${EN_HOME.terminalStartBody}\n\n`)).toBe(true);
   });
 
   it("carries no price, plan, date outside the provenance stamp, or retired headline", () => {
@@ -143,12 +187,16 @@ describe("llms.txt", () => {
 
   it("says unknown, or leaves the line out, when the release or a count is unknown", () => {
     const unreadable: RepoFacts = { ...FACTS, latestPublishedRelease: null };
-    const body = buildLlmsTxt({ facts: unreadable });
+    const body = buildLlmsTxt({ facts: unreadable, surface: { desktopRelease: null } });
     expect(body).toContain("The latest release is unknown");
     expect(body).not.toContain("Built-in provider routes");
     expect(body).not.toContain(mapLine("manyAgents", "released"));
+    for (const served of [buildLlmsTxt({ facts: unreadable }), buildInstallMarkdown({ facts: unreadable })]) {
+      expect(served).toContain(INSTALL_COPY.verifyBodyUnknown.en);
+      expect(served).not.toContain(INSTALL_PAGE_COMMANDS.uninstall);
+    }
 
-    for (const text of [body, buildInstallMarkdown({ facts: unreadable })]) {
+    for (const text of [body, buildInstallMarkdown({ facts: unreadable, surface: { desktopRelease: null } })]) {
       expect(text).toContain(INSTALL_COPY.verifyBodyUnknown.en);
       expect(text).toContain(INSTALL_COPY.removeFilesOnlyUnknown.en);
       expect(text).not.toContain(INSTALL_PAGE_COMMANDS.uninstall);

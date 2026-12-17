@@ -72,6 +72,7 @@ pub(crate) fn queued_session_to_ui(msg: QueuedSessionMessage) -> QueuedMessage {
         // Persistence does not carry this flag; restore may re-echo or rely on
         // pending preview. Live Queue path sets true after painting.
         history_echoed: false,
+        submit_rewrite: None,
     }
 }
 
@@ -83,7 +84,7 @@ pub(crate) fn echo_queued_user_turn(app: &mut App, message: &mut QueuedMessage) 
         return;
     }
     app.add_message(HistoryCell::User {
-        content: message.display.clone(),
+        content: message.authored_text().to_string(),
     });
     message.history_echoed = true;
     app.needs_redraw = true;
@@ -103,15 +104,37 @@ pub(crate) fn paint_user_turn_cell(
         });
         return app.history.len().saturating_sub(1);
     }
-    if message.history_echoed
-        && let Some(idx) = echoed_user_turn_cell(app, &message.display)
+    let idx = if message.history_echoed
+        && let Some(idx) = echoed_user_turn_cell(app, message.authored_text())
     {
         app.history[idx] = HistoryCell::User { content };
         app.bump_history_cell(idx);
-        return idx;
+        idx
+    } else {
+        app.add_message(HistoryCell::User { content });
+        app.history.len().saturating_sub(1)
+    };
+    if message.submit_rewrite.is_some() {
+        app.add_message(HistoryCell::System {
+            content: format!(
+                "{SUBMIT_REWRITE_NOTICE} The model received this instead of your message:\n{}",
+                message.display
+            ),
+        });
     }
-    app.add_message(HistoryCell::User { content });
-    app.history.len().saturating_sub(1)
+    idx
+}
+
+pub(crate) const SUBMIT_REWRITE_NOTICE: &str = "A message_submit hook replaced your message.";
+
+pub(crate) fn frame_submit_rewrite(message: &QueuedMessage, content: String) -> String {
+    if message.submit_rewrite.is_none() {
+        return content;
+    }
+    format!(
+        "{content}\n\n{}",
+        codewhale_models::turn_classify::SUBMIT_REWRITE_NOTE
+    )
 }
 
 /// The newest transcript cell that queue-time echo painted for `display`.
@@ -348,6 +371,31 @@ pub(crate) fn apply_inline_fleet_trigger_with_external(
         );
     }
     InlineFleetTrigger::Activated
+}
+
+fn prepare_queued_fleet(
+    app: &mut App,
+    mut message: QueuedMessage,
+    recovery: DispatchRecovery,
+) -> Option<QueuedMessage> {
+    if let DispatchRecovery::Queued {
+        restore_index,
+        was_held,
+    } = recovery
+        && message.owner_input
+        && message.extension_command.is_none()
+        && (!message.fleet_coordination || app.external_agent.is_some())
+    {
+        match apply_inline_fleet_trigger(app, &message.display) {
+            InlineFleetTrigger::NotPresent => {}
+            InlineFleetTrigger::Activated => message.fleet_coordination = true,
+            InlineFleetTrigger::BlockedExternal => {
+                restore_queued_message(app, Some(restore_index.unwrap_or(0)), was_held, message);
+                return None;
+            }
+        }
+    }
+    Some(message)
 }
 
 pub(crate) fn parse_fleet_worker_mention(
@@ -697,7 +745,7 @@ pub(crate) async fn dispatch_user_message_with_recovery(
     app: &mut App,
     config: &Config,
     engine_handle: &EngineHandle,
-    mut message: QueuedMessage,
+    message: QueuedMessage,
     recovery: DispatchRecovery,
 ) -> Result<()> {
     if app.pending_fresh_session.is_some() {
@@ -741,6 +789,9 @@ pub(crate) async fn dispatch_user_message_with_recovery(
         );
         return Ok(());
     }
+    let Some(mut message) = prepare_queued_fleet(app, message, recovery) else {
+        return Ok(());
+    };
     app.stopped_turn = false;
     if app.external_agent.is_some() {
         if let Err(error) = crate::tui::external_agent::dispatch_external_turn(app, message.clone())
@@ -887,7 +938,7 @@ pub(crate) fn prepare_user_dispatch(
     let paused_dispatch = if extension_command {
         PausedCommandDispatch::None
     } else {
-        plan_paused_command_message(app, &message.display)
+        plan_paused_command_message(app, message.authored_text())
     };
 
     let mention_context = (!extension_command)
@@ -895,7 +946,11 @@ pub(crate) fn prepare_user_dispatch(
     let (app_route_identity, route_config) =
         app_scoped_runtime_config(app, config).map_err(anyhow::Error::msg)?;
 
-    let should_auto_resolve = auto_router::should_resolve_auto_model_selection(app);
+    // Providers with `literal_auto` give `auto` a provider-specific meaning:
+    // any spelling stays a fixed model selection instead of routing.
+    let auto_model_enabled =
+        auto_router::effective_auto_model_selection(app, &route_config, &app_route_identity);
+    let should_auto_resolve = auto_model_enabled;
     let auto_router_context = auto_router::recent_auto_router_context(&app.api_messages);
 
     // Capture the App state before any optimistic mutation so a failure can
@@ -925,7 +980,7 @@ pub(crate) fn prepare_user_dispatch(
 
     // Already painted at Queue time — reuse that cell for reference
     // recording instead of duplicating the bubble.
-    let history_cell = paint_user_turn_cell(app, &message, message.display.clone());
+    let history_cell = paint_user_turn_cell(app, &message, message.authored_text().to_string());
     app.active_turn_user_index = (!extension_command).then_some(history_cell);
     app.scroll_to_bottom();
     // Anchor the tail-flash to the moment the user message appears, not to
@@ -959,7 +1014,7 @@ pub(crate) fn prepare_user_dispatch(
     };
     Ok(UserDispatchPrepare {
         submission_id: uuid::Uuid::new_v4().to_string(),
-        content: message.display.clone(),
+        content: frame_submit_rewrite(&message, message.display.clone()),
         message,
         mention_context,
         references: Vec::new(),
@@ -972,7 +1027,7 @@ pub(crate) fn prepare_user_dispatch(
         mode: app.mode,
         api_provider: app.api_provider,
         app_model: app.model.clone(),
-        auto_model: app.auto_model,
+        auto_model: auto_model_enabled,
         reasoning_effort: app.reasoning_effort,
         allow_shell: app.allow_shell,
         trust_mode: app.trust_mode,
@@ -1009,7 +1064,7 @@ impl UserDispatchPrepare {
             if let Some(note) = self.paused_dispatch.note() {
                 content.push_str(note);
             }
-            self.content = content;
+            self.content = frame_submit_rewrite(&self.message, content);
             self.references = references;
         }
         Ok(())
@@ -1409,6 +1464,7 @@ pub(crate) fn build_dispatch_success_closure(
                 app.goal.objective.as_deref(),
             ));
             let message_index = app.api_messages.len();
+            app.record_submit_rewrite(prepare.history_cell, &prepare.content);
             if prepare.message.extension_command.is_none() {
                 app.push_api_message(Message {
                     role: Role::User,
@@ -1477,15 +1533,23 @@ pub(crate) fn build_dispatch_success_closure(
                 if app.current_session_id.is_none() {
                     app.current_session_id = Some(session.metadata.id.clone());
                 }
-                if let Err(err) = persist_with_pending_work_boundary(
+                match persist_with_pending_work_boundary(
                     app,
                     PersistRequest::SaveCheckpoint { session },
                     &projection,
                 ) {
-                    app.show_command_result(
-                        format!("To-do list update pending while saving turn checkpoint ({err})"),
-                        StatusToastLevel::Warning,
-                    );
+                    Ok(WorkProjectionPublish::PendingNewerUpdate) => {
+                        app.surface_work_projection_pending();
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        app.show_command_result(
+                            format!(
+                                "To-do list update pending while saving turn checkpoint ({err})"
+                            ),
+                            StatusToastLevel::Warning,
+                        );
+                    }
                 }
             }
 
@@ -1839,6 +1903,9 @@ pub(crate) fn attempt_steer_with_queue_fallback(
     let Some(message) = reject_if_queue_full(app, message) else {
         return false;
     };
+    let Some(message) = prepare_queued_fleet(app, message, recovery) else {
+        return false;
+    };
     let mentions = MentionContext::capture(app, &message, std::env::current_dir().ok());
     let hook = app
         .hooks
@@ -1915,10 +1982,11 @@ fn commit_prepared_steer(
     references: Vec<ContextReference>,
     permit: SteerPermit,
 ) {
-    let paused_dispatch = plan_paused_command_message(app, &message.display);
+    let paused_dispatch = plan_paused_command_message(app, message.authored_text());
     if let Some(note) = paused_dispatch.note() {
         content.push_str(note);
     }
+    let content = frame_submit_rewrite(&message, content);
     // Send exactly what the engine will store. `turn_loop` commits a steer as
     // `pending.commit().trim()`, so a composer newline or an appended note
     // left the held copy differing from the record by whitespace alone --
@@ -1992,8 +2060,9 @@ pub(crate) fn settle_accepted_steers(app: &mut App) {
         };
         app.claimed_steer_indices.insert(index);
         app.flush_active_cell();
-        let display = format!("+ {}", steer.message.display);
+        let display = format!("+ {}", steer.message.authored_text());
         let history_cell = paint_user_turn_cell(app, &steer.message, display);
+        app.record_submit_rewrite(history_cell, &steer.content);
         app.record_context_references(history_cell, index, steer.references);
         app.needs_redraw = true;
     }
@@ -2031,8 +2100,11 @@ pub(crate) fn settle_unaccepted_steers_at_turn_end(app: &mut App) {
             restore_queued_message(app, Some(0), false, steer.message);
         }
     } else {
-        app.queued_messages
-            .extend(deferred.into_iter().map(|steer| steer.message));
+        app.queued_messages.extend(
+            deferred
+                .into_iter()
+                .map(|steer| steer.message.into_authored()),
+        );
     }
     app.claimed_steer_indices.clear();
     app.needs_redraw = true;

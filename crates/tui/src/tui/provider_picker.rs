@@ -845,6 +845,13 @@ impl ProviderDashboardRow {
         // membership-plan baseline (or an explicit configured override), not
         // the generic catalog's unknown-model fallback.
         let route_base = config.base_url_for_route(&identity);
+        let configured_model = configured_model.or_else(|| {
+            (is_active
+                && config.literal_auto_for(&identity)
+                && config.default_model_uses_root_default_text_model())
+            .then(|| config.default_model())
+            .filter(|model| model.eq_ignore_ascii_case("auto"))
+        });
         let declared_default = configured_model
             .as_deref()
             .or_else(|| {
@@ -891,12 +898,13 @@ impl ProviderDashboardRow {
                     config.custom_models.as_deref().unwrap_or_default(),
                     wire_override,
                     responses_profile_override,
+                    config.literal_auto_for(&identity),
                 )
             } else {
                 // Browsing a provider is a snapshot projection, not execution
                 // admission. Actual local requests still require an explicit tag
                 // or a fresh endpoint-owned roster in resolve_runtime_route.
-                codewhale_engine::route_runtime::resolve_route_candidate_with_context_metadata_and_wire_override(
+                codewhale_engine::route_runtime::resolve_provider_snapshot_candidate(
                     provider,
                     configured_model
                         .as_deref()
@@ -908,6 +916,7 @@ impl ProviderDashboardRow {
                     None,
                     wire_override,
                     responses_profile_override,
+                    config.literal_auto_for(&identity),
                 )
             }
         });
@@ -1236,17 +1245,30 @@ impl ProviderDashboardRow {
                 palette::STATUS_ERROR,
             )
         } else if matches!(
-            self.credential_state,
-            CredentialState::Saved
-                | CredentialState::ImportedToken
-                | CredentialState::NoAuth
-                | CredentialState::Local
-                | CredentialState::Legacy
+            self.readiness,
+            ResolvedProviderReadiness::SavedUnchecked
+                | ResolvedProviderReadiness::ImportedTokenUnchecked
+        ) {
+            (
+                codewhale_tui_kit::glyphs::AVAILABLE,
+                MessageId::ConfigFactSaved,
+                palette::TEXT_MUTED,
+            )
+        } else if matches!(
+            self.readiness,
+            ResolvedProviderReadiness::Ready
+                | ResolvedProviderReadiness::ConnectionCheckedModelUnchecked
         ) {
             (
                 codewhale_tui_kit::glyphs::CURRENT,
                 MessageId::ExtensionsStateConnected,
                 palette::STATUS_SUCCESS,
+            )
+        } else if self.is_configured {
+            (
+                codewhale_tui_kit::glyphs::AVAILABLE,
+                MessageId::ProviderTabConfigured,
+                palette::TEXT_MUTED,
             )
         } else {
             (
@@ -3602,7 +3624,16 @@ impl ProviderPickerView {
                 stacked: false,
             }
         } else {
-            ListDetailLayout::split(content, 34)
+            let mut panes = ListDetailLayout::split(content, 34);
+            if !panes.stacked {
+                let extra = (content.width / 2)
+                    .saturating_sub(panes.list.width)
+                    .min(panes.detail.width.saturating_sub(42));
+                panes.list.width += extra;
+                panes.detail.x += extra;
+                panes.detail.width -= extra;
+            }
+            panes
         };
 
         enum DisplayRow<'a> {
@@ -3734,6 +3765,7 @@ impl ProviderPickerView {
                     let is_hovered = self.hovered_list_idx == Some(*idx);
                     let label_style = if is_selected {
                         menu_style::selected_row_style_with_fg(palette::SELECTION_TEXT)
+                            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
                     } else if is_hovered {
                         menu_style::hovered_row_style().fg(palette::TEXT_PRIMARY)
                     } else {
@@ -3778,7 +3810,17 @@ impl ProviderPickerView {
                     } else {
                         Style::default().fg(palette::STATUS_WARNING)
                     };
-                    let full_hint = row.list_row_hint(self.view);
+                    let full_hint = if self.view == ProviderListView::Catalog
+                        && !self.onboarding_mode
+                        && !is_selected
+                        && !is_hovered
+                        && !row.is_active
+                        && matches!(row.readiness, ResolvedProviderReadiness::MissingKey)
+                    {
+                        String::new()
+                    } else {
+                        row.list_row_hint(self.view)
+                    };
                     let unpadded_prefix = format!(" {arrow} {badge_glyph} {}  ", row.display_name);
                     let spare = usize::from(list_area.width).saturating_sub(
                         codewhale_tui_kit::ui_text::text_display_width(&unpadded_prefix)
@@ -7701,6 +7743,9 @@ api_key = "fixture-moonshot-key"
             configured_row.readiness,
             ResolvedProviderReadiness::SavedUnchecked
         );
+        let mut inactive = configured_row.clone();
+        inactive.is_active = false;
+        assert_eq!(inactive.connection_badge().1, MessageId::ConfigFactSaved);
 
         let mut invalid = configured;
         invalid
@@ -8413,6 +8458,34 @@ api_key = "fixture-moonshot-key"
         assert_eq!(row.credential_state, CredentialState::MissingKey);
         assert_eq!(row.readiness, ResolvedProviderReadiness::MissingKey);
         assert!(!row.detail_state_line().contains("oauth"));
+    }
+
+    #[test]
+    fn provider_snapshot_honors_literal_auto_without_a_declared_model() {
+        for saved in [None, Some("Auto".to_string())] {
+            let mut config = Config::default();
+            let gateway = config
+                .providers
+                .get_or_insert_with(Default::default)
+                .custom
+                .entry("gateway".to_string())
+                .or_default();
+            gateway.kind = Some("openai-compatible".to_string());
+            gateway.base_url = Some("https://gateway.example.test/v1".to_string());
+            gateway.model = saved;
+            gateway.auth_mode = Some("no-auth".to_string());
+            gateway.literal_auto = Some(true);
+            config.provider = Some("gateway".to_string());
+            config.default_text_model = Some("Auto".to_string());
+            let picker = ProviderPickerView::new(ProviderKind::Custom, &config);
+            let row = picker
+                .rows
+                .iter()
+                .find(|row| row.provider_id == "gateway")
+                .unwrap();
+            assert_eq!(row.default_route.logical_model, "Auto");
+            assert_eq!(row.default_route.wire_model, "Auto");
+        }
     }
 
     #[test]

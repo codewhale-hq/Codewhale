@@ -5188,7 +5188,12 @@ approval_required = true
         // The destination line names the scope and the exact file; the
         // permission posture stays governed by the sections below it.
         assert!(top.contains("Personal · "), "{top}");
-        assert!(top.contains("agents"), "{top}");
+        let path = test_personal_dir().join("manager.toml");
+        let unwrapped: String = top
+            .lines()
+            .map(|line| line.trim().trim_matches('│').trim())
+            .collect();
+        assert!(unwrapped.contains(path.to_string_lossy().as_ref()), "{top}");
         assert!(
             top.contains("can only narrow what the session allows"),
             "{top}"

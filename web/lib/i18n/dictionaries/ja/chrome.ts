@@ -76,6 +76,7 @@ export const chrome: ChromeDict = {
   stateInSource: "ソースにあり、未リリース",
   numbersAsOf: "{date} 時点",
   downloadMacos: "macOS 版をダウンロード",
+  downloadFile: "ダウンロード",
   downloadVersion: "バージョン {version}",
   downloadSize: "サイズ {size}",
   downloadChecksum: "SHA-256 チェックサム",

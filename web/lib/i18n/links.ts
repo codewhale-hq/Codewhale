@@ -8,6 +8,7 @@
  * routed locale gets the identical route shape. Locale-swap parity is a
  * unit test (`docs-ia.test.ts`) instead of a string scrape over the TSX.
  */
+import { DESKTOP_RELEASE, desktopDownloads } from "../desktop-release";
 import type { ChromeDict } from "./dictionaries/types";
 
 export const REPO_URL = "https://github.com/codewhale-hq/CodeWhale";
@@ -48,6 +49,7 @@ export function signInLink(locale: string, chrome: ChromeDict): ChromeLink {
 /** Footer "Product" column: what it is and where to get it. */
 export function footerProductLinks(locale: string, chrome: ChromeDict): ChromeLink[] {
   return [
+    ...(desktopDownloads(DESKTOP_RELEASE).length > 0 ? [{ href: `/${locale}/app`, label: chrome.navDesktop }] : []),
     { href: `/${locale}/install`, label: chrome.footerInstall },
     { href: `/${locale}/models`, label: chrome.footerModels },
     { href: `/${locale}/plugins`, label: chrome.navPlugins },

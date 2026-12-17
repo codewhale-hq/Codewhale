@@ -1,7 +1,5 @@
 # LSP：PHP 内置支持与自定义语言服务器扩展
 
-> v0.8.65+ | `codex/lsp-php-custom-servers`
->
 > 英文原文：[LSP_PHP_CUSTOM.md](../LSP_PHP_CUSTOM.md)。
 > 最后与英文同步日期（last synced with English revision）：2026-09-29。
 
@@ -51,7 +49,11 @@ pub struct CustomLspDef {
 
 ## 配置
 
-### 内置 PHP（若 `intelephense` 在 PATH 中则默认启用）
+### 审批
+
+只有当配置中存在 `[lsp]` 表、文件夹已被永久信任，并且你已为该文件夹批准某个语言服务器时，它才会启动。在终端应用中，`/lsp status` 显示每个服务器的状态，`/lsp approve <name>` 批准一个服务器（`php`、`rust`，或 `rb` 等自定义扩展名），`/lsp revoke <name>` 撤销批准。批准与确切的命令行绑定，因此更改 `[lsp.servers]` 或 `[lsp.custom]` 中的服务器后需要重新批准。桌面应用目前还没有审批步骤。
+
+### 内置 PHP（`intelephense` 在 PATH 中时，批准后使用）
 
 ```toml
 # 无需配置 —— .php 文件自动检测。

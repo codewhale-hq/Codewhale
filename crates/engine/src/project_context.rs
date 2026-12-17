@@ -30,7 +30,7 @@ pub use self::budget::{
     InstructionAction, InstructionBudgetConfig, InstructionBudgetPolicy, InstructionBudgets,
     InstructionDetail, InstructionLimit, InstructionNotice, InstructionOrigin, InstructionRefusal,
     InstructionScope, InstructionSegment, apply_instruction_budgets, estimate_instruction_tokens,
-    render_notice_body,
+    render_notice_body, render_notice_body_for_workspace,
 };
 pub use self::constitution::load_repo_constitution_block;
 use self::constitution::repo_constitution_candidate_paths;
@@ -619,11 +619,17 @@ pub fn startup_instruction_notice(
     {
         let mut refused = loss.clone();
         refused.action = InstructionAction::Refused;
+        let root = instruction_notice_root(&ctx.project_root, std::slice::from_ref(&refused));
+        let detail = refused.render_at_root(codewhale_localization::Locale::En, root.as_deref());
         return Err(format!(
-            "instruction budget refused this session (policy = \"refuse\"): {refused}"
+            "instruction budget refused this session (policy = \"refuse\"): {detail}"
         ));
     }
-    Ok(render_notice_body(&assembly.notices, "en"))
+    Ok(render_notice_body_for_workspace(
+        &assembly.notices,
+        "en",
+        &ctx.project_root,
+    ))
 }
 
 /// Read a configured instruction file without trusting its metadata length.
@@ -1469,6 +1475,19 @@ fn ignored_global_whale_warnings(home: &Path) -> Vec<String> {
 fn ignored_whale_warning_for_path(path: &Path) -> Option<String> {
     context_candidate_exists(path)
         .then(|| format!("{WHALE_IGNORED_WARNING} Ignored file: {}", path.display()))
+}
+
+#[must_use]
+pub fn instruction_notice_root(workspace: &Path, notices: &[InstructionNotice]) -> Option<PathBuf> {
+    notices
+        .iter()
+        .any(|notice| {
+            notice.is_loss() && notice.scope == InstructionScope::Project && notice.path.is_some()
+        })
+        .then(|| {
+            let workspace = canonicalize_workspace_or_keep(workspace);
+            find_git_root(&workspace).unwrap_or(workspace)
+        })
 }
 
 fn canonicalize_workspace_or_keep(workspace: &Path) -> PathBuf {

@@ -4,7 +4,10 @@
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use super::file::{EditFileTool, ReadFileTool, WriteFileTool};
+use super::file::{
+    DRY_RUN_DESCRIPTION, EXPECTED_HASH_DESCRIPTION, EditFileTool, READ_COLUMN_DESCRIPTION,
+    READ_MIN_REQUEST_BYTES, READ_RESULT_ABSOLUTE_MAX_BYTES, ReadFileTool, WriteFileTool,
+};
 use super::spec::{
     ApprovalRequirement, RichToolResult, ToolCapability, ToolContext, ToolError, ToolResult,
     ToolSpec,
@@ -22,7 +25,7 @@ impl ToolSpec for ReadTool {
     }
 
     fn description(&self) -> &'static str {
-        "Read a file. Returns a header with line range, total lines, byte size, and truncated flag followed by 1-based numbered lines (`N: <line>`), up to 2000 lines per call within a 51200-byte output cap; a line longer than 2000 chars is truncated with a marker. Use offset and limit to read a line range or continue a large file; the footer names the next offset. For PDFs, text is extracted when pdftotext is installed and optional pages (e.g. \"1-5\" or \"10\") selects a page range. PNG/JPEG/GIF/WebP return as visible image content on vision-capable routes (large images downscaled); read an image instead of OCR or screenshots, and use `read_media` for crop regions or explicit detail levels."
+        "Read text as 1-based numbered lines (`N: <line>`). The header gives the range, total lines, file bytes and truncation. Continue at the footer's offset, the first omitted line. Lines over 2000 chars or an oversized first line show a marked prefix. PDF text requires pdftotext. PNG/JPEG/GIF/WebP return as images on vision routes and may be downscaled. Use `read_media` for crops or detail."
     }
 
     fn input_schema(&self) -> Value {
@@ -31,19 +34,29 @@ impl ToolSpec for ReadTool {
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "Path to the file to read (relative or absolute)."
+                    "description": "Relative or absolute file path."
                 },
                 "offset": {
                     "type": "number",
-                    "description": "Line number to start reading from (1-indexed)."
+                    "description": "Start line (1-based)."
                 },
                 "limit": {
                     "type": "number",
-                    "description": "Maximum number of lines to return. Defaults to 2000."
+                    "description": "Maximum lines, default 2000."
+                },
+                "column": {
+                    "type": "number",
+                    "description": READ_COLUMN_DESCRIPTION
+                },
+                "max_bytes": {
+                    "type": "integer",
+                    "minimum": READ_MIN_REQUEST_BYTES,
+                    "maximum": READ_RESULT_ABSOLUTE_MAX_BYTES,
+                    "description": "Narrow the workshop cap for numbered text (default 51200 bytes). Counts line breaks and markers, excluding header, footer and images."
                 },
                 "pages": {
                     "type": "string",
-                    "description": "Optional PDF page range (e.g. \"1-5\" or \"10\"); ignored for non-PDF files."
+                    "description": "PDF-only page range, e.g. \"1-5\" or \"10\"."
                 }
             },
             "required": ["path"],
@@ -97,7 +110,9 @@ impl ToolSpec for WriteTool {
                     "description": "Path to the file to write (relative or absolute)."
                 },
                 "content": { "type": "string", "description": "Content to write to the file." },
-                "line_ending": write["properties"]["line_ending"]
+                "line_ending": write["properties"]["line_ending"],
+                "expected_hash": { "type": "string", "description": EXPECTED_HASH_DESCRIPTION },
+                "dry_run": { "type": "boolean", "description": DRY_RUN_DESCRIPTION }
             },
             "required": ["path", "content"],
             "additionalProperties": false
@@ -128,7 +143,7 @@ impl ToolSpec for EditTool {
     }
 
     fn description(&self) -> &'static str {
-        "Edit one file with targeted text replacements. Every edits[].oldText must identify a unique, non-overlapping region of the original file. Merge nearby or overlapping changes into one edit."
+        "Edit one file. Each edits[].oldText must match one unique, non-overlapping original region. If exact matching fails, normalize NFKC, punctuation, Unicode spaces, line endings and trailing whitespace but indentation is preserved."
     }
 
     fn input_schema(&self) -> Value {
@@ -154,7 +169,9 @@ impl ToolSpec for EditTool {
                         "additionalProperties": false
                     },
                     "description": "One or more disjoint replacements, all matched against the original file."
-                }
+                },
+                "expected_hash": { "type": "string", "description": EXPECTED_HASH_DESCRIPTION },
+                "dry_run": { "type": "boolean", "description": DRY_RUN_DESCRIPTION }
             },
             "required": ["path", "edits"],
             "additionalProperties": false

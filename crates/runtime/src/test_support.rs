@@ -20,6 +20,35 @@ pub fn trust_workspace(workspace: &Path) {
     crate::config::save_workspace_trust(workspace).expect("trust test workspace");
 }
 
+fn unsealed_trust() -> &'static Mutex<std::collections::HashMap<String, bool>> {
+    static TRUST: OnceLock<Mutex<std::collections::HashMap<String, bool>>> = OnceLock::new();
+    TRUST.get_or_init(Default::default)
+}
+
+/// An unsealed test keeps its config in a root private to the test thread, so
+/// a trust decision saved there is invisible to the worker threads that enforce
+/// it. Remember the decision for those threads. A test that seals its own
+/// config path keeps the file as the only source.
+pub fn record_unsealed_workspace_trust(project_key: &str, trusted: bool) {
+    if guarded_environment_provides_state_paths() {
+        return;
+    }
+    unsealed_trust()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(project_key.to_owned(), trusted);
+}
+
+pub fn unsealed_workspace_trust(project_key: &str) -> bool {
+    !guarded_environment_provides_state_paths()
+        && unsealed_trust()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(project_key)
+            .copied()
+            .unwrap_or(false)
+}
+
 /// Process-wide state root for unit tests that do not intentionally provide an
 /// explicit config/settings path.
 ///

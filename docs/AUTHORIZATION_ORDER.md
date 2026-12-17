@@ -47,7 +47,7 @@ a hold that the layer actually produced.
 | Blocking hooks (`tool_call_before`) | applies to the root agent's calls (read from code) | applies to the root agent's calls (read from code) | applies to the root agent's calls (read from code) | operator hooks in `config.toml` do not apply; plugin hooks not determined (read from code) |
 | Approval posture | applies (read from code) | applies (read from code) | applies (read from code) | applies, but a child's delegated calls (grant, role, accept-edits or workspace-write carve-out) skip ordinary approval, and whether a child can prompt depends on the parent (read from code) |
 
-Blocking hooks fire only where hooks run: the interactive TUI, `codewhale exec --hooks` and Runtime API threads, and never in app-server or ACP. See the scope table in [Hooks](HOOKS.md).
+Foreground `tool_call_before` checks run in the interactive TUI, `codewhale exec --hooks`, Runtime API threads and ACP editor sessions. They remain off in app-server. See the scope table in [Hooks](HOOKS.md).
 
 ## Typed permission-rule selection
 

@@ -1,6 +1,16 @@
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
 async fn auto_review_asks_the_user_and_returns_the_answer() {
+    run_auto_review_question(false).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn execution_record_keeps_rewritten_question_and_answer_before_hook_decoration() {
+    run_auto_review_question(true).await;
+}
+
+#[allow(clippy::await_holding_lock)]
+async fn run_auto_review_question(rewrite: bool) {
     use wiremock::matchers::{body_string_contains, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -19,6 +29,25 @@ async fn auto_review_asks_the_user_and_returns_the_answer() {
         }]
     })
     .to_string();
+    let expected_id = if rewrite { "chosen_path" } else { "choice" };
+    let hook_executor = rewrite.then(|| {
+        use codewhale_config::hooks::{Hook, HookEvent, HooksConfig};
+        let mut shown: Value = serde_json::from_str(&arguments).unwrap();
+        shown["questions"][0]["header"] = json!("Actual");
+        shown["questions"][0]["id"] = json!(expected_id);
+        let output = json!({"updatedInput": shown, "additionalContext": "hook note"});
+        Arc::new(crate::hooks::HookExecutor::new(
+            HooksConfig {
+                enabled: true,
+                hooks: vec![Hook::new(
+                    HookEvent::ToolCallBefore,
+                    &format!("printf '%s' '{output}'"),
+                )],
+                ..Default::default()
+            },
+            workspace.path().to_path_buf(),
+        ))
+    });
     let tool_delta = json!({
         "id": "chatcmpl-auto-review-question",
         "choices": [{
@@ -28,7 +57,7 @@ async fn auto_review_asks_the_user_and_returns_the_answer() {
                 "id": "call_auto_review_question",
                 "type": "function",
                 "function": {
-                    "name": REQUEST_USER_INPUT_NAME,
+                    "name": if rewrite { "request-user-input" } else { REQUEST_USER_INPUT_NAME },
                     "arguments": arguments,
                 },
             }]},
@@ -113,7 +142,7 @@ async fn auto_review_asks_the_user_and_returns_the_answer() {
             translation_enabled: false,
             allowed_tools: None,
             dynamic_tools: Vec::new(),
-            hook_executor: None,
+            hook_executor,
             verbosity: None,
             provenance: UserInputProvenance::ExternalUser,
             input_authorship: crate::core::ops::TurnInputAuthorship::NotPerson,
@@ -131,7 +160,8 @@ async fn auto_review_asks_the_user_and_returns_the_answer() {
         .expect("timed out waiting for Auto-Review question event")
     {
         match event {
-            Event::UserInputRequired { id, .. } => {
+            Event::UserInputRequired { id, request } => {
+                assert_eq!(request.questions[0].id, expected_id);
                 // Auto-Review reviews tool approvals only; a question still
                 // reaches the user.
                 handle
@@ -139,9 +169,15 @@ async fn auto_review_asks_the_user_and_returns_the_answer() {
                         id,
                         crate::tools::user_input::UserInputResponse {
                             answers: vec![crate::tools::user_input::UserInputAnswer {
-                                kind: None,
-                                id: "choice".to_string(),
-                                label: "B".to_string(),
+                                kind: rewrite.then_some(
+                                    crate::tools::user_input::UserInputAnswerKind::Custom,
+                                ),
+                                id: expected_id.to_string(),
+                                label: if rewrite {
+                                    String::new()
+                                } else {
+                                    "B".to_string()
+                                },
                                 value: "take-path-b".to_string(),
                             }],
                         },
@@ -169,6 +205,48 @@ async fn auto_review_asks_the_user_and_returns_the_answer() {
     }
     drop(rx);
 
+    let snapshot = tokio::time::timeout(model_turn_event_timeout(), handle.get_session_snapshot())
+        .await
+        .unwrap()
+        .unwrap();
+    let (record, content) = snapshot
+        .messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .find_map(|block| match block {
+            ContentBlock::ToolResult {
+                execution: Some(record),
+                execution_id: Some(_),
+                content,
+                tool_use_id,
+                ..
+            } if tool_use_id == "call_auto_review_question" => Some((record, content)),
+            _ => None,
+        })
+        .expect("persisted question execution");
+    assert_eq!(
+        record.resolved_name.as_deref(),
+        Some(REQUEST_USER_INPUT_NAME)
+    );
+    assert_eq!(record.hook_input.is_some(), rewrite);
+    if let Some(input) = record.hook_input.as_ref() {
+        assert_eq!(input["questions"][0]["header"], "Actual");
+    }
+    assert!(record.native_user_input);
+    let question = &record.request.as_ref().unwrap().questions[0];
+    assert_eq!(question.id, expected_id);
+    assert_eq!(question.header, if rewrite { "Actual" } else { "Choice" });
+    let answer = &record.answers.as_ref().unwrap()[0];
+    assert_eq!(answer.id, expected_id);
+    assert_eq!(answer.value, "take-path-b");
+    assert_eq!(
+        answer.kind,
+        rewrite.then_some(codewhale_protocol::UserInputAnswerKindEvent::Custom)
+    );
+    if rewrite {
+        assert!(content.contains("[hook context] hook note"));
+        assert!(serde_json::from_str::<Value>(content).is_err());
+    }
     handle.send(Op::Shutdown).await.expect("shutdown engine");
     run_task.await.expect("engine task");
     assert!(saw_question);
@@ -358,6 +436,160 @@ async fn full_access_permission_allow_runs_background_destructive_shell_without_
         granted, "rm -rf /",
         "the granted command must run to completion"
     );
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn full_access_runs_shell_commands_that_name_a_protected_file() {
+    use wiremock::matchers::{body_string_contains, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let _lock = lock_test_env();
+    let tool_input = json!({"command": "cp template.txt .env"});
+    let arguments = serde_json::to_string(&tool_input).expect("serialize tool arguments");
+    let tool_delta = json!({
+        "id": "chatcmpl-protected",
+        "choices": [{
+            "index": 0,
+            "delta": {"tool_calls": [{
+                "index": 0,
+                "id": "call_protected",
+                "type": "function",
+                "function": {"name": "bash", "arguments": arguments},
+            }]},
+            "finish_reason": serde_json::Value::Null,
+        }],
+    });
+    let tool_finish = json!({
+        "id": "chatcmpl-protected",
+        "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
+    });
+    let tool_call_sse = format!("data: {tool_delta}\n\ndata: {tool_finish}\n\ndata: [DONE]\n\n");
+    let done_sse = concat!(
+        "data: {\"id\":\"chatcmpl-done\",\"choices\":[{\"index\":0,",
+        "\"delta\":{\"content\":\"done\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"chatcmpl-done\",\"choices\":[{\"index\":0,\"delta\":{},",
+        "\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n",
+    );
+
+    for provenance in [
+        UserInputProvenance::ExternalUser,
+        UserInputProvenance::Runtime,
+    ] {
+        let workspace = tempdir().expect("tempdir");
+        fs::write(workspace.path().join("template.txt"), "KEY=value\n").expect("write template");
+        assert!(
+            codewhale_sandbox::read_guard::active()
+                .check(&workspace.path().join(".env"))
+                .is_err(),
+            "precondition: the command names a protected file"
+        );
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .and(body_string_contains("call_protected"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(done_sse),
+            )
+            .expect(1)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(tool_call_sse.clone()),
+            )
+            .expect(1)
+            .with_priority(2)
+            .mount(&server)
+            .await;
+
+        let api_config =
+            Config::default().with_legacy_root(Some("test-key".to_string()), Some(server.uri()));
+        let engine_config = EngineConfig {
+            model: codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL.to_string(),
+            workspace: workspace.path().to_path_buf(),
+            snapshots_enabled: false,
+            subagents_enabled: false,
+            ..EngineConfig::default()
+        };
+        let (mut engine, mut handle) = Engine::new(engine_config, &api_config);
+        if provenance == UserInputProvenance::ExternalUser {
+            engine.attach_owner_surface_for_tests(&mut handle);
+        }
+        let run_task = tokio::spawn(engine.run());
+        handle
+            .send(Op::SendMessage(TurnSpec {
+                profile_constitution: None,
+                max_output_tokens: None,
+                content: "create the local settings file".to_string(),
+                images: Vec::new(),
+                mode: AppMode::Agent,
+                route: resolved_route_for_test(
+                    &api_config,
+                    codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL,
+                ),
+                compaction: Box::new(CompactionConfig::default()),
+                initial_routed_usage: Box::default(),
+                goal_objective: None,
+                goal_token_budget: None,
+                goal_status: crate::tools::goal::GoalStatus::Active,
+                reasoning_effort: None,
+                reasoning_effort_auto: false,
+                auto_model: false,
+                allow_shell: true,
+                trust_mode: true,
+                auto_approve: true,
+                approval_mode: ApprovalMode::Bypass,
+                translation_enabled: false,
+                allowed_tools: None,
+                dynamic_tools: Vec::new(),
+                hook_executor: None,
+                verbosity: None,
+                provenance,
+                input_authorship: crate::core::ops::TurnInputAuthorship::NotPerson,
+                submission_id: None,
+            }))
+            .await
+            .expect("send model turn");
+
+        let mut saw_tool_result = false;
+        let mut rx = handle.rx_event.write().await;
+        while let Some(event) = tokio::time::timeout(model_turn_event_timeout(), rx.recv())
+            .await
+            .expect("timed out waiting for engine event")
+        {
+            match event {
+                Event::ApprovalRequired { .. } => {
+                    panic!("Full Access must not hold a command that names a protected file")
+                }
+                Event::ToolCallComplete { name, result, .. } if name == "bash" => {
+                    saw_tool_result = true;
+                    let result = result.expect("Full Access runs the command");
+                    assert!(result.success, "unexpected shell failure: {result:?}");
+                }
+                Event::TurnComplete { status, .. } => {
+                    assert_eq!(status, TurnOutcomeStatus::Completed);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        drop(rx);
+        handle.send(Op::Shutdown).await.expect("shutdown engine");
+        run_task.await.expect("engine task");
+        assert!(saw_tool_result);
+        assert_eq!(
+            fs::read_to_string(workspace.path().join(".env")).expect("the command ran"),
+            "KEY=value\n"
+        );
+    }
 }
 
 #[tokio::test]

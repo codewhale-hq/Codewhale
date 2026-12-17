@@ -92,6 +92,7 @@ impl Engine {
             Some(super::turn_heartbeat::TOOLS_PHASE_BOUND),
         );
         let PlannedToolCalls {
+            mut executions,
             plans,
             hook_contexts,
             batch_sandbox_policy,
@@ -120,10 +121,13 @@ impl Engine {
             tool_call_budget: &mut progress.tool_call_budget,
             fleet_denial_guard: progress.fleet_denial_guard.as_ref(),
             authority_changed: false,
+            prune_anchor: progress.prune_anchor.as_mut(),
+            prune_applied: false,
         };
         let (outcomes, authority_changed_during_tools) = self
             .execute_planned_tools(
                 plans,
+                &mut executions,
                 &origin_turn_id,
                 &current_text_visible,
                 &mut progress.tool_catalog,
@@ -144,11 +148,20 @@ impl Engine {
             None,
             Some(super::turn_heartbeat::PREPARING_PHASE_BOUND),
         );
+        let mut successes = 0;
+        let mut wrote_list = false;
+        for outcome in outcomes.iter().flatten() {
+            if outcome.terminal.status == crate::tools::spec::ToolTerminalStatus::Succeeded {
+                successes += 1;
+                wrote_list |= matches!(outcome.name.as_str(), "todo_write" | "work_update");
+            }
+        }
         let denial_action = self
             .process_tool_results(
                 client.as_ref(),
                 tool_policy,
                 outcomes,
+                executions,
                 turn,
                 &mut progress.tool_catalog,
                 &mut progress.active_tool_names,
@@ -222,6 +235,16 @@ impl Engine {
         } else {
             let notice = match denial_action {
                 FleetDenialAction::Continue => None,
+                FleetDenialAction::RepeatedFailure => Some(
+                    "The same file request failed twice. Check the path and arguments. If the assignment asks for a new file and the path is missing, use write within scope. Otherwise report the missing input. Do not repeat the same failed request.",
+                ),
+                FleetDenialAction::StopFailures => {
+                    let error = "The same file request failed four times without progress. Check the file path and tool arguments before retrying.".to_string();
+                    turn.stop_diagnostics.reason = Some(TurnStopReason::NoProgress);
+                    turn.latch_terminal_error_source(TurnErrorSource::Runtime);
+                    let _ = self.send_event(Event::status(error.clone())).await;
+                    return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
+                }
                 FleetDenialAction::SwitchStrategy => {
                     turn.stop_diagnostics.permission_strategy_switches = turn
                         .stop_diagnostics
@@ -239,6 +262,19 @@ impl Engine {
                 // BASE_PROMPT and the session's pinned prefix stay intact.
                 self.add_session_message(self.runtime_text_message_with_turn_metadata(
                     notice.to_string(),
+                    UserInputProvenance::Runtime,
+                ))
+                .await;
+            } else if !self.api_config.runtime_chat_isolated
+                && !self.cancel_token.is_cancelled()
+                && progress.active_tool_names.contains("todo_write")
+                && let Some(reminder) = progress
+                    .todo_reminder
+                    .observe(&self.todo_source(), successes, wrote_list)
+                    .await
+            {
+                self.add_session_message(self.runtime_text_message_with_turn_metadata(
+                    reminder,
                     UserInputProvenance::Runtime,
                 ))
                 .await;

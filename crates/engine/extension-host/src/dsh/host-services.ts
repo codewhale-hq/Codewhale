@@ -3,6 +3,8 @@ import { Service } from '@deepseek-ai/cordis'
 import { ErrorCode } from '../protocol.ts'
 import { RpcError } from '../rpc.ts'
 import { brokeredFetch } from './network.ts'
+import { teamStorageWorkspace } from './agents.ts'
+import { teamStateRequest } from './webserver.ts'
 import type { AdapterHost, DshAdapter } from './adapters.ts'
 
 export interface RegisteredSearchProvider {
@@ -146,11 +148,16 @@ export const workspaceRegistryAdapter: DshAdapter = {
   define(host: AdapterHost) {
     function currentWorkspace(ctx: unknown) {
       const invocation = host.liveInvocation(ctx)
-      const cwd = (invocation?.session as { header?: { cwd?: string } } | undefined)?.header?.cwd
+      const owner = host.ownerOf(ctx)
+      const requested = teamStateRequest(owner)?.workspace
+      const cwd = requested && owner
+        ? teamStorageWorkspace(owner, requested)
+        : (invocation?.session as { header?: { cwd?: string } } | undefined)?.header?.cwd
       if (!cwd) return undefined
       return Object.freeze({
         id: cwd,
         path: cwd,
+        title: requested ?? cwd,
         status: async () => 'available' as const,
       })
     }

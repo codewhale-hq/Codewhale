@@ -490,9 +490,6 @@ mod tests {
         "https://api.deepseek.com",
         "https://api.deepseek.com/v1",
         "https://api.deepseek.com/beta",
-        "https://api.deepseeki.com",
-        "https://api.deepseeki.com/v1",
-        "https://api.deepseeki.com/beta",
     ];
 
     fn query<'a>(
@@ -554,6 +551,40 @@ mod tests {
                 .expect("urls")
                 .contains(&"https://api.deepseek.com/anthropic")
         );
+    }
+
+    #[test]
+    fn the_dead_compat_host_is_absent_from_the_shipped_deepseek_binding() {
+        assert!(!include_str!("../assets/responses_dialects.json").contains("api.deepseeki.com"));
+        let binding = BUILTIN_BINDINGS
+            .iter()
+            .find(|binding| binding.provider_kind == ProviderKind::Deepseek)
+            .expect("deepseek binding");
+        for url in binding.base_urls.expect("urls") {
+            assert!(!url.contains("api.deepseeki.com"), "{url}");
+        }
+        assert_eq!(
+            selected(query(
+                WireFormat::Responses,
+                ProviderKind::Deepseek,
+                "responses",
+                "https://api.deepseeki.com/v1",
+                None,
+            )),
+            "standard"
+        );
+        for url in DEEPSEEK_URLS {
+            assert_eq!(
+                selected(query(
+                    WireFormat::Responses,
+                    ProviderKind::Deepseek,
+                    "responses",
+                    url,
+                    None,
+                )),
+                "deepseek_stateless_plain_reasoning"
+            );
+        }
     }
 
     #[test]

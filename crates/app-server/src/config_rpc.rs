@@ -68,11 +68,34 @@ pub(crate) async fn process_app_request(
             }
         }
         AppRequest::ConfigUnset { key } => {
-            // See ConfigSet: a failed unset changed nothing and must not tear
-            // down the runtime bridge.
             let result = {
                 let key = key.clone();
-                persist_config_mutation(state, move |cfg| cfg.unset_value(&key)).await
+                update_config_store(state, move |store| {
+                    let nested = key.starts_with("stream.")
+                        || codewhale_config::notifications::in_namespace(&key)
+                        || key.starts_with("providers.")
+                        || key == "hook_sinks.unix_socket_path"
+                        || store.config.root_alias_key(&key).is_some();
+                    let root_key = match key.as_str() {
+                        "auth.mode" => Some("auth_mode"),
+                        "provider" | "http_headers" | "default_text_model" | "model"
+                        | "verbosity" | "log_level" | "telemetry" | "telemetry_endpoint"
+                        | "approval_policy" | "sandbox_mode" => Some(key.as_str()),
+                        _ if !nested && store.config.extras.contains_key(&key) => {
+                            Some(key.as_str())
+                        }
+                        _ => None,
+                    };
+                    store.config.unset_value(&key)?;
+                    store.config.validate_configured_model()?;
+                    match root_key {
+                        Some(key) => store.save_root_unset(key),
+                        None if nested => store.save(),
+                        None => Ok(()),
+                    }
+                    .map_err(|err| anyhow!("{CONFIG_SAVE_ERROR}: {err}"))
+                })
+                .await
             };
             let ok = result.is_ok();
             let message = result.err().map(|e| e.to_string());

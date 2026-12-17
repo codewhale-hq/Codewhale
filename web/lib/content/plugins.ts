@@ -15,93 +15,21 @@ export const PLUGINS_COPY = {
   marketplaceCta: { en: "Browse the catalog", zh: "浏览目录" },
   docsCta: { en: "Authoring guide", zh: "编写指南" },
 
-  cuLabel: { en: "First-party plugin · macOS & Windows", zh: "官方插件 · macOS 与 Windows" },
-  cuTitle: { en: "Computer Use", zh: "Computer Use" },
-  cuHomeTitle: { en: "Work in desktop apps while you keep working", zh: "智能体操作桌面应用，你继续工作" },
-  cuFeatures: [
-    {
-      title: { en: "Works in the background", zh: "后台工作" },
-      detail: {
-        en: "On macOS and Windows the agent can capture windows, read controls, and drive selected apps with live MCP App viewport previews, while macOS also adds virtual display parking and window-scoped ScreenCaptureKit sharing. Some apps and dialogs need foreground interaction.",
-        zh: "在 macOS 与 Windows 上，智能体可后台采集窗口、读取控件并操作选定应用，并提供实时 MCP App 视口预览；macOS 还支持虚拟显示器停靠和按窗口范围的 ScreenCaptureKit 共享。部分应用和对话框需要前台操作。",
-      },
-    },
-    {
-      title: { en: "Read app controls", zh: "读取应用控件" },
-      detail: {
-        en: "Accessible controls expose buttons, fields and their values, so a text-only model can operate supported apps. Screenshots remain available when the task needs them.",
-        zh: "无障碍控件提供按钮、输入框及其当前值，让纯文本模型也能操作支持的应用。任务需要时，仍可使用截图。",
-      },
-    },
-    {
-      title: { en: "Screenshots and local text recognition", zh: "截图与本地文字识别" },
-      detail: {
-        en: "Screenshots and zoom feed compatible vision models. On macOS, local OCR reads window text on-device with no remote service or vision model.",
-        zh: "截图与缩放供兼容的视觉模型使用。在 macOS 上，本地 OCR 直接在设备上读取窗口文字，无需远程服务或视觉模型。",
-      },
-    },
-    {
-      title: { en: "Explore remote computers · experimental", zh: "尝试远程计算机 · 实验功能" },
-      detail: {
-        en: "Experimental routes reach registered SSH hosts, disposable Docker desktops and HarmonyOS devices over hdc. These need separate setup; Mac background-control guarantees do not apply to their shared desktops.",
-        zh: "实验性连接可访问已注册的 SSH 主机、一次性 Docker 桌面及通过 hdc 连接的 HarmonyOS 设备。这些连接需要单独设置，其共享桌面不具备 Mac 后台操作的保证。",
-      },
-    },
-    {
-      title: { en: "Manage system permissions", zh: "管理系统权限" },
-      detail: {
-        en: "You grant Accessibility and Screen Recording in macOS System Settings. Standard mode then works without per-app prompts; denied apps, Pause and Stop still apply, and strict approval is optional.",
-        zh: "由你在 macOS 系统设置中授予辅助功能和屏幕录制权限。标准模式随后无需逐个应用询问；禁用的应用、Pause 和 Stop 仍然有效，也可选择严格审批模式。",
-      },
-    },
-    {
-      title: { en: "Stop when an action cannot be verified", zh: "无法确认操作时停止" },
-      detail: {
-        en: "Stale observations, unexpected foreground changes, and unavailable capabilities refuse with a receipt instead of guessing. Each task owns its session; stopping releases every held input.",
-        zh: "过期的观察结果、意外的前台变化与不可用的能力都会携带回执拒绝执行，而非猜测。每个任务独占自己的会话；停止即释放所有按住的输入。",
-      },
-    },
-    {
-      title: { en: "Automate a separate browser profile", zh: "在独立浏览器配置中自动操作" },
-      detail: {
-        en: "Browse, fill forms and capture pages in a separate Chromium profile. Computer Use leaves your personal browser tabs and logins alone; signed-in Chrome uses the separate Chromewhale connector.",
-        zh: "在独立的 Chromium 配置中浏览网页、填写表单并截图。Computer Use 不会操作你的个人浏览器标签页和登录信息；使用已登录的 Chrome 需另行连接 Chromewhale。",
-      },
-    },
-    {
-      title: { en: "Preview and record your work", zh: "预览并录制操作过程" },
-      detail: {
-        en: "Request a live app preview or record a local Mac demonstration with ScreenCaptureKit. Capture starts only when requested; Pause and Stop remain available from the helper.",
-        zh: "按需打开应用实时预览，或用 ScreenCaptureKit 录制本地 Mac 演示。只有请求后才会开始采集，助手中的 Pause 和 Stop 控件始终可用。",
-      },
-    },
-  ],
 
   kindsTitle: { en: "What a plugin can add", zh: "插件能添加什么" },
   desktopTitle: { en: "Browse plugins in the desktop app", zh: "在桌面应用中浏览插件" },
   desktopLead: {
-    en: "The desktop app's Discover tab lists the plugins Codewhale maintains in the open.",
-    zh: "桌面应用的“发现”页列出了 Codewhale 公开维护的插件。",
+    en: "In the desktop app, Add plugin opens a catalog, and its Official filter lists the plugins Codewhale maintains in the open.",
+    zh: "在桌面应用中，点击 Add plugin 会打开插件目录，其中的 Official 筛选项列出 Codewhale 公开维护的插件。",
   },
   desktopAlt: {
-    en: "The desktop app's Plugins Discover catalog under First-party Codewhale extensions, showing cards for Codewhale for Chrome, Cloudflare, Cloudflare Docs, Codewhale Skills, Computer Use, Design Review, GitHub Workflow, Hello Extension (sample) and Linear Workflow, each with an Install button.",
-    zh: "桌面应用的插件“发现”目录中的官方 Codewhale 扩展列表，展示 Codewhale for Chrome、Cloudflare、Cloudflare Docs、Codewhale Skills、Computer Use、Design Review、GitHub Workflow、Hello Extension (sample) 和 Linear Workflow 等卡片，每张都有安装按钮。",
+    en: "The desktop app's plugin catalog with the Official filter selected, counting 14 plugins and showing cards for Codewhale for Chrome, Cloudflare Workflow, Codewhale Skills, Computer Use, Design Review and Everyday Skills. Computer Use is marked Built-in, and each of the others has an Install button.",
+    zh: "桌面应用的插件目录，已选中 Official 筛选项，共 14 个插件，展示 Codewhale for Chrome、Cloudflare Workflow、Codewhale Skills、Computer Use、Design Review 和 Everyday Skills 的卡片。Computer Use 标记为 Built-in，其余每张卡片都有 Install 按钮。",
   },
   desktopCaption: {
-    en: "A capture of the desktop development build with a real engine.",
-    zh: "桌面开发版本连接真实引擎时的截图。",
+    en: "A capture of the released 0.10.5 desktop app for macOS.",
+    zh: "已发布的 macOS 版 0.10.5 桌面应用的截图。",
   },
-  originBefore: { en: "The idea comes from ", zh: "这个想法来自 " },
-  originName: { en: "DeepSeek Harness", zh: "DeepSeek Harness" },
-  originAfter: {
-    en: ", whose README describes an everything-is-a-plugin architecture. Codewhale adopts it inside one Engine that keeps turns, sessions, approvals and receipts, so a plugin adds capabilities without adding a second runtime.",
-    zh: "，其 README 将自身描述为“everything-is-a-plugin”架构。Codewhale 在同一个引擎内采用这一思路：回合、会话、审批和回执仍由引擎持有，插件只增加能力，不增加第二套运行时。",
-  },
-  dshStatus: {
-    en: "Reviewed DeepSeek Harness plugins can run in the experimental plugin host. /plugin import dsh previews a bundle, then installs it disabled and untrusted. Services Codewhale owns, such as turns, sessions, approvals and credentials, are refused by name. Update and rollback are not verified, and none of this is a release qualification.",
-    zh: "经审阅的 DeepSeek Harness 插件可在实验性插件宿主中运行。/plugin import dsh 先预览插件包，再以未启用、未信任状态安装。Codewhale 自己持有的服务，如回合、会话、审批和凭据，会按名称拒绝。更新与回滚尚未验证，以上均不代表通过发布验证。",
-  },
-  dshLink: { en: "DeepSeek Harness compatibility notes (current source, ahead of the release)", zh: "DeepSeek Harness 兼容性说明（当前源码，领先于已发布版本）" },
 
   connectorsTitle: { en: "Connectors: the apps you already use", zh: "连接器：你已在用的应用" },
   connectorsLead: {
@@ -118,10 +46,6 @@ export const PLUGINS_COPY = {
   connectorsNote: {
     en: "Add a connector directly to use OAuth; a connector bundled in a plugin can only read a token from your environment. Either way, run one read-only tool after connecting to confirm it works.",
     zh: "直接添加的连接器可使用 OAuth；插件内置的连接器只能从环境变量读取令牌。无论哪种方式，连接后请先运行一个只读工具确认可用。",
-  },
-  connectorsGoogle: {
-    en: "Gmail and Google Calendar have no connector here. The skills-google plugin adds workflows that use a Gmail or Calendar tool you have connected.",
-    zh: "这里没有 Gmail 和 Google Calendar 连接器。skills-google 插件提供的工作流使用你已连接的 Gmail 或日历工具。",
   },
   connectorsLink: { en: "MCP setup, authentication and troubleshooting", zh: "MCP 设置、认证与故障排查" },
 
@@ -146,13 +70,9 @@ export const PLUGINS_COPY = {
   safeSteps: [
     { title: { en: "Install", zh: "安装" }, command: "/plugin install", detail: { en: "Lands disabled and untrusted.", zh: "安装后未启用、未信任。" } },
     { title: { en: "Review", zh: "审阅" }, command: "/plugin show <name>", detail: { en: "Shows the manifest and the capabilities it declares.", zh: "显示清单及其声明的能力。" } },
-    { title: { en: "Trust", zh: "信任" }, command: "/plugin trust <name>", detail: { en: "Prints the confirmation command to run.", zh: "打印需要运行的确认命令。" } },
+    { title: { en: "Trust", zh: "信任" }, command: "/plugin trust <name>", detail: { en: "Prints the confirmation command to run. An update with changed files needs review again.", zh: "打印需要运行的确认命令。文件有变更的更新需要重新审阅。" } },
     { title: { en: "Enable", zh: "启用" }, command: "/plugin enable <name>", detail: { en: "Activates the bundle.", zh: "激活插件包。" } },
   ],
-  safeHashes: {
-    en: "The confirmation command carries two full hashes, one for the plugin’s bytes and one for its declared capabilities, so an update with changed bytes needs review again. Catalog provenance alone grants no permission.",
-    zh: "确认命令带有两个完整哈希，分别对应插件内容和其声明的能力，因此内容有变更的更新需要重新审阅。仅凭目录来源不会授予任何权限。",
-  },
   sourcesLead: {
     en: "Install from any of these sources:",
     zh: "可从以下任一来源安装：",

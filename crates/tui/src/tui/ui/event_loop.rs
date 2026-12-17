@@ -31,6 +31,13 @@ pub(super) fn event_owner_is_active(
     !owner_session_id.is_empty() && current_session_id == Some(owner_session_id)
 }
 
+fn is_interrupted_assistant_append(app: &App, messages: &[Message]) -> bool {
+    messages.len().checked_sub(app.api_messages.len()) == Some(1)
+        && messages
+            .last()
+            .is_some_and(|message| message.role == Role::InterruptedAssistant)
+}
+
 fn apply_recovery_messages(
     app: &mut App,
     session_id: &str,
@@ -247,21 +254,17 @@ pub(super) fn apply_engine_session_projection(
             request.fail("terminal persistence actor is unavailable");
             return false;
         }
-        if let Some(work) = app.runtime_services.work.as_ref()
-            && work.has_pending_publish()
+        if app
+            .runtime_services
+            .work
+            .as_ref()
+            .is_some_and(|work| work.has_pending_publish())
         {
-            match work.publish_pending_sync_matching(
-                projection.owner.as_deref(),
-                projection
-                    .state
-                    .as_ref()
-                    .and_then(|state| state.graph.as_ref()),
-            ) {
-                Ok(false) if work.has_pending_publish() => {
-                    app.show_event_notice(
-                        "A newer Work update remains pending".to_string(),
-                        StatusToastLevel::Warning,
-                    );
+            match app
+                .publish_saved_work_state(projection.owner.as_deref(), projection.state.as_ref())
+            {
+                Ok(WorkProjectionPublish::PendingNewerUpdate) => {
+                    app.surface_work_projection_pending();
                 }
                 Ok(_) => {}
                 Err(error) => {
@@ -299,15 +302,21 @@ pub(super) fn apply_engine_session_projection(
             // The engine's session id was pinned above, so
             // every checkpoint of this session lands in the
             // same per-session file.
-            if let Err(err) = persist_with_pending_work_boundary(
+            match persist_with_pending_work_boundary(
                 app,
                 PersistRequest::SaveCheckpoint { session },
                 &projection,
             ) {
-                app.show_event_notice(
-                    format!("To-do list update pending while saving checkpoint ({err})"),
-                    StatusToastLevel::Warning,
-                );
+                Ok(WorkProjectionPublish::PendingNewerUpdate) => {
+                    app.surface_work_projection_pending();
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    app.show_event_notice(
+                        format!("To-do list update pending while saving checkpoint ({err})"),
+                        StatusToastLevel::Warning,
+                    );
+                }
             }
         }
     } else if app.session_title.is_none() {
@@ -533,6 +542,55 @@ pub(super) const LAUNCH_SESSION_SYNC_WAIT: Duration = Duration::from_secs(2);
 
 const TURN_COMPLETE_SNAPSHOT_WAIT: Duration = LAUNCH_SESSION_SYNC_WAIT;
 
+pub(super) fn reconcile_terminal_snapshot(
+    app: &mut App,
+    source: &codewhale_engine::core::ops::SessionSnapshotSource,
+    snapshot: impl Into<codewhale_engine::core::engine::handle::TerminalTranscript>,
+) -> Result<()> {
+    let snapshot = snapshot.into();
+    let mismatch = if snapshot.source.as_ref() != Some(source) {
+        "source"
+    } else if !app.owns_session_projection(Some(source)) {
+        "owner"
+    } else if !event_owner_is_active(app.current_session_id.as_deref(), &snapshot.session_id) {
+        "session"
+    } else if app.workspace != snapshot.workspace {
+        "workspace"
+    } else if snapshot.messages.len() == app.api_messages.len() {
+        if snapshot.messages.as_slice() == app.api_messages.as_slice() {
+            return Ok(());
+        }
+        "divergent transcript"
+    } else if snapshot.messages.len() < app.api_messages.len() {
+        "shorter transcript"
+    } else if source.turn_id.is_none()
+        || !matches!(
+            app.session_write_owner,
+            Some(codewhale_engine::session_manager::SessionWriteOwner::Engine(_))
+        )
+        || app.api_messages.is_empty()
+        || app.dispatch_in_flight
+    {
+        "unconfirmed transcript prefix"
+    } else if app.suppress_stream_events_until_turn_complete
+        && !is_interrupted_assistant_append(app, &snapshot.messages)
+    {
+        "suppressed after local cancellation"
+    } else if apply_recovery_messages(
+        app,
+        &snapshot.session_id,
+        &snapshot.workspace,
+        snapshot.messages,
+    ) {
+        return Ok(());
+    } else {
+        "divergent transcript"
+    };
+    anyhow::bail!(
+        "Engine session snapshot no longer matches the active terminal session ({mismatch})"
+    )
+}
+
 async fn await_terminal_snapshot_with_timeout<T>(
     timeout: Duration,
     snapshot: impl std::future::Future<Output = anyhow::Result<T>>,
@@ -671,6 +729,20 @@ async fn apply_launch_action(
     config: &mut Config,
     action: crate::tui::underwater::LaunchAction,
 ) -> Result<bool> {
+    // Home stays reachable while a question is parked on the person, but a
+    // row that replaces the conversation would drop the pending request with
+    // the session that owns it. The card already hides those rows; this is
+    // the guard for any other path that reaches the same action.
+    let switches_session = matches!(
+        action,
+        crate::tui::underwater::LaunchAction::NewSession
+            | crate::tui::underwater::LaunchAction::ResumeSession(_)
+            | crate::tui::underwater::LaunchAction::BrowseSessions
+    );
+    if switches_session && app.session_transition_blocked() {
+        app.needs_redraw = true;
+        return Ok(false);
+    }
     match action {
         crate::tui::underwater::LaunchAction::None => {}
         crate::tui::underwater::LaunchAction::ConnectModel => {
@@ -679,6 +751,9 @@ async fn apply_launch_action(
                 .push(crate::tui::account_login::ConnectionSetupView::new(
                     app.ui_locale,
                 ));
+        }
+        crate::tui::underwater::LaunchAction::AnswerQuestion => {
+            crate::tui::underwater::reopen_pending_question(app);
         }
         crate::tui::underwater::LaunchAction::ReturnToSession => app.launch.dismiss(),
         crate::tui::underwater::LaunchAction::NewSession => {
@@ -984,6 +1059,13 @@ pub(crate) fn surface_session_save_health(
         // Standing, not timed: it must outlast the failure, and only the
         // recovery reading above withdraws it.
         surface_session_save_failure(app, Some(&session_id), &kind.to_string());
+    } else if !app
+        .runtime_services
+        .work
+        .as_ref()
+        .is_some_and(|work| work.has_pending_publish())
+    {
+        app.retire_work_projection_pending();
     }
 }
 
@@ -1403,6 +1485,7 @@ pub async fn run_tui(
         app.runtime_services.hook_executor = Some(std::sync::Arc::new(app.hooks.clone()));
     }
     app.runtime_services = RuntimeToolServices {
+        fleet_authority: None,
         accounting_origin: None,
         owner_accounting_origin: None,
         runtime_mcp_servers: app.runtime_services.runtime_mcp_servers.clone(),
@@ -2161,6 +2244,7 @@ pub(crate) async fn run_event_loop(
     let mut pending_thinking_translations = 0usize;
     let mut last_queue_state = offline_queue_projection(app);
     let mut last_queue_was_empty = offline_queue_is_empty(app);
+    let mut work_checkpoint_retry = WorkCheckpointRetry::default();
     let mut last_task_refresh = Instant::now()
         .checked_sub(Duration::from_secs(2))
         .unwrap_or_else(Instant::now);
@@ -2689,15 +2773,7 @@ pub(crate) async fn run_event_loop(
             if crate::tui::shell_job_routing::refresh_live_shell_job_pager(app) {
                 app.needs_redraw = true;
             }
-            if app
-                .runtime_services
-                .work
-                .as_ref()
-                .is_some_and(|work| work.has_pending_publish())
-                && let Err(err) = persist_pending_work_checkpoint(app).await
-            {
-                tracing::warn!(error = %err, "background Work lifecycle checkpoint remains pending");
-            }
+            work_checkpoint_retry.refresh(app, Instant::now()).await;
             last_task_refresh = Instant::now();
         }
 
@@ -2895,10 +2971,7 @@ pub(crate) async fn run_event_loop(
                         ..
                     } = &event
                         && app.owns_session_projection(source.as_ref())
-                        && messages.len().checked_sub(app.api_messages.len()) == Some(1)
-                        && messages
-                            .last()
-                            .is_some_and(|message| message.role == Role::InterruptedAssistant)
+                        && is_interrupted_assistant_append(app, messages)
                     {
                         apply_recovery_messages(app, session_id, workspace, Arc::clone(messages));
                     }
@@ -3327,6 +3400,7 @@ pub(crate) async fn run_event_loop(
                             app.push_api_message(Message {
                                 role: Role::User,
                                 content: vec![ContentBlock::ToolResult {
+                                    execution: None,
                                     execution_id: Some(id.clone()),
                                     tool_use_id: model_call.provider_id,
                                     content: tool_content,
@@ -3380,22 +3454,31 @@ pub(crate) async fn run_event_loop(
                             );
                         }
 
-                        if result.is_ok()
-                            && is_work_graph_mutation_tool(&name)
-                            && let Err(err) = persist_pending_work_checkpoint(app).await
-                        {
-                            tracing::warn!(
-                                tool = %name,
-                                error = %err,
-                                "Work Graph checkpoint did not complete; projections remain unpublished"
-                            );
-                            app.push_status_toast(
-                                format!(
-                                    "To-do list update pending: checkpoint or Work update did not complete ({err})"
-                                ),
-                                StatusToastLevel::Error,
-                                Some(12_000),
-                            );
+                        if result.is_ok() && is_work_graph_mutation_tool(&name) {
+                            match persist_pending_work_checkpoint(app).await {
+                                Ok(WorkProjectionPublish::PendingNewerUpdate) => {
+                                    tracing::debug!(
+                                        tool = %name,
+                                        "Work Graph checkpoint saved; a newer Work update remains pending"
+                                    );
+                                    app.surface_work_projection_pending();
+                                }
+                                Ok(_) => {}
+                                Err(err) => {
+                                    tracing::warn!(
+                                        tool = %name,
+                                        error = %err,
+                                        "Work Graph checkpoint did not complete; projections remain unpublished"
+                                    );
+                                    app.push_status_toast(
+                                        format!(
+                                            "To-do list update pending: checkpoint or Work update did not complete ({err})"
+                                        ),
+                                        StatusToastLevel::Error,
+                                        Some(12_000),
+                                    );
+                                }
+                            }
                         }
 
                         // Immediately refresh the task panel sidebar when a
@@ -3550,24 +3633,55 @@ pub(crate) async fn run_event_loop(
                                 submission_id.clone(),
                                 compaction_id.clone(),
                             );
-                        let terminal_owner_matches =
-                            terminal_source.as_ref().is_some_and(|source| {
-                                app.session_write_owner
-                                    .as_ref()
-                                    .is_some_and(|owner| owner.matches_source(source))
-                            });
                         // A decision whose tool never reported completion
                         // still gets its receipt before the turn closes.
                         if flush_gate_receipts_for(app, None) {
                             transcript_batch_updated = true;
                         }
+                        let newer_dispatch_owns_turn_state =
+                            app.suppress_stream_events_until_turn_complete && app.is_loading;
+                        let turn_elapsed =
+                            app.turn_started_at.map(|t| t.elapsed()).unwrap_or_default();
+                        let terminal_snapshot = if let Some(source) = terminal_source.as_ref()
+                            && app.owns_session_projection(Some(source))
+                        {
+                            if newer_dispatch_owns_turn_state {
+                                Some(Err(anyhow::anyhow!(
+                                    "Engine session snapshot unavailable during a newer dispatch"
+                                )))
+                            } else {
+                                use codewhale_engine::core::engine::handle::TerminalTranscriptLookup;
+                                match engine_handle.take_terminal_transcript(source) {
+                                    TerminalTranscriptLookup::Retained(transcript) => {
+                                        Some(reconcile_terminal_snapshot(app, source, transcript))
+                                    }
+                                    TerminalTranscriptLookup::NotRetained => {
+                                        Some(Err(anyhow::anyhow!(
+                                            "Engine no longer retains this completed turn"
+                                        )))
+                                    }
+                                    TerminalTranscriptLookup::Unavailable => Some(
+                                        await_terminal_snapshot_with_timeout(
+                                            TURN_COMPLETE_SNAPSHOT_WAIT,
+                                            engine_handle.get_session_snapshot(),
+                                        )
+                                        .await
+                                        .and_then(
+                                            |snapshot| {
+                                                reconcile_terminal_snapshot(app, source, snapshot)
+                                            },
+                                        ),
+                                    ),
+                                }
+                            }
+                        } else {
+                            None
+                        };
                         // A steer the turn never accepted was dropped by the
                         // engine. Report it instead of leaving it "sending"
                         // (#6190).
                         crate::tui::ui::dispatch::settle_unaccepted_steers_at_turn_end(app);
                         let completed_turn = app.active_turn.take();
-                        let newer_dispatch_owns_turn_state =
-                            app.suppress_stream_events_until_turn_complete && app.is_loading;
                         if !newer_dispatch_owns_turn_state {
                             app.unanswered_submission = None;
                         }
@@ -3625,10 +3739,6 @@ pub(crate) async fn run_event_loop(
                         if was_locally_cancelled {
                             current_streaming_text.clear();
                         }
-                        // Capture elapsed before clearing turn_started_at so
-                        // notifications can use the real wall-clock duration.
-                        let turn_elapsed =
-                            app.turn_started_at.map(|t| t.elapsed()).unwrap_or_default();
                         app.turn_started_at = None;
                         let completed_user_index = if !newer_dispatch_owns_turn_state {
                             app.active_turn_user_index.take()
@@ -4031,51 +4141,9 @@ pub(crate) async fn run_event_loop(
                         // Auto-save completed turn and clear crash checkpoint.
                         // Offloaded to the persistence actor so the UI
                         // stays responsive.
-                        let mut snapshot_error = None;
-                        let terminal_snapshot = if terminal_owner_matches
-                            && !newer_dispatch_owns_turn_state
-                        {
-                            let snapshot = match await_terminal_snapshot_with_timeout(
-                                TURN_COMPLETE_SNAPSHOT_WAIT,
-                                engine_handle.get_session_snapshot(),
-                            )
-                            .await
-                            {
-                                Ok(snapshot) => Some(snapshot),
-                                Err(error) => {
-                                    snapshot_error = Some(error.to_string());
-                                    None
-                                }
-                            };
-                            let snapshot = snapshot.filter(|snapshot| {
-                                snapshot.source.as_ref() == terminal_source.as_ref()
-                                    && app.session_write_owner.as_ref().is_some_and(|owner| {
-                                        snapshot
-                                            .source
-                                            .as_ref()
-                                            .is_some_and(|source| owner.matches_source(source))
-                                    })
-                                    && app.current_session_id.as_deref()
-                                        == Some(snapshot.session_id.as_str())
-                                    && snapshot.workspace == app.workspace
-                                    && snapshot.messages.as_slice() == app.api_messages.as_slice()
-                            });
-                            if snapshot.is_none() && snapshot_error.is_none() {
-                                snapshot_error = Some(
-                                    "Engine session snapshot no longer matches the active terminal session"
-                                        .to_string(),
-                                );
-                            }
-                            snapshot
-                        } else {
-                            None
-                        };
-                        if terminal_owner_matches && terminal_snapshot.is_none() {
+                        if let Some(Err(error)) = &terminal_snapshot {
                             let session_id = app.current_session_id.clone();
-                            let error = snapshot_error.unwrap_or_else(|| {
-                                "Engine session snapshot was unavailable; checkpoint retained"
-                                    .to_string()
-                            });
+                            let error = error.to_string();
                             tracing::warn!(
                                 ?terminal_source,
                                 %error,
@@ -4088,7 +4156,7 @@ pub(crate) async fn run_event_loop(
                             }
                             surface_session_save_failure(app, session_id.as_deref(), &error);
                         }
-                        if terminal_snapshot.is_some()
+                        if matches!(terminal_snapshot, Some(Ok(())))
                             && let Ok(manager) = SessionManager::default_location()
                             && let Ok(session) = build_session_snapshot(app, &manager)
                         {
@@ -4104,16 +4172,26 @@ pub(crate) async fn run_event_loop(
                                 PersistRequest::CompletedCommit { session },
                             );
                             if queued {
-                                if let Err(err) =
-                                    publish_saved_work_projection(app, &projection).await
-                                {
-                                    tracing::warn!(
-                                        error = %err,
-                                        "completed-turn Work projections remain unpublished"
-                                    );
-                                    app.show_event_notice(format!(
-                                        "Session queued, but Work views could not publish ({err})"
-                                    ), StatusToastLevel::Warning);
+                                match publish_saved_work_projection(app, &projection).await {
+                                    Ok(WorkProjectionPublish::PendingNewerUpdate) => {
+                                        tracing::debug!(
+                                            "completed-turn snapshot queued; a newer Work update remains pending"
+                                        );
+                                        app.surface_work_projection_pending();
+                                    }
+                                    Ok(_) => {}
+                                    Err(err) => {
+                                        tracing::warn!(
+                                            error = %err,
+                                            "completed-turn Work projections remain unpublished"
+                                        );
+                                        app.show_event_notice(
+                                            format!(
+                                                "Session queued, but Work views could not publish ({err})"
+                                            ),
+                                            StatusToastLevel::Warning,
+                                        );
+                                    }
                                 }
                             } else if app
                                 .runtime_services
@@ -4446,7 +4524,10 @@ pub(crate) async fn run_event_loop(
                         apply_conversation_title(app, &title);
                     }
                     EngineEvent::ContentFilterRefusal { reason, refusal } => {
+                        current_streaming_text.clear();
+                        stream_display_clock.reset();
                         apply_content_filter_refusal(app, &reason, refusal.as_deref());
+                        transcript_batch_updated = true;
                     }
                     EngineEvent::PluginChanged {
                         plugin,
@@ -6297,10 +6378,19 @@ pub(crate) async fn run_event_loop(
                             {
                                 return Ok(());
                             }
-                            if let Err(err) = persist_pending_work_checkpoint(app).await {
-                                app.show_event_notice(format!(
-                                    "Hotbar change applied, but its Work receipt is pending ({err})"
-                                ), StatusToastLevel::Warning);
+                            match persist_pending_work_checkpoint(app).await {
+                                Ok(WorkProjectionPublish::PendingNewerUpdate) => {
+                                    app.surface_work_projection_pending();
+                                }
+                                Ok(_) => {}
+                                Err(err) => {
+                                    app.show_event_notice(
+                                        format!(
+                                            "Hotbar change applied, but its Work receipt is pending ({err})"
+                                        ),
+                                        StatusToastLevel::Warning,
+                                    );
+                                }
                             }
                             app.needs_redraw = true;
                         }
@@ -7049,10 +7139,19 @@ pub(crate) async fn run_event_loop(
                             {
                                 return Ok(());
                             }
-                            if let Err(err) = persist_pending_work_checkpoint(app).await {
-                                app.show_event_notice(format!(
-                                    "Hotbar change applied, but its Work receipt is pending ({err})"
-                                ), StatusToastLevel::Warning);
+                            match persist_pending_work_checkpoint(app).await {
+                                Ok(WorkProjectionPublish::PendingNewerUpdate) => {
+                                    app.surface_work_projection_pending();
+                                }
+                                Ok(_) => {}
+                                Err(err) => {
+                                    app.show_event_notice(
+                                        format!(
+                                            "Hotbar change applied, but its Work receipt is pending ({err})"
+                                        ),
+                                        StatusToastLevel::Warning,
+                                    );
+                                }
                             }
                             app.needs_redraw = true;
                         }
@@ -7157,13 +7256,19 @@ pub(crate) async fn run_event_loop(
             }
 
             if handle_reasoning_effort_key(app, &key) {
-                if let Err(err) = persist_pending_work_checkpoint(app).await {
-                    app.show_event_notice(
-                        format!(
-                            "Reasoning effort changed, but its Work receipt is pending ({err})"
-                        ),
-                        StatusToastLevel::Warning,
-                    );
+                match persist_pending_work_checkpoint(app).await {
+                    Ok(WorkProjectionPublish::PendingNewerUpdate) => {
+                        app.surface_work_projection_pending();
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        app.show_event_notice(
+                            format!(
+                                "Reasoning effort changed, but its Work receipt is pending ({err})"
+                            ),
+                            StatusToastLevel::Warning,
+                        );
+                    }
                 }
                 continue;
             }
@@ -10239,9 +10344,25 @@ pub(super) fn apply_conversation_title(app: &mut App, title: &str) {
 
 pub(super) fn apply_content_filter_refusal(app: &mut App, reason: &str, refusal: Option<&str>) {
     let detail = sanitize_server_ui_text(refusal.unwrap_or(reason), false);
-    app.add_message(HistoryCell::System {
+    app.streaming_state.reset();
+    app.streaming_output_token_estimate = 0;
+    app.last_reasoning = None;
+    app.reasoning_buffer.clear();
+    let notice = HistoryCell::System {
         content: format!("Content filtered: {detail}"),
-    });
+    };
+    if let Some(index) = app.streaming_message_index.take()
+        && let Some(
+            cell @ HistoryCell::Assistant {
+                streaming: true, ..
+            },
+        ) = app.history.get_mut(index)
+    {
+        *cell = notice;
+        app.bump_history_cell(index);
+        return;
+    }
+    app.add_message(notice);
 }
 
 fn sanitize_plugin_change_field(raw: &str, max_chars: usize) -> String {

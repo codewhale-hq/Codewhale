@@ -657,6 +657,7 @@ pub fn resolve_declared_model_candidate(
         models,
         None,
         None,
+        false,
     )
 }
 
@@ -699,6 +700,7 @@ pub fn resolve_declared_model_candidate_with_wire_override(
     models: &[codewhale_config::catalog::configured::ConfiguredModel],
     wire_override: Option<codewhale_config::provider::WireFormat>,
     responses_profile_override: Option<String>,
+    literal_auto: bool,
 ) -> Result<RouteCandidateResolution, String> {
     let (resolver, endpoint_catalog_authoritative, resolver_reads_models_dev) =
         live_route_resolver(provider, Some(identity), base_url);
@@ -717,6 +719,7 @@ pub fn resolve_declared_model_candidate_with_wire_override(
         resolver_reads_models_dev,
         wire_override,
         responses_profile_override,
+        literal_auto,
     )
 }
 
@@ -755,6 +758,32 @@ pub fn resolve_route_candidate_with_context_metadata_and_wire_override(
     wire_override: Option<codewhale_config::provider::WireFormat>,
     responses_profile_override: Option<String>,
 ) -> Result<RouteCandidateResolution, String> {
+    resolve_provider_snapshot_candidate(
+        provider,
+        model_selector,
+        saved_provider_model,
+        base_url_override,
+        context_window_override,
+        model_context_windows,
+        provider_reported_context,
+        wire_override,
+        responses_profile_override,
+        false,
+    )
+}
+
+pub fn resolve_provider_snapshot_candidate(
+    provider: ProviderKind,
+    model_selector: Option<&str>,
+    saved_provider_model: Option<&str>,
+    base_url_override: Option<String>,
+    context_window_override: Option<u32>,
+    model_context_windows: Option<&BTreeMap<String, u32>>,
+    provider_reported_context: Option<ProviderReportedKimiCodeContext>,
+    wire_override: Option<codewhale_config::provider::WireFormat>,
+    responses_profile_override: Option<String>,
+    literal_auto: bool,
+) -> Result<RouteCandidateResolution, String> {
     let resolver_base_url = base_url_override
         .clone()
         .unwrap_or_else(|| provider.provider().default_base_url().to_string());
@@ -774,6 +803,7 @@ pub fn resolve_route_candidate_with_context_metadata_and_wire_override(
         resolver_reads_models_dev,
         wire_override,
         responses_profile_override,
+        literal_auto,
     )
 }
 
@@ -815,6 +845,7 @@ fn resolve_route_candidate_with_catalog_resolver(
     resolver_reads_models_dev: bool,
     wire_override: Option<codewhale_config::provider::WireFormat>,
     responses_profile_override: Option<String>,
+    literal_auto: bool,
 ) -> Result<RouteCandidateResolution, String> {
     let effective_base_url = base_url_override
         .as_deref()
@@ -840,9 +871,9 @@ fn resolve_route_candidate_with_catalog_resolver(
     // their provenance on it.
     let resolve = |request: &RouteRequest| {
         if endpoint_catalog_authoritative {
-            resolver.resolve_with_endpoint_catalog_authority(request)
+            resolver.resolve_with_endpoint_catalog_authority_and_literal_auto(request, literal_auto)
         } else {
-            resolver.resolve(request)
+            resolver.resolve_with_literal_auto(request, literal_auto)
         }
     };
     let route_error = |err: RouteError| route_error_text(provider, resolver_reads_models_dev, &err);
@@ -1131,15 +1162,18 @@ pub fn resolve_runtime_route_for_identity(
     // The operator's effective default for the active provider is the
     // route's default too; mirror `provider_default_model` precedence so a
     // configured choice is not displaced by the provider catalog's default
-    // (deepseek-flash). `auto` stays the resolver's sentinel.
+    // (deepseek-flash).
     let configured_default = (config
         .active_provider_identity()
         .is_ok_and(|active| active == *original_identity)
-        && config.default_text_model.is_some())
+        && (config.default_text_model.is_some()
+            || (route_config.literal_auto_for(&identity)
+                && config.default_model_uses_root_default_text_model())))
     .then(|| config.default_model())
     .filter(|model| {
         let model = model.trim();
-        !model.is_empty() && !model.eq_ignore_ascii_case("auto")
+        !model.is_empty()
+            && (route_config.literal_auto_for(&identity) || !model.eq_ignore_ascii_case("auto"))
     });
     let saved_provider_model =
         configured_model_for_route(&route_config, &identity).or(configured_default.as_deref());
@@ -1205,7 +1239,8 @@ pub fn resolve_runtime_route_for_identity(
         // while preserving an explicit or saved real tag verbatim.
         let needs_local_default = provider == ProviderKind::Ollama
             && model_selector.or(saved_provider_model).is_none_or(|model| {
-                model.trim().eq_ignore_ascii_case("auto")
+                (!route_config.literal_auto_for(&identity)
+                    && model.trim().eq_ignore_ascii_case("auto"))
                     || codewhale_runtime::config::is_unresolved_local_ollama_model(model)
             });
         if needs_local_default && !catalog.endpoint_catalog_authoritative {
@@ -1238,6 +1273,7 @@ pub fn resolve_runtime_route_for_identity(
             true,
             wire_override,
             responses_profile_override.clone(),
+            route_config.literal_auto_for(&identity),
         )?
     } else {
         resolve_route_candidate_with_catalog_resolver(
@@ -1249,11 +1285,22 @@ pub fn resolve_runtime_route_for_identity(
             route_config.model_context_windows_for(&identity),
             None,
             codex_roster.as_ref(),
-            &RouteResolver::new(),
+            &RouteResolver::new().with_chatgpt_image_inputs(
+                codex_roster
+                    .iter()
+                    .filter(|roster| {
+                        roster.freshness == CodexModelCacheFreshness::Fresh
+                            && identity.key.as_str() == ProviderKind::OpenaiCodex.as_str()
+                            && !route_config.provider_uses_custom_endpoint(&identity)
+                    })
+                    .flat_map(|roster| &roster.models)
+                    .filter_map(|model| Some((model.id.clone(), model.image_input?))),
+            ),
             false,
             false,
             wire_override,
             responses_profile_override,
+            route_config.literal_auto_for(&identity),
         )?
     };
     let candidate = resolution.candidate;
@@ -1723,6 +1770,31 @@ mod tests {
                 Some(candidate.limits()),
             ),
             128_000
+        );
+    }
+
+    #[test]
+    fn gpt_63_astra_context_follows_route_and_account_limits() {
+        let model = "gpt-6.3-astra";
+        use crate::route_budget::route_context_window_tokens;
+        assert_eq!(
+            route_context_window_tokens(ProviderKind::Openai, model, None),
+            1_050_000
+        );
+        assert_eq!(
+            route_context_window_tokens(ProviderKind::OpenaiCodex, model, None),
+            272_000
+        );
+        assert_eq!(
+            route_context_window_tokens(
+                ProviderKind::OpenaiCodex,
+                model,
+                Some(codewhale_config::route::RouteLimits {
+                    context_tokens: Some(872_000),
+                    ..Default::default()
+                })
+            ),
+            872_000
         );
     }
 
@@ -3094,6 +3166,80 @@ mod tests {
         );
     }
     #[test]
+    fn chatgpt_image_input_is_exact_and_account_scoped() {
+        use codewhale_config::route::CapabilityState::{Supported, Unknown, Unsupported};
+        use codewhale_runtime::codex_model_roster::{
+            CatalogSnapshot, CodexModelMetadata, install_test_chatgpt_roster_with_metadata,
+            invalidate_roster_cache, snapshot_path,
+        };
+        let _lock = crate::test_support::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &root);
+        let mut config = Config::default();
+        codewhale_runtime::oauth::install_test_chatgpt_registration(&mut config).unwrap();
+        let roster = crate::client::parse_models_response_for_provider(
+            r#"{"models":[
+              {"slug":"gpt-6.3-astra","display_name":"Astra","visibility":"list","input_modalities":["text","image"]},
+              {"slug":"text-model","display_name":"Text","visibility":"list","input_modalities":["text"]},
+              {"slug":"video-model","display_name":"Video","visibility":"list","input_modalities":["text","image","video"]},
+              {"slug":"legacy","display_name":"Legacy","visibility":"list"},
+              {"slug":"empty","display_name":"Empty","visibility":"list","input_modalities":[]},
+              {"slug":"bad","display_name":"Bad","visibility":"list","input_modalities":["image",null]}
+            ]}"#,
+            ProviderKind::OpenaiCodex,
+        )
+        .unwrap();
+        let rows = roster
+            .into_iter()
+            .map(|row| CodexModelMetadata {
+                id: row.id,
+                display_name: row.display_name,
+                image_input: row.image_input,
+                context_window: row.context_window,
+                reasoning: row.reasoning,
+                efforts: row.efforts,
+            })
+            .collect::<Vec<_>>();
+        install_test_chatgpt_roster_with_metadata(&config, rows.clone()).unwrap();
+        let support = |config: &Config, model: &str| {
+            resolve_runtime_route(config, ProviderKind::OpenaiCodex, Some(model))
+                .unwrap()
+                .candidate
+                .capabilities()
+                .image_input
+        };
+        for (model, expected) in [
+            ("gpt-6.3-astra", Supported),
+            ("text-model", Unsupported),
+            ("video-model", Supported),
+            ("legacy", Supported),
+            ("empty", Unknown),
+            ("bad", Unknown),
+            ("gpt-6.3-astra-other", Unknown),
+        ] {
+            assert_eq!(support(&config, model), expected, "{model}");
+        }
+        let mut custom = config.clone();
+        let identity = custom
+            .builtin_provider_identity(ProviderKind::OpenaiCodex)
+            .unwrap();
+        custom
+            .set_provider_base_url_override(&identity, Some("https://fixture.invalid/v1".into()))
+            .unwrap();
+        assert_eq!(support(&custom, "gpt-6.3-astra"), Unknown);
+        let stale = CatalogSnapshot {
+            fetched_at: chrono::Utc::now() - chrono::Duration::hours(25),
+            models: rows,
+        };
+        let path = snapshot_path(&config).unwrap();
+        codewhale_config::persistence::atomic_write(&path, &serde_json::to_vec(&stale).unwrap())
+            .unwrap();
+        invalidate_roster_cache();
+        assert_eq!(support(&config, "gpt-6.3-astra"), Unknown);
+    }
+
+    #[test]
     fn owned_chatgpt_roster_context_reaches_runtime_only_and_never_unscoped_resolver() {
         let _lock = crate::test_support::lock_test_env();
         let home = tempfile::tempdir().expect("owned registration home");
@@ -3109,6 +3255,7 @@ mod tests {
                 id: model.into(),
                 display_name: None,
                 context_window: Some(272_000),
+                image_input: None,
                 reasoning: Some(true),
                 efforts: vec!["high".into()],
             }],

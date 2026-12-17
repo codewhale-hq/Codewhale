@@ -130,7 +130,7 @@ jobs:
           fi
           echo "scoped=${scoped}" >> "${GITHUB_OUTPUT}"
           echo "scoped_os=${scoped_os}" >> "${GITHUB_OUTPUT}"
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
       - name: Check the dispatched commit
@@ -157,11 +157,11 @@ jobs:
     timeout-minutes: 15
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@1.100.0
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 22
       - name: Check version drift
@@ -221,6 +221,7 @@ jobs:
           bash .github/scripts/update-homebrew-tap.test.sh
           node .github/scripts/release-workflows.test.js
           node --test .github/scripts/d8-executable.test.js
+          node --test .github/scripts/zh-hans-review.test.js
           node --test scripts/release/assemble-release-assets.test.js
           node --test scripts/release/ensure-release-assets-absent.test.js
           python3 -B scripts/test_ci_migration_wiring.py
@@ -239,11 +240,11 @@ jobs:
     timeout-minutes: 5
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 22
       - name: Install data parser
@@ -260,10 +261,10 @@ jobs:
     timeout-minutes: 15
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Check Lighthouse SSH policy
         run: python3 scripts/tencent-lighthouse/test_bootstrap_ssh.py
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 22
       - name: Test reusable GitHub review action
@@ -323,8 +324,8 @@ jobs:
         working-directory: crates/engine/extension-host
         shell: bash
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 22
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2
@@ -358,8 +359,8 @@ jobs:
       run:
         working-directory: extensions/vscode
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           # The extension targets VS Code >=1.90, whose extension host is
           # Node 20, and its @types/node pin is ^20. Build and test on the
@@ -376,7 +377,7 @@ jobs:
         run: npm test
       # @vscode/vsce 4 is a build-only packager that requires Node >=22. The
       # extension itself still compiles and tests on Node 20 above.
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 22
       - name: Package VS Code extension
@@ -389,11 +390,11 @@ jobs:
     timeout-minutes: 30
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: 1.100.0
-      - uses: mozilla-actions/sccache-action@v0.0.11
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
         with:
           version: "v0.19.0"
         id: sccache
@@ -419,7 +420,7 @@ jobs:
       - name: Ubuntu build headroom
         shell: bash
         run: bash scripts/ci/prepare-ubuntu-build-headroom.sh
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           cache-bin: false
           cache-on-failure: true
@@ -427,7 +428,7 @@ jobs:
       - uses: taiki-e/install-action@b6620ca104fb7b50dafa1109be9622abc1fdd381
         with:
           tool: cargo-nextest@0.9.151
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
       - name: Hermetic safety and authorization tests
@@ -454,14 +455,14 @@ jobs:
     timeout-minutes: 75
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: 1.100.0
           components: rustfmt, clippy
-      - uses: mozilla-actions/sccache-action@v0.0.11
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
         with:
           version: "v0.19.0"
         id: sccache
@@ -485,7 +486,7 @@ jobs:
       - name: Ubuntu build headroom
         shell: bash
         run: bash scripts/ci/prepare-ubuntu-build-headroom.sh
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           cache-bin: false
           cache-on-failure: true
@@ -561,12 +562,14 @@ jobs:
       # both `#[allow(dead_code)]` and `#[expect(dead_code)]`, because counting
       # one spelling let a sweep rewrite allows as expects and book it as
       # progress (#6241).
-      - name: Test dead-code and blocking-calls budget scripts
+      - name: Test dead-code, blocking-calls and file-size budget scripts
         run: |
           python3 scripts/test_check_dead_code_budget.py
           python3 scripts/test_check_blocking_calls_budget.py
-      # The four budget ratchets below (dead-code, blocking-calls,
-      # runtime-contract, persistence-backlog) assert whole-repo properties.
+          python3 scripts/test_check_file_size_budget.py
+      # The budget ratchets below (dead-code, blocking-calls, swallowed-errors,
+      # file-size, runtime-contract, persistence-backlog) assert whole-repo
+      # properties.
       # scripts/ci/ratchet-gate.sh blocks on a failure and prints the `--update`
       # receipt command that lands the fix.
       - name: Check dead-code budget
@@ -587,6 +590,11 @@ jobs:
           bash scripts/ci/ratchet-gate.sh --name swallowed-errors
           --update "python3 scripts/check-swallowed-errors-budget.py --update"
           -- python3 scripts/check-swallowed-errors-budget.py
+      - name: Check file-size budget
+        run: >-
+          bash scripts/ci/ratchet-gate.sh --name file-size
+          --update "python3 scripts/check-file-size-budget.py --update"
+          -- python3 scripts/check-file-size-budget.py
       - name: Test runtime-contract measurement harness
         run: |
           python3 scripts/test_measure_runtime_contract.py
@@ -620,6 +628,10 @@ jobs:
           bash scripts/ci/ratchet-gate.sh --name persistence-backlog
           --update "python3 scripts/check-persistence-backlog-budget.py --update"
           -- python3 scripts/check-persistence-backlog-budget.py
+      - name: Check changelog fragments
+        run: |
+          python3 scripts/release/compile-changelog.test.py
+          python3 scripts/release/compile-changelog.py --check
       - name: Check README translations stay in sync
         run: python3 scripts/check-readme-translations.py
       - name: Check README locale link symmetry
@@ -646,14 +658,14 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: "1.98"
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: "1.98"
       - name: Install Linux system dependencies
         run: |
           bash scripts/ci/ci-apt-install.sh libdbus-1-dev pkg-config
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -667,9 +679,9 @@ jobs:
     timeout-minutes: 30
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: dtolnay/rust-toolchain@1.100.0
-      - uses: mozilla-actions/sccache-action@v0.0.11
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
         with:
           version: "v0.19.0"
         id: sccache
@@ -685,7 +697,7 @@ jobs:
           echo "RUSTC_WRAPPER=sccache" >> "${GITHUB_ENV}"
           echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1" >> "${GITHUB_ENV}"
           echo "SCCACHE_IDLE_TIMEOUT=0" >> "${GITHUB_ENV}"
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -706,9 +718,9 @@ jobs:
     timeout-minutes: 210
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: dtolnay/rust-toolchain@1.100.0
-      - uses: mozilla-actions/sccache-action@v0.0.11
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
         with:
           version: "v0.19.0"
         id: sccache
@@ -733,12 +745,12 @@ jobs:
         # Exit 143 is a shutdown observation, not proof of OOM or timeout.
         shell: bash
         run: bash scripts/ci/prepare-ubuntu-build-headroom.sh
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           cache-bin: false
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         # The extension-host integration tests spawn the real bundle under
         # Node >= 22.19; CODEWHALE_EXT_HOST_TESTS below makes a missing Node a
         # failure instead of a silent skip.
@@ -857,7 +869,7 @@ jobs:
           exit "$failed"
       - name: Retain shared-process qualification evidence
         if: always() && inputs.workspace_test_mode == 'shared-process-twice'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: shared-process-workspace-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/shared-process-workspace/
@@ -912,6 +924,25 @@ jobs:
       build_jobs: '4'
       debug: '0'
 
+  test-windows-required:
+    name: Test (windows-latest)
+    needs: [changes, test-windows]
+    if: >-
+      always() &&
+      needs.changes.outputs.scoped != 'true' &&
+      inputs.workspace_test_mode != 'shared-process-twice'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require the Windows test workflow to pass
+        env:
+          WINDOWS_TEST_RESULT: ${{ needs.test-windows.result }}
+        run: |
+          if [[ "${WINDOWS_TEST_RESULT}" != "success" ]]; then
+            echo "::error::Windows test workflow concluded ${WINDOWS_TEST_RESULT}; the required Test (windows-latest) gate cannot pass."
+            exit 1
+          fi
+
   portable-boundaries:
     name: Portable boundaries
     needs: changes
@@ -920,9 +951,9 @@ jobs:
     timeout-minutes: 45
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: dtolnay/rust-toolchain@1.100.0
-      - uses: mozilla-actions/sccache-action@v0.0.11
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
         with:
           version: "v0.19.0"
         id: sccache
@@ -944,14 +975,14 @@ jobs:
         run: |
           bash scripts/ci/ci-apt-install.sh libdbus-1-dev pkg-config bubblewrap apparmor-profiles
           sh scripts/ci/prepare-linux-test-sandbox.sh
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@b6620ca104fb7b50dafa1109be9622abc1fdd381
         with:
           tool: cargo-nextest@0.9.151
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 22
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2
@@ -992,7 +1023,7 @@ jobs:
       SCOPE_CRATE: ${{ inputs.crate }}
       SCOPE_FILTER: ${{ inputs.filter }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Point terminal failure diagnostics at the runner temp directory
         shell: bash
         run: echo "QA_PTY_DIAGNOSTICS_DIR=${RUNNER_TEMP}/pty-failures" >> "${GITHUB_ENV}"
@@ -1002,14 +1033,14 @@ jobs:
         run: |
           bash scripts/ci/ci-apt-install.sh libdbus-1-dev pkg-config bubblewrap apparmor-profiles
           sh scripts/ci/prepare-linux-test-sandbox.sh
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           cache-bin: false
           save-if: false
       - uses: taiki-e/install-action@b6620ca104fb7b50dafa1109be9622abc1fdd381
         with:
           tool: cargo-nextest@0.9.151
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 22
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2
@@ -1056,9 +1087,9 @@ jobs:
     timeout-minutes: 210
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: dtolnay/rust-toolchain@1.100.0
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           cache-bin: false
           save-if: false
@@ -1081,9 +1112,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: dtolnay/rust-toolchain@1.100.0
-      - uses: mozilla-actions/sccache-action@v0.0.11
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
         with:
           version: "v0.19.0"
         id: sccache
@@ -1099,14 +1130,14 @@ jobs:
           echo "RUSTC_WRAPPER=sccache" >> "${GITHUB_ENV}"
           echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1" >> "${GITHUB_ENV}"
           echo "SCCACHE_IDLE_TIMEOUT=0" >> "${GITHUB_ENV}"
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 22
       - name: Install Linux system dependencies
         if: matrix.os == 'ubuntu-latest'
         run: |
           bash scripts/ci/ci-apt-install.sh libdbus-1-dev pkg-config
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -1135,9 +1166,9 @@ jobs:
     timeout-minutes: 30
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: dtolnay/rust-toolchain@1.100.0
-      - uses: mozilla-actions/sccache-action@v0.0.11
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
         with:
           version: "v0.19.0"
         id: sccache
@@ -1156,7 +1187,7 @@ jobs:
       - name: Install Linux system dependencies
         run: |
           bash scripts/ci/ci-apt-install.sh libdbus-1-dev pkg-config
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -1181,7 +1212,7 @@ jobs:
     timeout-minutes: 15
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Run actionlint
         shell: bash
         run: |
@@ -1201,13 +1232,13 @@ jobs:
     timeout-minutes: 60
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: dtolnay/rust-toolchain@1.100.0
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
         run: |
           bash scripts/ci/ci-apt-install.sh libdbus-1-dev pkg-config
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           cache-bin: false
       - name: Build docs

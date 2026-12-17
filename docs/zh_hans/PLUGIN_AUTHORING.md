@@ -141,20 +141,20 @@ Codewhale 确认激活后，再发送普通消息 `请打个招呼。`。
 | Commands | Markdown 命令文件；参见[命令元数据](../architecture/command-dispatch.md#user-commands)。 |
 | Agent profiles | Fleet TOML 配置文件；参见[Fleet 编写指南](./FLEET.md#编写-agent-配置fleet-setup)。 |
 | Hooks | `HooksConfig` TOML 文件；参见[事件与进程行为](./HOOKS.md)。 |
-| Native mod（实验性） | 已审查的 ESM 入口，可注册工具、命令、执行前监听器、提示词片段及插件本地 JSON 状态；参见[扩展契约](./EXTENSIONS.md)。 |
+| Native mod（实验性） | 已审查的 ESM 入口，可注册工具、命令、执行前监听器、提示词片段及插件本地 JSON 状态；参见[插件契约](./EXTENSIONS.md)。 |
 
 Commands、Agents 和 Hooks 的路径声明放在 `plugin.json` 的
 `extensions["net.codewhale"]` 中，详见
 [插件组件契约](./PLUGIN_BUNDLES.md#生效与未生效的组件面)。
 不要把 MCP 服务器字段或任意运行时入口放在清单根级。
-LSP 可以列入清单，但目前没有可执行的适配器。`native` 原生扩展默认只列入清单；
+LSP 可以列入清单，但目前没有可执行的适配器。`native` 原生插件默认只列入清单；
 开启实验性的 `[features] extension_host` 后，它必须指向一个 `.mjs`、`.js` 或 `.mts`
-ES 模块文件，由 TypeScript 扩展宿主运行，`/plugin validate` 会拒绝其他入口。
+ES 模块文件，由 TypeScript 插件宿主运行，`/plugin validate` 会拒绝其他入口。
 其工具始终使用 `Required` 审批要求，不采信插件自行声明的只读提示；
 Full Access（完全访问）、Bypass，或针对该已审查构建的精确会话授权，都可以满足这一要求而不再弹出审批
 （[设计文档](../design/TS_EXTENSION_HOST.md#as-built-phase-1-2026-09-25)）。
 可运行的类型化示例、生命周期和按插件归属显示的诊断见
-[扩展编写指南](./EXTENSIONS.md)。`.mts` 只支持 Node 可直接擦除的类型语法，无需单独的编译器；需要转换的语法不受支持。
+[插件编写指南](./EXTENSIONS.md)。`.mts` 只支持 Node 可直接擦除的类型语法，无需单独的编译器；需要转换的语法不受支持。
 
 ## 编写有明确作用范围的 Native mod
 
@@ -180,7 +180,7 @@ ESM 插件包，不需要安装依赖或运行编译器。它注册 `mod_counter
 `ctx.prompt.registerSection({id, text})` 提交有边界、带来源的指令，通过现有 Engine
 运行时消息进入上下文。`ctx.storage.get/set/delete` 保存有大小限制的插件本地 JSON，
 可跨代保留。两者都不能替换系统提示词、会话存储或凭据服务。工具和命令调用可获得
-本次调用的只读 `sessionId`、`agentId`、`originTurnId` 字符串，Rust 未提供时字段缺省；
+本次调用的只读 `sessionId`、`agentId`、`originTurnId` 字符串，Rust 未提供时字段省略；
 这些是标识标签，不是运行时操作句柄。目前没有已发布的插件编写 SDK，示例使用文档
 规定的宿主适配服务。
 
@@ -194,7 +194,7 @@ ESM 插件包，不需要安装依赖或运行编译器。它注册 `mod_counter
 下文的 DSH 导入器既能转换可移植的声明式组件，也能为封闭的包准备一份经审查的 Native
 组合。自定义 Ratatui/GPUI 控件、DSH 浏览器 UI 插槽及 DSH 自身的 agent 运行时尚未提供。兼容的 Claude 插件包仍使用原有的声明组件适配器；此 Native API 不加载
 Claude 的 agent loop，也不会自动适配 Pi 扩展 API。可执行 mod 需按文档中的宿主契约
-移植。扩展工具只有在模型直接调用它、且共享 turn gate 正在处理本次调用时，
+移植。插件工具只有在模型直接调用它、且共享 turn gate 正在处理本次调用时，
 才能使用 `exec.core.call`。命令及激活代码没有 core 句柄。嵌套 shell 和网络调用必须
 弹出用户审批；无法打开审批的模式会拒绝执行。完整的拒绝列表、取消语义和调用上限
 见[请求核心执行工具](./EXTENSIONS.md#请求核心执行工具)。
@@ -292,7 +292,7 @@ npm 包）由 Codewhale 原生导入，而不是通过此脚本（`--bundle` 已
 `dsh.bundle.patch` 可以指定单个 patch 文件，也可以指定有序的文件列表。导入器只读取
 包内、非链接的文件（合计最多 64 个文件、1 MiB 的 patch 数据），然后在一个空 profile
 上应用 `insert` 和带键的覆盖。与上游的 `applyEntryPatches` 一致，覆盖会替换整个字段：
-`config` **不会**做深度合并。这不是完整的 profile 解析器：其他插件包、用户叠加层和
+`config` **不会**做深度合并。这不是完整的 profile 解析器：其他插件包、用户覆盖层和
 部署配置都不在其中。普通 YAML 标量遵循 YAML 1.2 core schema，与 DSH 自己的解析器一致。
 
 在可移植的声明式转换中，被禁用的组会把禁用状态传递给其后代。被禁用的 MCP 声明保持禁用。被禁用的 skill 会被
@@ -316,11 +316,11 @@ patch 操作也会出现在结构化的手工移植列表中，并附带其来�
 转换；包外的服务器会被跳过，宿主路径永远不会被复制。`@deepseek-ai/dsh-skill-filesystem`
 条目只有在其字面的 `customSkillDirs` 子目录位于包内时，才会贡献这些子目录。默认的用户
 和项目 skill 根目录、文件监视器以及外部服务依赖都不会被导入。DSH 模块仅通过实验性的
-TypeScript 扩展宿主运行（`[features] extension_host`，默认关闭），可以来自明确编写的 Native 入口，
+TypeScript 插件宿主运行（`[features] extension_host`，默认关闭），可以来自明确编写的 Native 入口，
 也可以来自导入器生成并经过审查的组合。生成的 Native 组合在显式启用 `extension_host`、且已安装的包
 经过审查、信任并启用之前保持不活动；宿主在加载前校验其源文件闭包，Rust 保留工具审批和会话权限。
 工具、命令、提示词片段、技能、钩子和 owner 本地存储沿用 Codewhale 现有的消费者与审批规则。
-这是受支持的兼容子集：导入成功并不表示每个上游 DSH 服务都可用。参见[扩展编写指南](./EXTENSIONS.md)与
+这是受支持的兼容子集：导入成功并不表示每个上游 DSH 服务都可用。参见[插件编写指南](./EXTENSIONS.md)与
 [宿主设计](../design/TS_EXTENSION_HOST.md)。
 
 ### 本地 Node MCP 服务器

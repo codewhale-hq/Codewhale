@@ -3,11 +3,11 @@ import type { DocsPageDict } from "../i18n/dictionaries/types";
 const EN: DocsPageDict = {
   metaTitle: "Sign in to Codewhale · Codewhale Docs",
   metaDescription:
-    "How to sign in to Codewhale from the web, the desktop app and the terminal, how to sign out, and where to export or delete your data. The terminal and codewhale web need no account.",
+    "Sign in with an existing Codewhale account, recover a shared terminal session, sign out, and find data export and deletion.",
   bodyClassName: "text-ink-soft leading-relaxed",
   title: "Sign in to Codewhale",
   lede:
-    "Codewhale accounts are not open yet, and you do not need one to use Codewhale. This page describes how sign-in works for an account that already exists, from the web, the desktop app or the terminal, and how to sign out again. Cloud computers are invite-only.",
+    "You can work locally without an account. If you have an existing account, sign in from the desktop app to use it with the same terminal profile. Cloud computers are invite-only.",
   sections: [
     {
       id: "no-account",
@@ -20,7 +20,7 @@ const EN: DocsPageDict = {
           list: [
             "The terminal: run `codewhale` in a project folder.",
             "The local browser client: run `codewhale web` and use it in a browser tab on the same machine. See [Open the browser client](/docs/web).",
-            "Local work in the desktop app, which is available for macOS from [the app page](/app).",
+            "Local work in the desktop app. See [the app page](/app).",
           ],
         },
         {
@@ -36,7 +36,7 @@ const EN: DocsPageDict = {
           p: "With an existing account, open `app.codewhale.net/login` and choose how to continue: Continue with GitHub, Continue with Google, or Continue with email. For email, Codewhale sends a code or a link to your address, depending on how sign-in is set up; follow it to finish. The page needs JavaScript.",
         },
         {
-          note: "The hosted browser app at app.codewhale.net is not open yet. Its sign-in page is live, and it is the page where you approve a sign-in that you started from the desktop app or the terminal.",
+          note: "The hosted browser app is closed. Its sign-in page is available to approve a request from the desktop app.",
         },
       ],
     },
@@ -45,7 +45,7 @@ const EN: DocsPageDict = {
       title: "Sign in from the desktop app",
       blocks: [
         {
-          note: "The desktop app is available for macOS. Sign-in is not available in every build yet, and these steps describe the app as it stands today.",
+          note: "Sign-in is not available in every build yet, and these steps describe the app as it stands today.",
         },
         {
           steps: [
@@ -57,28 +57,19 @@ const EN: DocsPageDict = {
           ],
         },
         {
-          p: "The approval page expires after 10 minutes. The app itself stops waiting after about 2 minutes and says \"That took too long. Try again.\"; either way you start again from the app. Your folders, conversations and model keys stay on your computer either way.",
+          p: "If approval expires, start again from the app. Your folders, conversations and model keys stay on your computer.",
         },
       ],
     },
     {
       id: "terminal",
-      title: "Sign in from the terminal",
+      title: "Use an existing account in the terminal",
       blocks: [
         {
-          p: "In Codewhale 0.10.5, starting a new sign-in from the terminal is closed until accounts open: `codewhale login` and `/login` say that accounts are not open yet and point you to `/provider`. A profile that is already signed in keeps working, including `codewhale account status`, the other `codewhale account` commands and `/logout`. The rest of this section describes the sign-in as it works when accounts are open.",
-        },
-        { p: "Run the login command in any terminal:" },
-        { code: "codewhale login", lang: "Terminal" },
-        {
-          steps: [
-            "The terminal prints a one-time code in the form `XXXX-XXXX-XXXX` and a link, then opens the link in your browser. Add `--no-open` to only print them.",
-            "On the approval page, check that the code matches the one in your terminal, then approve.",
-            "The terminal prints \"Signed in to Codewhale.\"",
-          ],
+          p: "In the 0.10.6 preview, run `codewhale login` or type `/login` in the terminal interface. Use `codewhale login --no-open` to open the link yourself. Check the code before approving, then return to the terminal. On 0.10.5, sign in under Settings > Account in Codewhale Desktop on the same computer and profile.",
         },
         {
-          p: "The command waits for 10 minutes by default; `--timeout-seconds` changes that. Two more commands manage the session for the profile you are using:",
+          p: "Run `codewhale account status` to check the session. If the service reports HTTP 503, the account service is unavailable. Try again later.",
         },
         {
           rows: [
@@ -100,7 +91,7 @@ const EN: DocsPageDict = {
           p: "On a server or in CI you cannot approve a sign-in in a browser. Use an account API key instead: set `CODEWHALE_API_KEY` to a key that starts with `cwc_key_`. You create the key from a signed-in terminal with `codewhale account api-keys create --name <name>`.",
         },
         {
-          p: "While `CODEWHALE_API_KEY` is set, commands that act for your whole account, such as cloud projects and agents, ask you to unset it and run `codewhale login`.",
+          p: "Cloud projects and agents require a signed-in profile. Unset `CODEWHALE_API_KEY` before using that profile.",
         },
       ],
     },
@@ -117,7 +108,7 @@ const EN: DocsPageDict = {
       id: "sign-out",
       title: "Sign out",
       blocks: [
-        { p: "Each surface ends only its own session, so signing out in one place does not sign you out of the others." },
+        { p: "Desktop and the terminal share the account session for the same local profile and service. Signing out ends that shared session. Your folders, conversations and model keys stay on this computer." },
         {
           rows: [
             ["Desktop app", "Press Sign out in Settings, Account, or press your name at the bottom of the sidebar and choose Sign out."],
@@ -126,7 +117,7 @@ const EN: DocsPageDict = {
           ],
         },
         {
-          note: "`codewhale logout` is different: it removes every saved provider key and login, and asks you to confirm first. Use `codewhale account logout` to end only the account session.",
+          note: "Use `codewhale account logout` to end the account session. Use `codewhale logout --all` only if you intend to remove all saved provider credentials too.",
         },
       ],
     },
@@ -177,10 +168,10 @@ const EN: DocsPageDict = {
       sections: [
         {
           id: "source-account-login",
-          title: "Sign in and out inside the terminal app",
+          title: "Recover a terminal session",
           blocks: [
             {
-              p: "`/login` opens account sign-in inside the terminal app with a browser link and code, and `/login status` shows the account. Signing in keeps your selected model and unsent message. An account connection is separate from usable model access.",
+              p: "In the 0.10.6 preview, run `codewhale login` again. On 0.10.5, use Settings > Account in Codewhale Desktop with the same profile.",
             },
             {
               p: "`/logout`, `codewhale logout` and `codewhale account logout` end only the account session and keep local model connections and conversations. `codewhale logout --all` removes every saved provider credential as well, and asks you to confirm first.",
@@ -195,11 +186,11 @@ const EN: DocsPageDict = {
 const ZH: DocsPageDict = {
   metaTitle: "登录 Codewhale · Codewhale 文档",
   metaDescription:
-    "如何在网页、桌面应用和终端登录 Codewhale，如何退出登录，以及在哪里导出或删除数据。终端和 codewhale web 无需账户。",
+    "使用已有的 Codewhale 账户登录，恢复终端共享会话，退出登录，以及查找导出和删除数据的入口。",
   bodyClassName: "text-ink-soft leading-[1.9] tracking-wide",
   title: "登录 Codewhale",
   lede:
-    "Codewhale 账户尚未开放，使用 Codewhale 也不需要账户。本页说明已有账户如何在网页、桌面应用或终端登录，以及如何退出登录。云端计算机仅限受邀使用。",
+    "在本机工作无需账户。已有账户的用户可以在桌面应用登录，并在终端使用同一配置档。云端计算机仅限受邀使用。",
   sections: [
     {
       id: "no-account",
@@ -212,7 +203,7 @@ const ZH: DocsPageDict = {
           list: [
             "终端：在项目文件夹里运行 `codewhale`。",
             "本地浏览器客户端：运行 `codewhale web`，在同一台机器的浏览器标签页中使用。详见[打开浏览器客户端](/docs/web)。",
-            "桌面应用中的本地工作。桌面应用已提供 macOS 版，可在[应用页面](/app)下载。",
+            "桌面应用中的本地工作。详见[应用页面](/app)。",
           ],
         },
         {
@@ -228,7 +219,7 @@ const ZH: DocsPageDict = {
           p: "已有账户时，打开 `app.codewhale.net/login`，选择登录方式：使用 GitHub 继续、使用 Google 继续，或使用邮箱继续。选择邮箱时，Codewhale 会根据登录的设置向你的地址发送验证码或链接，按提示完成即可。该页面需要 JavaScript。",
         },
         {
-          note: "app.codewhale.net 上的托管浏览器应用尚未开放。它的登录页是可用的，你在桌面应用或终端发起登录后，就是在这个页面批准。",
+          note: "托管的浏览器应用尚未开放。你仍可在网页登录页批准从桌面应用发起的登录请求。",
         },
       ],
     },
@@ -237,7 +228,7 @@ const ZH: DocsPageDict = {
       title: "从桌面应用登录",
       blocks: [
         {
-          note: "桌面应用已提供 macOS 版。并非所有版本都已提供登录，下面的步骤描述的是它今天的状态。",
+          note: "并非所有版本都已提供登录，下面的步骤描述的是它今天的状态。",
         },
         {
           steps: [
@@ -249,28 +240,19 @@ const ZH: DocsPageDict = {
           ],
         },
         {
-          p: "批准页面在 10 分钟后失效，而应用本身大约等待 2 分钟后就会提示登录超时。无论哪种情况，你都需要从应用重新开始。无论成功与否，你的文件夹、对话和模型密钥都保留在你的电脑上。",
+          p: "如果批准页面已过期，请从桌面应用重新开始。你的文件夹、对话和模型密钥会保留在本机。",
         },
       ],
     },
     {
       id: "terminal",
-      title: "从终端登录",
+      title: "在终端使用已有账户",
       blocks: [
         {
-          p: "在 Codewhale 0.10.5 中，账户开放之前无法从终端发起新的登录：`codewhale login` 和 `/login` 会提示账户尚未开放，并引导你使用 `/provider`。已经登录的配置档继续可用，包括 `codewhale account status`、其他 `codewhale account` 命令和 `/logout`。本节其余内容描述的是账户开放后的登录方式。",
-        },
-        { p: "在任意终端运行登录命令：" },
-        { code: "codewhale login", lang: "终端" },
-        {
-          steps: [
-            "终端会打印形如 `XXXX-XXXX-XXXX` 的一次性验证码和一个链接，并在浏览器中打开该链接。加上 `--no-open` 则只打印、不打开。",
-            "在批准页面上，确认页面显示的验证码与终端中的一致，然后批准。",
-            "终端打印“Signed in to Codewhale.”",
-          ],
+          p: "在 0.10.6 预览版中，运行 `codewhale login`，或在终端界面输入 `/login`。如需自行打开链接，请运行 `codewhale login --no-open`。核对验证码后批准登录，再返回终端。使用 0.10.5 时，请在同一台电脑上使用相同的配置档，在桌面应用的「设置」>「账户」中登录。",
         },
         {
-          p: "该命令默认等待 10 分钟，可用 `--timeout-seconds` 调整。另有两个命令用来管理你当前配置档的会话：",
+          p: "运行 `codewhale account status` 检查会话。如果服务返回 HTTP 503，说明账户服务暂不可用，请稍后重试。",
         },
         {
           rows: [
@@ -292,7 +274,7 @@ const ZH: DocsPageDict = {
           p: "在服务器或 CI 中无法用浏览器批准登录。请改用账户 API 密钥：把 `CODEWHALE_API_KEY` 设为以 `cwc_key_` 开头的密钥。你可以在已登录的终端里用 `codewhale account api-keys create --name <name>` 创建它。",
         },
         {
-          p: "设置了 `CODEWHALE_API_KEY` 时，作用于整个账户的命令（例如云端项目和智能体）会要求你先取消设置，再运行 `codewhale login`。",
+          p: "云端项目和智能体需要已登录的配置档。使用该配置档前，请先取消设置 `CODEWHALE_API_KEY`。",
         },
       ],
     },
@@ -309,7 +291,7 @@ const ZH: DocsPageDict = {
       id: "sign-out",
       title: "退出登录",
       blocks: [
-        { p: "每个入口只结束它自己的会话，所以在一处退出不会让你在其他地方退出。" },
+        { p: "桌面应用和终端在使用同一台电脑上的相同配置档和服务时共享账户会话。退出登录会结束该共享会话。你的文件夹、对话和模型密钥仍保留在这台电脑上。" },
         {
           rows: [
             ["桌面应用", "在设置的账户页点击退出登录，或点击侧边栏底部你的名字并选择退出登录。"],
@@ -318,7 +300,7 @@ const ZH: DocsPageDict = {
           ],
         },
         {
-          note: "`codewhale logout` 的作用不同：它会移除所有已保存的提供商密钥和登录，并会先请你确认。只想结束账户会话时，请用 `codewhale account logout`。",
+          note: "要结束账户会话，请使用 `codewhale account logout`。只有在确定还要删除所有已保存的提供商凭据时，才使用 `codewhale logout --all`。",
         },
       ],
     },
@@ -369,10 +351,10 @@ const ZH: DocsPageDict = {
       sections: [
         {
           id: "source-account-login",
-          title: "在终端应用内登录与退出",
+          title: "恢复终端会话",
           blocks: [
             {
-              p: "`/login` 在终端应用内发起账户登录，提供浏览器链接和验证码；`/login status` 显示账户状态。登录会保留你选择的模型和尚未发送的消息。账户连接与可用的模型访问是两回事。",
+              p: "在 0.10.6 预览版中，重新运行 `codewhale login`。使用 0.10.5 时，请在 Codewhale 桌面应用的「设置」中打开「账户」，使用同一配置档登录。",
             },
             {
               p: "`/logout`、`codewhale logout` 和 `codewhale account logout` 只结束账户会话，保留本地模型连接和对话。`codewhale logout --all` 还会移除所有已保存的提供商凭据，并会先请你确认。",

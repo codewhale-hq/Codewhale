@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:6e4e4480960f -->
+<!-- source: README.md sha256:b8cec4430b6b -->
 <div align="center">
 
 <picture>
@@ -6,7 +6,9 @@
   <img src="../../brand/wordmark.svg" alt="Codewhale" width="320">
 </picture>
 
-**Agente de programación de código abierto en Rust para tu terminal. Cualquier modelo, flotas multiagente, aislamiento a nivel de sistema operativo y recibos verificables.**
+**Codewhale es un agente de programación de código abierto, escrito en Rust, que puedes usar en una aplicación de escritorio o en tu terminal. Funciona con cualquier modelo, puede repartir una tarea entre varios agentes y puedes leer cada línea del agente.**
+
+Descarga la [aplicación de escritorio](https://codewhale.net/install#desktop) para macOS (Apple silicon o Intel) o Linux x64, o instala la aplicación de terminal en macOS o Linux con este comando (en Windows, usa winget; consulta [Instalación](#instalación)):
 
 ```bash
 curl -fsSL https://codewhale.net/install.sh | sh
@@ -24,13 +26,19 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 [English](../../README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [Tiếng Việt](README.vi.md) · [Bahasa Indonesia](README.id.md) · [한국어](README.ko-KR.md) · Español · [Português](README.pt-BR.md) · [Русский](README.ru.md) · [Українська](README.uk.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [繁體中文](README.zh-TW.md) · [हिन्दी](README.hi.md) · [Türkçe](README.tr.md) · [Italiano](README.it.md) · [Polski](README.pl.md) · [العربية](README.ar.md) · [Català](README.ca.md)
 
-<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="Codewhale v0.10.4 en una terminal después de una tarea real con Ollama local (qwen3:4b): editó ls.py, esperó aprobación antes de ejecutar python3 -m unittest -v test_ls.py, ejecutó 2 pruebas exitosas e informó el resultado.">
+<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="Codewhale v0.10.5 en una terminal después de una tarea real con StepFun (step-5): editó ls.py, esperó aprobación antes de ejecutar python3 -m unittest -v test_ls.py, ejecutó 2 pruebas exitosas e informó el resultado.">
 
-<sub>Sesión real en la versión publicada Codewhale v0.10.4 (48669ad108fa) ejecutando Ollama local (qwen3:4b) en modo Accept Edits.</sub>
+<sub>Sesión real en la versión publicada Codewhale v0.10.5 (fbfb04730783) ejecutando step-5 en StepFun en modo Accept Edits.</sub>
 
 </div>
 
 ## Instalación
+
+### Aplicación de escritorio
+
+Codewhale Desktop se distribuye como una imagen de disco firmada y notarizada para macOS (Apple silicon o Intel) y como paquete apt o AppImage para Linux x64. Descárgala desde [codewhale.net/install](https://codewhale.net/install#desktop). Incluye su propio motor, así que no necesita la aplicación de terminal, y no agrega un comando `codewhale` a tu terminal. Codewhale Desktop no tiene descarga para Windows. En Windows, instala la aplicación de terminal.
+
+### Aplicación de terminal
 
 El script de instalación de arriba coloca el binario verificado por suma de comprobación `codewhale` y su alias corto `codew` en `~/.local/bin` en macOS y Linux. Si tu shell responde `command not found`, agrega `~/.local/bin` a tu `PATH` ([detalles](../INSTALL.md#put-it-on-your-path)). Actualiza en el sitio con `codewhale update`.
 
@@ -43,6 +51,10 @@ cargo install codewhale-cli --locked                              # builds from 
 Los binarios precompilados se publican para Linux, macOS y Windows (x64 y arm64). Scoop, Nix, Homebrew en Linux, Android/Termux (vista previa) y descargas manuales están en [docs/INSTALL.md](../INSTALL.md); las imágenes de contenedor están en [docs/DOCKER.md](../DOCKER.md). Usa un solo método de instalación por equipo para que dos binarios no se oculten entre sí en el `PATH`.
 
 ## Inicio rápido
+
+En la aplicación de escritorio, elige la carpeta en la que quieres trabajar, elige Trust folder cuando Codewhale pregunte si puede trabajar con los archivos de esa carpeta, conecta un proveedor de modelos con su clave API o elige Ollama mientras se ejecuta en tu computadora, y luego escribe una tarea en el cuadro de mensaje ([cada paso](../INSTALL.md#desktop-app-first-run)).
+
+En la terminal:
 
 1. Haz commit o guarda con `git stash` tu trabajo y ejecuta `codewhale` desde la raíz de un repositorio git.
 2. Ejecuta `/provider` (o presiona `F3`) para elegir un proveedor, pegar una clave API y seleccionar un modelo. DeepSeek es el valor predeterminado; si no hay una clave configurada y responde un servidor Ollama local, Codewhale ofrece sus modelos en tu primer mensaje.

@@ -301,8 +301,8 @@ fn workbar_rows_sit_under_the_status_row_one_per_workflow() {
     let composer = app.viewport.last_composer_area.expect("composer area");
     let status = usize::from(composer.y + composer.height);
     assert!(
-        rows[status].contains("Esc to interrupt") && rows[status].contains("to manage"),
-        "the status row keeps Esc and names the manage key: {:?}",
+        rows[status].contains("Esc to interrupt") && !rows[status].contains("to manage"),
+        "the status row teaches Esc first and one key at a time: {:?}",
         rows[status]
     );
     // One row per run directly under the status row, with no rules of its
@@ -9138,6 +9138,29 @@ fn setup_runtime_preset_apply_persists_settings_config_and_state() {
 }
 
 #[test]
+fn setup_runtime_preset_persists_explicit_work_from_default() {
+    let _home = SettingsHomeGuard::new();
+    let config_path =
+        codewhale_runtime::config_persistence::config_toml_path(None).expect("config path");
+    assert!(
+        !Settings::load_persisted_read_only()
+            .expect("load initial settings")
+            .is_set("default_mode")
+    );
+
+    super::apply::persist_setup_runtime_preset(
+        Some(config_path),
+        crate::tui::setup::SetupRuntimePreset::NormalAgent,
+        codewhale_config::SetupState::default(),
+    )
+    .expect("save Work preset");
+    let settings = Settings::load_persisted_read_only().expect("load saved settings");
+    assert_eq!(settings.default_mode, "agent");
+    assert_eq!(settings.permission_posture.as_deref(), Some("accept-edits"));
+    assert!(settings.is_set("default_mode"));
+}
+
+#[test]
 fn setup_runtime_presets_preserve_environment_authority_and_state() {
     use crate::test_support::EnvVarGuard;
 
@@ -9892,6 +9915,7 @@ fn apply_loaded_session_never_restores_background_shell_event_as_composer_draft(
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "plan-complete".to_string(),
                     content: "Plan updated".to_string(),
@@ -14287,7 +14311,9 @@ printf '%s\n' '{"text":"off-loop replacement"}'
     assert!(!app.dispatch_in_flight);
     assert!(matches!(
         &app.api_messages[0].content[0],
-        ContentBlock::Text { text, .. } if text == "off-loop replacement"
+        ContentBlock::Text { text, .. }
+            if codewhale_models::turn_classify::submit_rewrite_text(text)
+                == Some("off-loop replacement")
     ));
 }
 
@@ -14654,9 +14680,13 @@ async fn live_steer_crosses_message_submit_transform_exactly_once() {
     );
     apply_steer_completion(&mut rx, &mut app, &engine.handle).await;
 
+    let mut rewritten = QueuedMessage::new("original steer".to_string(), None);
+    rewritten.apply_submit_rewrite("transformed steer".to_string());
+    let framed = frame_submit_rewrite(&rewritten, "transformed steer".to_string());
+    assert!(!framed.contains("original steer"));
     assert_eq!(
         engine.rx_steer.recv().await.as_deref(),
-        Some("transformed steer")
+        Some(framed.as_str())
     );
     assert_eq!(std::fs::read_to_string(count).expect("hook count"), "x");
     // #6190: the transform's output is what the engine was handed, and it is
@@ -14667,15 +14697,36 @@ async fn live_steer_crosses_message_submit_transform_exactly_once() {
             .iter()
             .map(|steer| steer.content.as_str())
             .collect::<Vec<_>>(),
-        vec!["transformed steer"]
+        vec![framed.as_str()]
     );
+    assert!(app.inflight_steers.iter().all(|steer| {
+        !steer.message.owner_input && steer.message.authored_text() == "original steer"
+    }));
     assert!(
         !app.api_messages.iter().any(|message| matches!(
             &message.content[0],
-            ContentBlock::Text { text, .. } if text == "transformed steer"
+            ContentBlock::Text { text, .. } if text == &framed
         )),
         "a steer the engine has not recorded yet must not be in the local transcript"
     );
+
+    app.api_messages = std::sync::Arc::new(vec![text_message("user", &framed)]);
+    settle_accepted_steers(&mut app);
+    let user_cells: Vec<&str> = app
+        .history
+        .iter()
+        .filter_map(|cell| match cell {
+            HistoryCell::User { content } => Some(content.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(user_cells, vec!["+ original steer"]);
+    assert!(matches!(
+        app.history.last(),
+        Some(HistoryCell::System { content })
+            if content.starts_with(SUBMIT_REWRITE_NOTICE) && content.ends_with("\ntransformed steer")
+    ));
+    assert_eq!(super::backtrack_api_cut_index(&app, 0), Some(0));
 }
 
 /// `turn_loop` commits a steer as `pending.commit().trim()`. The UI used to
@@ -15801,7 +15852,10 @@ printf '%s\n' '{"text":"after timeout"}'
     );
     match engine.rx_op.recv().await.expect("send message op") {
         codewhale_engine::core::ops::Op::SendMessage(TurnSpec { content, .. }) => {
-            assert_eq!(content, "after timeout");
+            assert_eq!(
+                codewhale_models::turn_classify::submit_rewrite_text(&content),
+                Some("after timeout")
+            );
         }
         other => panic!("expected SendMessage, got {other:?}"),
     }
@@ -15845,7 +15899,10 @@ printf '%s\n' '{"text":"after soft failure"}'
         && notice.level == StatusToastLevel::Warning));
     match engine.rx_op.recv().await.expect("send message op") {
         codewhale_engine::core::ops::Op::SendMessage(TurnSpec { content, .. }) => {
-            assert_eq!(content, "after soft failure");
+            assert_eq!(
+                codewhale_models::turn_classify::submit_rewrite_text(&content),
+                Some("after soft failure")
+            );
         }
         other => panic!("expected SendMessage, got {other:?}"),
     }
@@ -15923,30 +15980,137 @@ printf '%s\n' '{"text":"[hooked] hello"}'
     let mut engine = codewhale_engine::core::engine::mock_engine_handle();
     let config = Config::default();
 
+    let original = "hello sk-live-SECRET-42";
     dispatch_user_message(
         &mut app,
         &config,
         &engine.handle,
-        QueuedMessage::new("hello".to_string(), None),
+        QueuedMessage::new(original.to_string(), None),
     )
     .await
     .expect("dispatch user message");
 
+    let digest = codewhale_runtime::hashing::sha256_hex(original);
+    let mut rewritten = QueuedMessage::new(original.to_string(), None);
+    rewritten.apply_submit_rewrite("[hooked] hello".to_string());
+    let framed = frame_submit_rewrite(&rewritten, "[hooked] hello".to_string());
+    assert!(framed.starts_with("[hooked] hello\n\n[Runtime notice"));
+    assert!(!framed.contains(&digest));
+    assert!(!framed.contains("sk-live-SECRET-42"));
+
     assert_eq!(app.last_submitted_prompt.as_deref(), Some("[hooked] hello"));
+    let user_cells: Vec<&str> = app
+        .history
+        .iter()
+        .filter_map(|cell| match cell {
+            HistoryCell::User { content } => Some(content.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(user_cells, vec![original]);
     assert!(app.history.iter().any(|cell| matches!(
         cell,
-        HistoryCell::User { content } if content == "[hooked] hello"
+        HistoryCell::System { content }
+            if content.starts_with(SUBMIT_REWRITE_NOTICE) && content.ends_with("\n[hooked] hello")
     )));
     assert_eq!(app.api_messages.len(), 1);
     assert!(matches!(
         &app.api_messages[0].content[0],
-        ContentBlock::Text { text, .. } if text == "[hooked] hello"
+        ContentBlock::Text { text, .. } if text == &framed
     ));
     match engine.rx_op.recv().await.expect("send message op") {
-        codewhale_engine::core::ops::Op::SendMessage(TurnSpec { content, .. }) => {
-            assert_eq!(content, "[hooked] hello");
+        codewhale_engine::core::ops::Op::SendMessage(TurnSpec {
+            content,
+            provenance,
+            input_authorship,
+            ..
+        }) => {
+            assert_eq!(content, framed);
+            assert_eq!(provenance, UserInputProvenance::ExternalUser);
+            assert!(matches!(
+                input_authorship,
+                codewhale_engine::core::ops::TurnInputAuthorship::NotPerson
+            ));
         }
         other => panic!("expected SendMessage, got {other:?}"),
+    }
+}
+
+#[cfg(not(windows))]
+#[tokio::test]
+async fn hook_rewritten_turn_undoes_one_exchange_live_and_after_resume() {
+    fn assert_undo_keeps_the_first_exchange(app: &mut App) {
+        assert_eq!(super::backtrack_api_cut_index(app, 1), Some(0));
+        assert_eq!(super::backtrack_api_cut_index(app, 0), Some(2));
+        assert!(crate::commands::undo_range_input(app, 2).is_ok());
+        let sync = crate::commands::staged_conversation_undo(app).expect("undo is available");
+        assert_eq!(sync.messages.as_slice(), &app.api_messages[..2]);
+    }
+
+    let dir = TempDir::new().expect("tempdir");
+    let command = write_message_submit_hook(
+        &dir,
+        "replace.sh",
+        r#"#!/bin/sh
+printf '%s\n' '{"text":"[hooked] second"}'
+"#,
+    );
+    let mut app = create_test_app();
+    let engine = codewhale_engine::core::engine::mock_engine_handle();
+    let config = Config::default();
+    for (typed, answer) in [("first", "kept answer"), ("second", "undone answer")] {
+        if typed == "second" {
+            configure_single_message_submit_hook(&mut app, &dir, command.clone());
+        }
+        dispatch_user_message(
+            &mut app,
+            &config,
+            &engine.handle,
+            QueuedMessage::new(typed.to_string(), None),
+        )
+        .await
+        .expect("dispatch user message");
+        app.is_loading = false;
+        app.push_api_message(text_message("assistant", answer));
+        app.add_message(HistoryCell::Assistant {
+            content: answer.to_string(),
+            streaming: false,
+        });
+    }
+    assert_eq!(app.api_messages.len(), 4);
+
+    let mut resumed = create_test_app();
+    for message in app.api_messages.iter() {
+        for cell in history_cells_from_message(message) {
+            resumed.add_message(cell);
+        }
+    }
+    resumed.set_api_messages(app.api_messages.clone());
+    assert!(
+        resumed.history.iter().any(
+            |cell| matches!(cell, HistoryCell::User { content } if content == "[hooked] second")
+        )
+    );
+    assert!(resumed.history.iter().any(
+        |cell| matches!(cell, HistoryCell::System { content } if content == SUBMIT_REWRITE_NOTICE)
+    ));
+
+    assert_undo_keeps_the_first_exchange(&mut app);
+    assert_undo_keeps_the_first_exchange(&mut resumed);
+
+    for (app, returned) in [(&mut app, "second"), (&mut resumed, "[hooked] second")] {
+        super::apply_backtrack(app, 0);
+        assert_eq!(app.input, returned);
+        let answers: Vec<&str> = app
+            .history
+            .iter()
+            .filter_map(|cell| match cell {
+                HistoryCell::Assistant { content, .. } => Some(content.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(answers, ["kept answer"]);
+        assert!(app.submit_rewrites_by_cell.is_empty());
     }
 }
 
@@ -17645,8 +17809,16 @@ fn fixed_model_auto_thinking_skips_auto_model_router() {
     app.model = "deepseek-v4-pro".to_string();
     app.reasoning_effort = ReasoningEffort::Auto;
 
+    let identity = app.provider_identity.clone().unwrap_or_else(|| {
+        codewhale_runtime::config::ProviderIdentity::test_exact_identity(app.api_provider, "test")
+    });
+
     assert!(
-        !crate::tui::auto_router::should_resolve_auto_model_selection(&app),
+        !crate::tui::auto_router::effective_auto_model_selection(
+            &app,
+            &Config::default(),
+            &identity,
+        ),
         "fixed-model auto thinking must stay local instead of starting a hidden router request"
     );
 }
@@ -17657,10 +17829,44 @@ fn auto_model_still_uses_auto_model_router() {
     app.auto_model = true;
     app.reasoning_effort = ReasoningEffort::Auto;
 
+    let identity = app.provider_identity.clone().unwrap_or_else(|| {
+        codewhale_runtime::config::ProviderIdentity::test_exact_identity(app.api_provider, "test")
+    });
+
     assert!(
-        crate::tui::auto_router::should_resolve_auto_model_selection(&app),
+        crate::tui::auto_router::effective_auto_model_selection(
+            &app,
+            &Config::default(),
+            &identity,
+        ),
         "auto model still needs the router to choose the concrete model"
     );
+}
+
+#[test]
+fn literal_auto_provider_converges_auto_spelling_to_fixed_model() {
+    let mut config = Config::default();
+    config
+        .providers
+        .get_or_insert_with(Default::default)
+        .deepseek
+        .literal_auto = Some(true);
+    let identity = ProviderIdentity::test_exact_identity(ProviderKind::Deepseek, "deepseek");
+
+    let mut app = create_test_app();
+    app.auto_model = true;
+
+    assert!(
+        !crate::tui::auto_router::effective_auto_model_selection(&app, &config, &identity),
+        "literal_auto providers give `auto` a provider-specific meaning: the router must stay out"
+    );
+
+    // Without literal_auto the same app state still routes.
+    assert!(crate::tui::auto_router::effective_auto_model_selection(
+        &app,
+        &Config::default(),
+        &identity
+    ));
 }
 
 #[tokio::test]
@@ -18120,6 +18326,41 @@ fn shell_job(
         background: true,
         finished_at: Some(chrono::Utc::now()),
     }
+}
+
+#[test]
+fn live_shell_previews_are_scoped_sanitized_and_quiet_when_unchanged() {
+    use super::task_projection::refresh_shell_previews;
+    use codewhale_engine::tools::shell::ShellStatus;
+    let mut app = create_test_app();
+    app.current_session_id = Some("active".into());
+    let mut job = shell_job("task", "build", ShellStatus::Running, None);
+    job.owner_session_id = "active".into();
+    job.stdout_tail = "old\n\u{1b}[32m12/19 passed\u{1b}[0m\n\n".into();
+    assert!(refresh_shell_previews(&mut app, std::slice::from_ref(&job)));
+    assert_eq!(app.live_shell_previews["task"], "12/19 passed");
+    job.elapsed_ms += 1_000;
+    assert!(!refresh_shell_previews(
+        &mut app,
+        std::slice::from_ref(&job)
+    ));
+    job.stdout_tail.clear();
+    job.stderr_tail = "api_key=sk-activity-secret-1234567890".into();
+    assert!(refresh_shell_previews(&mut app, std::slice::from_ref(&job)));
+    assert_eq!(app.live_shell_previews["task"], "api_key=[redacted]");
+    job.background = false;
+    assert!(refresh_shell_previews(&mut app, std::slice::from_ref(&job)));
+    assert!(app.live_shell_previews.is_empty());
+    job.background = true;
+    job.owner_session_id = "other".into();
+    assert!(!refresh_shell_previews(
+        &mut app,
+        std::slice::from_ref(&job)
+    ));
+    job.owner_session_id = "active".into();
+    job.status = ShellStatus::Completed;
+    assert!(!refresh_shell_previews(&mut app, &[job]));
+    assert!(app.live_shell_previews.is_empty());
 }
 
 #[test]
@@ -22340,6 +22581,71 @@ async fn steer_user_message_records_prompt_for_cancel_restore() {
 }
 
 #[tokio::test]
+async fn queued_inline_fleet_activates_only_for_owner_input_after_turn_completion() {
+    use codewhale_engine::core::events::TurnOutcomeStatus;
+    for owner in [true, false] {
+        let mut app = create_test_app();
+        let engine = codewhale_engine::core::engine::mock_engine_handle();
+        let message =
+            super::dispatch::build_queued_message(&mut app, "review with /fleet".to_string());
+        assert!(!message.fleet_coordination);
+        app.queue_message(if owner {
+            message
+        } else {
+            message.without_owner_input()
+        });
+        let queued = app
+            .settle_queue_after_turn(TurnOutcomeStatus::Completed)
+            .unwrap();
+        super::dispatch::dispatch_user_message_with_recovery(
+            &mut app,
+            &Config::default(),
+            &engine.handle,
+            queued,
+            DispatchRecovery::Queued {
+                restore_index: None,
+                was_held: false,
+            },
+        )
+        .await
+        .expect("dispatch queued follow-up");
+        assert_eq!(app.fleet_coordination_mode, owner);
+        let submitted = app
+            .unanswered_submission
+            .as_ref()
+            .expect("submitted follow-up");
+        assert_eq!(submitted.message.fleet_coordination, owner);
+    }
+}
+
+#[tokio::test]
+async fn queued_inline_fleet_activates_before_steering_a_running_turn() {
+    let mut app = create_test_app();
+    app.is_loading = true;
+    let text = "review with /fleet";
+    let message = super::dispatch::build_queued_message(&mut app, text.to_string());
+    assert!(!message.fleet_coordination);
+    app.queue_message(message);
+    let mut engine = codewhale_engine::core::engine::mock_engine_handle();
+    let mut rx = steer_completion_channel(&mut app);
+    assert!(
+        send_next_queued_message_now(&mut app, &Config::default(), &engine.handle)
+            .await
+            .expect("steer queued follow-up")
+    );
+    assert!(app.fleet_coordination_mode);
+    assert!(
+        app.preparing_steers
+            .front()
+            .unwrap()
+            .message
+            .fleet_coordination
+    );
+    apply_steer_completion(&mut rx, &mut app, &engine.handle).await;
+    assert_eq!(engine.rx_steer.recv().await.as_deref(), Some(text));
+}
+
+#[tokio::test]
 async fn empty_enter_sends_next_queued_message_into_running_turn() {
     let mut app = create_test_app();
     app.is_loading = true;
@@ -22547,6 +22853,41 @@ fn prepare_skips_user_echo_when_history_echoed() {
 }
 
 #[test]
+fn hook_rewritten_message_returns_to_the_queue_and_composer_as_typed() {
+    let mut app = create_test_app();
+    let mut message = QueuedMessage::new("typed text".into(), None);
+    echo_queued_user_turn(&mut app, &mut message);
+    message.apply_submit_rewrite("first replacement".into());
+    message.apply_submit_rewrite("second replacement".into());
+    assert_eq!(message.display, "second replacement");
+    assert_eq!(message.authored_text(), "typed text");
+    assert!(!message.owner_input);
+
+    restore_queued_message(&mut app, Some(0), false, message.clone());
+    let queued = app
+        .queued_messages
+        .front()
+        .expect("message is queued again");
+    assert_eq!(queued.display, "typed text");
+    assert!(queued.owner_input);
+    assert!(queued.submit_rewrite.is_none());
+    assert_eq!(queued_ui_to_session(queued).unwrap().display, "typed text");
+
+    app.restore_unsent_message(message);
+    assert_eq!(app.input, "typed text");
+
+    let mut remote = QueuedMessage::new("remote text".into(), None).without_owner_input();
+    remote.apply_submit_rewrite("remote replacement".into());
+    restore_queued_message(&mut app, Some(0), false, remote);
+    let queued = app
+        .queued_messages
+        .front()
+        .expect("remote message is queued");
+    assert_eq!(queued.display, "remote text");
+    assert!(!queued.owner_input);
+}
+
+#[test]
 fn steer_reuses_queued_echo_cell_instead_of_doubling() {
     let mut app = create_test_app();
     let mut message = QueuedMessage::new("queued text".to_string(), None);
@@ -22574,9 +22915,9 @@ fn steer_reuses_queued_echo_cell_instead_of_doubling() {
     assert_eq!(idx, 0, "the rewritten cell keeps the queue-time index");
 }
 
-/// U02-03: a message_submit hook that rewrites a queued message retargets
-/// the queue-time echo, so dispatch reuses it instead of adding a second
-/// User cell beside the stale pre-hook text.
+/// U02-03: a message_submit hook that rewrites a queued message keeps the
+/// queue-time echo of what the user typed as the one User cell, and shows
+/// the hook's replacement in a separate labeled cell.
 #[test]
 fn hook_replaced_queued_message_keeps_one_user_cell() {
     let mut app = create_test_app();
@@ -22593,7 +22934,7 @@ fn hook_replaced_queued_message_keeps_one_user_cell() {
         .is_ok()
     );
 
-    paint_user_turn_cell(&mut app, &message, message.display.clone());
+    let idx = paint_user_turn_cell(&mut app, &message, message.authored_text().to_string());
 
     let user_cells: Vec<String> = app
         .history
@@ -22603,7 +22944,14 @@ fn hook_replaced_queued_message_keeps_one_user_cell() {
             _ => None,
         })
         .collect();
-    assert_eq!(user_cells, vec!["draft as rewritten".to_string()]);
+    assert_eq!(user_cells, vec!["draft as typed".to_string()]);
+    assert_eq!(idx, 0);
+    assert!(matches!(
+        app.history.last(),
+        Some(HistoryCell::System { content })
+            if content.starts_with(SUBMIT_REWRITE_NOTICE) && content.ends_with("\ndraft as rewritten")
+    ));
+    assert!(!message.owner_input);
 }
 
 /// U02-10: a dispatch still in flight, or a locally cancelled turn whose
@@ -22861,6 +23209,73 @@ fn recovery_snapshot_waits_for_dispatch_admission_without_error() {
 }
 
 #[tokio::test]
+async fn pending_work_checkpoint_bounds_idle_retries_until_work_changes() {
+    let _home = SettingsHomeGuard::new();
+    let mut app = create_test_app();
+    app.current_session_id = Some("work-retry".to_string());
+    let mut desired = codewhale_engine::tools::todo::TodoList::new();
+    desired.add(
+        "pending task".to_string(),
+        codewhale_engine::tools::todo::TodoStatus::InProgress,
+    );
+    app.runtime_services
+        .work
+        .as_ref()
+        .expect("Work Graph runtime")
+        .apply_todo_update("work-retry", "work_update", &desired.snapshot())
+        .await
+        .expect("mark pending work publish");
+    assert!(
+        app.runtime_services
+            .work
+            .as_ref()
+            .expect("Work Graph runtime")
+            .has_pending_publish()
+    );
+
+    app.session_write_owner = None;
+    let mut retry = super::session_state::WorkCheckpointRetry::default();
+    let start = Instant::now();
+    app.dispatch_in_flight = true;
+    retry.refresh(&mut app, start).await;
+    assert_eq!(retry.attempts(), 0);
+    app.dispatch_in_flight = false;
+    let before = app.status_toasts.len();
+    for tick in 0..=37_440 {
+        let now = start + Duration::from_millis(tick * 2500);
+        retry.refresh(&mut app, now).await;
+        let expected = match tick {
+            0..=1 => 1,
+            2..=7 => 2,
+            8..=31 => 3,
+            _ => 4,
+        };
+        assert_eq!(retry.attempts(), expected);
+        assert_eq!(app.status_toasts.len(), before + usize::from(expected == 4));
+    }
+    assert!(
+        app.status_toasts
+            .back()
+            .unwrap()
+            .text
+            .contains("admitted native owner")
+    );
+    let work = app.runtime_services.work.as_ref().unwrap();
+    assert!(work.has_pending_publish());
+    desired.add(
+        "next".to_string(),
+        codewhale_engine::tools::todo::TodoStatus::Pending,
+    );
+    work.apply_todo_update("work-retry", "work_update", &desired.snapshot())
+        .await
+        .unwrap();
+    retry
+        .refresh(&mut app, start + Duration::from_secs(93_603))
+        .await;
+    assert_eq!(retry.attempts(), 1);
+}
+
+#[tokio::test]
 async fn pending_work_checkpoint_waits_for_dispatch_admission_without_error() {
     let _home = SettingsHomeGuard::new();
     let mut app = create_test_app();
@@ -22896,7 +23311,7 @@ async fn pending_work_checkpoint_waits_for_dispatch_admission_without_error() {
     let published = persist_pending_work_checkpoint(&mut app)
         .await
         .expect("deferring pending work checkpoint during dispatch admission must succeed");
-    assert!(!published);
+    assert_eq!(published, WorkProjectionPublish::Unchanged);
     assert!(
         app.runtime_services
             .work
@@ -25725,6 +26140,7 @@ fn session_snapshot_and_resume_round_trip_work_state() {
     assert!(
         app.publish_saved_work_state(projection.owner.as_deref(), projection.state.as_ref())
             .expect("publish the unsaved owner’s Work")
+            .is_published()
     );
 
     let loaded = manager
@@ -25803,11 +26219,11 @@ async fn session_snapshot_prefers_newer_memory_over_stale_disk_when_lock_is_busy
         )
         .await
         .expect("graph-backed memory update");
-    assert!(
+    assert_eq!(
         publish_saved_work_projection(&mut app, &stale_projection)
             .await
-            .expect_err("newer Work must stay pending")
-            .contains("newer Work update")
+            .expect("newer Work must stay pending"),
+        WorkProjectionPublish::PendingNewerUpdate
     );
     assert!(
         app.runtime_services
@@ -25824,6 +26240,262 @@ async fn session_snapshot_prefers_newer_memory_over_stale_disk_when_lock_is_busy
     let contended = build_session_snapshot(&mut app, &manager).expect("contended snapshot");
 
     assert_eq!(contended.work_state, memory_snapshot.work_state);
+}
+
+#[tokio::test]
+async fn stale_work_projection_race_surfaces_pending_warning_not_session_save_failure() {
+    const PROBE: &str = "CODEWHALE_TEST_WORK_PROJECTION_RACE_CHILD";
+    if std::env::var_os(PROBE).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args([
+                "--exact",
+                "tui::ui::tests::stale_work_projection_race_surfaces_pending_warning_not_session_save_failure",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(PROBE, "1")
+            .output()
+            .expect("work projection race subprocess");
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+
+    let _environment = crate::test_support::lock_test_env();
+    let directory = tempfile::tempdir().expect("work race fixture");
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", directory.path());
+    let manager = SessionManager::default_location().expect("session store");
+    let (handle, task) = persistence_actor::spawn_persistence_actor(
+        SessionManager::default_location().expect("actor store"),
+    );
+    persistence_actor::init_actor(handle.clone());
+
+    let mut app = create_test_app();
+    let session_id = "work-projection-race-session".to_string();
+    app.set_current_session_id(Some(session_id.clone()));
+    expect_fresh_session(&mut app, &session_id).expect("fresh session receipt");
+    app.api_messages_mut()
+        .push(text_message("user", "initial message"));
+    app.todos.try_lock().expect("todos lock").add(
+        "first step".to_string(),
+        codewhale_engine::tools::todo::TodoStatus::Completed,
+    );
+
+    let stale_snapshot = build_session_snapshot(&mut app, &manager).expect("stale snapshot");
+    let stale_projection = saved_work_projection(&app, &stale_snapshot);
+
+    let mut newer_todos = codewhale_engine::tools::todo::TodoList::from_snapshot(
+        &app.todos.try_lock().expect("todos lock").snapshot(),
+    )
+    .expect("todo snapshot");
+    newer_todos.add(
+        "newer pending work item".to_string(),
+        codewhale_engine::tools::todo::TodoStatus::InProgress,
+    );
+    app.runtime_services
+        .work
+        .as_ref()
+        .expect("Work Graph runtime")
+        .apply_todo_update(&session_id, "work_update", &newer_todos.snapshot())
+        .await
+        .expect("apply newer Work update");
+    assert!(
+        app.runtime_services
+            .work
+            .as_ref()
+            .expect("Work Graph runtime")
+            .has_pending_publish()
+    );
+
+    let race_outcome = persist_with_pending_work_boundary(
+        &mut app,
+        PersistRequest::SaveCheckpoint {
+            session: stale_snapshot,
+        },
+        &stale_projection,
+    )
+    .expect("stale Work projection must not fail session save");
+    assert_eq!(race_outcome, WorkProjectionPublish::PendingNewerUpdate);
+    app.surface_work_projection_pending();
+
+    assert!(
+        !app.history
+            .iter()
+            .any(|cell| matches!(cell, HistoryCell::Error { .. })),
+        "stale Work projection must never emit a transcript error"
+    );
+    assert!(
+        app.sticky_status.is_none(),
+        "stale Work projection must never set sticky error status"
+    );
+    assert!(
+        !app.status_toasts
+            .iter()
+            .any(|toast| toast.level == StatusToastLevel::Error
+                || toast.kind == StatusToastKind::Standing),
+        "stale Work projection must never emit a standing save failure alarm: {:?}",
+        app.status_toasts
+    );
+    assert!(
+        app.status_toasts.iter().any(|toast| {
+            toast.level == StatusToastLevel::Warning
+                && toast.kind == StatusToastKind::Ordinary
+                && toast.text == "Session saved; Work views pending"
+        }),
+        "expected pending Work warning toast, got {:?}",
+        app.status_toasts
+    );
+    assert!(
+        app.runtime_services
+            .work
+            .as_ref()
+            .expect("Work Graph runtime")
+            .has_pending_publish(),
+        "newer Work update must survive and remain pending"
+    );
+
+    flush_offline_queue_test_actor(&handle).await;
+    assert!(
+        manager
+            .load_session_checkpoint(&session_id)
+            .expect("load checkpoint")
+            .is_some(),
+        "first checkpoint write must succeed on disk"
+    );
+
+    app.api_messages_mut()
+        .push(text_message("assistant", "subsequent message"));
+    let publish_outcome = persist_pending_work_checkpoint(&mut app)
+        .await
+        .expect("matching Work checkpoint must publish cleanly");
+    assert_eq!(publish_outcome, WorkProjectionPublish::Published);
+    assert!(
+        !app.runtime_services
+            .work
+            .as_ref()
+            .expect("Work Graph runtime")
+            .has_pending_publish()
+    );
+    assert!(
+        !app.status_toasts
+            .iter()
+            .any(|toast| toast.text == "Session saved; Work views pending"),
+        "matching Work publication must retire the pending warning: {:?}",
+        app.status_toasts
+    );
+
+    persist_recovery_snapshot(&mut app);
+    flush_offline_queue_test_actor(&handle).await;
+    let checkpoint = manager
+        .load_session_checkpoint(&session_id)
+        .expect("reload checkpoint")
+        .expect("checkpoint persists after recovery snapshot");
+    let messages = checkpoint
+        .journal
+        .as_ref()
+        .expect("checkpoint journal")
+        .to_messages();
+    assert_eq!(messages.len(), 2);
+    assert!(
+        checkpoint
+            .work_state
+            .as_ref()
+            .and_then(|state| state.graph.as_ref())
+            .is_some(),
+        "latest Work graph must be persisted on subsequent checkpoint writes"
+    );
+
+    assert!(handle.try_send(PersistRequest::Shutdown));
+    task.await.expect("persistence actor shutdown");
+}
+
+#[test]
+fn real_persistence_actor_failure_still_emits_session_save_failed_and_heals_with_pending_work() {
+    use crate::tui::persistence_actor::{SaveHealthFailure, SaveHealthReading};
+
+    const PROBE: &str = "CODEWHALE_TEST_REAL_SAVE_FAILURE_CHILD";
+    if std::env::var_os(PROBE).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args([
+                "--exact",
+                "tui::ui::tests::real_persistence_actor_failure_still_emits_session_save_failed_and_heals_with_pending_work",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(PROBE, "1")
+            .output()
+            .expect("real save failure subprocess");
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+
+    let _home = SettingsHomeGuard::new();
+    let mut app = create_test_app();
+    let session_id = "real-save-failure-session".to_string();
+    app.set_current_session_id(Some(session_id.clone()));
+    expect_fresh_session(&mut app, &session_id).expect("fresh session receipt");
+    app.api_messages_mut()
+        .push(text_message("user", "unsaved turn"));
+    app.is_loading = true;
+
+    persist_recovery_snapshot(&mut app);
+
+    assert!(
+        app.history
+            .iter()
+            .any(|cell| matches!(cell, HistoryCell::Error { message, .. } if message.contains("could not be saved"))),
+        "real actor unavailability must record a transcript error"
+    );
+    assert!(
+        app.status_toasts
+            .iter()
+            .any(|toast| toast.level == StatusToastLevel::Error
+                && toast.kind == StatusToastKind::Standing),
+        "real actor failure must emit a standing save failure toast"
+    );
+    assert!(app.sticky_status.is_some());
+
+    app.surface_work_projection_pending();
+    let mut seen = 0;
+    let failing = SaveHealthReading {
+        generation: 1,
+        failing: Some((
+            session_id,
+            SaveHealthFailure::Io(std::io::ErrorKind::StorageFull),
+        )),
+    };
+    super::event_loop::surface_session_save_health(&mut app, Some(failing), &mut seen);
+    assert!(
+        app.status_toasts
+            .iter()
+            .any(|toast| toast.level == StatusToastLevel::Error
+                && toast.kind == StatusToastKind::Standing)
+    );
+
+    let healed = SaveHealthReading {
+        generation: 2,
+        failing: None,
+    };
+    super::event_loop::surface_session_save_health(&mut app, Some(healed), &mut seen);
+    assert!(
+        !app.status_toasts
+            .iter()
+            .any(|toast| toast.level == StatusToastLevel::Error
+                || toast.text == "Session saved; Work views pending"),
+        "a later successful save must withdraw both the standing failure and pending Work notice: {:?}",
+        app.status_toasts
+    );
 }
 
 #[test]
@@ -26461,6 +27133,7 @@ fn session_restore_rebuilds_fresh_codex_route_limits() {
             id: codewhale_config::descriptors::defaults::DEFAULT_OPENAI_CODEX_MODEL.into(),
             display_name: None,
             context_window: Some(272_000),
+            image_input: None,
             reasoning: Some(true),
             efforts: vec!["high".into()],
         }],
@@ -31362,8 +32035,8 @@ fn default_footer_excludes_provider_specific_diagnostic_chips() {
         "balance is an opt-in prepaid chip and should not crowd the default footer"
     );
     assert!(
-        items.contains(&codewhale_runtime::config::StatusItem::Cache),
-        "default footer should still include provider-reported cache hit rate"
+        !items.contains(&codewhale_runtime::config::StatusItem::Cache),
+        "provider-reported cache hit rate is available in /status and /statusline"
     );
     assert!(
         items.contains(&codewhale_runtime::config::StatusItem::ContextPercent),
@@ -34049,6 +34722,7 @@ fn backtrack_cut_index_skips_tool_result_user_messages() {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "t1".into(),
                 content: "data".into(),
@@ -34085,6 +34759,51 @@ fn backtrack_cut_index_skips_tool_result_user_messages() {
     assert_eq!(super::backtrack_api_cut_index(&app, 1), Some(0));
     // depth beyond available prompts.
     assert_eq!(super::backtrack_api_cut_index(&app, 2), None);
+}
+
+/// An answer cell has no entry in `api_messages`, so it must not be counted
+/// as a prompt: doing so would shift every backtrack depth after it and could
+/// fail to resolve at all when the answered text matches an earlier prompt.
+#[test]
+fn backtrack_depths_ignore_answer_cells() {
+    let msgs = vec![
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text {
+                text: "Yes".into(),
+                cache_control: None,
+            }],
+        },
+        Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::Text {
+                text: "working".into(),
+                cache_control: None,
+            }],
+        },
+    ];
+    let mut app = create_test_app();
+    for msg in &msgs {
+        for cell in history_cells_from_message(msg) {
+            app.add_message(cell);
+        }
+    }
+    app.set_api_messages(Arc::new(msgs));
+    // The same text as the real prompt, so a naive text count would miscount.
+    app.add_message(crate::tui::history::HistoryCell::Answer {
+        content: "Yes".into(),
+    });
+
+    assert_eq!(
+        super::backtrack_api_cut_index(&app, 0),
+        Some(0),
+        "the only real prompt is the answer's neighbour, not the answer"
+    );
+    assert_eq!(
+        super::backtrack_api_cut_index(&app, 1),
+        None,
+        "the answer supplies no extra depth"
+    );
 }
 
 /// The idle BlueWhale needs 16 transcript rows. Everything above the
@@ -35161,6 +35880,166 @@ fn fresh_session_turn_lifecycle_leaves_no_orphan_checkpoint() {
     codewhale_engine::session_manager::set_live_session(None);
 }
 
+fn terminal_snapshot_fixture(
+    app: &App,
+    source: &codewhale_engine::core::ops::SessionSnapshotSource,
+) -> codewhale_engine::core::ops::SessionSnapshot {
+    codewhale_engine::core::ops::SessionSnapshot {
+        session_id: app.current_session_id.clone().unwrap(),
+        source: Some(source.clone()),
+        messages: app.api_messages.to_vec(),
+        total_tokens: 0,
+        model: app.model.clone(),
+        model_provider: "fixture".into(),
+        model_provider_id: None,
+        workspace: app.workspace.clone(),
+        system_prompt: None,
+        instruction_assembly: None,
+        mode: "agent".into(),
+        agent_preset: None,
+    }
+}
+
+#[test]
+fn terminal_snapshot_after_cancel_accepts_only_the_interrupted_tail_and_fences_the_next_turn() {
+    use super::event_loop::reconcile_terminal_snapshot;
+    use codewhale_engine::core::ops::SessionSnapshotSource;
+    use codewhale_engine::session_manager::SessionWriteOwner;
+
+    let _lock = crate::test_support::lock_test_env();
+    let mut app = create_test_app();
+    super::event_loop::ensure_runtime_session_id(&mut app);
+    let source = SessionSnapshotSource::turn("first".into(), Some("first-input".into()));
+    app.session_write_owner = Some(SessionWriteOwner::Engine(source.clone()));
+    let mut snapshot = terminal_snapshot_fixture(&app, &source);
+    snapshot.messages.push(text_message("user", "prompt"));
+    assert!(reconcile_terminal_snapshot(&mut app, &source, snapshot.clone()).is_err());
+    assert!(app.api_messages.is_empty());
+    app.push_api_message(snapshot.messages[0].clone());
+    app.suppress_stream_events_until_turn_complete = true;
+    snapshot.messages.push(text_message("assistant", "partial"));
+    assert!(reconcile_terminal_snapshot(&mut app, &source, snapshot.clone()).is_err());
+    assert_eq!(app.api_messages.len(), 1);
+    snapshot.messages[1].role = Role::InterruptedAssistant;
+    reconcile_terminal_snapshot(&mut app, &source, snapshot.clone()).unwrap();
+    assert_eq!(app.api_messages.as_slice(), snapshot.messages.as_slice());
+    assert!(app.suppress_stream_events_until_turn_complete);
+    app.suppress_stream_events_until_turn_complete = false;
+    let next = SessionSnapshotSource::turn("next".into(), Some("second-input".into()));
+    app.session_write_owner = Some(SessionWriteOwner::Engine(next.clone()));
+    app.push_api_message(text_message("user", "continue"));
+    let mut completed = terminal_snapshot_fixture(&app, &next);
+    completed.messages.push(text_message("assistant", "done"));
+    assert!(reconcile_terminal_snapshot(&mut app, &source, snapshot).is_err());
+    reconcile_terminal_snapshot(&mut app, &next, completed.clone()).unwrap();
+    assert_eq!(app.api_messages.as_slice(), completed.messages.as_slice());
+    codewhale_engine::session_manager::set_live_session(None);
+}
+
+#[test]
+fn terminal_snapshot_reconciles_only_an_owned_append_before_committing_the_checkpoint() {
+    use super::event_loop::reconcile_terminal_snapshot;
+    use codewhale_engine::core::ops::SessionSnapshotSource;
+    use codewhale_engine::session_manager::SessionWriteOwner;
+
+    let _lock = crate::test_support::lock_test_env();
+    let store = TempDir::new().unwrap();
+    let manager = SessionManager::new(store.path().join("sessions")).unwrap();
+    let mut app = create_test_app();
+    let id = super::event_loop::ensure_runtime_session_id(&mut app);
+    let source = SessionSnapshotSource::turn("active".into(), Some("submission".into()));
+    let owner = SessionWriteOwner::Engine(source.clone());
+    app.session_write_owner = Some(owner.clone());
+    app.session_write_receipt = Some(manager.expect_absent_session(&id).unwrap());
+    app.push_api_message(text_message("user", "original prompt"));
+    let mut checkpoint = build_session_snapshot(&mut app, &manager).unwrap();
+    checkpoint.capture_publication(owner.clone()).unwrap();
+    app.session_write_receipt = Some(
+        manager
+            .publish_checkpoint_owned(checkpoint)
+            .unwrap()
+            .write_receipt(),
+    );
+
+    let original = app.api_messages.clone();
+    let mut snapshot = terminal_snapshot_fixture(&app, &source);
+    reconcile_terminal_snapshot(&mut app, &source, snapshot.clone()).unwrap();
+    assert!(Arc::ptr_eq(&app.api_messages, &original));
+    snapshot
+        .messages
+        .push(text_message("assistant", "late answer"));
+    snapshot
+        .messages
+        .push(text_message("user", "accepted steer"));
+    for conflict in [
+        "source",
+        "owner",
+        "unadmitted",
+        "session",
+        "workspace",
+        "short",
+        "changed",
+        "rewritten",
+        "pending",
+        "compaction",
+    ] {
+        let mut other = snapshot.clone();
+        let mut expected = source.clone();
+        match conflict {
+            "source" => {
+                other.source = Some(SessionSnapshotSource::turn(
+                    "later".into(),
+                    Some("submission".into()),
+                ))
+            }
+            "owner" => app.session_write_owner = Some(SessionWriteOwner::control()),
+            "unadmitted" => {
+                app.session_write_owner = Some(SessionWriteOwner::Submission("submission".into()))
+            }
+            "session" => other.session_id = "other".into(),
+            "workspace" => other.workspace.push("other"),
+            "short" => other.messages.clear(),
+            "changed" => other.messages = vec![text_message("user", "other prompt")],
+            "rewritten" => other.messages[0] = text_message("user", "other prompt"),
+            "pending" => app.dispatch_in_flight = true,
+            "compaction" => {
+                expected = SessionSnapshotSource::compaction("compact".into());
+                other.source = Some(expected.clone());
+                app.session_write_owner = Some(SessionWriteOwner::Engine(expected.clone()));
+            }
+            _ => unreachable!(),
+        }
+        assert!(
+            reconcile_terminal_snapshot(&mut app, &expected, other).is_err(),
+            "{conflict}"
+        );
+        assert!(Arc::ptr_eq(&app.api_messages, &original));
+        app.dispatch_in_flight = false;
+        app.session_write_owner = Some(owner.clone());
+    }
+    assert!(manager.load_session_checkpoint(&id).unwrap().is_some());
+    assert!(!manager.session_document_exists(&id));
+    app.inflight_steers
+        .push_back(crate::tui::app::InflightSteer {
+            message: QueuedMessage::new("accepted steer".into(), None),
+            content: "accepted steer".into(),
+            sent_after_index: 1,
+            references: Vec::new(),
+        });
+    let expected = snapshot.messages.clone();
+    reconcile_terminal_snapshot(&mut app, &source, snapshot).unwrap();
+    super::dispatch::settle_unaccepted_steers_at_turn_end(&mut app);
+    assert!(app.queued_messages.is_empty());
+    assert!(app.inflight_steers.is_empty());
+    let mut session = build_session_snapshot(&mut app, &manager).unwrap();
+    session.capture_publication(owner).unwrap();
+    let (_, cleared) = manager.publish_completed_session(session).unwrap();
+    cleared.unwrap();
+    assert!(manager.load_session_checkpoint(&id).unwrap().is_none());
+    assert_eq!(manager.load_session(&id).unwrap().messages, expected);
+    codewhale_engine::session_manager::set_live_session(None);
+}
+
 #[test]
 fn resumed_launch_keeps_the_loaded_session_id_for_the_engine() {
     let mut app = create_test_app();
@@ -36228,6 +37107,140 @@ async fn notification_approval_settlement_retires_the_prompt_and_preserves_warni
             "Keep this receipt".into(),
             codewhale_palette::ChromeInk::Attention
         ))
+    );
+}
+
+#[test]
+fn a_delivered_choice_rejoins_the_transcript_as_the_persons_message() {
+    let _guard = crate::test_support::lock_test_env();
+    let mut app = create_test_app();
+    let before = app.history.len();
+
+    crate::tui::ui::record_user_input_answer(&mut app, "call-1", Some("Ship it".into()));
+
+    assert_eq!(app.history.len(), before + 1);
+    match app.history.last() {
+        Some(crate::tui::history::HistoryCell::Answer { content }) => {
+            assert_eq!(content, "Ship it");
+        }
+        other => panic!("expected an answer message, got {other:?}"),
+    }
+}
+
+/// A mid-turn flush finalizes the whole active cell, so it must not run while
+/// another call in the same assistant message is still working: it would clear
+/// the maps that card's completion needs and paint a late card below the
+/// answer. The answer then waits beside the card for the turn's own flush.
+#[test]
+fn an_answer_waiting_beside_running_work_does_not_finalize_that_work() {
+    let _guard = crate::test_support::lock_test_env();
+    let mut app = create_test_app();
+    let history_before = app.history.len();
+
+    crate::tui::tool_routing::handle_tool_call_started(
+        &mut app,
+        "call-1",
+        "request_user_input",
+        &serde_json::json!({"questions": []}),
+    );
+    crate::tui::tool_routing::handle_tool_call_started(
+        &mut app,
+        "call-2",
+        "read_file",
+        &serde_json::json!({"path": "src/lib.rs"}),
+    );
+    assert!(
+        app.exploring_entries.contains_key("call-2"),
+        "the exploring call is still tracked while it runs"
+    );
+
+    crate::tui::ui::record_user_input_answer(&mut app, "call-1", Some("Ship it".into()));
+
+    assert_eq!(
+        app.history.len(),
+        history_before,
+        "nothing is finalized while another call still runs"
+    );
+    assert!(
+        app.exploring_entries.contains_key("call-2"),
+        "the flush the answer skips is the one that would strand this entry"
+    );
+    let active = app.active_cell.as_ref().expect("active cell");
+    assert_eq!(active.entry_count(), 3);
+    assert!(
+        matches!(active.entries().last(), Some(crate::tui::history::HistoryCell::Answer { content }) if content == "Ship it"),
+        "the answer sits last, after both cards"
+    );
+
+    app.flush_active_cell();
+    let tail: Vec<_> = app.history[history_before..].to_vec();
+    assert_eq!(tail.len(), 3);
+    assert!(
+        matches!(&tail[2], crate::tui::history::HistoryCell::Answer { content } if content == "Ship it"),
+        "the turn's own flush keeps the answer after the cards"
+    );
+}
+
+#[test]
+fn an_answer_lands_after_the_call_that_asked_for_it_and_is_jumpable_at_once() {
+    let _guard = crate::test_support::lock_test_env();
+    let mut app = create_test_app();
+    app.add_message(crate::tui::history::HistoryCell::User {
+        content: "ask me something".into(),
+    });
+    let history_before = app.history.len();
+
+    crate::tui::tool_routing::handle_tool_call_started(
+        &mut app,
+        "call-1",
+        "request_user_input",
+        &serde_json::json!({"questions": []}),
+    );
+    assert_eq!(
+        app.active_cell
+            .as_ref()
+            .map_or(0, |active| active.entry_count()),
+        1,
+        "the call card is still in the active cell while it waits"
+    );
+
+    crate::tui::ui::record_user_input_answer(&mut app, "call-1", Some("Ship it".into()));
+
+    let tail: Vec<_> = app.history[history_before..].to_vec();
+    assert_eq!(tail.len(), 2, "the card and the answer, both in history");
+    assert!(
+        matches!(
+            tail.first(),
+            Some(crate::tui::history::HistoryCell::Tool(_))
+        ),
+        "the call card lands before its answer"
+    );
+    assert!(
+        matches!(&tail[1], crate::tui::history::HistoryCell::Answer { content } if content == "Ship it"),
+        "the answer is a real history cell while the turn is still running"
+    );
+    assert_eq!(
+        app.active_cell
+            .as_ref()
+            .map_or(0, |active| active.entry_count()),
+        0,
+        "the turn keeps running with an empty active cell"
+    );
+}
+
+#[test]
+fn a_skipped_question_adds_no_message_to_the_transcript() {
+    let _guard = crate::test_support::lock_test_env();
+    let mut app = create_test_app();
+    let before = app.history.len();
+
+    crate::tui::ui::record_user_input_answer(&mut app, "call-1", None);
+    crate::tui::ui::record_user_input_answer(&mut app, "call-1", Some("   ".into()));
+
+    assert_eq!(
+        app.history.len(),
+        before,
+        "nothing was said, so nothing joins the transcript"
     );
 }
 
@@ -38016,6 +39029,17 @@ fn server_title_and_refusal_strip_ansi_and_control_sequences() {
         panic!("expected HistoryCell::System");
     };
     assert_eq!(content, "Content filtered: Blocked\nLine2");
+    let index = app.history.len();
+    app.add_message(HistoryCell::Assistant {
+        content: "provisional".into(),
+        streaming: true,
+    });
+    app.streaming_message_index = Some(index);
+    super::event_loop::apply_content_filter_refusal(&mut app, "content_filter", None);
+    assert!(
+        matches!(&app.history[index], HistoryCell::System { content } if content == "Content filtered: content_filter")
+    );
+    assert!(app.streaming_message_index.is_none());
 }
 
 #[tokio::test]
@@ -39054,6 +40078,57 @@ async fn fleet_coordination_mode_roundtrips_queue_and_session_and_resets_on_fork
         loading_placeholder.contains("/fleet off"),
         "{loading_placeholder}"
     );
+}
+
+#[tokio::test]
+async fn fleet_build_reports_missing_mission_only_to_the_requesting_session() {
+    let dir = TempDir::new().expect("workspace");
+    let mut app = create_test_app();
+    app.workspace = dir.path().to_path_buf();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    app.dispatch_completion_tx = Some(tx);
+    let engine = mock_engine_handle();
+    let config = Config::default();
+    let untrusted = crate::commands::execute("/fleet build fleet-01234567", &mut app);
+    let Some(AppAction::BuildFleetPreview(id)) = untrusted.action else {
+        panic!("expected a build action");
+    };
+    start_fleet_preview(&mut app, &engine.handle, id);
+    let apply = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+        .await
+        .expect("build timed out")
+        .expect("build completion");
+    apply(&mut app, &engine.handle, &config).expect("apply untrusted build");
+    assert!(matches!(
+        app.history.last(),
+        Some(HistoryCell::System { content }) if content.contains("permission for this project")
+    ));
+    codewhale_engine::test_support::trust_workspace(dir.path());
+    for switch in [false, true] {
+        let result = crate::commands::execute("/fleet build fleet-01234567", &mut app);
+        let Some(AppAction::BuildFleetPreview(id)) = result.action else {
+            panic!("expected a build action");
+        };
+        let before = app.history.len();
+        start_fleet_preview(&mut app, &engine.handle, id);
+        let apply = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("build timed out")
+            .expect("build completion");
+        if switch {
+            app.current_session_id = Some("other-session".into());
+        }
+        apply(&mut app, &engine.handle, &config).expect("apply build");
+        if switch {
+            assert_eq!(app.history.len(), before);
+        } else {
+            assert!(matches!(app.history.last(),
+                Some(HistoryCell::System { content }) if content.contains("No such Fleet mission")
+            ));
+        }
+        assert!(!app.fleet_coordination_mode);
+        assert!(!dir.path().join(".codewhale/fleet.jsonl").exists());
+    }
 }
 
 #[test]

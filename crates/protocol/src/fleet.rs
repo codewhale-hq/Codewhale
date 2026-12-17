@@ -1140,9 +1140,86 @@ pub struct FleetEffectivePermissions {
     pub source: String,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FleetCompletion {
+    Finished,
+    Failed,
+    Interrupted,
+    Skipped,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FleetVerification {
+    Passed,
+    Failed,
+    Unchecked,
+}
+
+impl std::fmt::Display for FleetCompletion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::fmt::Display for FleetVerification {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FleetOutcome {
+    pub completion: FleetCompletion,
+    pub verification: FleetVerification,
+    #[serde(default)]
+    pub changed_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub file_sha256: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
+    #[serde(default)]
+    pub diff_truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+impl FleetReceipt {
+    pub fn completion(&self) -> FleetCompletion {
+        self.outcome
+            .as_ref()
+            .map(|o| o.completion)
+            .unwrap_or(match self.result {
+                FleetTaskResult::Pass | FleetTaskResult::Partial => FleetCompletion::Finished,
+                FleetTaskResult::Fail => FleetCompletion::Failed,
+                FleetTaskResult::Timeout => FleetCompletion::Interrupted,
+                FleetTaskResult::Skip => FleetCompletion::Skipped,
+            })
+    }
+
+    pub fn verification(&self) -> FleetVerification {
+        self.outcome
+            .as_ref()
+            .map(|o| o.verification)
+            .unwrap_or(match self.result {
+                FleetTaskResult::Pass => FleetVerification::Passed,
+                FleetTaskResult::Fail
+                    if self.score.is_some()
+                        || self.failure_kind == Some(FleetTaskFailureKind::Verifier) =>
+                {
+                    FleetVerification::Failed
+                }
+                _ => FleetVerification::Unchecked,
+            })
+    }
+}
+
 /// Receipt produced when a task completes verification.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FleetReceipt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<FleetOutcome>,
     pub run_id: FleetRunId,
     pub task_id: String,
     pub worker_id: String,
@@ -1536,6 +1613,7 @@ mod tests {
     #[test]
     fn receipt_round_trip() {
         let receipt = FleetReceipt {
+            outcome: None,
             run_id: FleetRunId::from("run-003"),
             task_id: "task-1".to_string(),
             worker_id: "worker-b".to_string(),
@@ -1565,6 +1643,7 @@ mod tests {
     #[test]
     fn partial_receipt_records_failure_source_when_needed() {
         let receipt = FleetReceipt {
+            outcome: None,
             run_id: FleetRunId::from("run-004"),
             task_id: "task-2".to_string(),
             worker_id: "worker-c".to_string(),
@@ -1589,7 +1668,13 @@ mod tests {
         assert!(json.contains("\"failure_kind\":\"verifier\""));
         let back: FleetReceipt = serde_json::from_str(&json).unwrap();
         assert_eq!(back.result, FleetTaskResult::Partial);
+        assert_eq!(back.verification(), FleetVerification::Unchecked);
         assert_eq!(back.failure_kind, Some(FleetTaskFailureKind::Verifier));
+        let failed = FleetReceipt {
+            result: FleetTaskResult::Fail,
+            ..back
+        };
+        assert_eq!(failed.verification(), FleetVerification::Failed);
     }
 
     #[test]
@@ -1721,6 +1806,7 @@ mod tests {
 
     fn sample_receipt_with_route() -> FleetReceipt {
         FleetReceipt {
+            outcome: None,
             run_id: FleetRunId::from("run-route"),
             task_id: "task-route".to_string(),
             worker_id: "worker-route".to_string(),

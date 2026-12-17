@@ -183,6 +183,164 @@ mod tests {
     }
 
     #[test]
+    fn fleet_build_distinguishes_an_existing_run_from_a_new_request() {
+        let CommandHandler::Contextual { handler, .. } =
+            <FleetCmd as RegisterCommand<CommandResult<FleetAction>>>::handler()
+        else {
+            panic!("expected contextual");
+        };
+        let parse = |value| handler(CommandContexts::empty(), Some(value));
+        for (input, id) in [
+            ("build   fleet-01234567 ", "fleet-01234567"),
+            ("build fleet-89abcdef", "fleet-89abcdef"),
+            ("build --run calculator", "calculator"),
+            ("build --run  fleet-legacy ", "fleet-legacy"),
+        ] {
+            assert_eq!(
+                parse(input).action,
+                Some(FleetAction::Build(id.into())),
+                "{input}"
+            );
+        }
+        for input in [
+            "build",
+            "build --check",
+            "build --run",
+            "build --run --check",
+            "build --run demo extra",
+            "build fleet-01234567 extra",
+            "build demo --check",
+        ] {
+            let result = parse(input);
+            assert!(result.is_error && result.action.is_none(), "{input}");
+            assert!(
+                result
+                    .message
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("/fleet build --run")
+            );
+        }
+        for request in [
+            "build calculator",
+            "build a game",
+            "build fleet-stats",
+            "build fleet-123",
+            "build fleet-012345678",
+            "build fleet-ABCDE123",
+            "build fleet-xyz00000",
+            "build a CLI with --dry-run",
+        ] {
+            assert_eq!(
+                parse(request).action,
+                Some(FleetAction::Coordinate(Some(request.into()))),
+                "{request}"
+            );
+        }
+    }
+
+    #[test]
+    fn fleet_review_and_history_parse_without_dispatching_an_assignment() {
+        use codewhale_command_contract::fleet_lane::{FleetHistory, FleetReview, FleetReviewKind};
+        let CommandHandler::Contextual { handler, .. } =
+            <FleetCmd as RegisterCommand<CommandResult<FleetAction>>>::handler()
+        else {
+            panic!("expected contextual")
+        };
+        let parse = |value| handler(CommandContexts::empty(), Some(value));
+        assert_eq!(
+            parse("changes fleet-0123 --task layout --details").action,
+            Some(FleetAction::Review(FleetReview {
+                run_id: Some("fleet-0123".into()),
+                task: Some("layout".into()),
+                details: true,
+                kind: FleetReviewKind::Changes
+            }))
+        );
+        assert_eq!(
+            parse("select --run calculator").action,
+            Some(FleetAction::Review(FleetReview {
+                run_id: Some("calculator".into()),
+                kind: FleetReviewKind::Select,
+                task: None,
+                details: false
+            }))
+        );
+        for (verb, kind) in [
+            ("watch", FleetReviewKind::Watch),
+            ("checks", FleetReviewKind::Checks),
+            ("resources", FleetReviewKind::Resources),
+        ] {
+            assert_eq!(
+                parse(verb).action,
+                Some(FleetAction::Review(FleetReview {
+                    kind,
+                    run_id: None,
+                    task: None,
+                    details: false
+                }))
+            );
+        }
+        assert_eq!(parse("reopen").action, Some(FleetAction::Reopen));
+        let id = "f".repeat(64);
+        assert_eq!(
+            parse("builds --run custom --json").action,
+            Some(FleetAction::History(FleetHistory::Builds {
+                run_id: Some("custom".into()),
+                json: true
+            }))
+        );
+        let restore = format!("restore {id}");
+        assert_eq!(
+            parse(&restore).action,
+            Some(FleetAction::History(FleetHistory::Restore {
+                id: id.clone()
+            }))
+        );
+        let compare = format!("compare {id} {id} --json");
+        assert_eq!(
+            parse(&compare).action,
+            Some(FleetAction::History(FleetHistory::Compare {
+                before: id.clone(),
+                after: id.clone(),
+                json: true
+            }))
+        );
+        for invalid in [
+            "status --task",
+            "select",
+            "changes --run a --run b",
+            "checks --task x --task y",
+            "watch --details",
+            "builds --run",
+            "compare deadbeef",
+            "restore deadbeef",
+        ] {
+            let result = parse(invalid);
+            assert!(result.is_error && result.action.is_none(), "{invalid}");
+        }
+        let mut fleet = FakeFleet {
+            workers_prepared: false,
+            last_control: None,
+        };
+        for sentence in [
+            "watch the test suite",
+            "compare two fixes",
+            "restore my theme",
+            "select the best model",
+            "changes to the settings page",
+        ] {
+            let action = handler(
+                CommandContexts::empty().with_fleet(&mut fleet),
+                Some(sentence),
+            )
+            .action;
+            assert_eq!(action, Some(FleetAction::Coordinate(Some(sentence.into()))));
+        }
+        assert!(fleet.last_control.is_none());
+    }
+
+    #[test]
     fn fleet_parses_actions_validates_with_try_from_and_routes_control() {
         let CommandHandler::Contextual { handler, .. } =
             <FleetCmd as RegisterCommand<CommandResult<FleetAction>>>::handler()

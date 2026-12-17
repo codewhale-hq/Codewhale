@@ -18,7 +18,7 @@ export const docsReview: DocsReviewDict = {
           "p": "用 [/preview-request](https://github.com/codewhale-hq/Codewhale/blob/main/docs/PREVIEW_REQUEST.md) 检查下一次主要模型请求，无需发送。"
         },
         {
-          "p": "会话收据列出修改的文件、运行的命令以及每一步由谁批准，并在末尾列出它没有记录的内容。收据不显示费用或 token 行：页脚和 `/cost` 会显示费用数字，或显示“未知”。下方的审查收据记录单独的代码审查。"
+          "p": "会话回执列出修改的文件、运行的命令以及每一步由谁批准，并在末尾列出它没有记录的内容。回执不显示费用或 token 行：页脚和 `/cost` 会显示费用数字，或显示“未知”。下方的审查回执记录单独的代码审查。"
         },
         {
           "code": "/receipts\n/receipts json",
@@ -33,7 +33,7 @@ export const docsReview: DocsReviewDict = {
           "p": "这些接口只读取记录，不会调用提供商、运行工具或修改会话状态。"
         },
         {
-          "note": "Runtime 收据不会逐项列出 shell 命令修改的文件。终端可根据回合快照报告修改；较旧记录可能缺少审批决策者。"
+          "note": "Runtime 回执不会逐项列出 shell 命令修改的文件。终端可根据回合快照报告修改；较旧记录可能缺少审批决策者。"
         }
       ]
     },
@@ -109,7 +109,7 @@ codewhale review --base origin/main --check-receipt`,
         {
           list: [
             "`--write-receipt` 在审查成功后保存一个本地 JSON 文件：diff 的指纹、提供商与模型、各类发现的数量、未解决的风险，以及审查文本的哈希。它不保存 diff 本身。",
-            "`--check-receipt` 不调用模型。如果 diff 在回执生成后发生了变化、审查留下了未解决的风险，或者附带的检查没有通过，它都会以非零状态退出，因此可以用作推送前的检查关卡。",
+            "`--check-receipt` 不调用模型。如果 diff 在回执生成后发生了变化、审查留下了未解决的风险，或者附带的检查没有通过，它都会以非零状态退出，因此可以用作推送前的检查门禁。",
             "`--receipt-path <file>` 写入或读取指定的回执，而不是最新的那一份。",
           ],
         },

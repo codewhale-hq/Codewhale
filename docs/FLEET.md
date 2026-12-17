@@ -63,6 +63,8 @@ codewhale fleet artifacts <worker-id>
 codewhale fleet interrupt <worker-id>
 codewhale fleet restart <worker-id>
 codewhale fleet resume <run-id>
+codewhale fleet build <run-id> --check
+codewhale fleet build <run-id> --expect <full-build-id>
 codewhale fleet stop --all
 ```
 
@@ -76,6 +78,71 @@ restart.
 Coordinator state for fleet-backed runs is stored under the workspace in
 `.codewhale/fleet.jsonl`. Worker logs and adapter logs are stored under
 `.codewhale/fleet/` and `.codewhale/fleet-host/`.
+
+## Try the combined build
+
+After a local mission finishes, choose **Build together** in Fleet Overview,
+then **Try build**. In the terminal, use `/fleet build fleet-01234567` with
+your mission ID, or `/fleet build --run my-demo` for a custom ID. Ordinary
+requests like `/fleet build a game` still go to your coordinator.
+
+In a shell, `codewhale fleet build <run-id> --check` prints the full build ID
+and task list without opening a listener. Use `--expect <full-build-id>` when
+you want to open exactly that version. Omit both flags to preview the latest
+eligible files. Follow the local link while Codewhale is running. Choose
+**Stop preview** to close it for all tabs, or press Ctrl+C in the CLI.
+Previews expire after 30 minutes.
+
+### Reopen a saved version
+
+Use `codewhale fleet builds` or `/fleet builds` to see the saved builds for
+this project and local profile. Add a full mission ID to limit the list
+to that mission. Fleet retains up to 12 builds. Copy the full 64-character
+build IDs for the following commands.
+
+| Shell command | What opens |
+| --- | --- |
+| `codewhale fleet compare <before-id> <after-id>` | Both build summaries, changed files and a bounded diff of text files. |
+| `codewhale fleet restore <build-id>` | A local preview of the saved files, even if you have edited the workspace since then. |
+| `codewhale fleet reopen` | The selected mission's previous terminal preview, after checking the current files against the saved ID. |
+
+Use `/fleet compare`, `/fleet restore` and `/fleet reopen` with the same
+arguments inside the TUI. Both `builds` and `compare` accept a trailing
+`--json` to read the complete records. Opening a saved version leaves
+project files and the current build selection alone.
+
+Fleet can serve a static site from the shared project root. For separate
+outputs, add `fleet.build.json` to your workspace and map every **task ID**
+to its own folder. An optional base folder supplies common assets.
+
+```json
+{
+  "base": "site",
+  "workers": {
+    "whale-1": "out/layout",
+    "whale-2": "out/behavior"
+  }
+}
+```
+
+For example, place `index.html` in `out/layout` and `game.js` in
+`out/behavior`. Reference `game.js` from the page using its relative path.
+A task can replace a base file in the preview. If two tasks supply the same
+path, Fleet stops and names both owners. No project files are overwritten.
+
+- Finish active work in this workspace first. Failed tasks, stale attempts
+  and incomplete checks block the build. Tasks without a configured check
+  are labeled for manual testing.
+- The build ID covers the workspace, mission, attempts, folder map and
+  included file bytes. Fleet saves a fingerprint at mission completion
+  when possible. Older missions without that record show **Current workspace**.
+  An edited workspace needs a fresh build. An open preview keeps its
+  original files and reports changes or a failed check.
+- Use a local static site with `index.html`, relative assets and at most
+  16 MiB of web files within 4,096 entries. Keep source folders separate.
+  Hidden and generated directories such as `node_modules`, `dist`, `build`
+  and `target` are skipped. The preview runs in a sandboxed frame on
+  loopback. It does not run build scripts, merge branches or start a backend.
 
 ## Project Coordinator and Shared Context
 
@@ -180,12 +247,16 @@ independently of any role pin.
 
 ### Interactive and persistent status
 
-Open `/fleet board` to select a mission and see its task states, receipts, and saved
-session IDs where available. Press `r` to refresh the mission list or `b` to
-read the latest 50 board events for the selected mission from the local Runtime.
-Use
-`/fleet members` for the saved roster, `/fleet teams` for named teams, and
-`/agents` or `/whales` for saved specialist profiles.
+Open `/fleet board` and choose the Missions tab. Use the arrow keys to
+highlight a mission. Press Enter to select it for this project and inspect
+its assignment settings, attempts and saved session links. Press `d` for
+recorded changes, `v` for checks, `r` to refresh or `b` for the latest
+50 board events from the local Runtime. Press `t` or click an assignment
+to focus its results. Use the arrow keys to change assignments. With a
+task focused, `d` and `v` show just that task and `s` opens the matching
+session in the session picker when available. Esc returns to the mission. Use `/fleet members` for the saved
+roster, `/fleet teams` for named teams and `/agents` or `/whales` for saved
+specialist profiles.
 
 Use `/agents edit <id>` (or `/whales edit <id>`) to create or update a personal ACP agent. Select an installed ACP harness, such as Antigravity or Devin, then press Enter to start its adapter in the trusted workspace and read its offered models. Save the harness default or a listed model. The adapter uses its own authentication. `/subagents` shows children of the current session.
 
@@ -196,6 +267,39 @@ verb id (`fleet.status`), read-vs-write authority, persistence scope, and
 receipt. When the workspace has no ledger they say so with a typed reason
 (`no_fleet_ledger`) instead of rendering an empty-looking "all clear" — and
 neither creates the ledger as a side effect of reading it.
+
+Both commands list up to five recent task results, newest first. A task
+can finish without a check. **Finished · Unchecked** means a worker finished
+and verification remains open. A failed check can also coexist with a
+finished assignment. Recorded changes refer to the current attempt. An older
+receipt may have only a deliverable name or no file evidence. Recorded files
+can change again, so recheck the build before trying it.
+
+#### Inspect one mission
+
+Use the same verbs after `codewhale fleet` in a shell or `/fleet` in the TUI.
+
+| Command | Result |
+| --- | --- |
+| `status fleet-01234567 --details` | See assignments, settings, attempts and matching session IDs. |
+| `select fleet-01234567` | Remember the mission for this workspace in your local profile. |
+| `changes --task layout` | Read the latest recorded patch for one assignment. |
+| `checks` | Inspect the configured checks and latest results. |
+| `watch` | Follow one mission for up to a minute, stopping on pause or completion. |
+| `resources` | See active assignments, recorded token usage, limits and available worker samples. |
+| `reopen` | Check the selected mission’s last terminal build ID before starting a new preview. |
+
+The review commands accept an exact mission ID or a unique prefix such as
+`fleet-0123`. In the TUI use `--run my-demo` for a custom ID. If no ID is
+provided, a selected mission takes precedence. Otherwise these reports
+require a single mission. Bare `status` keeps the workspace summary.
+`changes`, `checks` and mission `status` accept `--task <id>` and `--details`.
+The CLI accepts `--json` on those reports, `resources` and `watch`.
+Use `codewhale fleet watch --once --json` for one snapshot. A continuous
+watch prints one JSON object per changed snapshot. Reopening a preview
+leaves the working tree alone. If the saved build is stale, use
+[`fleet build`](#try-the-combined-build) with the full mission ID to prepare a
+new one, or [restore a saved version](#reopen-a-saved-version).
 
 The current interactive session's sub-agents are a **different set**, and now
 have their own name:
@@ -767,8 +871,14 @@ PagerDuty routing keys are shown as `<redacted:env:...>`.
 ## Status Surfaces
 
 `codewhale fleet status` shows compact counts for queued, running, completed,
-partial, failed, restarted, escalated, cancelled, stale, and verifier/transport
-failure sources. `inspect` shows the worker state plus the current task
+failed, restarted, escalated, cancelled, stale, and verifier/transport
+failure sources. A separate line counts passed, failed and unchecked results
+for finished attempts. A worker can finish even when its check fails.
+A queued retry no longer contributes its previous check. The Runtime API exposes these counts as `status.checks.passed`,
+`status.checks.failed` and `status.checks.unchecked`. The legacy `partial`
+count is preserved for older clients.
+
+`inspect` shows the worker state plus the current task
 objective, role, host, heartbeat, latest event, artifact refs, latest error, and
 alert state. `logs` prints bounded log artifact contents, and `artifacts` lists
 artifact refs without embedding large payloads.

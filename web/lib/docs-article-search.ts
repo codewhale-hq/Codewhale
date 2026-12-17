@@ -9,7 +9,8 @@ import {
 } from "./i18n/dictionaries";
 import type { DocsBlock, DocsPageDict } from "./i18n/dictionaries/types";
 import { GETTING_STARTED_STEPS } from "./content/getting-started";
-import { INSTALL_COPY, INSTALL_COMMANDS, INSTALL_PAGE_COMMANDS } from "./content/install";
+import { DESKTOP_FIRST_STEPS, INSTALL_COPY, INSTALL_COMMANDS, INSTALL_PAGE_COMMANDS } from "./content/install";
+import { DESKTOP_RELEASE, desktopDownloads } from "./desktop-release";
 import { FACTS } from "./facts.generated";
 import { MODELS_COPY, formatModelTokens, formatModelDate } from "./content/models";
 import { PLUGINS_COPY, PLUGINS_COMING, pluginsComingApplies, PLUGIN_KINDS, CATALOG_FEATURED, PLUGIN_SOURCES, PLUGIN_COMMANDS, PLUGIN_COMPATIBILITY } from "./content/plugins";
@@ -86,15 +87,24 @@ function getCustomDocSearchSections(locale: string): DocSearchSection[] {
   const section = (path: string, id: string, pageTitle: string, title: string, text: string[]): DocSearchSection => ({
     href: `${path}#${id}`, pageTitle, title, text: text.join(" "),
   });
-  const installTitle = getHome(locale).sectionStartHeading;
+  const home = getHome(locale);
+  const installTitle = home.sectionStartHeading;
+  const terminalInstall = [
+    home.terminalStartBody, ...Object.values(INSTALL_COMMANDS), t(INSTALL_COPY.windowsNote),
+    t(INSTALL_COPY.cargoNote), t(INSTALL_COPY.scriptLink),
+  ];
   const modelTitle = t(MODELS_COPY.modelsTitle);
   const pluginTitle = t(PLUGINS_COPY.title);
   const constitution = getConstitution(locale);
   const sections = [
-    section("/install", "install-overview", installTitle, installTitle, [
-      getHome(locale).sectionStartBody, ...Object.values(INSTALL_COMMANDS), t(INSTALL_COPY.windowsNote),
-      t(INSTALL_COPY.cargoNote), t(INSTALL_COPY.scriptLink),
-    ]),
+    ...(desktopDownloads(DESKTOP_RELEASE).length > 0
+      ? [
+          section("/install", "desktop", installTitle, home.heroDesktopLink, [
+            home.sectionStartBody, t(INSTALL_COPY.desktopNeed), t(INSTALL_COPY.desktopWindows), ...DESKTOP_FIRST_STEPS.map(t),
+          ]),
+          section("/install", "terminal", installTitle, home.installTerminalTitle, terminalInstall),
+        ]
+      : [section("/install", "install-overview", installTitle, installTitle, terminalInstall)]),
     section("/install", "install-path", installTitle, t(INSTALL_COPY.pathTitle), [
       t(INSTALL_COPY.pathPlaces), t(INSTALL_COPY.pathBlockAfter), t(INSTALL_COPY.pathOptOut), t(INSTALL_COPY.pathManualIntro),
       INSTALL_PAGE_COMMANDS.pathBlock, INSTALL_PAGE_COMMANDS.pathNow, INSTALL_PAGE_COMMANDS.noModifyPath,
@@ -126,8 +136,6 @@ function getCustomDocSearchSections(locale: string): DocSearchSection[] {
     section("/models", "models-setup", modelTitle, t(MODELS_COPY.setupTitle), [
       t(MODELS_COPY.setupLead), t(MODELS_COPY.providerDocs),
       ...MODELS_COPY.steps.flatMap(step => [t(step.title), t(step.detail).replaceAll("`", "")]),
-      t(MODELS_COPY.routeDeepseekTitle), t(MODELS_COPY.routeDeepseekBody), "DEEPSEEK_API_KEY",
-      t(MODELS_COPY.routeFirstPartyTitle), t(MODELS_COPY.routeFirstPartyBody),
       t(MODELS_COPY.routeCompatTitle), t(MODELS_COPY.routeCompatBody), t(MODELS_COPY.routeCompatConfig).replaceAll("`", ""),
     ]),
     section("/models", "models-title", modelTitle, t(MODELS_COPY.modelsTitle), [
@@ -144,21 +152,20 @@ function getCustomDocSearchSections(locale: string): DocSearchSection[] {
     ]),
     section("/plugins", "kinds-title", pluginTitle, t(PLUGINS_COPY.kindsTitle), [
       ...PLUGIN_KINDS.flatMap(kind => [t(kind.title), t(kind.detail)]),
-      t(PLUGINS_COPY.originBefore) + t(PLUGINS_COPY.originName) + t(PLUGINS_COPY.originAfter), t(PLUGINS_COPY.dshStatus), t(PLUGINS_COPY.dshLink),
     ]),
     ...(pluginsComingApplies(runtimeCapabilityContext(BUILD_FACTS).release) ? [section("/plugins", "coming-title", pluginTitle, t(PLUGINS_COPY.comingTitle), [
       t(PLUGINS_COPY.comingLead), ...PLUGINS_COMING.flatMap(item => [t(item.title), t(item.detail)]),
     ])] : []),
     section("/plugins", "connectors-title", pluginTitle, t(PLUGINS_COPY.connectorsTitle), [
       t(PLUGINS_COPY.connectorsLead), ...CONNECTORS.map(connector => connector.name), t(PLUGINS_COPY.connectorsNote),
-      t(PLUGINS_COPY.connectorsGoogle), t(PLUGINS_COPY.connectorsLink),
+      t(PLUGINS_COPY.connectorsLink),
     ]),
     section("/plugins", "catalog-title", pluginTitle, t(PLUGINS_COPY.catalogTitle), [
       t(PLUGINS_COPY.catalogLead), ...CATALOG_FEATURED.flatMap(entry => [entry.title, t(entry.detail), `/plugin marketplace install codewhale ${entry.name}`]),
     ]),
     section("/plugins", "safe-title", pluginTitle, t(PLUGINS_COPY.safeTitle), [
       t(PLUGINS_COPY.safeLead), ...PLUGINS_COPY.safeSteps.flatMap(step => [t(step.title), step.command, t(step.detail)]),
-      t(PLUGINS_COPY.safeHashes), t(PLUGINS_COPY.sourcesLead), PLUGIN_SOURCES,
+      t(PLUGINS_COPY.sourcesLead), PLUGIN_SOURCES,
     ]),
     section("/plugins", "reference-title", pluginTitle, t(PLUGINS_COPY.referenceTitle), [
       ...PLUGIN_COMMANDS, ...PLUGIN_COMPATIBILITY.flatMap(format => [t(format.title), t(format.detail)]),

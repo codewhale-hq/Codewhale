@@ -260,3 +260,88 @@ test("unexpected remote signature fails verification when absent locally", (t) =
   assert.equal(releases[0].draft, true);
   assert.equal(calls.some((call) => call.includes("PATCH")), false);
 });
+
+test("compiled-key signature verifier runs before draft publication and aborts on failure", (t) => {
+  const dir = localAssets(t);
+  fs.writeFileSync(path.join(dir, CHECKSUM_SIGNATURE), "signature-bytes");
+  const releases = [{
+    id: 12,
+    tag_name: TAG,
+    draft: true,
+    assets: uploadedFromDir(dir, [...allReleaseAssetNames(), CHECKSUM_SIGNATURE]),
+  }];
+  const events = [];
+  const { gh, calls } = fakeGh(releases);
+  const trackingGh = (args) => {
+    if (args.includes("PATCH")) events.push("patch");
+    return gh(args);
+  };
+  const verifierCalls = [];
+  run(
+    ["--draft", "--asset-dir", dir, "--publish", "--verify-signature-bin", "/bin/fake-codewhale", REPO, TAG],
+    trackingGh,
+    () => {},
+    (bin, args) => {
+      events.push("verify");
+      verifierCalls.push({ bin, args });
+      return "Verified";
+    },
+  );
+  assert.equal(releases[0].draft, false);
+  assert.deepEqual(events, ["verify", "patch"]);
+  assert.deepEqual(verifierCalls, [
+    {
+      bin: "/bin/fake-codewhale",
+      args: [
+        "update",
+        "--verify-manifest",
+        path.join(dir, CHECKSUM_MANIFEST),
+        "--signature",
+        path.join(dir, CHECKSUM_SIGNATURE),
+        "--release-version",
+        TAG,
+      ],
+    },
+  ]);
+
+  releases[0].draft = true;
+  const failing = fakeGh(releases);
+  assert.throws(
+    () =>
+      run(
+        ["--draft", "--asset-dir", dir, "--publish", "--verify-signature-bin", "/bin/fake-codewhale", REPO, TAG],
+        failing.gh,
+        () => {},
+        () => {
+          const err = new Error("exit 1");
+          err.stderr = "signature did not verify";
+          throw err;
+        },
+      ),
+    /Compiled-key signature verification failed for v0\.10\.1: signature did not verify/,
+  );
+  assert.equal(releases[0].draft, true);
+  assert.equal(failing.calls.some((call) => call.includes("PATCH")), false);
+  assert.equal(calls.some((call) => call.includes("PATCH")), true);
+});
+
+test("verify-signature-bin refuses unsigned drafts and missing asset-dir", (t) => {
+  const dir = localAssets(t);
+  const releases = [{ id: 13, tag_name: TAG, draft: true, assets: uploadedFromDir(dir, allReleaseAssetNames()) }];
+  const { gh, calls } = fakeGh(releases);
+  assert.throws(
+    () =>
+      run(
+        ["--draft", "--asset-dir", dir, "--publish", "--verify-signature-bin", "/bin/fake-codewhale", REPO, TAG],
+        gh,
+        () => {},
+      ),
+    new RegExp(`Missing release signature ${CHECKSUM_SIGNATURE.replace(/\./g, "\\.")}`),
+  );
+  assert.equal(releases[0].draft, true);
+  assert.equal(calls.some((call) => call.includes("PATCH")), false);
+  assert.throws(
+    () => run(["--draft", "--verify-signature-bin", "/bin/fake-codewhale", REPO, TAG], () => "[]", () => {}),
+    /Usage/,
+  );
+});

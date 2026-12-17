@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:6e4e4480960f -->
+<!-- source: README.md sha256:b8cec4430b6b -->
 <div align="center">
 
 <picture>
@@ -6,7 +6,9 @@
   <img src="../../brand/wordmark.svg" alt="Codewhale" width="320">
 </picture>
 
-**Agen pemrograman Rust bersumber terbuka untuk terminal Anda. Model apa pun, armada multi-agen, sandbox OS, dan bukti kerja yang dapat diverifikasi.**
+**Codewhale adalah agen pemrograman bersumber terbuka yang ditulis dengan Rust, yang dapat Anda gunakan di aplikasi desktop atau di terminal. Codewhale bekerja dengan model apa pun, dapat membagi satu tugas ke beberapa agen, dan setiap baris kode agennya dapat Anda baca.**
+
+Unduh [aplikasi desktop](https://codewhale.net/install#desktop) untuk macOS (Apple silicon atau Intel) atau Linux x64, atau pasang aplikasi terminal di macOS atau Linux dengan perintah ini (di Windows, gunakan winget; lihat [Pemasangan](#pemasangan)):
 
 ```bash
 curl -fsSL https://codewhale.net/install.sh | sh
@@ -26,13 +28,19 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 <sub>Terjemahan ini adalah draf mesin yang belum ditinjau oleh penutur asli.</sub>
 
-<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="Codewhale v0.10.4 di terminal setelah tugas nyata dengan Ollama lokal (qwen3:4b): menyunting ls.py, menunggu persetujuan sebelum menjalankan python3 -m unittest -v test_ls.py, lulus 2 tes, dan melaporkan hasilnya.">
+<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="Codewhale v0.10.5 di terminal setelah tugas nyata dengan StepFun (step-5): menyunting ls.py, menunggu persetujuan sebelum menjalankan python3 -m unittest -v test_ls.py, lulus 2 tes, dan melaporkan hasilnya.">
 
-<sub>Sesi nyata pada rilis Codewhale v0.10.4 (48669ad108fa) yang menjalankan Ollama lokal (qwen3:4b) dalam mode Accept Edits.</sub>
+<sub>Sesi nyata pada rilis Codewhale v0.10.5 (fbfb04730783) yang menjalankan step-5 di StepFun dalam mode Accept Edits.</sub>
 
 </div>
 
 ## Pemasangan
+
+### Aplikasi desktop
+
+Codewhale Desktop tersedia sebagai disk image yang ditandatangani dan dinotarisasi untuk macOS (Apple silicon atau Intel), serta sebagai paket apt atau AppImage untuk Linux x64. Unduh dari [codewhale.net/install](https://codewhale.net/install#desktop). Aplikasi ini menyertakan mesinnya sendiri, jadi tidak memerlukan aplikasi terminal, dan tidak menambahkan perintah `codewhale` ke terminal Anda. Codewhale Desktop tidak memiliki unduhan untuk Windows. Di Windows, pasang aplikasi terminal.
+
+### Aplikasi terminal
 
 Skrip pemasangan di atas menempatkan `codewhale` yang terverifikasi checksum beserta alias singkatnya `codew` di `~/.local/bin` pada macOS dan Linux. Jika shell menampilkan `command not found`, tambahkan `~/.local/bin` ke `PATH` ([detail](../INSTALL.md#put-it-on-your-path)). Perbarui langsung dengan `codewhale update`.
 
@@ -45,6 +53,10 @@ cargo install codewhale-cli --locked                              # builds from 
 Biner siap pakai tersedia untuk Linux, macOS, dan Windows (x64 dan arm64). Scoop, Nix, Homebrew di Linux, Android/Termux (pratinjau), dan unduhan manual ada di [docs/INSTALL.md](../INSTALL.md); citra kontainer ada di [docs/DOCKER.md](../DOCKER.md). Gunakan satu metode pemasangan per mesin agar dua biner tidak saling menutupi di `PATH`.
 
 ## Mulai cepat
+
+Di aplikasi desktop, pilih folder tempat Anda ingin bekerja, pilih Trust folder saat Codewhale bertanya apakah ia boleh bekerja dengan berkas di folder tersebut, hubungkan penyedia model dengan kunci API-nya atau pilih Ollama saat sedang berjalan di komputer Anda, lalu ketik tugas di kotak pesan ([setiap langkah](../INSTALL.md#desktop-app-first-run)).
+
+Di terminal:
 
 1. Commit atau stash pekerjaan Anda, lalu jalankan `codewhale` dari root repositori git.
 2. Jalankan `/provider` (atau tekan `F3`) untuk memilih penyedia, menempelkan kunci API, dan memilih model. DeepSeek adalah bawaan; jika tidak ada kunci yang diatur dan server Ollama lokal merespons, Codewhale menawarkan model lokalnya pada pesan pertama Anda.

@@ -1278,6 +1278,7 @@ fn fleet_task_prompt_with_profile(
     prompt.push_str("Fleet operating contract:\n");
     prompt.push_str("- Work only the assigned slice; keep sibling or topology assumptions out of your answer.\n");
     prompt.push_str("- Use the policy-gated tools available in this headless worker run.\n");
+    prompt.push_str("- If a read says an assigned new file is missing, create it with write when permitted. Do not repeat a failed call unchanged. For a missing input, report the path and the blocker.\n");
     prompt.push_str("- Treat the active provider/model route as inherited unless this task or profile pins a model.\n");
     prompt.push_str(
         "- Return concise evidence, gaps, and next actions; the orchestrator will integrate and verify.\n\n",
@@ -2206,6 +2207,32 @@ mod tests {
             capabilities: vec![],
             max_concurrent_tasks: None,
         };
+        for (label, allowed) in [("whale-1", false), ("reviewer", false), ("implement", true)] {
+            let task = fleet_task(
+                "counter",
+                Some(worker_profile(
+                    None,
+                    Some(label),
+                    None,
+                    None,
+                    None,
+                    vec!["write"],
+                )),
+            );
+            let spec = fleet_task_to_worker_spec_with_profiles(
+                "worker-1",
+                "run-1",
+                &task,
+                &worker,
+                "auto",
+                Path::new("/tmp"),
+                Path::new("/tmp"),
+                &[],
+                None,
+            )
+            .expect("scoped assignment");
+            assert_eq!(spec.runtime_profile.permissions.write, allowed, "{label}");
+        }
         let mut unscoped = fleet_task("write", None);
         unscoped.workspace = None;
         let error = fleet_task_to_worker_spec_with_profiles(

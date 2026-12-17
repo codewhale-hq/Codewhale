@@ -275,6 +275,22 @@ pub struct QueuedMessage {
     /// Queue/offline submit echoes before the model runs; Immediate prepare skips
     /// a second paint when this is set so drained queued turns do not double.
     pub history_echoed: bool,
+    pub submit_rewrite: Option<SubmitRewrite>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct SubmitRewrite {
+    pub original: String,
+    pub owner_input: bool,
+}
+
+impl std::fmt::Debug for SubmitRewrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SubmitRewrite")
+            .field("original", &"<redacted>")
+            .field("owner_input", &self.owner_input)
+            .finish()
+    }
 }
 
 /// The message the current turn was dispatched with, and the transcript cell
@@ -391,7 +407,35 @@ impl QueuedMessage {
             approved_plan: None,
             owner_input: true,
             history_echoed: false,
+            submit_rewrite: None,
         }
+    }
+
+    #[must_use]
+    pub fn authored_text(&self) -> &str {
+        self.submit_rewrite
+            .as_ref()
+            .map_or(self.display.as_str(), |rewrite| rewrite.original.as_str())
+    }
+
+    pub fn apply_submit_rewrite(&mut self, replacement: String) {
+        let original = std::mem::replace(&mut self.display, replacement);
+        let owner_input = std::mem::replace(&mut self.owner_input, false);
+        if self.submit_rewrite.is_none() {
+            self.submit_rewrite = Some(SubmitRewrite {
+                original,
+                owner_input,
+            });
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn into_authored(mut self) -> Self {
+        if let Some(rewrite) = self.submit_rewrite.take() {
+            self.display = rewrite.original;
+            self.owner_input = rewrite.owner_input;
+        }
+        self
     }
 
     #[must_use]
@@ -583,6 +627,10 @@ pub enum AppAction {
     },
     CoordinateFleet(Option<String>),
     EndFleetCoordination,
+    BuildFleetPreview(String),
+    ReviewFleetMission(codewhale_command_contract::fleet_lane::FleetReview),
+    FleetHistory(codewhale_command_contract::fleet_lane::FleetHistory),
+    ReopenFleetPreview,
     OpenFleetMissions,
     OpenFleetList,
     /// Open the `/fleet` roster — the saved-party view of the agent team.

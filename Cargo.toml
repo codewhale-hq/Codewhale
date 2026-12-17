@@ -54,7 +54,7 @@ default-members = ["crates/cli"]
 resolver = "2"
 
 [workspace.package]
-version = "0.10.5"
+version = "0.10.6"
 edition = "2024"
 # The floor is what CI's MSRV job builds (1.98), required by monty 1.7.0.
 rust-version = "1.98"
@@ -86,6 +86,7 @@ jsonschema = { version = "0.61", default-features = false }
 libc = "0.2"
 monty = "1.7.0"
 monty-types = "1.7.0"
+ruff_python_parser = "=0.0.21"
 reqwest = { version = "0.13.1", default-features = false, features = ["json", "rustls-no-provider", "socks"] }
 rquickjs = { version = "0.14", features = ["futures"] }
 rustls = { version = "0.23.36", default-features = false, features = ["ring", "std", "tls12"] }

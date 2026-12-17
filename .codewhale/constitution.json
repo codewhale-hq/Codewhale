@@ -14,7 +14,7 @@
     "Keep the codewhale CLI dispatcher and the codewhale-tui binary in sync when crates/tui changes.",
     "Precedence is stated only in BASE_PROMPT § Whose word wins; other layers describe behavior, not rank."
   ],
-  "branch_policy": "Start from live branch and handoff truth. Never commit directly to main; use the active integration branch or a fresh codex/... branch/worktree for isolated work, and open reviewable PRs into main. One PR per logical workstream; do not mix unrelated fixes.",
+  "branch_policy": "Follow AGENTS.md and CONTRIBUTING.md. Develop in a short-lived worktree from origin/main. External contributors submit pull requests. Maintainers fast-forward main after review and verification.",
   "verification_policy": {
     "before_claiming_done": [
       "run the focused tests for the changed crate (cargo test -p <crate>), then cargo check/clippy as appropriate",

@@ -106,6 +106,40 @@ policy/runtime boundaries, and **1** (`dsh-web-ui`) has no server entry.
 
 The Runtime plugin list and detail include `native_service_state` for plugins with native entries. Desktop can read the exact UI revision with `GET /v1/apps/plugins/{selector}/service` and the quoted `If-Match` grant. This loopback read returns `revision` and `state` without starting code. A stale grant returns HTTP 412. An enabled plugin can serve reviewed UI assets before its backend starts. The first route request using that UI revision starts the matching reviewed service. A failed backend reports `failed`. A user plugin with an active service in another workspace reports `workspace_conflict` until that attachment retires. A fresh revision requires a new grant. `@nanmicoder/dsh-agent-teams` 0.1.29 ships bundled as a first-party default plugin (enabled by default with an off switch) and activates cleanly with owner-scoped subagent delivery, continuable setup, `agent/pre-step`, and root prompt sections; third-party plugins keep the shared `subagents` refusal.
 
+### Bundled Agent Teams in development builds
+
+Turn on the experimental extension host and restart the Engine. In Desktop,
+open **Customize → Plugins → Installed** and review the bundled Agent Teams
+package. An installed panel can display static assets before the user grants
+the native service permission to run. The service reports `needs_review`
+until a review is recorded. The host stores team plans and mail in its private
+plugin data directory, grouped by workspace. The plugin does not need write
+access to project folders. Use team tools to read task status. Project file
+checks are outside this private storage view.
+
+Choose `/agent-teams` in a local conversation and give the captain a goal.
+The bundled tool stages the roster and tasks. **Approve & Run** asks Desktop
+to show the approval message. Sending it creates a separate user turn. The
+web panel has no tool invocation ticket and cannot grant itself approval.
+Review any subsequent tool requests in the conversation.
+
+Members use the captain's session model route. The captain can use
+`agent_teams_status` to collect unread reports, check failed attempts and
+schedule tasks whose dependencies are complete. **Stop** cancels unfinished
+work for that conversation. After a stop, the Engine refuses
+`agent_teams_resume` and `create_task` with `resume` unless the user sends
+exactly `I approve resuming the stopped Agent Teams work.` in that turn. After
+launch, adding or removing a member needs a turn where the user sends exactly
+`I approve the changed Agent Teams roster.` Each approval covers one call.
+
+When only the extension host restarts, the next assignment starts the member
+again under its saved identity, persona and tool policy, without its earlier
+conversation. Staged rosters remain editable after a restart. The plugin
+checks the saved plan phase while holding the team lock on each change.
+Separately installed copies retain ordinary third-party restrictions.
+
+### Previously checked packages
+
 | Package | Version | Status in `0.10.5` (default network policy) | Where it belongs | Checked |
 | --- | --- | --- | --- | --- |
 | `@michengai/dsh-code-review` | 1.0.9 | passes local Engine lifecycle; cold-activates (1 tool `dsh_code_review`, 3 commands; `/review` renamed to avoid built-in collision; Chinese UI because no host language setting is exposed) | terminal | 0.10.5 build (+ 0.10.3 scripted tool turn) |

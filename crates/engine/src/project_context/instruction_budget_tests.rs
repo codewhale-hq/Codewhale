@@ -360,16 +360,74 @@ fn trim_keeps_the_nearest_scope() {
         &ws.path().join("AGENTS.md"),
         format!("ROOT-MARKER {}", "R".repeat(20_000)).as_str(),
     );
-    let nested = ws.path().join("crates").join("tui");
+    let crates = ws.path().join("crates");
+    write(
+        &crates.join("AGENTS.md"),
+        format!("CRATES-MARKER {}", "C".repeat(20_000)).as_str(),
+    );
+    let nested = crates.join("tui");
     write(&nested.join("AGENTS.md"), "NEAREST-MARKER stays");
 
-    let (_ctx, assembly) = assemble(&nested, home.path(), &[], &budgets(10_000, 200));
+    let (ctx, assembly) = assemble(&nested, home.path(), &[], &budgets(10_000, 200));
     let block = assembly.block.unwrap_or_default();
     assert!(block.contains("NEAREST-MARKER stays"), "{block}");
     assert!(
-        !block.contains("ROOT-MARKER"),
-        "the broadest segment is dropped first:\n{block}"
+        !block.contains("ROOT-MARKER") && !block.contains("CRATES-MARKER"),
+        "the broadest segments are dropped first:\n{block}"
     );
+    let root = instruction_notice_root(&ctx.project_root, &assembly.notices);
+    let project_losses: Vec<_> = assembly
+        .notices
+        .iter()
+        .filter(|notice| notice.is_loss() && notice.scope == InstructionScope::Project)
+        .map(|notice| notice.label_at_root(root.as_deref()))
+        .collect();
+    assert_eq!(project_losses, ["AGENTS.md", "crates/AGENTS.md"]);
+    let notice_body =
+        render_notice_body_for_workspace(&assembly.notices, "en", &ctx.project_root).unwrap();
+    assert!(notice_body.contains("crates/AGENTS.md"), "{notice_body}");
+    let checkout_root = ctx.project_root.parent().unwrap().parent().unwrap();
+    assert!(!notice_body.contains(checkout_root.to_str().unwrap()));
+}
+
+#[test]
+fn notice_labels_bound_paths_and_keep_basename_fallbacks() {
+    let root = Path::new("workspace");
+    let notice = InstructionNotice::loss(
+        InstructionScope::Project,
+        InstructionOrigin::Agents,
+        Some(
+            root.join("crates\nother")
+                .join("long".repeat(40))
+                .join("AGENTS.md"),
+        ),
+        InstructionLimit::FileCeiling,
+        InstructionAction::Skipped,
+    );
+    let label = notice.label_at_root(Some(root));
+    assert!(label.starts_with("crates?other/"));
+    assert_eq!(label.chars().count(), 80);
+
+    for (scope, path) in [
+        (InstructionScope::Project, Path::new("outside/AGENTS.md")),
+        (
+            InstructionScope::Project,
+            Path::new("workspace/../outside/AGENTS.md"),
+        ),
+        (
+            InstructionScope::Global,
+            Path::new("workspace/global/AGENTS.md"),
+        ),
+    ] {
+        let notice = InstructionNotice::loss(
+            scope,
+            InstructionOrigin::Agents,
+            Some(path.to_path_buf()),
+            InstructionLimit::FileCeiling,
+            InstructionAction::Skipped,
+        );
+        assert_eq!(notice.label_at_root(Some(root)), "AGENTS.md");
+    }
 }
 
 #[test]

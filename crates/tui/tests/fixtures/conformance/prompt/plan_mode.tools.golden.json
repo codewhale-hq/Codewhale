@@ -27,10 +27,14 @@
   },
   {
     "name": "edit",
-    "description": "Edit one file with targeted text replacements. Every edits[].oldText must identify a unique, non-overlapping region of the original file. Merge nearby or overlapping changes into one edit.",
+    "description": "Edit one file. Each edits[].oldText must match one unique, non-overlapping original region. If exact matching fails, normalize NFKC, punctuation, Unicode spaces, line endings and trailing whitespace but indentation is preserved.",
     "input_schema": {
       "additionalProperties": false,
       "properties": {
+        "dry_run": {
+          "description": "Preview the change as a diff without writing; reports the current content_hash.",
+          "type": "boolean"
+        },
         "edits": {
           "description": "One or more disjoint replacements, all matched against the original file.",
           "items": {
@@ -52,6 +56,10 @@
             "type": "object"
           },
           "type": "array"
+        },
+        "expected_hash": {
+          "description": "Use content_hash from read metadata or a dry_run preview to refuse a stale write.",
+          "type": "string"
         },
         "path": {
           "description": "Path to the file to edit (relative or absolute).",
@@ -181,7 +189,7 @@
   },
   {
     "name": "list_dir",
-    "description": "List entries in a workspace directory, bounded and sandbox-aware.",
+    "description": "List a workspace directory. Over 500 entries, returns an object with `entries`, `listed_entries`, `total_entries` and `truncated`.",
     "input_schema": {
       "properties": {
         "path": {
@@ -254,24 +262,34 @@
   },
   {
     "name": "read",
-    "description": "Read a file. Returns a header with line range, total lines, byte size, and truncated flag followed by 1-based numbered lines (`N: <line>`), up to 2000 lines per call within a 51200-byte output cap; a line longer than 2000 chars is truncated with a marker. Use offset and limit to read a line range or continue a large file; the footer names the next offset. For PDFs, text is extracted when pdftotext is installed and optional pages (e.g. \"1-5\" or \"10\") selects a page range. PNG/JPEG/GIF/WebP return as visible image content on vision-capable routes (large images downscaled); read an image instead of OCR or screenshots, and use `read_media` for crop regions or explicit detail levels.",
+    "description": "Read text as 1-based numbered lines (`N: <line>`). The header gives the range, total lines, file bytes and truncation. Continue at the footer's offset, the first omitted line. Lines over 2000 chars or an oversized first line show a marked prefix. PDF text requires pdftotext. PNG/JPEG/GIF/WebP return as images on vision routes and may be downscaled. Use `read_media` for crops or detail.",
     "input_schema": {
       "additionalProperties": false,
       "properties": {
-        "limit": {
-          "description": "Maximum number of lines to return. Defaults to 2000.",
+        "column": {
+          "description": "Start character (1-based) within each line, for continuing a truncated long line.",
           "type": "number"
         },
+        "limit": {
+          "description": "Maximum lines, default 2000.",
+          "type": "number"
+        },
+        "max_bytes": {
+          "description": "Narrow the workshop cap for numbered text (default 51200 bytes). Counts line breaks and markers, excluding header, footer and images.",
+          "maximum": 2097152,
+          "minimum": 64,
+          "type": "integer"
+        },
         "offset": {
-          "description": "Line number to start reading from (1-indexed).",
+          "description": "Start line (1-based).",
           "type": "number"
         },
         "pages": {
-          "description": "Optional PDF page range (e.g. \"1-5\" or \"10\"); ignored for non-PDF files.",
+          "description": "PDF-only page range, e.g. \"1-5\" or \"10\".",
           "type": "string"
         },
         "path": {
-          "description": "Path to the file to read (relative or absolute).",
+          "description": "Relative or absolute file path.",
           "type": "string"
         }
       },
@@ -338,6 +356,14 @@
           "description": "Content to write to the file.",
           "type": "string"
         },
+        "dry_run": {
+          "description": "Preview the change as a diff without writing; reports the current content_hash.",
+          "type": "boolean"
+        },
+        "expected_hash": {
+          "description": "Use content_hash from read metadata or a dry_run preview to refuse a stale write.",
+          "type": "string"
+        },
         "line_ending": {
           "description": "Default: preserve existing endings. Explicit lf/crlf converts CRLF and lone CR.",
           "enum": [
@@ -366,13 +392,13 @@
   {
     "type": "execute_tools_20260918",
     "name": "execute_tools",
-    "description": "Run a Python program over tools; only its return value comes back. Use it for MCP tools, tools not in your list, and dependent or batched calls. `await tools.search(query)`, `await tools.list(namespace?)` and `await tools.describe(names)` return names, signatures and summaries; `await tools.call(name, args)` or `await tools.<server>.<op>(args)` runs one (use `await gather(..., return_exceptions=True)` for independent parallel batches). Entries marked direct_only cannot run in a program: `await tools.load(names)` adds their schemas to your next step. Every nested call passes the same permission checks as a direct call; an approval pauses the program and a denial raises an exception. Results are {'content', 'metadata', 'truncated'}; when truncated is set, content is partial: page the rest with retrieve_tool_result {'ref': truncated['ref'], 'mode': 'json'}. 4 calls run at once; the return value is capped at 16 KiB.",
+    "description": "Run a Python program over tools; only its return value comes back. Each call starts fresh. Write Python statements at the top level: no wrapper function, no `const`/`let`, no braced blocks. Top-level `await` and `return` work, e.g. `found = await tools.search(\"prune_context\")` then `return found`. Use it for MCP tools, tools not in your list, and dependent or batched calls. `await tools.list()` lists names and summaries. Use `await tools.search(query)` or `await tools.describe(names)` for Python signatures. `await tools.call(name, args)` or `await tools.<server>.<op>(args)` runs one (use `await gather(..., return_exceptions=True)` for independent parallel batches). Entries marked direct_only cannot run in a program: `await tools.load(names)` adds their schemas to your next step. Every nested call passes the same permission checks as a direct call; an approval pauses the program and a denial raises an exception. Results are {'content', 'metadata', 'truncated'}; when truncated is set, content is partial: page the rest with retrieve_tool_result {'ref': truncated['ref'], 'mode': 'json'}. 4 calls run at once; the return value is capped at 16 KiB.",
     "input_schema": {
       "type": "object",
       "properties": {
         "code": {
           "type": "string",
-          "description": "Python program (top-level await and return are supported). The return value (or raised exception) becomes the result; use await tools.list/tools.search/tools.describe for discovery and await tools.call(name, args_dict) or await tools.<namespace>.<op>(args_dict) for tool calls."
+          "description": "Python statements run top to bottom (top-level await and return are supported), e.g. found = await tools.search(\"prune_context\")\nreturn found. The return value (or raised exception) becomes the result; use await tools.list/tools.search/tools.describe for discovery and await tools.call(name, args_dict) or await tools.<namespace>.<op>(args_dict) for tool calls."
         }
       },
       "required": [

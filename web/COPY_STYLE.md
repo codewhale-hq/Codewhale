@@ -21,6 +21,8 @@ Sources: UT Dallas JSOM Business Communication Center guides
 
 13. **Four state labels.** Released, In development, no download, Invite-only, and Being built. "Being built" is for direction that has no surface yet. A state comes from the typed surface states in the facts layer, never from the page.
 
+14. **Say it once.** A page states a fact, a state or a command in one place and links to it from anywhere else. Leave out repository file names, issue numbers, project history and planned features unless the reader needs them to act. (Founder, 2026-12-13.)
+
 ## Slop blacklist
 Words: seamless, powerful, unlock, leverage, empower, effortless, robust,
 cutting-edge, journey, elevate, supercharge, revolutionize, next-generation,

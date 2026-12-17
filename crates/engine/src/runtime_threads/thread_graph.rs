@@ -213,6 +213,7 @@ mod tests {
             executor: None,
             environment: None,
             agent_preset: None,
+            pull_request: None,
         }
     }
 

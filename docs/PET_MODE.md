@@ -3,7 +3,7 @@
 > 阅读简体中文版：[zh_hans/PET_MODE.md](zh_hans/PET_MODE.md)
 
 `/whale` turns the terminal you already use into a glanceable status view. A
-whale made of dots fills the main view and shows what the session is doing:
+compact Codewhale logo and a caption show what the session is doing. The states are
 idle, working, waiting for you, done, or failed. The message box stays at the
 bottom, so you can keep typing. Replies and agents are one key away.
 
@@ -28,10 +28,10 @@ F5 replies & agents · /whale standard view
 | Command | Effect |
 | --- | --- |
 | `/whale` | Turn the whale view on or off for this terminal. `/whale on` and `/whale off` set it without toggling. |
-| `/whale full` | The same as `/whale`. In the terminal the whale view is already the full view; the word exists so the command reads the same as in the desktop app. |
+| `/whale full` | An alias for `/whale` in the terminal. |
 | `/whale still` | Hold the whale still, or let it move again. |
 | `/whale name <text>` | Name the whale. The name replaces `Codewhale` in the view's first line. Up to 32 characters, with no control or invisible formatting characters. |
-| `/whale color <name|#rrggbb>` | Colour the whale with one of the desktop app's colours (`scout`, `patch`, `harbor`, `echo`, `keel`, `lantern`, `violet`, `amber`) or a hex value. Each dot keeps its own brightness. `/whale color default` restores the whale's own colours. |
+| `/whale color <name\|#rrggbb>` | Colour the whale with one of the desktop app's colours (`scout`, `patch`, `harbor`, `echo`, `keel`, `lantern`, `violet`, `amber`) or a hex value. `/whale color default` restores the whale's own colours. |
 
 The view being on or off is saved as the `pet_mode` setting (also in the
 settings editor), so a new session starts the way you left it. The name and
@@ -57,13 +57,9 @@ as a mark and a word, so it reads without colour or motion:
 | Done | `✓ Done` | The last turn completed. |
 | Failed | `✕ failed` | The last turn ended in failure. |
 
-While a turn runs, the whale's dots leave it and become the thing the work is,
-in motion, then return: a wrench for commands and tools, a pencil for edits, a
-book for reading, a lens for searching, a flask for tests, a globe for
-browsing, a pointer for computer use, stacked layers for memory, a bulb for
-thinking, a speech bubble for replies, a pod of small whales for parallel
-agents, a ringing bell when it needs you and a check mark when it is done.
-Hold-still and reduced motion show one still pose of the form.
+The logo keeps its shape. On supported colour terminals, light moves across
+the logo during work and stops at rest. Hold still and reduced motion keep
+the logo static. Read the caption for the current activity.
 
 The status bar underneath keeps its usual live readouts, such as the agent
 count (`2 agents`) and the work bar. Transient notices, such as a retry
@@ -99,16 +95,13 @@ Nothing is mixed between sessions, and the terminals do not talk to each other.
 The desktop app draws the same whale from the same code, and shows its own
 sessions.
 
-## When the dots cannot draw
+## Terminal display options
 
 - **`CODEWHALE_ASCII_SAFE=1`.** Marks, borders, and the pointer use ASCII
   (`o idle`, `|`, `>`). The whale is replaced by the state mark and word, and
   the line under the title says so.
-- **Small terminals.** The dot whale needs an art area of at least 16x8 cells.
-  Below that the mark, word, hint line, and message box remain.
-- **The dot whale could not start.** The view draws the half-block whale
-  instead, and the line under the title says so. The state mark and word keep
-  working, because they come from your session.
+- **Small terminals.** The logo uses up to seven rows. When space runs out,
+  the view prioritizes the status and message box.
 - **`NO_COLOR`.** Colour is left to your terminal; the marks and words still
   carry the state.
 - **Reduced motion.** Follows the shell's motion setting and shows a still pose.
@@ -121,7 +114,7 @@ started", "turn completed"). Prompt text, reasoning, tool names, arguments,
 results, and paths are not read, nothing is written to disk or sent anywhere,
 and nothing about the session's model context changes.
 
-## What was removed in 0.10.5
+## Companion features retired with 0.10.5
 
 Earlier versions ran a shared companion process (`codewhale pet serve`) on a
 loopback port. It is gone, with everything only it provided:
@@ -158,5 +151,4 @@ read and are not deleted; you can remove that folder yourself.
 - **The work bar is hidden while the whale view is showing.** Turn the view
   off with `/whale` to use it.
 
-See also [Keybindings](KEYBINDINGS.md), [Modes](MODES.md), and the design notes
-in [`design/DOT_WHALE_PET.md`](design/DOT_WHALE_PET.md).
+See also [Keybindings](KEYBINDINGS.md) and [Modes](MODES.md).

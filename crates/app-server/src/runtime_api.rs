@@ -129,11 +129,14 @@ mod external_agents;
 pub use self::external_agents::{
     ExternalAgentDiscoveryRow, discover_external_agent, discover_external_agents,
 };
+mod desktop_connectors;
 mod git;
 mod jobs;
 pub mod listener;
 mod lsp;
+use mcp_tools::list_mcp_tools;
 mod mcp_import;
+mod mcp_tools;
 mod members;
 mod memory_lens;
 mod mobile;
@@ -1428,6 +1431,12 @@ struct ThreadSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     parent_thread_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    parent_edge_kind: Option<codewhale_engine::runtime_threads::thread_graph::ThreadGraphEdgeKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    whale_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pull_request: Option<codewhale_engine::runtime_threads::ThreadPullRequestRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     executor: Option<ThreadSummaryExecutor>,
     #[serde(skip_serializing_if = "Option::is_none")]
     environment: Option<codewhale_engine::runtime_threads::ThreadEnvironment>,
@@ -1498,7 +1507,7 @@ struct SkillDetailResponse {
 
 #[derive(Debug, Serialize)]
 struct AgentRunsResponse {
-    runs: Vec<AgentWorkerRecord>,
+    runs: Vec<Value>,
     /// Live launch-governor state for agents this runtime launches (Fleet
     /// runs), so a client can say why a queued run waits (addendum F5).
     governor: AgentRunsGovernor,
@@ -1726,19 +1735,25 @@ struct RuntimeSandboxInfo {
 }
 
 async fn runtime_sandbox_info(state: &RuntimeApiState) -> RuntimeSandboxInfo {
-    let (prefer_bwrap, tool_launcher, denied_read_paths) = {
+    let (prefer_bwrap, tool_launcher, probe_config) = {
         let cfg = state.config.read();
         (
             cfg.prefers_bwrap(),
             cfg.tool_launcher.clone(),
-            codewhale_sandbox::read_guard::ReadDenylist::from_config(&cfg).subtree_paths(),
+            (cfg!(all(target_os = "linux", not(target_env = "ohos")))
+                && cfg.tool_launcher.is_some())
+            .then(|| cfg.clone()),
         )
     };
     let launcher_configured = tool_launcher.is_some();
     let kind = tokio::task::spawn_blocking(move || {
         let mut manager = codewhale_sandbox::SandboxManager::with_bwrap_preference(prefer_bwrap);
         manager.set_tool_launcher(tool_launcher);
-        manager.set_denied_read_subpaths(denied_read_paths);
+        if let Some(cfg) = probe_config {
+            manager.set_denied_read_subpaths(
+                codewhale_sandbox::read_guard::ReadDenylist::from_config(&cfg).subtree_paths(),
+            );
+        }
         manager.configured_sandbox().unwrap_or_default().to_string()
     })
     .await
@@ -1757,6 +1772,8 @@ fn default_runtime_capabilities() -> RuntimeCapabilities {
         session_provider_keys: false,
         threads: true,
         thread_graph: true,
+        thread_child_outcomes: true,
+        thread_pull_request_refs: true,
         thread_create_idempotency: true,
         exact_route_thread_create: true,
         thread_idle_precondition: true,
@@ -1999,6 +2016,10 @@ struct McpServerDetail {
     env_header_keys: Vec<String>,
     /// Whether a `bearer_token_env_var` is configured (value not returned).
     has_bearer_token_env_var: bool,
+    desktop_bearer: bool,
+    desktop_bearer_active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plugin_bearer: Option<codewhale_engine::mcp::plugin_bearer::PluginBearerReview>,
     scopes: Vec<String>,
     oauth_resource: Option<String>,
     /// Live connection state from the in-memory pool (if the pool is active).
@@ -2038,6 +2059,10 @@ impl McpServerDetail {
             always_allow_tools: cfg.always_allow_tools.clone(),
             env_header_keys,
             has_bearer_token_env_var: cfg.bearer_token_env_var.is_some(),
+            desktop_bearer_active: false,
+            plugin_bearer: None,
+            desktop_bearer: cfg.bearer_token_env_var.as_deref()
+                == Some(desktop_connectors::env_name(name).as_str()),
             scopes: cfg.scopes.clone(),
             oauth_resource: cfg.oauth_resource.clone(),
             connected,
@@ -2245,14 +2270,23 @@ pub(crate) fn open_runtime_threads_for_host(
     // its capabilities available to route resolution.
     codewhale_engine::models_dev_live::maybe_load_persisted_cache();
     codewhale_engine::provider_catalog_live::maybe_load_persisted_cache_for_config(config);
-    if let Ok(identity) = config.active_provider_identity()
-        && identity.provider == ProviderKind::Ollama
-        && let Ok(handle) = tokio::runtime::Handle::try_current()
-    {
-        let config = config.clone();
-        handle.spawn(async move {
-            codewhale_engine::provider_lake::refresh_local_ollama_catalog(&config, &identity).await;
-        });
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        if let Ok(identity) = config.active_provider_identity()
+            && identity.provider == ProviderKind::Ollama
+        {
+            let config = config.clone();
+            handle.spawn(async move {
+                codewhale_engine::provider_lake::refresh_local_ollama_catalog(&config, &identity)
+                    .await;
+            });
+        } else {
+            codewhale_engine::client::CodewhaleClient::spawn_active_provider_catalog_refresh(
+                config,
+            );
+        }
+        codewhale_engine::client::CodewhaleClient::spawn_configured_provider_catalog_refresh(
+            config,
+        );
     }
     codewhale_engine::models_dev_live::spawn_background_refresh();
     Ok((manager, workshop_activation))
@@ -2692,6 +2726,15 @@ pub async fn run_http_server(
             .context("socket frontend publication failed; Runtime task drain also failed")?;
         bail!("socket frontend requires a published private control endpoint; Runtime stopped");
     }
+    let connector_owner = (!local_control
+        && options.control_frontend.is_none()
+        && bound_addr.ip().is_loopback()
+        && auth_enabled
+        && !resolved_auth.generated
+        && !options.web
+        && !options.mobile
+        && desktop_connectors::requested())
+    .then(|| Arc::new(state.clone()));
     let listener_workspace = state.workspace.clone();
     let app = build_router(state);
     #[cfg(any(unix, windows))]
@@ -2715,6 +2758,9 @@ pub async fn run_http_server(
         // from here instead of guessing a port (stdout is block-buffered on a pipe).
         println!("{RUNTIME_LISTENING_PREFIX}{bound_addr}");
         let _ = std::io::Write::flush(&mut std::io::stdout());
+        if let Some(owner) = &connector_owner {
+            desktop_connectors::start(Arc::downgrade(owner));
+        }
         for line in runtime_auth_status_lines(&resolved_auth) {
             println!("{line}");
         }
@@ -3282,10 +3328,24 @@ pub fn build_router(state: RuntimeApiState) -> Router {
         .route("/v1/threads/{id}/fleet-runs", get(list_thread_fleet_runs))
         .route("/v1/threads/{id}/graph", get(get_thread_graph))
         .route(
+            "/v1/threads/{id}/pull-request",
+            axum::routing::put(put_thread_pull_request),
+        )
+        .route(
             "/v1/fleet/runs/{run_id}/workers",
             get(list_fleet_run_workers),
         )
         .route("/v1/fleet/runs/{run_id}/start", post(start_fleet_run))
+        .route("/v1/fleet/runs/{run_id}/build", post(build_fleet_run))
+        .route("/v1/fleet/runs/{run_id}/builds", get(list_fleet_builds))
+        .route(
+            "/v1/fleet/runs/{run_id}/builds/compare",
+            post(compare_fleet_builds),
+        )
+        .route(
+            "/v1/fleet/runs/{run_id}/builds/restore",
+            post(restore_fleet_build),
+        )
         .route("/v1/fleet/runs/{run_id}/events", get(stream_fleet_events))
         .route(
             "/v1/fleet/runs/{run_id}/events/replay",
@@ -3497,6 +3557,10 @@ pub fn build_router(state: RuntimeApiState) -> Router {
         .route(
             "/v1/voice/transcribe",
             post(voice::voice_transcribe).layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
+        )
+        .route(
+            "/v1/voice/tts/stream",
+            post(voice::voice_tts_stream).layer(DefaultBodyLimit::max(64 * 1024)),
         )
         .route(
             "/v1/voice/tts",
@@ -4271,6 +4335,7 @@ fn runtime_request_model(config: &Config, requested: Option<&str>) -> Result<Str
             &base_url,
             config.custom_models.as_deref(),
             model,
+            config.literal_auto_for(&identity),
         )
         .map(|resolved| resolved.wire_id)
         .map_err(|error| {
@@ -4647,7 +4712,15 @@ async fn list_threads_summary(
             unread,
             child_count,
             session_id: thread.session_id,
+            parent_edge_kind: thread.parent_thread_id.as_ref().map(|_| {
+                thread.parent_edge_kind.map_or(
+                    codewhale_engine::runtime_threads::thread_graph::ThreadGraphEdgeKind::Unknown,
+                    Into::into,
+                )
+            }),
             parent_thread_id: thread.parent_thread_id,
+            whale_id: thread.whale_id,
+            pull_request: thread.pull_request,
             executor: thread.executor.map(|executor| ThreadSummaryExecutor {
                 kind: executor.kind,
                 agent_id: executor.agent_id,
@@ -4734,7 +4807,7 @@ async fn list_agent_runs(
         .rate_limit_governor()
         .snapshot(std::time::Instant::now());
     Ok(Json(AgentRunsResponse {
-        runs,
+        runs: runs.iter().map(agent_run_json).collect(),
         governor: AgentRunsGovernor {
             launch_slots: snapshot.launch_capacity,
             max_launch_slots: snapshot.max_capacity,
@@ -4745,16 +4818,35 @@ async fn list_agent_runs(
     }))
 }
 
+fn agent_run_json(record: &AgentWorkerRecord) -> Value {
+    let mut value = serde_json::to_value(record).unwrap_or(Value::Null);
+    if let Some(map) = value.as_object_mut() {
+        let kind = if record.result_summary.is_some() {
+            "result"
+        } else if record.latest_message.is_some() {
+            "progress"
+        } else {
+            "brief"
+        };
+        if let Some(name) = record.team_member_name() {
+            map.entry("title").or_insert_with(|| json!(name));
+        }
+        map.insert("report_kind".to_string(), json!(kind));
+        map.insert("objective_kind".to_string(), json!("brief"));
+    }
+    value
+}
+
 async fn get_agent_run(
     State(state): State<RuntimeApiState>,
     Path(run_id): Path<String>,
-) -> Result<Json<AgentWorkerRecord>, ApiError> {
+) -> Result<Json<Value>, ApiError> {
     let runs = workspace_agent_runs(&state).await?;
     let run = runs
         .into_iter()
         .find(|record| agent_run_matches(record, &run_id))
         .ok_or_else(|| ApiError::not_found(format!("agent run '{run_id}' not found")))?;
-    Ok(Json(run))
+    Ok(Json(agent_run_json(&run)))
 }
 
 /// A run is addressed by its run id, or by its worker id for records that
@@ -5249,11 +5341,21 @@ async fn get_fleet_profile_document(
     }).await
 }
 
+async fn require_fleet_trust(state: &RuntimeApiState) -> Result<(), ApiError> {
+    let workspace = state.workspace.clone();
+    codewhale_runtime::runtime_control::owner_work(move || {
+        FleetManager::require_workspace_trust(&workspace)
+    })
+    .await
+    .map_err(|error| ApiError::forbidden(error.to_string()).with_code("workspace_trust_required"))
+}
+
 async fn create_fleet_run(
     State(state): State<RuntimeApiState>,
     headers: HeaderMap,
     Json(request): Json<CreateFleetRunRequest>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    require_fleet_trust(&state).await?;
     let uses_saved_whale = request
         .roles
         .iter()
@@ -5667,10 +5769,95 @@ fn managed_paths_overlap(left: &str, right: &str) -> bool {
             .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FleetBuildRequest {
+    expected_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompareFleetBuilds {
+    before: String,
+    after: String,
+}
+
+async fn list_fleet_builds(
+    State(state): State<RuntimeApiState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(run_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    if !peer.ip().is_loopback() {
+        return Err(ApiError::forbidden("Fleet history is local only"));
+    }
+    require_fleet_trust(&state).await?;
+    let builds = crate::fleet_preview::list_builds(state.workspace, Some(run_id))
+        .await
+        .map_err(|err| ApiError::conflict(format!("{err:#}")))?;
+    Ok(Json(json!({"builds":builds})))
+}
+
+async fn compare_fleet_builds(
+    State(state): State<RuntimeApiState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(run_id): Path<String>,
+    Json(request): Json<CompareFleetBuilds>,
+) -> Result<Json<crate::fleet_preview::BuildComparison>, ApiError> {
+    if !peer.ip().is_loopback() {
+        return Err(ApiError::forbidden("Fleet history is local only"));
+    }
+    require_fleet_trust(&state).await?;
+    let comparison =
+        crate::fleet_preview::compare_builds(state.workspace, request.before, request.after)
+            .await
+            .map_err(|err| ApiError::conflict(format!("{err:#}")))?;
+    if comparison.before.run_id != run_id || comparison.after.run_id != run_id {
+        return Err(ApiError::conflict("Choose two builds from this mission"));
+    }
+    Ok(Json(comparison))
+}
+
+async fn restore_fleet_build(
+    State(state): State<RuntimeApiState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(run_id): Path<String>,
+    Json(request): Json<FleetBuildRequest>,
+) -> Result<Json<crate::fleet_preview::Preview>, ApiError> {
+    if !peer.ip().is_loopback() {
+        return Err(ApiError::forbidden("Fleet history is local only"));
+    }
+    require_fleet_trust(&state).await?;
+    let id = request
+        .expected_id
+        .ok_or_else(|| ApiError::bad_request("Enter a full build ID"))?;
+    crate::fleet_preview::restore_for_run(state.workspace, id, Some(run_id))
+        .await
+        .map(Json)
+        .map_err(|err| ApiError::conflict(format!("{err:#}")))
+}
+
+async fn build_fleet_run(
+    State(state): State<RuntimeApiState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(run_id): Path<String>,
+    Json(request): Json<FleetBuildRequest>,
+) -> Result<Json<crate::fleet_preview::Preview>, ApiError> {
+    if !peer.ip().is_loopback() {
+        return Err(ApiError::forbidden("Fleet preview is local only"));
+    }
+    require_fleet_trust(&state).await?;
+    let serve = request.expected_id.is_some();
+    crate::fleet_preview::prepare(state.workspace, run_id, request.expected_id, serve)
+        .await
+        .map(Json)
+        .map_err(|err| ApiError::conflict(format!("{err:#}")))
+}
+
 async fn start_fleet_run(
     State(state): State<RuntimeApiState>,
     Path(run_id): Path<String>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    require_fleet_trust(&state).await?;
     let open_state = state.clone();
     let (manager, durable) = tokio::task::spawn_blocking(move || {
         let manager = open_fleet_manager(&open_state)?;
@@ -5945,6 +6132,17 @@ fn fleet_sse_event(event: &FleetRuntimeEvent) -> SseEvent {
 
 async fn list_fleet_runs(State(state): State<RuntimeApiState>) -> Result<Json<Value>, ApiError> {
     let response = tokio::task::spawn_blocking(move || {
+        if !codewhale_engine::fleet::ledger::fleet_ledger_path(&state.workspace)
+            .try_exists()
+            .map_err(|error| {
+                ApiError::internal(format!("Failed to inspect Fleet ledger: {error}"))
+            })?
+        {
+            return Ok(json!({
+                "status": fleet_status_json(&FleetStatusSnapshot::default()),
+                "runs": [],
+            }));
+        }
         let manager = open_fleet_manager(&state)?;
         let ledger_state = manager
             .rebuild_state()
@@ -5972,14 +6170,12 @@ async fn get_fleet_run(
     Path(run_id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let detail = tokio::task::spawn_blocking(move || {
-        let manager = open_fleet_manager(&state)?;
-        let ledger_state = manager
-            .rebuild_state()
-            .map_err(|err| ApiError::internal(format!("Failed to rebuild Fleet state: {err}")))?;
+        let ledger_state = inspect_fleet_state(&state)?;
         let run = ledger_state
             .runs
             .get(&run_id)
             .ok_or_else(|| ApiError::not_found(format!("Fleet run '{run_id}' not found")))?;
+        let manager = open_fleet_manager(&state)?;
         fleet_run_detail_json(&manager, run, &ledger_state)
     })
     .await
@@ -6203,6 +6399,7 @@ async fn post_mission_mail(
     Path(run_id): Path<String>,
     Json(request): Json<AgentMailSendRequest>,
 ) -> Result<(StatusCode, Json<AgentMailSendResponse>), ApiError> {
+    require_fleet_trust(&state).await?;
     request
         .validate()
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
@@ -6309,10 +6506,7 @@ fn fleet_worker_receipt<'a>(
     ledger: &'a FleetLedgerState,
     task: &codewhale_protocol::fleet::FleetTaskSpec,
 ) -> Option<&'a codewhale_protocol::fleet::FleetReceipt> {
-    ledger
-        .receipts
-        .get(&format!("{}:{}", run.id.0, task.id))
-        .filter(|receipt| receipt.run_id == run.id && receipt.task_id == task.id)
+    ledger.task_result(&run.id, &task.id)
 }
 
 fn fleet_worker_session<'a>(
@@ -6378,7 +6572,12 @@ fn fleet_run_membership(
     let workers = run.task_specs.iter().map(|task| {
         let key = format!("{}:{}", run.id.0, task.id);
         let receipt = fleet_worker_receipt(run, ledger, task);
-        let worker_id = ledger.tasks.get(&key).filter(|state| state.entry.run_id == run.id)
+        let task_state = ledger
+            .tasks
+            .get(&key)
+            .filter(|state| state.entry.run_id == run.id);
+        let attempt = task_state.map(|state| state.entry.attempts).unwrap_or(0);
+        let worker_id = task_state
             .and_then(|state| state.leased_to.as_deref())
             .or_else(|| receipt.map(|receipt| receipt.worker_id.as_str()));
         let state_workspace_canon = state.workspace.canonicalize().ok();
@@ -6415,8 +6614,25 @@ fn fleet_run_membership(
                 None => (None, None),
             }
         };
+        let live_thread = native_thread.is_some();
+        let view = worker_id
+            .map(|id| codewhale_engine::fleet::manager::present_worker(ledger, id));
+        let scope = task
+            .workspace
+            .as_ref()
+            .map(|workspace| workspace.writable_paths.iter().take(8).map(|path| path.to_string_lossy().into_owned()).collect::<Vec<_>>())
+            .unwrap_or_default();
+        let title = if scope.is_empty() { task.name.clone() } else { format!("{} · {}", task.name, scope.join(", ")) };
+        let lifecycle = match task_state.map(|state| state.status) {
+            Some(FleetTaskLedgerStatus::Leased) => view.as_ref().map_or("starting", |view| view.lifecycle),
+            Some(FleetTaskLedgerStatus::Completed) => "finished",
+            Some(FleetTaskLedgerStatus::Failed) => "failed",
+            Some(FleetTaskLedgerStatus::Cancelled) => "interrupted",
+            Some(FleetTaskLedgerStatus::Enqueued) | None => "waiting",
+        };
+        let display_name = view.as_ref().map(|view| view.display_name.clone());
         let availability = if thread_id.is_some() { "thread" } else if saved_session_id.is_some() { "saved_session" } else { "unavailable" };
-        json!({"task_id": task.id, "name": task.name, "worker_id": worker_id, "thread_id": thread_id, "saved_session_id": saved_session_id, "availability": availability})
+        json!({"task_id": task.id, "name": task.name, "worker_id": worker_id, "thread_id": thread_id, "saved_session_id": saved_session_id, "availability": availability, "attempt": attempt, "live_thread": live_thread, "title": title, "file_scope": scope, "display_name": display_name, "lifecycle": lifecycle})
     }).collect::<Vec<_>>();
     json!({"run_id": run.id.0, "coordinator": coordinator, "workers": workers})
 }
@@ -6426,21 +6642,25 @@ async fn list_fleet_run_workers(
     Path(run_id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let response = tokio::task::spawn_blocking(move || {
-        let manager = open_fleet_manager(&state)?;
-        let ledger_state = manager
-            .rebuild_state()
-            .map_err(|err| ApiError::internal(format!("Failed to rebuild Fleet state: {err}")))?;
+        let ledger_state = inspect_fleet_state(&state)?;
         let run = ledger_state
             .runs
             .get(&run_id)
             .ok_or_else(|| ApiError::not_found(format!("Fleet run '{run_id}' not found")))?;
+        let manager = open_fleet_manager(&state)?;
         let workers = run
             .worker_specs
             .iter()
             .map(|worker| {
                 manager
                     .inspect_worker(&worker.id)
-                    .map(|inspection| fleet_worker_json(&inspection, Some(&ledger_state)))
+                    .map(|inspection| {
+                        let mut value = fleet_worker_json(&inspection, Some(&ledger_state));
+                        if value["run_id"].is_null() {
+                            value["run_id"] = json!(run_id);
+                        }
+                        value
+                    })
                     .map_err(|err| {
                         ApiError::internal(format!(
                             "Failed to inspect Fleet worker {}: {err}",
@@ -6464,6 +6684,16 @@ async fn get_fleet_worker(
     Path(worker_id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let response = tokio::task::spawn_blocking(move || {
+        if !codewhale_engine::fleet::ledger::fleet_ledger_path(&state.workspace)
+            .try_exists()
+            .map_err(|error| {
+                ApiError::internal(format!("Failed to inspect Fleet ledger: {error}"))
+            })?
+        {
+            return Err(ApiError::not_found(format!(
+                "Fleet worker '{worker_id}' not found"
+            )));
+        }
         let manager = open_fleet_manager(&state)?;
         let inspection = manager.inspect_worker(&worker_id).map_err(|err| {
             ApiError::not_found(format!("Fleet worker '{worker_id}' not found: {err}"))
@@ -6476,17 +6706,27 @@ async fn get_fleet_worker(
     Ok(Json(response))
 }
 
+fn fleet_interrupt_error(action: &str, worker_id: &str, err: anyhow::Error) -> ApiError {
+    use codewhale_engine::fleet::manager::FleetControlError;
+
+    let message = format!("Failed to {action} Fleet worker '{worker_id}': {err}");
+    match err.downcast_ref::<FleetControlError>() {
+        Some(FleetControlError::NoActiveTask { .. } | FleetControlError::LeaseChanged { .. }) => {
+            ApiError::conflict(message)
+        }
+        _ => ApiError::bad_request(message),
+    }
+}
+
 async fn interrupt_fleet_worker(
     State(state): State<RuntimeApiState>,
     Path(worker_id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let response = tokio::task::spawn_blocking(move || {
         let manager = open_fleet_manager(&state)?;
-        let inspection = manager.interrupt_worker(&worker_id).map_err(|err| {
-            ApiError::bad_request(format!(
-                "Failed to interrupt Fleet worker '{worker_id}': {err}"
-            ))
-        })?;
+        let inspection = manager
+            .interrupt_worker(&worker_id)
+            .map_err(|err| fleet_interrupt_error("interrupt", &worker_id, err))?;
         let ledger_state = manager.rebuild_state().ok();
         Ok::<_, ApiError>(json!({
             "action": "interrupt",
@@ -6506,9 +6746,9 @@ async fn stop_fleet_worker(
 ) -> Result<Json<Value>, ApiError> {
     let response = tokio::task::spawn_blocking(move || {
         let manager = open_fleet_manager(&state)?;
-        let inspection = manager.interrupt_worker(&worker_id).map_err(|err| {
-            ApiError::bad_request(format!("Failed to stop Fleet worker '{worker_id}': {err}"))
-        })?;
+        let inspection = manager
+            .interrupt_worker(&worker_id)
+            .map_err(|err| fleet_interrupt_error("stop", &worker_id, err))?;
         let ledger_state = manager.rebuild_state().ok();
         Ok::<_, ApiError>(json!({
             "action": "stop",
@@ -6590,6 +6830,7 @@ async fn revive_fleet_worker(
     Path(worker_id): Path<String>,
     body: Option<Json<ReviveFleetWorkerRequest>>,
 ) -> Result<Json<Value>, ApiError> {
+    require_fleet_trust(&state).await?;
     let prompt = body
         .and_then(|Json(req)| req.prompt)
         .map(|prompt| prompt.trim().to_string())
@@ -6605,49 +6846,89 @@ async fn revive_fleet_worker(
     )
     .await?;
     let thread_id = thread.id;
-    let turn = state
+    state
         .runtime_threads
-        .continue_thread_from_checkpoint(
-            &thread_id,
-            codewhale_engine::runtime_threads::manager::StartTurnRequest {
-                prompt,
-                ..Default::default()
-            },
-        )
+        .ensure_checkpoint_continuable(&thread_id)
+        .await
+        .map_err(map_fleet_revive_err)?;
+    tokio::spawn(async move {
+        let revive_state = state.clone();
+        let revive_worker_id = worker_id.clone();
+        let (manager, lease) = codewhale_runtime::runtime_control::owner_work(move || {
+            let manager =
+                open_fleet_manager(&revive_state).map_err(|err| anyhow::anyhow!(err.message))?;
+            let lease = manager.begin_native_revive(&revive_worker_id)?;
+            Ok((manager, lease))
+        })
+        .await
+        .map_err(|err| ApiError::conflict(err.to_string()).with_code("worker_unprovable"))?;
+        let started = state
+            .runtime_threads
+            .continue_thread_from_checkpoint(
+                &thread_id,
+                codewhale_engine::runtime_threads::manager::StartTurnRequest {
+                    prompt,
+                    ..Default::default()
+                },
+            )
+            .await;
+        let turn = match started {
+            Ok(turn) => turn,
+            Err(err) => {
+                if !state
+                    .runtime_threads
+                    .fleet_attempt_has_active_turn(&thread_id, &lease.task_id, lease.attempt)
+                    .await
+                    && let Err(error) = codewhale_runtime::runtime_control::owner_work(move || {
+                        manager.withdraw_native_revive(&lease)
+                    })
+                    .await
+                {
+                    tracing::error!(
+                        %worker_id,
+                        %error,
+                        "Fleet revive did not start and its earlier result could not be restored"
+                    );
+                }
+                return Err(map_fleet_revive_err(err));
+            }
+        };
+        let (inspection, ledger_state) = codewhale_runtime::runtime_control::owner_work(move || {
+            let inspection = manager.confirm_native_revive(&lease)?;
+            let ledger_state = manager.rebuild_state().ok();
+            Ok((inspection, ledger_state))
+        })
         .await
         .map_err(|err| {
-            if err.is::<codewhale_engine::runtime_threads::manager::CheckpointThreadRetiredError>()
-            {
-                ApiError::conflict(err.to_string()).with_code("worker_retired")
-            } else if err
-                .is::<codewhale_engine::runtime_threads::manager::CheckpointWorkerUnprovableError>()
-            {
-                ApiError::conflict(err.to_string()).with_code("worker_unprovable")
-            } else {
-                map_thread_err(err)
-            }
+            ApiError::internal(format!(
+                "Fleet worker '{worker_id}' started a turn, but its status could not be saved: {err}"
+            ))
         })?;
-    let revive_state = state.clone();
-    let revive_worker_id = worker_id.clone();
-    let (inspection, ledger_state) = codewhale_runtime::runtime_control::owner_work(move || {
-        let manager =
-            open_fleet_manager(&revive_state).map_err(|err| anyhow::anyhow!(err.message))?;
-        let inspection = manager.revive_native_worker(&revive_worker_id)?;
-        let ledger_state = manager.rebuild_state().ok();
-        Ok::<_, anyhow::Error>((inspection, ledger_state))
+        let worker = fleet_worker_json(&inspection, ledger_state.as_ref());
+        Ok::<_, ApiError>(Json(json!({
+            "action": "revive",
+            "worker_id": worker_id,
+            "thread_id": thread_id,
+            "runtime_thread_id": thread_id,
+            "input_source": turn.input_source,
+            "turn": turn,
+            "worker": worker,
+        })))
     })
     .await
-    .map_err(|err| ApiError::conflict(err.to_string()).with_code("worker_unprovable"))?;
-    let worker = fleet_worker_json(&inspection, ledger_state.as_ref());
-    Ok(Json(json!({
-        "action": "revive",
-        "worker_id": worker_id,
-        "thread_id": thread_id,
-        "runtime_thread_id": thread_id,
-        "input_source": turn.input_source,
-        "turn": turn,
-        "worker": worker,
-    })))
+    .map_err(|error| ApiError::internal(format!("Fleet worker revive task failed: {error}")))?
+}
+
+fn map_fleet_revive_err(err: anyhow::Error) -> ApiError {
+    if err.is::<codewhale_engine::runtime_threads::manager::CheckpointThreadRetiredError>() {
+        ApiError::conflict(err.to_string()).with_code("worker_retired")
+    } else if err
+        .is::<codewhale_engine::runtime_threads::manager::CheckpointWorkerUnprovableError>()
+    {
+        ApiError::conflict(err.to_string()).with_code("worker_unprovable")
+    } else {
+        map_thread_err(err)
+    }
 }
 
 async fn patch_fleet_worker(
@@ -6655,6 +6936,7 @@ async fn patch_fleet_worker(
     Path(worker_id): Path<String>,
     Json(req): Json<UpdateFleetWorkerRequest>,
 ) -> Result<Json<Value>, ApiError> {
+    require_fleet_trust(&state).await?;
     if req.model.is_none()
         && req.model_provider.is_none()
         && req.model_provider_id.is_none()
@@ -6707,6 +6989,7 @@ async fn restart_fleet_worker(
     State(state): State<RuntimeApiState>,
     Path(worker_id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
+    require_fleet_trust(&state).await?;
     let open_state = state.clone();
     let manager = tokio::task::spawn_blocking(move || open_fleet_manager(&open_state))
         .await
@@ -6722,9 +7005,12 @@ async fn restart_fleet_worker(
     })
     .await
     .map_err(|err| {
-        ApiError::bad_request(format!(
-            "Failed to restart Fleet worker '{worker_id}': {err}"
-        ))
+        let message = format!("Failed to restart Fleet worker '{worker_id}': {err}");
+        if err.is::<codewhale_engine::fleet::manager::FleetRestartConflict>() {
+            ApiError::conflict(message)
+        } else {
+            ApiError::bad_request(message)
+        }
     })?;
     let worker = fleet_worker_json(&report.inspection, ledger_state.as_ref());
     let run_id = report.run_id.clone();
@@ -6795,20 +7081,17 @@ async fn list_fleet_run_receipts(
     Path(run_id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let response = tokio::task::spawn_blocking(move || {
-        let manager = open_fleet_manager(&state)?;
-        let ledger_state = manager
-            .rebuild_state()
-            .map_err(|err| ApiError::internal(format!("Failed to rebuild Fleet state: {err}")))?;
-        if !ledger_state.runs.contains_key(&run_id) {
+        let ledger_state = inspect_fleet_state(&state)?;
+        let Some(run) = ledger_state.runs.get(&run_id) else {
             return Err(ApiError::not_found(format!(
                 "Fleet run '{run_id}' not found"
             )));
-        }
+        };
         let run_id_parsed = FleetRunId::from(run_id.clone());
-        let receipts: Vec<Value> = ledger_state
-            .receipts
-            .values()
-            .filter(|r| r.run_id == run_id_parsed)
+        let receipts: Vec<Value> = run
+            .task_specs
+            .iter()
+            .filter_map(|task| ledger_state.task_result(&run_id_parsed, &task.id))
             .map(fleet_receipt_json)
             .collect();
         Ok::<_, ApiError>(json!({
@@ -6826,16 +7109,15 @@ async fn get_fleet_run_receipt(
     Path((run_id, task_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, ApiError> {
     let receipt = tokio::task::spawn_blocking(move || {
-        let manager = open_fleet_manager(&state)?;
-        let ledger_state = manager
-            .rebuild_state()
-            .map_err(|err| ApiError::internal(format!("Failed to rebuild Fleet state: {err}")))?;
-        let key = format!("{run_id}:{task_id}");
-        let receipt = ledger_state.receipts.get(&key).ok_or_else(|| {
-            ApiError::not_found(format!(
-                "no receipt found for run '{run_id}' task '{task_id}'"
-            ))
-        })?;
+        let ledger_state = inspect_fleet_state(&state)?;
+        let run_id_parsed = FleetRunId::from(run_id.clone());
+        let receipt = ledger_state
+            .task_result(&run_id_parsed, &task_id)
+            .ok_or_else(|| {
+                ApiError::not_found(format!(
+                    "no receipt found for run '{run_id}' task '{task_id}'"
+                ))
+            })?;
         Ok::<_, ApiError>(fleet_receipt_json(receipt))
     })
     .await
@@ -6848,16 +7130,15 @@ async fn inspect_fleet_run_receipt_evidence(
     Path((run_id, task_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, ApiError> {
     let response = tokio::task::spawn_blocking(move || {
-        let manager = open_fleet_manager(&state)?;
-        let ledger_state = manager
-            .rebuild_state()
-            .map_err(|err| ApiError::internal(format!("Failed to rebuild Fleet state: {err}")))?;
-        let key = format!("{run_id}:{task_id}");
-        let receipt = ledger_state.receipts.get(&key).ok_or_else(|| {
-            ApiError::not_found(format!(
-                "no receipt found for run '{run_id}' task '{task_id}'"
-            ))
-        })?;
+        let ledger_state = inspect_fleet_state(&state)?;
+        let run_id_parsed = FleetRunId::from(run_id.clone());
+        let receipt = ledger_state
+            .task_result(&run_id_parsed, &task_id)
+            .ok_or_else(|| {
+                ApiError::not_found(format!(
+                    "no receipt found for run '{run_id}' task '{task_id}'"
+                ))
+            })?;
         // Locate the most recent Receipt-kind artifact.
         let receipt_artifact = receipt
             .artifacts
@@ -6959,12 +7240,39 @@ fn fleet_run_summary_json(
         .map(|task| {
             json!({
                 "task_id": task.entry.task_id.clone(),
+                "name": run
+                    .task_specs
+                    .iter()
+                    .find(|spec| spec.id == task.entry.task_id)
+                    .map(|spec| spec.name.clone()),
                 "status": fleet_task_status_label(task.status),
                 "leased_to": task.leased_to.clone(),
                 "attempts": task.entry.attempts,
             })
         })
         .collect::<Vec<_>>();
+    let mut agents = std::collections::BTreeMap::new();
+    for worker_id in run
+        .worker_specs
+        .iter()
+        .map(|worker| worker.id.as_str())
+        .chain(
+            ledger_state
+                .tasks
+                .values()
+                .filter(|task| task.entry.run_id == run.id)
+                .filter_map(|task| task.leased_to.as_deref()),
+        )
+    {
+        agents.entry(worker_id).or_insert_with(|| {
+            codewhale_engine::fleet::manager::present_worker(ledger_state, worker_id)
+        });
+    }
+    let active_agents = agents.values().filter(|agent| agent.is_active()).count();
+    let available_agents = agents
+        .values()
+        .filter(|agent| agent.lifecycle == "waiting" && agent.status == FleetWorkerStatus::Online)
+        .count();
     Ok(json!({
         "id": run.id.0.clone(),
         "name": run.name.clone(),
@@ -6979,6 +7287,11 @@ fn fleet_run_summary_json(
         "coordinator_thread_id": run.coordinator_thread_id.as_deref(),
         "task_count": run.task_specs.len(),
         "worker_count": run.worker_specs.len(),
+        "agent_counts": {
+            "total": agents.len(),
+            "active": active_agents,
+            "available": available_agents,
+        },
         "tasks": task_statuses,
         "labels": run.labels.clone(),
         "created_at": run.created_at.clone(),
@@ -7011,6 +7324,11 @@ fn fleet_status_json(status: &FleetStatusSnapshot) -> Value {
         "queued": status.queued,
         "running": status.running,
         "completed": status.completed,
+        "checks": {
+            "passed": status.checks.passed,
+            "failed": status.checks.failed,
+            "unchecked": status.checks.unchecked,
+        },
         "partial": status.partial,
         "failed": status.failed,
         "restarted": status.restarted,
@@ -7081,6 +7399,12 @@ fn fleet_worker_json(
         "run_id": inspection.current_run_id.as_ref().map(|run_id| run_id.0.clone()),
         "task_id": inspection.current_task_id.clone(),
         "objective": inspection.objective.clone(),
+        "objective_kind": "brief",
+        "display_name": inspection.presentation.display_name.clone(),
+        "assignment_name": inspection.presentation.assignment_name.clone(),
+        "file_scope": inspection.presentation.file_scope.clone(),
+        "title": inspection.presentation.title.clone(),
+        "lifecycle": inspection.presentation.lifecycle,
         "role": inspection.role.clone(),
         "host": inspection.host.clone(),
         "external_agent": external_agent,
@@ -7160,6 +7484,7 @@ fn fleet_receipt_json(receipt: &codewhale_protocol::fleet::FleetReceipt) -> Valu
         "worker_id": receipt.worker_id.clone(),
         "attempt": receipt.attempt,
         "terminal_seq": receipt.terminal_seq,
+        "outcome": receipt.outcome.as_ref(),
         "completed_at": receipt.completed_at.clone(),
         "result": result_label,
         "failure_kind": failure_kind_label,
@@ -9352,7 +9677,9 @@ fn load_mcp_management_pool(state: &RuntimeApiState) -> Result<(McpPool, Value)>
         &path,
         &state.workspace,
         plugins,
-        state.runtime_threads.mcp_auth_context(),
+        state
+            .runtime_threads
+            .workspace_mcp_auth_context(&state.workspace),
     )?;
     let config = state.config.read();
     pool = pool.with_backend(config.mcp_backend()).with_oauth_callback(
@@ -9403,28 +9730,25 @@ async fn list_mcp_servers(
         .await
         .map_err(|_| ApiError::conflict("selected workspace identity changed"))?;
     let mut servers = Vec::new();
-    for (name, server_cfg) in config.servers {
-        let origin = origins.get(&name).copied().unwrap_or("unknown");
+    for (name, server_cfg) in &config.servers {
+        let pool = pool
+            .as_ref()
+            .filter(|pool| pool.server_matches_snapshot(&config, name));
+        let origin = origins.get(name).copied().unwrap_or("unknown");
         servers.push(McpServerEntry {
             name: name.clone(),
             origin,
             writable: origin == "global",
-            auth_required: pool
-                .as_ref()
-                .is_some_and(|pool| pool.server_needs_auth(&name)),
+            auth_required: pool.is_some_and(|pool| pool.server_needs_auth(name)),
             enabled: server_cfg.is_enabled(),
             required: server_cfg.required,
             command: server_cfg.command.clone(),
             url: server_cfg.url.clone(),
-            connected: pool
-                .as_ref()
-                .is_some_and(|pool| pool.connected_servers().contains(&name.as_str())),
+            connected: pool.is_some_and(|pool| pool.connected_servers().contains(&name.as_str())),
             has_connection_backoff: pool
-                .as_ref()
-                .and_then(|pool| pool.has_connection_backoff(&name, config.timeouts, &server_cfg)),
+                .and_then(|pool| pool.has_connection_backoff(name, config.timeouts, server_cfg)),
             last_error: pool
-                .as_ref()
-                .and_then(|pool| pool.last_connect_error(&name, config.timeouts, &server_cfg))
+                .and_then(|pool| pool.last_connect_error(name, config.timeouts, server_cfg))
                 .map(|error| truncate_text(error, 2048)),
             enabled_tools: server_cfg.enabled_tools.clone(),
             disabled_tools: server_cfg.disabled_tools.clone(),
@@ -9461,112 +9785,6 @@ async fn list_mcp_servers(
     Ok(Json(McpServersResponse { servers, revision }))
 }
 
-async fn list_mcp_tools(
-    State(state): State<RuntimeApiState>,
-    Query(query): Query<McpToolsQuery>,
-) -> Result<Json<McpToolsResponse>, ApiError> {
-    // An explicit connection request must not inherit the tool dispatcher's
-    // best-effort reload behavior: unreadable/revoked sources fail closed.
-    let fresh_config = if query.connect {
-        Some(mcp_management_config(&state)?.0)
-    } else {
-        None
-    };
-    let Some(pool_handle) = mcp_pool_handle(&state, query.connect).await? else {
-        return Ok(Json(McpToolsResponse {
-            tools: Vec::new(),
-            connections: Vec::new(),
-        }));
-    };
-    let mut pool = pool_handle.lock().await;
-    state
-        .workspace_scope
-        .validate()
-        .await
-        .map_err(|_| ApiError::conflict("selected workspace identity changed"))?;
-    if fresh_config
-        .as_ref()
-        .is_some_and(|config| !pool.config_matches(config))
-    {
-        let error =
-            anyhow::anyhow!("MCP configuration changed; reload it before connecting this server");
-        let names = query
-            .server
-            .clone()
-            .map(|name| vec![name])
-            .unwrap_or_else(|| pool.server_names());
-        return Ok(Json(McpToolsResponse {
-            tools: Vec::new(),
-            connections: names
-                .iter()
-                .map(|name| mcp_connection_outcome(&pool, name, Some(&error)))
-                .collect(),
-        }));
-    }
-    let errors = if query.connect {
-        if let Some(server) = query.server.as_deref() {
-            match pool.get_or_connect(server).await {
-                Ok(_) => Vec::new(),
-                Err(error) => vec![(server.to_owned(), error)],
-            }
-        } else {
-            pool.connect_all().await
-        }
-    } else {
-        Vec::new()
-    };
-    let mut names = query
-        .server
-        .clone()
-        .map(|name| vec![name])
-        .unwrap_or_else(|| pool.server_names());
-    for (server, _) in &errors {
-        if !names.contains(server) {
-            names.push(server.clone());
-        }
-    }
-    names.sort();
-    let connections = names
-        .iter()
-        .map(|name| {
-            mcp_connection_outcome(
-                &pool,
-                name,
-                errors
-                    .iter()
-                    .find(|(server, _)| server == name)
-                    .map(|(_, error)| error),
-            )
-        })
-        .collect();
-
-    let mut tools = Vec::new();
-    for (prefixed_name, tool) in pool.all_tools() {
-        let Ok((server, name)) = pool.parse_prefixed_name(&prefixed_name) else {
-            continue;
-        };
-
-        if let Some(filter) = query.server.as_deref()
-            && server != filter
-        {
-            continue;
-        }
-
-        tools.push(McpToolEntry {
-            server: server.to_string(),
-            name: name.to_string(),
-            prefixed_name,
-            description: tool.description.clone(),
-            input_schema: tool.input_schema.clone(),
-            ui: tool.ui_meta(),
-        });
-    }
-
-    tools.sort_by(|a, b| a.server.cmp(&b.server).then_with(|| a.name.cmp(&b.name)));
-
-    Ok(Json(McpToolsResponse { tools, connections }))
-}
-
 /// `GET /v1/apps/mcp/servers/{name}` — fetch a single server's redacted config.
 async fn get_mcp_server(
     State(state): State<RuntimeApiState>,
@@ -9594,6 +9812,7 @@ async fn get_mcp_server(
         .validate()
         .await
         .map_err(|_| ApiError::conflict("selected workspace identity changed"))?;
+    let pool = pool.filter(|pool| pool.server_matches_snapshot(&config, &name));
     let connected = pool
         .as_ref()
         .is_some_and(|pool| pool.connected_servers().contains(&name.as_str()));
@@ -9607,6 +9826,9 @@ async fn get_mcp_server(
             "unknown"
         });
     detail.writable = detail.origin == "global";
+    if runtime_cfg.is_none() {
+        desktop_connectors::describe(&state, &mut detail, server_cfg);
+    }
     detail.auth_required = pool
         .as_ref()
         .is_some_and(|pool| pool.server_needs_auth(&name));
@@ -9741,6 +9963,7 @@ async fn create_mcp_server(
                     code: None,
                 });
             }
+            state.runtime_threads.clear_global_mcp_bearers(&target_name);
             config.servers.insert(target_name, new_cfg.clone());
             Ok(new_cfg)
         })
@@ -9768,6 +9991,15 @@ async fn update_mcp_server(
             .map_err(|e| ApiError::bad_request(e.to_string()))?;
     }
 
+    let invalidate_bearer = req.bearer_token_env_var.is_some()
+        || req.url.is_some()
+        || req.command.is_some()
+        || req.transport.is_some()
+        || req.env.is_some()
+        || req.env_headers.is_some()
+        || req.scopes.is_some()
+        || req.oauth_resource.is_some()
+        || req.enabled == Some(false);
     let target_name = name.clone();
     let (updated_cfg, revision) = mutate_mcp_management(state.clone(), headers, move |state, cfg| {
         let name = target_name;
@@ -9802,10 +10034,11 @@ async fn update_mcp_server(
                 "Either 'command' or 'url' must remain configured for an MCP server",
             ));
         }
+        if invalidate_bearer {
+            state.runtime_threads.clear_global_mcp_bearers(&name);
+        }
         Ok(existing.clone())
     }).await?;
-
-    // Invalidate the in-memory pool.
 
     Ok(Json(McpServerDetail::from_config(
         &name,
@@ -9827,11 +10060,10 @@ async fn delete_mcp_server(
         cfg.servers
             .remove(&target_name)
             .ok_or_else(|| ApiError::not_found("MCP server not found"))?;
+        state.runtime_threads.clear_global_mcp_bearers(&target_name);
         Ok(())
     })
     .await?;
-
-    // Invalidate the in-memory pool.
 
     Ok(Json(McpServerActionReceipt {
         revision: Some(revision),
@@ -9887,11 +10119,10 @@ async fn disable_mcp_server(
             .ok_or_else(|| ApiError::not_found("MCP server not found"))?;
         server.enabled = false;
         server.disabled = true;
+        state.runtime_threads.clear_global_mcp_bearers(&target_name);
         Ok(())
     })
     .await?;
-
-    // Invalidate the in-memory pool so the disabled server is excluded next time.
 
     Ok(Json(McpServerActionReceipt {
         revision: Some(revision),
@@ -9907,8 +10138,18 @@ async fn disable_mcp_server(
 async fn reconnect_mcp_server(
     State(state): State<RuntimeApiState>,
     Path(name): Path<String>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<McpServerActionReceipt>, ApiError> {
-    let (config, _) = mcp_management_config(&state)?;
+    let handle = mcp_pool_handle(&state, true)
+        .await?
+        .ok_or_else(|| ApiError::internal("MCP pool unavailable"))?;
+    let mut pool = handle.lock().await;
+    let config = if headers.contains_key(header::IF_MATCH) {
+        mcp_tools::checked_global_config(&state, &mut pool, &headers, &name).await?
+    } else {
+        let ((config, _), _) = mcp_management_snapshot(state.clone()).await?;
+        config
+    };
     let runtime_cfg = state
         .workspace_scope
         .dynamic_servers
@@ -9920,10 +10161,6 @@ async fn reconnect_mcp_server(
         .get(&name)
         .or(runtime_cfg.as_ref())
         .ok_or_else(|| ApiError::not_found(format!("MCP server '{name}' not found")))?;
-    let handle = mcp_pool_handle(&state, true)
-        .await?
-        .ok_or_else(|| ApiError::internal("MCP pool unavailable"))?;
-    let mut pool = handle.lock().await;
     state
         .workspace_scope
         .validate()
@@ -11061,7 +11298,7 @@ async fn check_operate_auto_merge(
     let pr = req.pr.clone();
     let agent = req.agent.clone();
     let checker_for_task = checker.clone();
-    // The checker shells out synchronously (`python3 …; .status()`); run it on
+    // The checker shells out synchronously; run it on
     // the blocking pool so a slow `gh`/network wait cannot pin a Tokio worker.
     let decision = tokio::task::spawn_blocking(move || {
         codewhale_engine::operate::evaluate_auto_merge(
@@ -11217,6 +11454,42 @@ async fn update_thread(
     {
         mobile.revoke_remote_session(&id);
     }
+    Ok(Json(thread))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThreadPullRequestBody {
+    url: String,
+    #[serde(default)]
+    repository: Option<String>,
+    #[serde(default)]
+    number: Option<u64>,
+    #[serde(default)]
+    state: Option<codewhale_engine::runtime_threads::ThreadPullRequestState>,
+    #[serde(default)]
+    head_sha: Option<String>,
+}
+
+async fn put_thread_pull_request(
+    State(state): State<RuntimeApiState>,
+    Path(id): Path<String>,
+    Json(body): Json<ThreadPullRequestBody>,
+) -> Result<Json<ThreadRecord>, ApiError> {
+    let pull_request = codewhale_engine::runtime_threads::ThreadPullRequestRef::from_github_url(
+        &body.url,
+        body.repository.as_deref(),
+        body.number,
+        body.state
+            .unwrap_or(codewhale_engine::runtime_threads::ThreadPullRequestState::Open),
+        body.head_sha.as_deref(),
+    )
+    .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let thread = state
+        .runtime_threads
+        .set_thread_pull_request(&id, pull_request)
+        .await
+        .map_err(map_thread_err)?;
     Ok(Json(thread))
 }
 
@@ -13708,7 +13981,7 @@ async fn stream_turn(
         let identity = config
             .active_provider_identity()
             .map_err(ApiError::bad_request)?;
-        if model.eq_ignore_ascii_case("auto")
+        if (!config.literal_auto_for(&identity) && model.eq_ignore_ascii_case("auto"))
             || provider_model_output_token_limit_for_api(&config, &identity, &model)
                 != codewhale_config::route::CapabilityState::Supported
         {
@@ -16014,6 +16287,8 @@ struct SetConfigRequest {
     value: Option<String>,
     #[serde(default, deserialize_with = "present_config_value")]
     if_unset: Option<String>,
+    #[serde(default, deserialize_with = "present_config_value")]
+    reset_if_value: Option<String>,
     #[serde(default)]
     persist: bool,
 }
@@ -16287,6 +16562,38 @@ async fn set_config(
 
     let key = req.key.to_lowercase();
     let persist = req.persist;
+    if let Some(expected) = req.reset_if_value {
+        if key != "default_mode" || !persist || req.value.is_some() || req.if_unset.is_some() {
+            return Err(ApiError::bad_request(
+                "reset_if_value requires default_mode and persist: true without value or if_unset",
+            ));
+        }
+        if !matches!(expected.as_str(), "agent" | "plan") {
+            return Err(ApiError::bad_request("Invalid expected default mode"));
+        }
+        let _change = state.provider_switches.lock().await;
+        #[cfg(any(test, feature = "test-support"))]
+        let env_ticket = codewhale_engine::test_support::env_scope_ticket();
+        let value = tokio::task::spawn_blocking(move || {
+            #[cfg(any(test, feature = "test-support"))]
+            let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
+            use codewhale_runtime::settings::Settings;
+            Settings::remove_observed_default_mode(&expected)
+                .map(|_| Settings::default().default_mode)
+                .map_err(|_| {
+                    ApiError::conflict("Default mode reset could not be applied. Refresh Settings.")
+                })
+        })
+        .await
+        .map_err(|_| ApiError::internal("Default mode reset task failed"))??;
+        return Ok(Json(SetConfigResponse {
+            key,
+            value,
+            message: "Default mode override removed for new sessions.".to_string(),
+            persisted: true,
+            requires_reload: false,
+        }));
+    }
     let mut value = match (req.value, req.if_unset) {
         (Some(value), None) => value,
         (None, Some(candidate)) if persist => return adopt_whale_setting(key, candidate).await,
@@ -16731,6 +17038,12 @@ struct SettingsSchemaRow {
     /// inherited default. Absent where no store can prove either way.
     #[serde(skip_serializing_if = "Option::is_none")]
     persisted: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    can_reset: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    applies_to: Option<&'static str>,
     /// Whether a generic client may offer a write control. Action,
     /// diagnostic and session rows are never editable through this surface;
     /// conditional rows (managed policy wins) report false.
@@ -16850,7 +17163,11 @@ async fn get_settings_schema(
     use codewhale_localization::{MessageId, resolve_locale, tr, tr_key};
 
     let config = state.config.read().clone();
-    let settings = codewhale_runtime::settings::Settings::load_persisted().unwrap_or_default();
+    let settings = codewhale_runtime::settings::Settings::load_persisted();
+    let mode_store_available = settings
+        .as_ref()
+        .is_ok_and(|settings| settings.load_error.is_none());
+    let settings = settings.unwrap_or_default();
     let locale = resolve_locale(
         query
             .locale
@@ -17092,7 +17409,10 @@ async fn get_settings_schema(
                     permission_control,
                     codewhale_runtime::config::ApprovalPolicyControl::Unset
                 );
-            let editable = !endpoint_receipt
+            let default_mode = def.key == "default_mode";
+            let default_mode_owner = default_mode && mode_store_available;
+            let editable = (!default_mode || default_mode_owner)
+                && !endpoint_receipt
                 && !session_locked
                 && matches!(ui.row, SettingRowKind::Setting | SettingRowKind::Session)
                 && visible(def.key)
@@ -17123,7 +17443,15 @@ async fn get_settings_schema(
                 default: def.default,
                 row,
                 value,
-                persisted,
+                persisted: if default_mode && !default_mode_owner {
+                    None
+                } else {
+                    persisted
+                },
+                can_reset: (default_mode_owner && !settings.legacy_yolo_default_detected())
+                    .then_some(true),
+                scope: default_mode_owner.then_some("engine_settings"),
+                applies_to: default_mode_owner.then_some("new_sessions"),
                 editable,
                 visible: visible(def.key),
                 options,

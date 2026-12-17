@@ -64,6 +64,7 @@ work.
 | field | where it lives | after compact |
 | --- | --- | --- |
 | `/anchor` pin | `.codewhale/anchors.md` (legacy `.deepseek/anchors.md`) | restated verbatim on the checkpoint user message |
+| unfinished To-do list | live work graph or session To-do list | a summary checkpoint records a bounded snapshot with the active item first. Later updates supersede that snapshot. |
 | compaction path + coverage | `CompactionCoverage` on the result / `/context` inspector | named as `summary` or `prune-only` plus last-round counts |
 | compaction receipt | stamped `user` checkpoint with a summary block and a separate provenance block, with a TUI receipt in `HistoryCell::System` | a successful summary pass writes one new stamped checkpoint. Failed compaction preserves live history. |
 | billed parent prompt tokens | `TurnContext.latest_parent_input_tokens` / session-carried copy | survive the turn boundary; cleared on history rewrite |

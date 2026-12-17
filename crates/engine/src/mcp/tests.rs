@@ -1,12 +1,11 @@
 use super::headers::{MCP_HTTP_ACCEPT, is_safe_custom_header, with_default_mcp_http_headers};
-use super::http::HttpTransport;
-use super::http_client::McpHttpAuth;
 use super::streamable_http::StreamableHttpTransport;
 use super::wire::{
     find_sse_event_separator, find_sse_event_separator_bytes, is_mcp_stale_session_error,
     parse_sse_message_data,
 };
 use super::*;
+use super::{http::HttpTransport, http_client::McpHttpAuth};
 use codewhale_mcp::config::{default_connect_timeout, default_read_timeout};
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use serde_json::{Value, json};
@@ -3290,6 +3289,7 @@ fn test_server_config() -> McpServerConfig {
 
 fn test_connection(transport: Box<dyn McpTransport>) -> McpConnection {
     McpConnection {
+        workspace_generation: None,
         auth_context: process_mcp_auth_context(),
         name: "mock".to_string(),
         transport,
@@ -12649,12 +12649,57 @@ async fn mcp_apps_ui_meta_visibility_and_app_only_isolation() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn child_mcp_catalog_supplies_object_schema_only_for_missing_inputs() {
+    let declared = json!({
+        "type": "object",
+        "properties": { "path": { "type": "string" } },
+        "required": ["path"]
+    });
+    let mut pool = McpPool::new(McpConfig::default()).with_backend(McpBackend::Rust);
+    let mut connection = test_connection(Box::new(ScriptedValueTransport {
+        sent: Arc::new(Mutex::new(Vec::new())),
+        responses: VecDeque::new(),
+    }));
+    connection.name = "utils".to_string();
+    for tool in [
+        json!({ "name": "absent" }),
+        json!({ "name": "null", "inputSchema": null }),
+        json!({ "name": "declared", "inputSchema": declared }),
+    ] {
+        connection.tools.push(serde_json::from_value(tool).unwrap());
+    }
+    pool.connections.insert("utils".to_string(), connection);
+    let dir = tempfile::tempdir().unwrap();
+    let shared = Arc::new(tokio::sync::Mutex::new(pool));
+    let registry = crate::tools::ToolRegistryBuilder::new()
+        .with_mcp_tools(Arc::clone(&shared))
+        .await
+        .build(crate::tools::spec::ToolContext::new(dir.path()));
+    let catalog = registry.to_api_tools();
+    let schema = |name: &str| {
+        &catalog
+            .iter()
+            .find(|tool| tool.name == name)
+            .unwrap()
+            .input_schema
+    };
+    for name in ["mcp_utils_absent", "mcp_utils_null"] {
+        assert_eq!(schema(name)["type"], "object");
+    }
+    assert_eq!(schema("mcp_utils_declared"), &declared);
+    assert!(
+        shared.lock().await.connections["utils"].tools[0]
+            .input_schema
+            .is_null()
+    );
+}
+
 /// A schema-less MCP tool (`inputSchema` absent from the server manifest)
 /// deserializes to JSON null via `#[serde(default)]` on
 /// `McpTool::input_schema`, and both `schema_sanitize::sanitize` and
-/// `schema_canonicalize::canonicalize_schema` no-op on a null root. The pool
-/// boundary is the one seam every downstream lane shares, so it must hand
-/// every lane an object schema: the Chat Completions Exact lane clones the
+/// `schema_canonicalize::canonicalize_schema` no-op on a null root.
+/// The Chat Completions Exact lane clones the
 /// schema verbatim, and a null would otherwise reach generic
 /// OpenAI-compatible providers as `"parameters": null`.
 #[test]

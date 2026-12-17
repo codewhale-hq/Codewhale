@@ -61,19 +61,18 @@ impl Engine {
             .as_ref()
             .filter(|_| ext_enabled || creator_eligible)
         {
+            let first_sync_wait = attachment.first_sync_wait(EXTENSION_FIRST_SYNC_WAIT);
             if ext_enabled {
                 if attachment.selection_settled()
                     && (!creator_eligible || !is_creator || attachment.creator_ready())
                 {
                     attachment.sync_in_background();
                 } else {
-                    attachment.sync_within(EXTENSION_FIRST_SYNC_WAIT).await;
+                    attachment.sync_within(first_sync_wait).await;
                 }
             } else if creator_eligible {
                 if is_creator && !attachment.creator_ready() {
-                    attachment
-                        .sync_creator_within(EXTENSION_FIRST_SYNC_WAIT)
-                        .await;
+                    attachment.sync_creator_within(first_sync_wait).await;
                 } else {
                     attachment.sync_creator_in_background();
                 }
@@ -131,10 +130,10 @@ impl Engine {
             })
             .map(Arc::from);
         let shell = authority.allow_shell
+            && self.shell_tool_enabled()
             && self.turn_acp_shell_ceiling.unwrap_or(authority.allow_shell)
             && authority.mode != AppMode::Plan
             && self.api_config.allow_shell()
-            && self.config.features.enabled(Feature::ShellTool)
             && (!requested || backend.is_some());
         context = context.with_shell_policy(if shell {
             codewhale_agent_contract::worker_profile::ShellPolicy::Full

@@ -581,6 +581,62 @@ test("archive: a missing second binary stops before the first installation", t =
   f.untouched();
 });
 
+function termuxArchive(t) {
+  const f = fixture(t, "archive");
+  f.env.TERMUX_VERSION = "0.118.3";
+  executable(path.join(f.bin, "ln"), "#!/bin/sh\nexit 1\n");
+  executable(path.join(f.bin, "mv"), `#!/bin/sh
+set -e
+[ "$1" = -nT ] && [ "$2" = -- ] && [ "$#" = 4 ] || exit 91
+if [ "$(basename "$4")" = codew ]; then
+  case "$INSTALL_TEST_COLLISION" in
+    file) printf 'another writer' > "$4" ;;
+    directory) mkdir "$4" ;;
+    symlink) /bin/ln -s "$HOME" "$4" ;;
+  esac
+fi
+if [ -e "$4" ] || [ -L "$4" ]; then exit 0; fi
+exec /bin/mv "$3" "$4"
+`);
+  return f;
+}
+
+test("archive: Termux installs and verifies both commands without hard links", t => {
+  const f = termuxArchive(t);
+  for (let i = 0; i < 2; i++) {
+    const result = f.run();
+    assert.equal(result.status, 0, result.stderr);
+    const digest = crypto.createHash("sha256").update(bytes).digest("hex");
+    const receipt = fs.readFileSync(path.join(f.destination, ".codewhale-install.sha256"), "utf8");
+    assert.equal(receipt, `${digest}  codewhale\n${digest}  codew\n`);
+    for (const name of ["codewhale", "codew"]) {
+      const command = path.join(f.destination, name);
+      assert.equal(fs.readFileSync(command, "utf8"), bytes);
+      fs.accessSync(command, fs.constants.X_OK);
+    }
+  }
+  f.untouched();
+});
+
+for (const collision of ["file", "directory", "symlink"]) {
+  test(`archive: Termux detects a skipped move onto a ${collision} and rolls back`, t => {
+    const f = termuxArchive(t);
+    f.env.INSTALL_TEST_COLLISION = collision;
+    const result = f.run();
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /destination appeared during installation/);
+    assert.deepEqual(fs.readdirSync(f.destination), ["codew"]);
+    const target = path.join(f.destination, "codew");
+    if (collision === "file") assert.equal(fs.readFileSync(target, "utf8"), "another writer");
+    if (collision === "directory") assert.deepEqual(fs.readdirSync(target), []);
+    if (collision === "symlink") {
+      assert.equal(fs.readlinkSync(target), f.home);
+      assert.equal(fs.existsSync(path.join(f.home, "codew")), false);
+    }
+    f.untouched();
+  });
+}
+
 test("website: Termux never downloads a Linux binary", t => {
   const f = fixture(t, "website");
   f.env.TERMUX_VERSION = "fixture";

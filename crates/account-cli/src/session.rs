@@ -3,9 +3,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use codewhale_secrets::account::{AccountDeviceAccess, AccountSessionState, RuntimeAccountInfo};
+use codewhale_secrets::account::{
+    AccountDeviceAccess, AccountEnrollmentReceipt, AccountSession, AccountSessionState,
+    LegacyRunnerProof, RuntimeAccountInfo,
+};
 
 use super::*;
+
+#[path = "model_renewal.rs"]
+mod model_renewal;
 
 pub fn account_api_base(api_base: Option<&str>) -> Result<String> {
     let requested_base = machine::resolve_api_base(
@@ -60,7 +66,7 @@ pub struct AccountModels {
 pub struct AccountClient {
     pub(crate) transport: ReqwestTransport,
     store: AccountSessionStore,
-    profile: String,
+    pub(super) profile: String,
     pub(crate) api_base: String,
 }
 
@@ -104,6 +110,11 @@ impl AccountClient {
 
     pub fn snapshot(&self) -> Result<AccountSessionSnapshot> {
         Ok(self.store.snapshot()?)
+    }
+
+    pub fn interactive_login_required(&self) -> Result<bool> {
+        self.client()
+            .interactive_login_required(device_start::enabled())
     }
 
     pub fn status(&self) -> Result<AccountStatus> {
@@ -177,35 +188,8 @@ impl AccountClient {
     }
 
     pub fn fresh_auth(&self, rejected_token: Option<&str>) -> Result<Option<AccountAuthLease>> {
-        let snapshot = self.snapshot()?;
-        let Some(stored) = snapshot.load()? else {
-            return Ok(None);
-        };
-        if matches!(
-            snapshot.runtime_info_at(Utc::now())?.state,
-            AccountSessionState::Expired | AccountSessionState::Revoked
-        ) {
-            return Ok(None);
-        }
-        let refresh = rejected_token == Some(stored.bundle.access_token.as_str())
-            || !stored
-                .bundle
-                .session
-                .as_ref()
-                .and_then(|session| DateTime::parse_from_rfc3339(&session.expires_at).ok())
-                .is_some_and(|expires| expires.timestamp() > Utc::now().timestamp() + 120);
-        let (bundle, snapshot) = if refresh {
-            let Some(renewed) = self.client().refresh_snapshot(&snapshot)? else {
-                return Ok(None);
-            };
-            renewed
-        } else {
-            (stored.bundle, snapshot)
-        };
-        let current = self.store.with_transaction(|transaction| {
-            Ok::<_, anyhow::Error>(transaction.matches(&snapshot))
-        })?;
-        Ok(current.then_some(AccountAuthLease { bundle, snapshot }))
+        self.client()
+            .fresh_auth_from_snapshot(self.snapshot()?, rejected_token)
     }
 
     pub fn logout(&self) -> Result<bool> {
@@ -335,7 +319,14 @@ impl AccountClient {
                 bail!("Codewhale account model connection cancelled");
             }
             let current = transaction.snapshot();
-            if let Some(access) = current.device_access()? {
+            let cached = current.device_access()?;
+            let enrolled = cached
+                .as_ref()
+                .is_some_and(|access| access.enrollment_id.is_some());
+            if !enrolled && (device_start::enabled() || current.requires_device_enrollment()) {
+                bail!("Sign in again to approve this device before connecting account models.");
+            }
+            if let Some(access) = cached.as_ref() {
                 if access.device_id != device_id {
                     bail!("The Codewhale device connection changed. Reconnect your account.");
                 }
@@ -348,14 +339,30 @@ impl AccountClient {
                         body: None,
                     })?;
                     match checked.status {
-                        200 => return Ok((access, current)),
-                        401 => {}
+                        200 if !cancelled.load(Ordering::Acquire)
+                            && access.expires_at > Utc::now().timestamp() =>
+                        {
+                            return Ok((access.clone(), current));
+                        }
+                        200 | 401 => {}
                         _ => return Err(response_error(&checked)),
                     }
                 }
             }
             if cancelled.load(Ordering::Acquire) {
                 bail!("Codewhale account model connection cancelled");
+            }
+            if enrolled {
+                let access = self.client().scoped_model_access(
+                    &stored.bundle,
+                    &device_id,
+                    cached.as_ref(),
+                )?;
+                if cancelled.load(Ordering::Acquire) {
+                    bail!("Codewhale account model connection cancelled");
+                }
+                transaction.set_device_access(access.clone())?;
+                return Ok((access, transaction.snapshot()));
             }
             let response = self.transport.execute(CloudRequest {
                 method: HttpMethod::Post,
@@ -395,6 +402,8 @@ impl AccountClient {
                 bail!("The Codewhale device connection could not be verified");
             }
             let access = AccountDeviceAccess {
+                enrollment_id: None,
+                enrollment_receipt: None,
                 device_id: device_id.clone(),
                 credential: linked.secret,
                 api_key_id: linked.api_key.id,
@@ -456,6 +465,11 @@ impl AccountClient {
             &device.user_code,
             false,
         )?;
+        let verification_uri = if device.enrollment_version == Some(1) {
+            format!("{verification_uri}?enrollment=1")
+        } else {
+            verification_uri
+        };
         let verification_uri_complete = validate_verification_url(
             &device.verification_uri_complete,
             &self.api_base,
@@ -529,6 +543,352 @@ struct LinkedDeviceContext {
     session_id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedDevice {
+    #[serde(flatten)]
+    linked: LinkedDevice,
+    audience: String,
+    capability: String,
+    enrollment: EnrollmentReceipt,
+    replaced_key_ids: Vec<String>,
+    replaced_enrollment_ids: Vec<String>,
+    replaced_runner_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EnrollmentReceipt {
+    id: String,
+    device_id: String,
+    device_name: String,
+    approved_at: String,
+    last_used_at: String,
+    expires_at: String,
+    revoked_at: Option<String>,
+}
+
+fn lower_hex(id: &str) -> bool {
+    id.bytes()
+        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+fn enrollment_id_valid(id: &str) -> bool {
+    id.len() == 36
+        && id.split('-').map(str::len).eq([8, 4, 4, 4, 12])
+        && id.split('-').all(lower_hex)
+}
+
+#[derive(Clone, Copy)]
+enum DeviceCapability {
+    Models = 1,
+    Connectors = 2,
+}
+
+fn device_proof_valid(secret: &str, key_id: &str, expires: i64, purpose: DeviceCapability) -> bool {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let Some(encoded) = secret.strip_prefix(&format!("cwc_key_{key_id}_Q1dE")) else {
+        return false;
+    };
+    let index = |byte: &u8| ALPHABET.iter().position(|c| c == byte).map(|n| n as u64);
+    let header = encoded
+        .as_bytes()
+        .iter()
+        .take(7)
+        .try_fold(0_u64, |bits, byte| index(byte).map(|n| (bits << 6) | n));
+    encoded.len() == 39
+        && machine::MachineKey::parse(secret).is_ok()
+        && encoded
+            .as_bytes()
+            .last()
+            .and_then(index)
+            .is_some_and(|n| n & 3 == 0)
+        && header.is_some_and(|bits| bits >> 2 == ((purpose as u64) << 32 | expires as u64))
+}
+
+pub(super) fn validate_enrollment_bundle(
+    bundle: &AuthBundle,
+) -> Result<(&CloudUser, &AccountSession, i64, i64)> {
+    let invalid = || anyhow!("The Codewhale device connection could not be verified");
+    let time = |raw: &str| {
+        DateTime::parse_from_rfc3339(raw)
+            .map(|date| date.timestamp())
+            .map_err(|_| invalid())
+    };
+    let account = bundle
+        .user
+        .as_ref()
+        .filter(|user| !user.id.trim().is_empty())
+        .ok_or_else(invalid)?;
+    let session = bundle
+        .session
+        .as_ref()
+        .filter(|session| !session.id.trim().is_empty())
+        .ok_or_else(invalid)?;
+    let bearer_expiry = time(&session.expires_at)?;
+    let refresh_expiry = time(&session.refresh_expires_at)?;
+    if !session.revoked_at.is_empty()
+        || matches!(
+            session.status.trim().to_ascii_lowercase().as_str(),
+            "revoked" | "expired" | "offline_cached"
+        )
+        || bearer_expiry.min(refresh_expiry) <= Utc::now().timestamp()
+    {
+        return Err(invalid());
+    }
+    Ok((account, session, bearer_expiry, refresh_expiry))
+}
+
+impl<T: CloudTransport> CloudClient<'_, T> {
+    pub(super) fn fresh_auth_from_snapshot(
+        &self,
+        snapshot: AccountSessionSnapshot,
+        rejected_token: Option<&str>,
+    ) -> Result<Option<AccountAuthLease>> {
+        let Some(stored) = snapshot.load()? else {
+            return Ok(None);
+        };
+        let now = Utc::now();
+        let state = snapshot.runtime_info_at(now)?.state;
+        if state == AccountSessionState::Revoked {
+            return Ok(None);
+        }
+        let binding = if snapshot.requires_device_enrollment() {
+            let Some(access) = snapshot.device_access_for_renewal()? else {
+                return Ok(None);
+            };
+            if self.account_store.device_id()? != access.device_id {
+                return Ok(None);
+            }
+            Some(access)
+        } else if state == AccountSessionState::Expired {
+            return Ok(None);
+        } else {
+            None
+        };
+        let refresh = rejected_token == Some(stored.bundle.access_token.as_str())
+            || !stored.bundle.session.as_ref().is_some_and(|session| {
+                DateTime::parse_from_rfc3339(&session.expires_at)
+                    .is_ok_and(|expires| expires.timestamp() > now.timestamp() + 120)
+                    && (binding.is_none()
+                        || DateTime::parse_from_rfc3339(&session.refresh_expires_at)
+                            .is_ok_and(|expires| expires.timestamp() > now.timestamp() + 300))
+            });
+        let (bundle, snapshot) = if refresh {
+            let Some(renewed) = self.refresh_snapshot(&snapshot)? else {
+                return Ok(None);
+            };
+            renewed
+        } else {
+            (stored.bundle, snapshot)
+        };
+        if let Some(access) = binding
+            && (validate_enrollment_bundle(&bundle).is_err()
+                || !snapshot.device_access()?.is_some_and(|next| {
+                    next.enrollment_id == access.enrollment_id
+                        && next.api_key_id == access.api_key_id
+                }))
+        {
+            return Ok(None);
+        }
+        let current = self.account_store.with_transaction(|transaction| {
+            Ok::<_, anyhow::Error>(transaction.matches(&snapshot))
+        })?;
+        Ok(current.then_some(AccountAuthLease { bundle, snapshot }))
+    }
+
+    pub(super) fn scoped_model_access(
+        &self,
+        bundle: &AuthBundle,
+        device_id: &str,
+        previous: Option<&AccountDeviceAccess>,
+    ) -> Result<AccountDeviceAccess> {
+        self.model_access_with_runner(bundle, device_id, previous, None)
+    }
+
+    pub(super) fn model_access_with_runner(
+        &self,
+        bundle: &AuthBundle,
+        device_id: &str,
+        previous: Option<&AccountDeviceAccess>,
+        runner: Option<&LegacyRunnerProof>,
+    ) -> Result<AccountDeviceAccess> {
+        let (proof, approved, expires_at) = self.device_proof(
+            bundle,
+            device_id,
+            previous,
+            DeviceCapability::Models,
+            runner,
+        )?;
+        let ScopedDevice {
+            linked,
+            enrollment,
+            replaced_key_ids,
+            replaced_enrollment_ids,
+            replaced_runner_id,
+            ..
+        } = proof;
+        Ok(AccountDeviceAccess {
+            enrollment_id: Some(enrollment.id),
+            enrollment_receipt: Some(AccountEnrollmentReceipt {
+                approved_at: approved,
+                replaced_key_ids,
+                replaced_enrollment_ids,
+                replaced_runner_id,
+            }),
+            device_id: device_id.into(),
+            credential: linked.secret,
+            api_key_id: linked.api_key.id,
+            account_id: bundle
+                .user
+                .as_ref()
+                .context("Missing Codewhale account")?
+                .id
+                .clone(),
+            session_id: linked.api_key.context.session_id,
+            expires_at,
+        })
+    }
+
+    pub(super) fn scoped_connector_proof(
+        &self,
+        bundle: &AuthBundle,
+        previous: &AccountDeviceAccess,
+    ) -> Result<(zeroize::Zeroizing<String>, i64)> {
+        let (proof, _, expires_at) = self.device_proof(
+            bundle,
+            &previous.device_id,
+            Some(previous),
+            DeviceCapability::Connectors,
+            None,
+        )?;
+        Ok((zeroize::Zeroizing::new(proof.linked.secret), expires_at))
+    }
+
+    fn device_proof(
+        &self,
+        bundle: &AuthBundle,
+        device_id: &str,
+        previous: Option<&AccountDeviceAccess>,
+        purpose: DeviceCapability,
+        runner: Option<&LegacyRunnerProof>,
+    ) -> Result<(ScopedDevice, i64, i64)> {
+        let (name, scope) = match purpose {
+            DeviceCapability::Models => ("models", "models:infer"),
+            DeviceCapability::Connectors => ("connectors", "agent:run"),
+        };
+        let invalid = || anyhow!("The Codewhale device connection could not be verified");
+        let time = |raw: &str| {
+            DateTime::parse_from_rfc3339(raw)
+                .map(|date| date.timestamp())
+                .map_err(|_| invalid())
+        };
+        let (account, session, bearer_expiry, refresh_expiry) = validate_enrollment_bundle(bundle)?;
+        if previous.is_some_and(|access| {
+            access.account_id != account.id
+                || access.session_id != session.id
+                || access.device_id != device_id
+                || access.enrollment_id.is_none()
+        }) {
+            return Err(invalid());
+        }
+        let mut request = serde_json::json!({
+            "action": "access",
+            "enrollmentVersion": 1,
+            "capability": name,
+            "deviceId": device_id,
+            "deviceName": "Codewhale",
+            "expectedAccountId": account.id,
+        });
+        if let Some(legacy) = runner {
+            if previous.is_some() || !matches!(purpose, DeviceCapability::Models) {
+                return Err(invalid());
+            }
+            request["legacyRunner"] = serde_json::to_value(legacy).map_err(|_| invalid())?;
+        }
+        let expected_runner = runner.map(LegacyRunnerProof::id).or_else(|| {
+            previous?
+                .enrollment_receipt
+                .as_ref()?
+                .replaced_runner_id
+                .as_deref()
+        });
+        let response = self.transport.execute(CloudRequest {
+            method: HttpMethod::Post,
+            path: "/api/account/device-link".into(),
+            bearer: Some(bundle.access_token.clone()),
+            body: Some(json_body(&request)?),
+        })?;
+        if response.status != 201 {
+            return Err(response_error(&response));
+        }
+        let proof: ScopedDevice = serde_json::from_slice(&response.body).map_err(|_| invalid())?;
+        let ScopedDevice {
+            linked,
+            audience,
+            capability,
+            enrollment,
+            replaced_key_ids,
+            replaced_enrollment_ids,
+            replaced_runner_id,
+        } = &proof;
+        let key = &linked.api_key;
+        let now = Utc::now().timestamp();
+        let expires_at = time(&key.expires_at)?;
+        let approved = time(&enrollment.approved_at)?;
+        let used = time(&enrollment.last_used_at)?;
+        let deadline = time(&enrollment.expires_at)?;
+        if !linked.session_bound
+            || replaced_runner_id.as_deref() != expected_runner
+            || replaced_runner_id.as_deref().is_some_and(|id| {
+                !id.strip_prefix("enrollment_")
+                    .is_some_and(enrollment_id_valid)
+            })
+            || audience != "codewhale.device.v1"
+            || capability != name
+            || key.scopes != [scope]
+            || key.revoked_at.is_some()
+            || key.context.kind != "device"
+            || key.context.session_id != session.id
+            || key.context.device_id != device_id
+            || key.id.len() != 24
+            || !lower_hex(&key.id)
+            || bearer_expiry <= now
+            || expires_at <= now
+            || expires_at > now + 300
+            || expires_at > deadline
+            || expires_at > refresh_expiry
+            || !device_proof_valid(&linked.secret, &key.id, expires_at, purpose)
+            || enrollment.device_id != device_id
+            || enrollment.device_name != "Codewhale"
+            || !enrollment_id_valid(&enrollment.id)
+            || enrollment.revoked_at.is_some()
+            || approved > used
+            || used > now + 30
+            || deadline > approved + 90 * 86400
+            || deadline > used + 30 * 86400
+            || replaced_key_ids
+                .iter()
+                .any(|id| id.len() != 24 || !lower_hex(id) || id == &key.id)
+            || replaced_enrollment_ids
+                .iter()
+                .any(|id| !enrollment_id_valid(id) || id == &enrollment.id)
+            || previous.is_some_and(|access| {
+                access.api_key_id != key.id
+                    || access.enrollment_id.as_deref() != Some(&enrollment.id)
+                    || access.enrollment_receipt.as_ref().is_some_and(|receipt| {
+                        receipt.approved_at != approved
+                            || receipt.replaced_key_ids != *replaced_key_ids
+                            || receipt.replaced_enrollment_ids != *replaced_enrollment_ids
+                    })
+            })
+        {
+            return Err(invalid());
+        }
+        Ok((proof, approved, expires_at))
+    }
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountLoginPrompt {
@@ -581,9 +941,11 @@ impl AccountLogin {
         if !matches!(result, Ok(AccountLoginPoll::Pending { .. })) {
             self.finished = true;
         }
-        if matches!(
+        if result.as_ref().is_err_and(device_start::activation_pending) {
+            self.pending_bundle = None;
+        } else if matches!(
             result,
-            Ok(AccountLoginPoll::Cancelled | AccountLoginPoll::Expired)
+            Err(_) | Ok(AccountLoginPoll::Cancelled | AccountLoginPoll::Expired)
         ) {
             self.revoke_pending();
         }
@@ -591,7 +953,9 @@ impl AccountLogin {
     }
 
     fn revoke_pending(&mut self) {
-        if let Some(bundle) = self.pending_bundle.take() {
+        if let Some(bundle) = self.pending_bundle.take()
+            && CloudClient::<ReqwestTransport>::distinct_session(&self.expected, &bundle)
+        {
             self.client.revoke_session_later(None, bundle);
         }
     }
@@ -659,26 +1023,27 @@ impl AccountLogin {
         if Instant::now() >= self.deadline {
             return Ok(AccountLoginPoll::Expired);
         }
+        if !self
+            .client
+            .client()
+            .commit_login(&self.device, &self.expected, bundle, || {
+                self.cancelled.0.load(Ordering::Acquire) || Instant::now() >= self.deadline
+            })?
+        {
+            return Ok(if Instant::now() >= self.deadline {
+                AccountLoginPoll::Expired
+            } else {
+                AccountLoginPoll::Cancelled
+            });
+        }
         let bundle = self
             .pending_bundle
             .take()
             .ok_or_else(|| anyhow!("The Codewhale account authorization was unavailable"))?;
-        let committed = self.client.store.with_transaction(|transaction| {
-            if self.cancelled.0.load(Ordering::Acquire)
-                || !transaction.matches(&self.expected)
-                || Instant::now() >= self.deadline
-            {
-                return Ok::<_, anyhow::Error>(false);
-            }
-            transaction.replace(bundle.clone())?;
-            Ok(true)
-        })?;
-        if !committed {
-            self.client.revoke_session_later(None, bundle);
-            return Ok(AccountLoginPoll::Cancelled);
+        if self.device.enrollment_version != Some(1) {
+            self.client
+                .revoke_session_later(Some(self.expected.clone()), bundle);
         }
-        self.client
-            .revoke_session_later(Some(self.expected.clone()), bundle);
         Ok(AccountLoginPoll::Complete { user })
     }
 }

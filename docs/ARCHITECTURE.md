@@ -7,8 +7,8 @@ Codewhale Engine is the existing Rust execution runtime. The
 [TypeScript mods](EXTENSIONS.md) contribute reviewed plugins.
 
 Current boundary note (read the workspace version from `Cargo.toml`):
-- `crates/tui` is still the live end-user runtime for the TUI, runtime API, task manager, and tool execution loop.
-- Other workspace crates are being split out incrementally, but they are not yet the sole runtime source of truth.
+- `crates/engine` owns the turn loop, tool execution and runtime thread state. `crates/app-server` exposes the Runtime API. `crates/tui` handles terminal input, rendering and terminal-specific integration.
+- Treat a local `codewhale-inference/` checkout as an independent repository. Keep it beside this workspace when setting up a new checkout.
 - `crates/net` owns network policy/auditing, destination and DNS guards, proxy resolution, and Claude import planning. Host tool context, transport grants, redirects and response limits stay with their callers. Pure plugin-host settings belong to `crates/config`.
 - `crates/notify` owns shared notification payload redaction, attention/category gates, sound policy, and local audio dispatch. TUI retains terminal sinks and native hosts retain banner submission.
 - `crates/util` owns shared string/path/atomic-write helpers, confined workspace file access, link and file-identity checks, bundle file readers, the `.git` name rule and the exclusive file lock.
@@ -145,7 +145,7 @@ The complete list, generated from the manifests, is in
   bounded context fragments, the tool-call parser, and thread/session types.
   It does **not** own the agent loop: the live turn loop is
   `Engine::run_turn` in `crates/engine/src/core/engine/turn_loop.rs`, and
-  `crates/engine/src/core/` is a module inside the TUI crate, not this crate. A
+  `crates/engine/src/core/` belongs to the Engine crate. A
   placeholder `engine/` tree here once suggested otherwise — it had no callers
   and emitted `TurnComplete` without contacting a model — and was removed in
   v0.9.11. The source guard follows resolved local phase calls and still
@@ -334,7 +334,7 @@ drives turns through Chat Completions.
 - **`purge.rs`** - Agent-driven context purging (surgical message removal/rewriting)
 - **`pricing.rs`** - Cost estimation
 - **`prompts.rs`** - System prompt templates
-- **`runtime_api.rs`** - HTTP/SSE runtime API (`codewhale serve --http`)
+- **`runtime_api.rs`** - HTTP/SSE runtime API (`codewhale app-server --http`)
 - **`runtime_threads.rs`** - Durable thread/turn/item store + replayable event timeline
 - **`task_manager.rs`** - Durable queue, worker pool, task timelines and artifacts
 

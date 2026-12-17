@@ -49,6 +49,7 @@ import type {
   LegalTermsDict,
   StatesDict,
 } from "./types";
+import { DESKTOP_RELEASE, desktopDownloads, type DesktopReleaseFact } from "../../desktop-release";
 import { features as features0 } from "./en/features";
 import { features as features1 } from "./zh/features";
 import { features as features2 } from "./ja/features";
@@ -69,8 +70,8 @@ import { features as features16 } from "./pl/features";
 import { features as features17 } from "./ar/features";
 import { chrome as enChrome } from "./en/chrome";
 import { home as enHome } from "./en/home";
-import { docsGuide as enDocsGuide } from "./en/docs-guide";
-import { docsGuide as zhDocsGuide } from "./zh/docs-guide";
+import { docsGuide as enDocsGuide, docsGuideTerminal as enDocsGuideTerminal } from "./en/docs-guide";
+import { docsGuide as zhDocsGuide, docsGuideTerminal as zhDocsGuideTerminal } from "./zh/docs-guide";
 import { docsShell as enDocsShell } from "./en/docs-shell";
 import { docsShell as zhDocsShell } from "./zh/docs-shell";
 import { docsHooks as enDocsHooks } from "./en/docs-hooks";
@@ -101,8 +102,8 @@ import { docsAuth as enDocsAuth } from "./en/docs-auth";
 import { docsAuth as zhDocsAuth } from "./zh/docs-auth";
 import { docsTrust as enDocsTrust } from "./en/docs-trust";
 import { docsTrust as zhDocsTrust } from "./zh/docs-trust";
-import { docsFirstTime as enDocsFirstTime } from "./en/docs-first-time";
-import { docsFirstTime as zhDocsFirstTime } from "./zh/docs-first-time";
+import { docsFirstTime as enDocsFirstTime, docsFirstTimeTerminal as enDocsFirstTimeTerminal } from "./en/docs-first-time";
+import { docsFirstTime as zhDocsFirstTime, docsFirstTimeTerminal as zhDocsFirstTimeTerminal } from "./zh/docs-first-time";
 import { docsReview as enDocsReview } from "./en/docs-review";
 import { docsReview as zhDocsReview } from "./zh/docs-review";
 import { docsVocabulary as enDocsVocabulary } from "./en/docs-vocabulary";
@@ -171,28 +172,28 @@ import { chrome as esChrome } from "./es/chrome";
 import { home as esHome } from "./es/home";
 import { chrome as frChrome } from "./fr/chrome";
 import { home as frHome } from "./fr/home";
-import { docsGuide as frDocsGuide } from "./fr/docs-guide";
+import { docsGuide as frDocsGuide, docsGuideTerminal as frDocsGuideTerminal } from "./fr/docs-guide";
 import { chrome as deChrome } from "./de/chrome";
 import { home as deHome } from "./de/home";
-import { docsGuide as deDocsGuide } from "./de/docs-guide";
+import { docsGuide as deDocsGuide, docsGuideTerminal as deDocsGuideTerminal } from "./de/docs-guide";
 import { chrome as caChrome } from "./ca/chrome";
 import { home as caHome } from "./ca/home";
-import { docsGuide as caDocsGuide } from "./ca/docs-guide";
+import { docsGuide as caDocsGuide, docsGuideTerminal as caDocsGuideTerminal } from "./ca/docs-guide";
 import { chrome as hiChrome } from "./hi/chrome";
 import { home as hiHome } from "./hi/home";
-import { docsGuide as hiDocsGuide } from "./hi/docs-guide";
+import { docsGuide as hiDocsGuide, docsGuideTerminal as hiDocsGuideTerminal } from "./hi/docs-guide";
 import { chrome as trChrome } from "./tr/chrome";
 import { home as trHome } from "./tr/home";
-import { docsGuide as trDocsGuide } from "./tr/docs-guide";
+import { docsGuide as trDocsGuide, docsGuideTerminal as trDocsGuideTerminal } from "./tr/docs-guide";
 import { chrome as itChrome } from "./it/chrome";
 import { home as itHome } from "./it/home";
-import { docsGuide as itDocsGuide } from "./it/docs-guide";
+import { docsGuide as itDocsGuide, docsGuideTerminal as itDocsGuideTerminal } from "./it/docs-guide";
 import { chrome as plChrome } from "./pl/chrome";
 import { home as plHome } from "./pl/home";
-import { docsGuide as plDocsGuide } from "./pl/docs-guide";
+import { docsGuide as plDocsGuide, docsGuideTerminal as plDocsGuideTerminal } from "./pl/docs-guide";
 import { chrome as arChrome } from "./ar/chrome";
 import { home as arHome } from "./ar/home";
-import { docsGuide as arDocsGuide } from "./ar/docs-guide";
+import { docsGuide as arDocsGuide, docsGuideTerminal as arDocsGuideTerminal } from "./ar/docs-guide";
 import { chrome as ptBrChrome } from "./pt-BR/chrome";
 import { home as ptBrHome } from "./pt-BR/home";
 import { chrome as idChrome } from "./id/chrome";
@@ -258,6 +259,18 @@ const DOCS_GUIDE: Record<string, DocsGuideDict> = {
   it: itDocsGuide,
   pl: plDocsGuide,
   ar: arDocsGuide,
+};
+
+const DOCS_GUIDE_TERMINAL: Record<string, Pick<DocsGuideDict, "metaDescription" | "overviewLead">> = {
+  zh: zhDocsGuideTerminal,
+  fr: frDocsGuideTerminal,
+  de: deDocsGuideTerminal,
+  ca: caDocsGuideTerminal,
+  hi: hiDocsGuideTerminal,
+  tr: trDocsGuideTerminal,
+  it: itDocsGuideTerminal,
+  pl: plDocsGuideTerminal,
+  ar: arDocsGuideTerminal,
 };
 
 const DOCS_SHELL: Record<string, DocsShellDict> = {
@@ -342,6 +355,10 @@ const DOCS_TRUST: Record<string, DocsTrustDict> = {
 
 const DOCS_FIRST_TIME: Record<string, DocsFirstTimeDict> = {
   zh: zhDocsFirstTime,
+};
+
+const DOCS_FIRST_TIME_TERMINAL: Record<string, DocsFirstTimeDict> = {
+  zh: zhDocsFirstTimeTerminal,
 };
 
 const DOCS_REVIEW: Record<string, DocsReviewDict> = {
@@ -435,8 +452,14 @@ export function getHome(locale: string): HomeDict {
   return HOME[locale] ?? enHome;
 }
 
-export function getDocsGuide(locale: string): DocsGuideDict {
-  return DOCS_GUIDE[locale] ?? enDocsGuide;
+export function hasOwnDocsGuide(locale: string): boolean {
+  return Object.hasOwn(DOCS_GUIDE, locale);
+}
+
+export function getDocsGuide(locale: string, desktopRelease: DesktopReleaseFact | null = DESKTOP_RELEASE): DocsGuideDict {
+  const guide = DOCS_GUIDE[locale] ?? enDocsGuide;
+  if (desktopDownloads(desktopRelease).length > 0) return guide;
+  return { ...guide, ...(DOCS_GUIDE_TERMINAL[locale] ?? enDocsGuideTerminal) };
 }
 
 export function getDocsShell(locale: string): DocsShellDict {
@@ -499,8 +522,9 @@ export function getDocsTrust(locale: string): DocsTrustDict {
   return DOCS_TRUST[locale] ?? enDocsTrust;
 }
 
-export function getDocsFirstTime(locale: string): DocsFirstTimeDict {
-  return DOCS_FIRST_TIME[locale] ?? enDocsFirstTime;
+export function getDocsFirstTime(locale: string, desktopRelease: DesktopReleaseFact | null = DESKTOP_RELEASE): DocsFirstTimeDict {
+  if (desktopDownloads(desktopRelease).length > 0) return DOCS_FIRST_TIME[locale] ?? enDocsFirstTime;
+  return DOCS_FIRST_TIME_TERMINAL[locale] ?? enDocsFirstTimeTerminal;
 }
 
 export function getDocsReview(locale: string): DocsReviewDict {

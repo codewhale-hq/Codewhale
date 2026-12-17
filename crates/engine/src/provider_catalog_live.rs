@@ -464,6 +464,14 @@ where
     Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }
 
+fn valid_live_rate(provider: ProviderKind, pricing: &OfferingPricing) -> bool {
+    if pricing.rate_withheld {
+        provider == ProviderKind::Openrouter && !pricing.has_any_price()
+    } else {
+        pricing.input_per_million.is_some() && pricing.output_per_million.is_some()
+    }
+}
+
 impl ProviderLivePricingQuote {
     /// Whether the quote names at least one rate. A `[[custom_models]]` row
     /// declared only to add a model to a roster freezes a rate-less quote.
@@ -735,6 +743,7 @@ impl ProviderLivePricingQuote {
         // A reviewed per-token route needs both ordinary request classes. Cache
         // classes remain optional and fail closed later if a turn used them.
         if self.provenance == PricingProvenance::ProviderLive
+            && self.pricing_schedule.is_none()
             && (cost.input.is_none() || cost.output.is_none())
         {
             return None;
@@ -787,8 +796,9 @@ impl ProviderLivePricingQuote {
                 ) && pricing.fetched_at.or(pricing.effective_at)
                     != Some(self.catalog_fetched_at))
                 || (self.provenance == PricingProvenance::ProviderLive
-                    && pricing.endpoint_fingerprint.as_deref()
-                        != Some(self.endpoint_fingerprint.as_str()))
+                    && (!valid_live_rate(provider, &pricing)
+                        || pricing.endpoint_fingerprint.as_deref()
+                            != Some(self.endpoint_fingerprint.as_str())))
                 || (self.provenance != PricingProvenance::ModelsDevBundled
                     && pricing
                         .expires_at
@@ -1183,6 +1193,22 @@ fn normalize_provider_catalog_offerings(
     fingerprint: &str,
     offerings: &mut Vec<codewhale_config::catalog::CatalogOffering>,
 ) {
+    if kind == ProviderKind::Openrouter
+        && fingerprint
+            == base_url_fingerprint(
+                codewhale_config::descriptors::defaults::DEFAULT_OPENROUTER_BASE_URL,
+            )
+    {
+        for row in offerings {
+            if row.provider == kind.as_str()
+                && row.wire_model_id == "deepseek/deepseek-v4.1-flash-1214"
+                && row.cost_source.is_none()
+            {
+                row.cost = Some(Default::default());
+            }
+        }
+        return;
+    }
     if kind != ProviderKind::Google
         || !codewhale_config::provider_published_pricing_base_urls(kind)
             .iter()
@@ -1968,8 +1994,7 @@ pub fn fresh_provider_live_pricing_quote_at(
         || pricing.provenance != PricingProvenance::ProviderLive
         || pricing.fetched_at.or(pricing.effective_at) != Some(entry.fetched_at)
         || pricing.endpoint_fingerprint.as_deref() != Some(endpoint_fingerprint)
-        || pricing.input_per_million.is_none()
-        || pricing.output_per_million.is_none()
+        || !valid_live_rate(provider, &pricing)
     {
         return None;
     }
@@ -2530,6 +2555,47 @@ pub fn reset_cache_for_test() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn openrouter_legacy_flash_price_is_withheld_only_on_the_official_route() {
+        let fp = base_url_fingerprint(
+            codewhale_config::descriptors::defaults::DEFAULT_OPENROUTER_BASE_URL,
+        );
+        let mut rows = delta(
+            "openrouter",
+            &fp,
+            &[
+                "deepseek/deepseek-v4.1-flash-1214",
+                "deepseek/deepseek-v4.1-flash-1017",
+            ],
+        )
+        .offerings;
+        for row in &mut rows {
+            row.cost = Some(codewhale_config::models_dev::ModelsDevCost {
+                input: Some(0.15),
+                output: Some(0.60),
+                ..Default::default()
+            });
+        }
+        let kind = ProviderKind::Openrouter;
+        let mut proxy = rows.clone();
+        normalize_provider_catalog_offerings(
+            kind,
+            &base_url_fingerprint("https://proxy.example/v1"),
+            &mut proxy,
+        );
+        assert_eq!(proxy[0].cost.as_ref().unwrap().input, Some(0.15));
+        proxy[0].provider = "custom".into();
+        normalize_provider_catalog_offerings(kind, &fp, &mut proxy);
+        assert_eq!(proxy[0].cost.as_ref().unwrap().input, Some(0.15));
+        normalize_provider_catalog_offerings(kind, &fp, &mut rows);
+        assert!(
+            OfferingPricing::from_catalog_offering(&rows[0])
+                .unwrap()
+                .rate_withheld
+        );
+        assert_eq!(rows[1].cost.as_ref().unwrap().input, Some(0.15));
+    }
 
     #[test]
     fn google_models_prefix_is_stripped_only_on_the_official_endpoint() {

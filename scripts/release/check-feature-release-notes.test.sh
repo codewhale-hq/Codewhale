@@ -45,4 +45,22 @@ printf '\n- Earlier release already recorded this feature (#456).\n' >>"${fixtur
 RELEASE_NOTE_REPO_ROOT="${fixture}" "${checker}" v1.0.0 HEAD >"${fixture}/archive.out"
 grep -Fq '2 linked issue reference(s) checked' "${fixture}/archive.out"
 
+printf 'fragment\n' >"${fixture}/fragment.txt"
+git -C "${fixture}" add fragment.txt
+git -C "${fixture}" commit -qm 'feat(tui): add fragment receipts (#789)'
+if RELEASE_NOTE_REPO_ROOT="${fixture}" "${checker}" v1.0.0 HEAD >"${fixture}/no-fragment.out" 2>&1; then
+  echo "missing fragment receipt unexpectedly passed" >&2
+  exit 1
+fi
+grep -Fq 'or changes/*.md' "${fixture}/no-fragment.out"
+mkdir -p "${fixture}/changes"
+printf '# Fragments\n\nExample: #789\n' >"${fixture}/changes/README.md"
+if RELEASE_NOTE_REPO_ROOT="${fixture}" "${checker}" v1.0.0 HEAD >/dev/null 2>&1; then
+  echo "changes/README.md unexpectedly counted as a receipt" >&2
+  exit 1
+fi
+printf -- '---\nsection: Added\nissues: #789\n---\nFragment receipts.\n' >"${fixture}/changes/fragment-receipts.md"
+RELEASE_NOTE_REPO_ROOT="${fixture}" "${checker}" v1.0.0 HEAD >"${fixture}/fragment.out"
+grep -Fq '3 linked issue reference(s) checked' "${fixture}/fragment.out"
+
 echo "check-feature-release-notes tests passed"

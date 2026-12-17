@@ -1,1845 +1,2391 @@
 {
-  "stars": 41175,
-  "forks": 3570,
-  "openIssues": 68,
-  "openPulls": 10,
-  "readAt": "2026-11-11T04:56:36.680Z",
+  "stars": 41253,
+  "forks": 3587,
+  "openIssues": 62,
+  "openPulls": 23,
+  "readAt": "2026-12-14T08:22:06.434Z",
   "activity": {
     "windowDays": 30,
     "merged": [
       {
-        "number": 7272,
-        "title": "chore: remove unreferenced code and stale dead_code allows",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7272",
-        "login": "luochen211",
-        "avatar": "https://avatars.githubusercontent.com/u/188724350?v=4",
-        "mergedAt": "2026-11-10T20:11:08Z",
+        "number": 7774,
+        "title": "chore(deps): bump actions/checkout from 7.0.0 to 7.0.1",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7774",
+        "login": "dependabot[bot]",
+        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
+        "mergedAt": "2026-12-14T02:51:44Z",
         "firstTime": false
       },
       {
-        "number": 7273,
-        "title": "fix(tui): pad and truncate CJK text by display width",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7273",
-        "login": "luochen211",
-        "avatar": "https://avatars.githubusercontent.com/u/188724350?v=4",
-        "mergedAt": "2026-11-10T17:06:30Z",
+        "number": 7772,
+        "title": "chore(deps): bump actions/setup-node from 7.1.0 to 7.2.0",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7772",
+        "login": "dependabot[bot]",
+        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
+        "mergedAt": "2026-12-14T02:51:44Z",
         "firstTime": false
       },
       {
-        "number": 7276,
-        "title": "fix(engine): match search include globs in linear time",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7276",
-        "login": "luochen211",
-        "avatar": "https://avatars.githubusercontent.com/u/188724350?v=4",
-        "mergedAt": "2026-11-10T16:55:47Z",
+        "number": 7686,
+        "title": "chore(deps): bump regex from 1.13.1 to 1.13.2",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7686",
+        "login": "dependabot[bot]",
+        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
+        "mergedAt": "2026-12-14T02:51:44Z",
         "firstTime": false
       },
       {
-        "number": 7275,
-        "title": "fix: reject negative retry delays at config load instead of panicking on retry",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7275",
-        "login": "luochen211",
-        "avatar": "https://avatars.githubusercontent.com/u/188724350?v=4",
-        "mergedAt": "2026-11-10T16:50:46Z",
+        "number": 7793,
+        "title": "fix(plugins,skill-install): match keywords that start or end with a non-word character",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7793",
+        "login": "nurlanmnn",
+        "avatar": "https://avatars.githubusercontent.com/u/116812760?v=4",
+        "mergedAt": "2026-12-13T02:18:09Z",
         "firstTime": false
       },
       {
-        "number": 7269,
-        "title": "fix(tui): parse slash-command arguments on any whitespace and only well-formed suffixes",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7269",
-        "login": "luochen211",
-        "avatar": "https://avatars.githubusercontent.com/u/188724350?v=4",
-        "mergedAt": "2026-11-10T16:03:38Z",
+        "number": 7789,
+        "title": "feat(tui): rebuild the answer message when a session resumes",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7789",
+        "login": "SparkofSpike",
+        "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4",
+        "mergedAt": "2026-12-13T02:18:09Z",
         "firstTime": false
       },
       {
-        "number": 7261,
-        "title": "feat: drive Responses behavior from a dialect profile",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7261",
+        "number": 7786,
+        "title": "fix(moonshot): gate chat tool_choice on the vendor route contracts",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7786",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-13T02:18:09Z",
+        "firstTime": false
+      },
+      {
+        "number": 7784,
+        "title": "feat(engine): add turn-bound cancellation to the host handle",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7784",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-13T02:18:09Z",
+        "firstTime": false
+      },
+      {
+        "number": 7783,
+        "title": "feat(engine): expose route output budget to hosts",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7783",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-13T02:18:09Z",
+        "firstTime": false
+      },
+      {
+        "number": 7782,
+        "title": "fix(config): retry a transiently denied private directory open on Windows",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7782",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-13T02:18:09Z",
+        "firstTime": false
+      },
+      {
+        "number": 7781,
+        "title": "fix(tools): make the terminal session guidance match the actual protocol",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7781",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-13T02:18:09Z",
+        "firstTime": false
+      },
+      {
+        "number": 7779,
+        "title": "fix(tools): disclose the enforced delivery and listing caps in tool text",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7779",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-13T02:18:09Z",
+        "firstTime": false
+      },
+      {
+        "number": 7768,
+        "title": "Preserve the skill catalog across automatic compaction and honor listing budgets",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7768",
+        "login": "laozidabo",
+        "avatar": "https://avatars.githubusercontent.com/u/145752528?v=4",
+        "mergedAt": "2026-12-13T02:18:09Z",
+        "firstTime": false
+      },
+      {
+        "number": 7767,
+        "title": "feat(config): add a per-route literal_auto switch",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7767",
+        "login": "gaord",
+        "avatar": "https://avatars.githubusercontent.com/u/9567937?v=4",
+        "mergedAt": "2026-12-13T02:18:09Z",
+        "firstTime": false
+      },
+      {
+        "number": 7766,
+        "title": "feat(app-server): probe provider model catalogs at startup",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7766",
+        "login": "gaord",
+        "avatar": "https://avatars.githubusercontent.com/u/9567937?v=4",
+        "mergedAt": "2026-12-13T02:18:09Z",
+        "firstTime": false
+      },
+      {
+        "number": 7762,
+        "title": "feat(tui): rejoin a chosen answer to the transcript as a jumpable message",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7762",
+        "login": "SparkofSpike",
+        "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4",
+        "mergedAt": "2026-12-13T02:18:09Z",
+        "firstTime": false
+      },
+      {
+        "number": 7777,
+        "title": "fix(tools): make the edit refusal describe the actual fuzzy retry",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7777",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-13T02:18:08Z",
+        "firstTime": false
+      },
+      {
+        "number": 7776,
+        "title": "fix(config): drop the nonexistent api.deepseeki.com compat host",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7776",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-12T09:49:03Z",
+        "firstTime": false
+      },
+      {
+        "number": 7775,
+        "title": "fix(config): end the base-URL authority at the WHATWG boundary",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7775",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-12T09:49:03Z",
+        "firstTime": false
+      },
+      {
+        "number": 7765,
+        "title": "Describe Python code mode and tool discovery",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7765",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-12-12T09:49:03Z",
+        "firstTime": false
+      },
+      {
+        "number": 7763,
+        "title": "fix(release): compare the full native version in the npm smoke test",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7763",
+        "login": "laozidabo",
+        "avatar": "https://avatars.githubusercontent.com/u/145752528?v=4",
+        "mergedAt": "2026-12-12T09:49:03Z",
+        "firstTime": false
+      },
+      {
+        "number": 7785,
+        "title": "fix(session): don't create the export directory before validating the target",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7785",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-12T09:49:02Z",
+        "firstTime": false
+      },
+      {
+        "number": 7780,
+        "title": "fix(tools): split shell cwd rejection advice by cause",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7780",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-12T09:49:02Z",
+        "firstTime": false
+      },
+      {
+        "number": 7778,
+        "title": "fix(tools): stop citing the retired File tool in tool output",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7778",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-12T09:49:02Z",
+        "firstTime": false
+      },
+      {
+        "number": 7751,
+        "title": "chore(web): record v0.10.5 as the published release",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7751",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-12-12T09:49:02Z",
+        "firstTime": false
+      },
+      {
+        "number": 7745,
+        "title": "fix(tui): restore every tool card when a session resumes",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7745",
+        "login": "SparkofSpike",
+        "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4",
+        "mergedAt": "2026-12-10T23:34:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7732,
+        "title": "docs: clarify desktop and shared web contribution boundaries",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7732",
+        "login": "NginxL",
+        "avatar": "https://avatars.githubusercontent.com/u/8777777?v=4",
+        "mergedAt": "2026-12-10T23:34:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7742,
+        "title": "fix(pet): update serde_json and rustix in the TUI lockfile",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7742",
+        "login": "laozidabo",
+        "avatar": "https://avatars.githubusercontent.com/u/145752528?v=4",
+        "mergedAt": "2026-12-10T19:33:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7740,
+        "title": "docs(zh_hans): unify split terminology and extend the glossary",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7740",
+        "login": "SparkofSpike",
+        "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4",
+        "mergedAt": "2026-12-10T19:33:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7567,
+        "title": "build(deps): bump actions/create-github-app-token from 3.3.0 to 3.4.0",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7567",
+        "login": "dependabot[bot]",
+        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
+        "mergedAt": "2026-12-10T19:33:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7758,
+        "title": "chore(deps): bump protobufjs from 7.6.5 to 7.6.6 in /integrations/feishu-bridge in the npm_and_yarn group across 1 directory",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7758",
+        "login": "dependabot[bot]",
+        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
+        "mergedAt": "2026-12-10T19:33:52Z",
+        "firstTime": false
+      },
+      {
+        "number": 7741,
+        "title": "docs(zh_hans): align composer wording and the zh-Hans locale terms",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7741",
+        "login": "SparkofSpike",
+        "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4",
+        "mergedAt": "2026-12-10T19:33:52Z",
+        "firstTime": false
+      },
+      {
+        "number": 7682,
+        "title": "chore(deps): bump softprops/action-gh-release from 3.0.4 to 3.0.5",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7682",
+        "login": "dependabot[bot]",
+        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
+        "mergedAt": "2026-12-10T19:33:52Z",
+        "firstTime": false
+      },
+      {
+        "number": 7735,
+        "title": "fix(shell): fall back to the Windows ANSI code page after strict UTF-8 decoding fails",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7735",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7733,
+        "title": "fix(subagent): worktree children confer isolation and serialize against their containing worktree",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7733",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7731,
+        "title": "fix(shell): decode raw shell deltas and tails with persistent UTF-8 state across polls",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7731",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7730,
+        "title": "feat(engine): classify terminal turn errors by source (model vs runtime)",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7730",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7729,
+        "title": "fix(tui): use display-width padding and CJK-aware truncation in approval, fleet roster, phase strip, and skills manager",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7729",
+        "login": "luochen211",
+        "avatar": "https://avatars.githubusercontent.com/u/188724350?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7727,
+        "title": "docs(zh_hans): translate NATIVE_RUNTIME.md and CLASSROOM_INSTALL.md",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7727",
+        "login": "luochen211",
+        "avatar": "https://avatars.githubusercontent.com/u/188724350?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7726,
+        "title": "docs(zh_hans): translate PLUGIN_PROVIDERS.md and SKILL_EVALUATION.md",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7726",
+        "login": "luochen211",
+        "avatar": "https://avatars.githubusercontent.com/u/188724350?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7725,
+        "title": "docs(zh_hans): translate CREATOR_MODE.md and LOCAL_MODEL_REASONING.md",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7725",
+        "login": "luochen211",
+        "avatar": "https://avatars.githubusercontent.com/u/188724350?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7723,
+        "title": "refactor(engine): unify the MCP read-helper name lists",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7723",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7719,
+        "title": "fix(context): keep budget-full reads exempt from second compaction",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7719",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7717,
+        "title": "refactor(subagent): rebuild DynamicGate on tokio Semaphore",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7717",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7718,
+        "title": "fix(subagent): an interrupted child's write claim stops gating later writers",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7718",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7714,
+        "title": "fix(anthropic): ship tool input schemas verbatim on gateway lanes",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7714",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7715,
+        "title": "fix(kimi): align MFJS schema budgets with the vendor reference validator",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7715",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7716,
+        "title": "fix(minimax): mirror reasoning_details only on gateway routes",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7716",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7713,
+        "title": "fix(config): normalize exact-route host matching for slashes and bare authorities",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7713",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7711,
+        "title": "fix(xai): keep root unions of object branches on the chat lane",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7711",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7712,
+        "title": "fix(mcp): give schema-less MCP tools an empty-object schema",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7712",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7709,
+        "title": "fix(moonshot): recognize the k3.1 family on the vendor routes",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7709",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7710,
+        "title": "fix(kimi): map digit-led tool names through a wire-ownership prefix",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7710",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7707,
+        "title": "fix(tools): refuse binary payloads in read with extractor guidance",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7707",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7708,
+        "title": "fix(subagent): don't shrink the launch gate on a single rate-limit blip",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7708",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7705,
+        "title": "fix(tools): refuse fim_edit when anchors match more than once",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7705",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7706,
+        "title": "fix(tools): make todo item status optional with a pending default",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7706",
+        "login": "asto18089",
+        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7704,
+        "title": "fix(tui,l10n): pad CJK labels by display width and use zh-Hans full-width colons",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7704",
+        "login": "luochen211",
+        "avatar": "https://avatars.githubusercontent.com/u/188724350?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7703,
+        "title": "fix(automation): run scheduled work with the permissions its owner set",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7703",
+        "login": "gaord",
+        "avatar": "https://avatars.githubusercontent.com/u/9567937?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7701,
+        "title": "docs(zh_hans): translate MODELS_AND_PROVIDERS.md and VOICE_INPUT.md",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7701",
+        "login": "luochen211",
+        "avatar": "https://avatars.githubusercontent.com/u/188724350?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7700,
+        "title": "docs(zh_hans): translate PLUGIN_MARKETPLACE.md and READ_MEDIA.md",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7700",
+        "login": "luochen211",
+        "avatar": "https://avatars.githubusercontent.com/u/188724350?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7699,
+        "title": "docs(zh_hans): translate ACP.md and ACCOUNT.md",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7699",
+        "login": "luochen211",
+        "avatar": "https://avatars.githubusercontent.com/u/188724350?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7655,
+        "title": "docs(providers): add Rapid-MLX as a local OpenAI-compatible route",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7655",
+        "login": "raullenchai",
+        "avatar": "https://avatars.githubusercontent.com/u/989846?v=4",
+        "mergedAt": "2026-12-06T20:19:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7734,
+        "title": "Support SEP-1865 MCP Apps metadata, app-only tool isolation, and runtime routes",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7734",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-12-06T15:09:10Z",
+        "firstTime": false
+      },
+      {
+        "number": 7639,
+        "title": "fix(wecom): finish the open preview on observation timeout",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7639",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T16:50:13Z",
+        "firstTime": false
+      },
+      {
+        "number": 7638,
+        "title": "fix(runtime-sdk): honor the last SSE event and valid ID",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7638",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T15:44:26Z",
+        "firstTime": false
+      },
+      {
+        "number": 7637,
+        "title": "Preserve triple backticks inside Telegram code blocks",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7637",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T15:42:14Z",
+        "firstTime": false
+      },
+      {
+        "number": 7636,
+        "title": "docs(bridges): give the Feishu and WeCom group prefix as /ds, not /cw",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7636",
+        "login": "divya0795",
+        "avatar": "https://avatars.githubusercontent.com/u/12871391?v=4",
+        "mergedAt": "2026-12-01T15:38:28Z",
+        "firstTime": false
+      },
+      {
+        "number": 7635,
+        "title": "fix(tui): preserve statusline preferences when switching providers",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7635",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T15:18:13Z",
+        "firstTime": false
+      },
+      {
+        "number": 7634,
+        "title": "fix(telegram): preserve Markdown link examples in inline code",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7634",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T11:19:49Z",
+        "firstTime": false
+      },
+      {
+        "number": 7633,
+        "title": "Fix docs search on browsers with older abort APIs",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7633",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T10:37:47Z",
+        "firstTime": false
+      },
+      {
+        "number": 7632,
+        "title": "fix(bridge): accept named choices in multi-select answers",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7632",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T10:25:58Z",
+        "firstTime": false
+      },
+      {
+        "number": 7631,
+        "title": "fix(runtime-sdk): allow cancelling an idle Fleet event stream",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7631",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T10:16:09Z",
+        "firstTime": false
+      },
+      {
+        "number": 7630,
+        "title": "fix(tui): accept pasted model filters in saved fleets",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7630",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T09:59:42Z",
+        "firstTime": false
+      },
+      {
+        "number": 7620,
+        "title": "fix(feishu): verify message delivery before treating replies as sent",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7620",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T09:49:38Z",
+        "firstTime": false
+      },
+      {
+        "number": 7629,
+        "title": "fix(web): preserve the current section when switching languages",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7629",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T08:28:40Z",
+        "firstTime": false
+      },
+      {
+        "number": 7628,
+        "title": "fix(web): reset copy feedback when switching installers",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7628",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T08:26:06Z",
+        "firstTime": false
+      },
+      {
+        "number": 7627,
+        "title": "fix(bridge): accept multiline group prompts after the prefix",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7627",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T08:18:49Z",
+        "firstTime": false
+      },
+      {
+        "number": 7625,
+        "title": "fix(web): align Unicode search highlights with matching",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7625",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T08:18:18Z",
+        "firstTime": false
+      },
+      {
+        "number": 7624,
+        "title": "fix(telegram): keep adjacent Markdown links separate",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7624",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T08:18:13Z",
+        "firstTime": false
+      },
+      {
+        "number": 7623,
+        "title": "fix(dingtalk): keep the truncation notice at the end of replies",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7623",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T08:18:09Z",
+        "firstTime": false
+      },
+      {
+        "number": 7622,
+        "title": "fix(sdk): merge options into Fleet event paths",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7622",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T08:18:04Z",
+        "firstTime": false
+      },
+      {
+        "number": 7621,
+        "title": "fix(dev): accept repository-absolute test paths",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7621",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T08:17:59Z",
+        "firstTime": false
+      },
+      {
+        "number": 7619,
+        "title": "fix(sdk): exclude a split SSE separator from the frame limit",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7619",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T08:17:54Z",
+        "firstTime": false
+      },
+      {
+        "number": 7618,
+        "title": "fix(telegram): preserve code in plain-text replies",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7618",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T08:17:50Z",
+        "firstTime": false
+      },
+      {
+        "number": 7613,
+        "title": "fix(runtime-sdk): recognize mixed-case JSON media types for Fleet events",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7613",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T07:02:15Z",
+        "firstTime": false
+      },
+      {
+        "number": 7616,
+        "title": "fix(tui): accept paste in Fleet model search",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7616",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T06:57:46Z",
+        "firstTime": false
+      },
+      {
+        "number": 7614,
+        "title": "fix(weixin): keep scanning past blank message items",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7614",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T06:57:41Z",
+        "firstTime": false
+      },
+      {
+        "number": 7611,
+        "title": "fix(bridge): keep long code replies from starting with an empty block",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7611",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T06:57:37Z",
+        "firstTime": false
+      },
+      {
+        "number": 7615,
+        "title": "fix(wecom): split long streamed replies into complete messages",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7615",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T06:48:15Z",
+        "firstTime": false
+      },
+      {
+        "number": 7612,
+        "title": "fix(web): match pasted search phrases with repeated spaces",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7612",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T06:48:10Z",
+        "firstTime": false
+      },
+      {
+        "number": 7610,
+        "title": "Preserve multiline text in bridge prompts",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7610",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T06:48:06Z",
+        "firstTime": false
+      },
+      {
+        "number": 7609,
+        "title": "Quote exported developer cache paths",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7609",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T06:48:01Z",
+        "firstTime": false
+      },
+      {
+        "number": 7608,
+        "title": "Accept pasted text in skill search",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7608",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T05:32:48Z",
+        "firstTime": false
+      },
+      {
+        "number": 7607,
+        "title": "Preserve escaped pipes in Telegram reply tables",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7607",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T05:32:41Z",
+        "firstTime": false
+      },
+      {
+        "number": 7606,
+        "title": "Handle mixed event stream line endings in the Runtime SDK",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7606",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T05:32:35Z",
+        "firstTime": false
+      },
+      {
+        "number": 7605,
+        "title": "Fix TUI test directory routing",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7605",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T05:32:25Z",
+        "firstTime": false
+      },
+      {
+        "number": 7604,
+        "title": "Keep spaces in hotbar search",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7604",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T03:43:01Z",
+        "firstTime": false
+      },
+      {
+        "number": 7603,
+        "title": "feat(skills): move 8 optional lifestyle skills out of Core default starter pack (generation 24)",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7603",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-12-01T02:42:18Z",
+        "firstTime": false
+      },
+      {
+        "number": 7602,
+        "title": "Fix paste in the F1 help filter",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7602",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T02:15:41Z",
+        "firstTime": false
+      },
+      {
+        "number": 7599,
+        "title": "fix(tui): keep the selected file visible in short terminals",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7599",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-12-01T00:09:52Z",
+        "firstTime": false
+      },
+      {
+        "number": 7601,
+        "title": "fix(tui): accept paste in command search",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7601",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-30T23:53:00Z",
+        "firstTime": false
+      },
+      {
+        "number": 7598,
+        "title": "fix(tui): accept paste in session picker search and rename",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7598",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-30T22:57:12Z",
+        "firstTime": false
+      },
+      {
+        "number": 7597,
+        "title": "fix(tui): accept pasted custom context sizes",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7597",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-30T19:39:40Z",
+        "firstTime": false
+      },
+      {
+        "number": 7596,
+        "title": "docs(zh-hans): explain partial metrics reports",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7596",
+        "login": "Lanqiao-Luca",
+        "avatar": "https://avatars.githubusercontent.com/u/42632206?v=4",
+        "mergedAt": "2026-11-30T18:37:12Z",
+        "firstTime": false
+      },
+      {
+        "number": 7593,
+        "title": "List the terminal panel in /workbar help",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7593",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-30T16:57:00Z",
+        "firstTime": false
+      },
+      {
+        "number": 7590,
+        "title": "fix(tui): show the actual transcript spacing options",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7590",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-30T16:56:55Z",
+        "firstTime": false
+      },
+      {
+        "number": 7595,
+        "title": "docs(zh-hans): explain saving a startup model",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7595",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-30T16:42:59Z",
+        "firstTime": false
+      },
+      {
+        "number": 7594,
+        "title": "docs(zh-hans): explain the live terminal dock",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7594",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-30T16:42:54Z",
+        "firstTime": false
+      },
+      {
+        "number": 7585,
+        "title": "docs(zh-hans): sync commands in the user guide",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7585",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-30T16:21:28Z",
+        "firstTime": false
+      },
+      {
+        "number": 7592,
+        "title": "docs(tui): explain composer Vim editing",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7592",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-30T16:19:51Z",
+        "firstTime": false
+      },
+      {
+        "number": 7591,
+        "title": "docs(guide): distinguish session and terminal tab names",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7591",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-30T16:19:42Z",
+        "firstTime": false
+      },
+      {
+        "number": 7589,
+        "title": "docs(guide): explain the live transcript controls",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7589",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-30T16:19:29Z",
+        "firstTime": false
+      },
+      {
+        "number": 7588,
+        "title": "docs(config): document terminal compatibility settings",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7588",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-30T16:19:17Z",
+        "firstTime": false
+      },
+      {
+        "number": 7587,
+        "title": "docs(zh-hans): explain terminal launch for external agents",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7587",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-30T16:19:05Z",
+        "firstTime": false
+      },
+      {
+        "number": 7586,
+        "title": "docs(zh-hans): document GLM-5.4 provider support",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7586",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-30T16:18:54Z",
+        "firstTime": false
+      },
+      {
+        "number": 7584,
+        "title": "docs(zh-hans): document appearance settings",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7584",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-30T16:18:41Z",
+        "firstTime": false
+      },
+      {
+        "number": 7582,
+        "title": "docs: sync the Simplified Chinese settings migration note",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7582",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-30T16:18:29Z",
+        "firstTime": false
+      },
+      {
+        "number": 7574,
+        "title": "feat(catalog): add Zhipu GLM-5.4 and fix the Z.ai China Coding Plan route",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7574",
+        "login": "gaord",
+        "avatar": "https://avatars.githubusercontent.com/u/9567937?v=4",
+        "mergedAt": "2026-11-30T09:54:45Z",
+        "firstTime": false
+      },
+      {
+        "number": 7580,
+        "title": "fix(i18n): translate pt-BR cache counts in /tokens",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7580",
+        "login": "jepharaujo",
+        "avatar": "https://avatars.githubusercontent.com/u/63349553?v=4",
+        "mergedAt": "2026-11-30T08:12:11Z",
+        "firstTime": false
+      },
+      {
+        "number": 7524,
+        "title": "fix(acp): reap escaped agent descendants, report sign-in state, type external refusals",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7524",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-30T07:12:26Z",
+        "firstTime": false
+      },
+      {
+        "number": 7577,
+        "title": "fix(tui): preserve angle-bracketed Markdown hyperlinks",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7577",
+        "login": "ZainnQureshii",
+        "avatar": "https://avatars.githubusercontent.com/u/43629888?v=4",
+        "mergedAt": "2026-11-30T07:12:10Z",
+        "firstTime": false
+      },
+      {
+        "number": 7573,
+        "title": "build(deps): bump sha2 from 0.10.9 to 0.11.1",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7573",
+        "login": "dependabot[bot]",
+        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
+        "mergedAt": "2026-11-30T07:10:00Z",
+        "firstTime": false
+      },
+      {
+        "number": 7571,
+        "title": "build(deps): bump lru from 0.19.0 to 0.19.2",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7571",
+        "login": "dependabot[bot]",
+        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
+        "mergedAt": "2026-11-30T07:09:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7569,
+        "title": "build(deps): bump ahash from 0.8.12 to 0.8.13",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7569",
+        "login": "dependabot[bot]",
+        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
+        "mergedAt": "2026-11-30T07:09:47Z",
+        "firstTime": false
+      },
+      {
+        "number": 7445,
+        "title": "feat(ci): add the maintainer gate and regression stage (#7433)",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7445",
+        "login": "donglovejava",
+        "avatar": "https://avatars.githubusercontent.com/u/211940267?v=4",
+        "mergedAt": "2026-11-30T05:50:10Z",
+        "firstTime": false
+      },
+      {
+        "number": 7563,
+        "title": "fix(tui): open inline skill completion after CJK text",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7563",
+        "login": "chuenchen309",
+        "avatar": "https://avatars.githubusercontent.com/u/48723787?v=4",
+        "mergedAt": "2026-11-27T09:52:21Z",
+        "firstTime": false
+      },
+      {
+        "number": 7565,
+        "title": "fix(engine): preserve pasted summary headers during compaction",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7565",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-27T09:52:16Z",
+        "firstTime": false
+      },
+      {
+        "number": 7561,
+        "title": "fix(util,engine): resolve remaining R5 durability, grep timeout cancel, and bounded review read defects",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7561",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-25T20:23:35Z",
+        "firstTime": false
+      },
+      {
+        "number": 7560,
+        "title": "chore(release): cut 0.10.5",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7560",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-25T12:18:50Z",
+        "firstTime": false
+      },
+      {
+        "number": 7558,
+        "title": "feat(0.10.5): DSH 0.2.2 host services, per-plugin settings, telemetry honesty, and Wave 2 runtime",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7558",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T20:32:52Z",
+        "firstTime": false
+      },
+      {
+        "number": 7557,
+        "title": "fix(tui): use the engine catalog effort parser and add the Ollama Cloud effort ladder",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7557",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T19:53:45Z",
+        "firstTime": false
+      },
+      {
+        "number": 7555,
+        "title": "fix(security): hardening batch — grants, secrets, runtime probes, execpolicy deny bypasses",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7555",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T19:50:32Z",
+        "firstTime": false
+      },
+      {
+        "number": 7556,
+        "title": "test(engine): match the strict [skills] contract in the creator-skills test",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7556",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T19:33:22Z",
+        "firstTime": false
+      },
+      {
+        "number": 7285,
+        "title": "feat(providers): add UberLLM as a bundled descriptor row",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7285",
+        "login": "al-global-tech",
+        "avatar": "https://avatars.githubusercontent.com/u/155616440?v=4",
+        "mergedAt": "2026-11-24T19:30:09Z",
+        "firstTime": false
+      },
+      {
+        "number": 7554,
+        "title": "fix(tui): guard background session persistence while dispatch_in_flight",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7554",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T19:14:04Z",
+        "firstTime": false
+      },
+      {
+        "number": 7542,
+        "title": "fix(execpolicy): fail closed on dynamic PermitLocalCommand and unsplit screen -X",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7542",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T19:11:36Z",
+        "firstTime": false
+      },
+      {
+        "number": 7546,
+        "title": "fix(engine,tui): add structured failure cause to provider receipts and turn outcomes",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7546",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T19:11:29Z",
+        "firstTime": false
+      },
+      {
+        "number": 7541,
+        "title": "fix(engine): harden damaged-thread rebuild against read errors and newer schemas (CW-8391)",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7541",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T19:11:07Z",
+        "firstTime": false
+      },
+      {
+        "number": 7549,
+        "title": "vendor(ratatui): sync design tokens 5.5.0 from upstream f268539",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7549",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T19:10:49Z",
+        "firstTime": false
+      },
+      {
+        "number": 7553,
+        "title": "simplify: one trust source, one rlm entry point, one login surface",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7553",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T19:10:02Z",
+        "firstTime": false
+      },
+      {
+        "number": 7540,
+        "title": "fix(app-server): resolve default config path and nested TOML paths for settings schema (CW-8386)",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7540",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T18:45:57Z",
+        "firstTime": false
+      },
+      {
+        "number": 7543,
+        "title": "fix(subagent): unify stopped events, budget recovery, mailbox status, and default depth",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7543",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T18:45:27Z",
+        "firstTime": false
+      },
+      {
+        "number": 7551,
+        "title": "refactor(tui): Wave 3 simplifications and dead field removal",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7551",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T18:43:52Z",
+        "firstTime": false
+      },
+      {
+        "number": 7548,
+        "title": "test(app-server): use an invalid approval_policy in the failed config_set test",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7548",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T18:21:45Z",
+        "firstTime": false
+      },
+      {
+        "number": 7547,
+        "title": "fix(web): gate test-only new_with_ttls with #[cfg(test)]",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7547",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T18:19:30Z",
+        "firstTime": false
+      },
+      {
+        "number": 7552,
+        "title": "feat(tui,cli): choose an external ACP agent in /model and via --agent (CW-8361)",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7552",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T18:16:30Z",
+        "firstTime": false
+      },
+      {
+        "number": 7550,
+        "title": "docs(readme): rewrite README without filler copy and sync 18 translations",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7550",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T17:57:47Z",
+        "firstTime": false
+      },
+      {
+        "number": 7538,
+        "title": "chore(fleet,mcp): gate test-only fleet methods and kill MCP process group before reap",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7538",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T17:54:57Z",
+        "firstTime": false
+      },
+      {
+        "number": 7539,
+        "title": "fix(pet,tui): ignore stale pet telemetry regressions and skip invalid UTF-8 history lines",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7539",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T17:36:48Z",
+        "firstTime": false
+      },
+      {
+        "number": 7545,
+        "title": "fix(security): resolve open CodeQL code-scanning alerts",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7545",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T17:35:00Z",
+        "firstTime": false
+      },
+      {
+        "number": 7544,
+        "title": "fix(skills): list subdirectory companions, multilingual triggers, Tier 3 paths, strict [skills] config",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7544",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T17:34:51Z",
+        "firstTime": false
+      },
+      {
+        "number": 7537,
+        "title": "fix(engine): hoist desktop-browser admission check before MCP pool lock",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7537",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T17:16:43Z",
+        "firstTime": false
+      },
+      {
+        "number": 7350,
+        "title": "feat(providers): add TrustedRouter as a bundled descriptor row",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7350",
+        "login": "jperla",
+        "avatar": "https://avatars.githubusercontent.com/u/3724?v=4",
+        "mergedAt": "2026-11-24T17:15:56Z",
+        "firstTime": false
+      },
+      {
+        "number": 7536,
+        "title": "chore(budget): record blocking-call sites that already run on the blocking pool",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7536",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T17:15:46Z",
+        "firstTime": false
+      },
+      {
+        "number": 7535,
+        "title": "fix(tui): resolve remaining R17 clipboard timeout, status toast, and localization defects",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7535",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-24T15:17:24Z",
+        "firstTime": false
+      },
+      {
+        "number": 7534,
+        "title": "fix(mcp,tui): offload setup disk probes, bound registry HTTP reads, and close remaining R22 gaps",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7534",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-24T15:17:19Z",
+        "firstTime": false
+      },
+      {
+        "number": 7533,
+        "title": "fix(tui): resolve remaining R14 replay, conversation-mode, suggestion, and grapheme-width defects",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7533",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-24T15:17:14Z",
+        "firstTime": false
+      },
+      {
+        "number": 7532,
+        "title": "fix(engine): bound external_agent detail truncation and zero-alloc mail sanitization (R4)",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7532",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-24T15:17:10Z",
+        "firstTime": false
+      },
+      {
+        "number": 7506,
+        "title": "feat(providers): add AtmoRouter as a bundled descriptor row",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7506",
+        "login": "atmorouterdev",
+        "avatar": "https://avatars.githubusercontent.com/u/182411926?v=4",
+        "mergedAt": "2026-11-24T15:17:05Z",
+        "firstTime": false
+      },
+      {
+        "number": 7528,
+        "title": "test: cover Responses usage normalization with conformance fixtures",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7528",
         "login": "SamhandsomeLee",
         "avatar": "https://avatars.githubusercontent.com/u/135809116?v=4",
-        "mergedAt": "2026-11-10T13:04:56Z",
+        "mergedAt": "2026-11-24T11:04:48Z",
         "firstTime": false
       },
       {
-        "number": 7259,
-        "title": "fix(tui): attach every line range when one file is mentioned twice",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7259",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-11-10T11:57:59Z",
+        "number": 7526,
+        "title": "fix(sandbox,secrets,skill-install,plugins): resolve remaining R6 audit defects and add regression tests",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7526",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-24T10:43:41Z",
         "firstTime": false
       },
       {
-        "number": 7258,
-        "title": "fix(tui): recognize an @ mention that follows Chinese or Japanese text",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7258",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-11-10T11:57:47Z",
+        "number": 7530,
+        "title": "fix(cli,release,snapshot,skills): resolve remaining R19 audit defects and add regression tests",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7530",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-24T10:43:35Z",
         "firstTime": false
       },
       {
-        "number": 7267,
-        "title": "fix(tui): line up the /config detail values in every locale",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7267",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-11-10T11:57:33Z",
+        "number": 7529,
+        "title": "fix(runtime,cloud-facts,dependencies): resolve remaining R16 audit defects and unify cloud-facts refresh",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7529",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-24T10:43:29Z",
         "firstTime": false
       },
       {
-        "number": 7260,
-        "title": "fix(tui): split a user command from its arguments on any whitespace",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7260",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-11-10T11:57:21Z",
+        "number": 7527,
+        "title": "fix: keep Responses cache misses unknown without an input total",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7527",
+        "login": "SamhandsomeLee",
+        "avatar": "https://avatars.githubusercontent.com/u/135809116?v=4",
+        "mergedAt": "2026-11-24T10:43:23Z",
         "firstTime": false
       },
       {
-        "number": 7257,
-        "title": "fix(engine): keep the rest of the line when edit falls back to fuzzy matching",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7257",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-11-10T11:57:09Z",
+        "number": 7294,
+        "title": "feat(workflow): verify sealed candidates with an isolated host oracle",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7294",
+        "login": "axobase001",
+        "avatar": "https://avatars.githubusercontent.com/u/138223345?v=4",
+        "mergedAt": "2026-11-24T10:43:17Z",
         "firstTime": false
       },
       {
-        "number": 7256,
-        "title": "fix(tui): drop per-message token estimates when the transcript is replaced",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7256",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-11-10T11:57:04Z",
+        "number": 7451,
+        "title": "fix(tui): let a session switch adopt a populated Runtime store",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7451",
+        "login": "Serendo",
+        "avatar": "https://avatars.githubusercontent.com/u/8120397?v=4",
+        "mergedAt": "2026-11-24T09:41:11Z",
         "firstTime": false
       },
       {
-        "number": 7266,
-        "title": "docs(zh_hans): add a short provider setup page for beginners",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7266",
+        "number": 7441,
+        "title": "build(deps): bump rmcp from 3.9.0 to 3.11.0",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7441",
+        "login": "dependabot[bot]",
+        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
+        "mergedAt": "2026-11-24T09:17:42Z",
+        "firstTime": false
+      },
+      {
+        "number": 7525,
+        "title": "feat(providers): add onomeo as a bundled descriptor row",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7525",
+        "login": "Owaid0723666",
+        "avatar": "https://avatars.githubusercontent.com/u/174245396?v=4",
+        "mergedAt": "2026-11-24T08:42:25Z",
+        "firstTime": false
+      },
+      {
+        "number": 7446,
+        "title": "perf(engine): cache the item index across processes",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7446",
+        "login": "gaord",
+        "avatar": "https://avatars.githubusercontent.com/u/9567937?v=4",
+        "mergedAt": "2026-11-24T08:41:45Z",
+        "firstTime": false
+      },
+      {
+        "number": 7522,
+        "title": "perf(engine): read only the owner field when indexing item records",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7522",
+        "login": "gaord",
+        "avatar": "https://avatars.githubusercontent.com/u/9567937?v=4",
+        "mergedAt": "2026-11-24T08:07:59Z",
+        "firstTime": false
+      },
+      {
+        "number": 7500,
+        "title": "fix(hooks): harden lifecycle outbox locking, torn-tail recovery, fsync, and rotation-safe webhook keys",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7500",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-24T08:01:39Z",
+        "firstTime": false
+      },
+      {
+        "number": 7521,
+        "title": "docs(zh_hans): translate AUTO_REVIEW.md",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7521",
+        "login": "Goldloli",
+        "avatar": "https://avatars.githubusercontent.com/u/39011904?v=4",
+        "mergedAt": "2026-11-24T07:54:03Z",
+        "firstTime": false
+      },
+      {
+        "number": 7510,
+        "title": "fix(bridges): move Feishu and WeCom turn observation onto bridge-core",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7510",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T07:31:20Z",
+        "firstTime": false
+      },
+      {
+        "number": 7519,
+        "title": "fix(update): one install-ownership check, one-line update answers, honest rollback",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7519",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T07:27:51Z",
+        "firstTime": false
+      },
+      {
+        "number": 7502,
+        "title": "fix(tui): 0.10.5 audit fixes for ui, commands, views, session, pickers and app",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7502",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T07:22:20Z",
+        "firstTime": false
+      },
+      {
+        "number": 7503,
+        "title": "fix(engine): 0.10.5 engine audit fixes (R4, R5, R6/R19 follow-up, R16, R22)",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7503",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T07:07:38Z",
+        "firstTime": false
+      },
+      {
+        "number": 7511,
+        "title": "web: fresh real desktop screenshots, contributor wall refresh, /settings + slash-command docs",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7511",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T07:07:33Z",
+        "firstTime": false
+      },
+      {
+        "number": 7512,
+        "title": "test: two load-sensitive test ceilings; flake triage (CW-8368)",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7512",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T07:01:07Z",
+        "firstTime": false
+      },
+      {
+        "number": 7523,
+        "title": "chore(catalog): refresh the Models.dev offline seed",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7523",
+        "login": "codewhale-agent[bot]",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T06:53:40Z",
+        "firstTime": false
+      },
+      {
+        "number": 7442,
+        "title": "build(deps): bump zeroize from 1.9.1 to 1.9.2",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7442",
+        "login": "dependabot[bot]",
+        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
+        "mergedAt": "2026-11-24T06:30:26Z",
+        "firstTime": false
+      },
+      {
+        "number": 7499,
+        "title": "fix(skills,plugins,secrets): R6/R19 staging, durability and async-blocking audit fixes",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7499",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T06:17:58Z",
+        "firstTime": false
+      },
+      {
+        "number": 7517,
+        "title": "fix(model): split /model use-now from default (CW-8370)",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7517",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T06:15:15Z",
+        "firstTime": false
+      },
+      {
+        "number": 7493,
+        "title": "fix(app-server): resolve 6 verified R7 audit defects",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7493",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-24T05:46:34Z",
+        "firstTime": false
+      },
+      {
+        "number": 7495,
+        "title": "fix(engine): propagate usage accounting errors, trace child approval errors, and cap server tool deltas",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7495",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-24T05:38:06Z",
+        "firstTime": false
+      },
+      {
+        "number": 7514,
+        "title": "pet: draw the default whale view without the shared companion",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7514",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T05:38:01Z",
+        "firstTime": false
+      },
+      {
+        "number": 7516,
+        "title": "fix(tui): one paste path; clipboard reads off the UI thread (0.10.5 lane 1)",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7516",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T05:30:30Z",
+        "firstTime": false
+      },
+      {
+        "number": 7507,
+        "title": "refactor(tui): route every TaskManager consumer through the App's slot",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7507",
+        "login": "Serendo",
+        "avatar": "https://avatars.githubusercontent.com/u/8120397?v=4",
+        "mergedAt": "2026-11-24T05:29:20Z",
+        "firstTime": false
+      },
+      {
+        "number": 7513,
+        "title": "fix(tui): match ShellExperienceHost image name",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7513",
+        "login": "deosiree",
+        "avatar": "https://avatars.githubusercontent.com/u/49583947?v=4",
+        "mergedAt": "2026-11-24T05:24:23Z",
+        "firstTime": false
+      },
+      {
+        "number": 7489,
+        "title": "fix(fleet,work_graph): resolve R10 audit defects L4-01, L8-02, and L12-01",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7489",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-24T05:24:17Z",
+        "firstTime": false
+      },
+      {
+        "number": 7501,
+        "title": "fix(rlm): return bounded RpcResponse::Single error for batch guards",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7501",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-24T05:10:33Z",
+        "firstTime": false
+      },
+      {
+        "number": 7492,
+        "title": "fix(subagent): resolve 7 verified R2 audit defects",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7492",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-24T05:05:42Z",
+        "firstTime": false
+      },
+      {
+        "number": 7518,
+        "title": "fix(tui): a running background shell job no longer keeps the ambient scene drawing (#6728)",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7518",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T04:35:26Z",
+        "firstTime": false
+      },
+      {
+        "number": 7515,
+        "title": "fix(tui): #6561 component pass — copy masks, osascript path, modal click targets",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7515",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T04:23:26Z",
+        "firstTime": false
+      },
+      {
+        "number": 7504,
+        "title": "fix(acp): enforce Ask through the agent's mode, harden discovery, keep agent error detail",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7504",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T03:44:33Z",
+        "firstTime": false
+      },
+      {
+        "number": 7498,
+        "title": "fix(r21): bound VS Code buffers, gate workflow results, harden bridges",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7498",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T03:44:27Z",
+        "firstTime": false
+      },
+      {
+        "number": 7481,
+        "title": "fix(config): resolve 6 verified defects from audit R15",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7481",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-24T03:44:19Z",
+        "firstTime": false
+      },
+      {
+        "number": 7483,
+        "title": "fix(engine,commands): fix 3 R9 audit defects in termination and debug commands",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7483",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-24T03:44:13Z",
+        "firstTime": false
+      },
+      {
+        "number": 7484,
+        "title": "fix(extension_host): resolve 4 verified R11 audit defects",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7484",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-24T03:44:07Z",
+        "firstTime": false
+      },
+      {
+        "number": 7491,
+        "title": "chore: remove unused paths listed in #7270",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7491",
         "login": "luochen211",
         "avatar": "https://avatars.githubusercontent.com/u/188724350?v=4",
-        "mergedAt": "2026-11-10T11:03:40Z",
+        "mergedAt": "2026-11-24T03:28:47Z",
         "firstTime": false
       },
       {
-        "number": 7263,
-        "title": "docs(zh_hans): translate CLAUDE_PLUGIN_COMPAT.md",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7263",
+        "number": 7490,
+        "title": "fix(client): fail closed on missing responses status and bound native search JSON reads",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7490",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-24T03:28:41Z",
+        "firstTime": false
+      },
+      {
+        "number": 7496,
+        "title": "[Fix] Handle find -delete as destructive action in execution policy",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7496",
+        "login": "WTFitsmemyself",
+        "avatar": "https://avatars.githubusercontent.com/u/77008435?v=4",
+        "mergedAt": "2026-11-24T02:17:47Z",
+        "firstTime": false
+      },
+      {
+        "number": 7509,
+        "title": "chore(web): record v0.10.4 as the published release",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7509",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-24T01:31:27Z",
+        "firstTime": false
+      },
+      {
+        "number": 7482,
+        "title": "fix(audit): resolve 8 verified R20 defects across net, notify, telemetry, ingest, and web gates",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7482",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-23T03:46:24Z",
+        "firstTime": false
+      },
+      {
+        "number": 7480,
+        "title": "fix(bridges): keep code fences intact when a reply is split by bytes",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7480",
+        "login": "thejesh23",
+        "avatar": "https://avatars.githubusercontent.com/u/35212698?v=4",
+        "mergedAt": "2026-11-23T03:37:46Z",
+        "firstTime": false
+      },
+      {
+        "number": 7479,
+        "title": "fix(telegram): stop one refused reply from wedging the poll loop",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7479",
+        "login": "thejesh23",
+        "avatar": "https://avatars.githubusercontent.com/u/35212698?v=4",
+        "mergedAt": "2026-11-23T03:37:05Z",
+        "firstTime": false
+      },
+      {
+        "number": 7447,
+        "title": "chore(catalog): refresh the Models.dev offline seed",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7447",
+        "login": "codewhale-agent[bot]",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-23T01:18:30Z",
+        "firstTime": false
+      },
+      {
+        "number": 7440,
+        "title": "chore(deps): bump rusqlite from 0.41.1 to 0.43.0",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7440",
+        "login": "dependabot[bot]",
+        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
+        "mergedAt": "2026-11-23T01:18:23Z",
+        "firstTime": false
+      },
+      {
+        "number": 7439,
+        "title": "chore(deps): bump rio-vt from 0.5.30 to 0.5.32",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7439",
+        "login": "dependabot[bot]",
+        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
+        "mergedAt": "2026-11-23T01:17:30Z",
+        "firstTime": false
+      },
+      {
+        "number": 7437,
+        "title": "chore(deps): bump actions/setup-java from 6.2.0 to 6.3.0",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7437",
+        "login": "dependabot[bot]",
+        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
+        "mergedAt": "2026-11-23T01:17:13Z",
+        "firstTime": false
+      },
+      {
+        "number": 7455,
+        "title": "fix(tui): open a new reasoning card below a tool that already followed it",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7455",
+        "login": "SparkofSpike",
+        "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4",
+        "mergedAt": "2026-11-22T23:52:54Z",
+        "firstTime": false
+      },
+      {
+        "number": 7456,
+        "title": "chore(web): record v0.10.3 as the published release",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7456",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-22T14:45:12Z",
+        "firstTime": false
+      },
+      {
+        "number": 7452,
+        "title": "fix(tui): keep a streamed delta in the cell its own kind owns",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7452",
+        "login": "SparkofSpike",
+        "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4",
+        "mergedAt": "2026-11-22T14:44:18Z",
+        "firstTime": false
+      },
+      {
+        "number": 7450,
+        "title": "feat: add LLMTR as an OpenAI-compatible provider",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7450",
+        "login": "knowhycodata",
+        "avatar": "https://avatars.githubusercontent.com/u/194148385?v=4",
+        "mergedAt": "2026-11-21T10:42:00Z",
+        "firstTime": false
+      },
+      {
+        "number": 7449,
+        "title": "fix(engine): compact diagnostic late-usage receipts at the ledger bound (#6842)",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7449",
+        "login": "donglovejava",
+        "avatar": "https://avatars.githubusercontent.com/u/211940267?v=4",
+        "mergedAt": "2026-11-21T10:12:24Z",
+        "firstTime": false
+      },
+      {
+        "number": 7448,
+        "title": "Show request transmission on provider errors",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7448",
+        "login": "deosiree",
+        "avatar": "https://avatars.githubusercontent.com/u/49583947?v=4",
+        "mergedAt": "2026-11-21T10:11:21Z",
+        "firstTime": false
+      },
+      {
+        "number": 7444,
+        "title": "test(tui): guard all four paste-burst chunk-flush sites",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7444",
+        "login": "donglovejava",
+        "avatar": "https://avatars.githubusercontent.com/u/211940267?v=4",
+        "mergedAt": "2026-11-21T10:10:21Z",
+        "firstTime": false
+      },
+      {
+        "number": 7424,
+        "title": "fix(execpolicy): propagate flag-word dynamic bit on nix and launcher flags",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7424",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-21T03:49:23Z",
+        "firstTime": false
+      },
+      {
+        "number": 7425,
+        "title": "fix(execpolicy): model oc, vagrant, op, opam, and helm launchers",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7425",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-21T03:30:56Z",
+        "firstTime": false
+      },
+      {
+        "number": 7428,
+        "title": "fix(execpolicy): model additional tmux execution verbs",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7428",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-21T02:38:29Z",
+        "firstTime": false
+      },
+      {
+        "number": 7427,
+        "title": "fix(execpolicy): fail closed on whole-word dynamic flag and verb names",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7427",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-21T02:20:49Z",
+        "firstTime": false
+      },
+      {
+        "number": 7429,
+        "title": "fix(execpolicy): tighten stdin_piped propagation and numactl --strict",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7429",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-21T00:50:40Z",
+        "firstTime": false
+      },
+      {
+        "number": 7430,
+        "title": "fix(execpolicy): scan static awk and sed program payloads",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7430",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-21T00:32:53Z",
+        "firstTime": false
+      },
+      {
+        "number": 7431,
+        "title": "fix(engine): classify local read-only deferred tools as Safe in get_tool_category",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7431",
+        "login": "NieZhuZhu",
+        "avatar": "https://avatars.githubusercontent.com/u/44939961?v=4",
+        "mergedAt": "2026-11-21T00:32:17Z",
+        "firstTime": false
+      },
+      {
+        "number": 7418,
+        "title": "0.10.3 integration 2 of 3: agent runtime, provider compatibility and release checks",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7418",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-20T15:08:46Z",
+        "firstTime": false
+      },
+      {
+        "number": 7419,
+        "title": "0.10.3 integration 3 of 3: terminal experience, harness and Windows fixes",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7419",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-20T15:08:44Z",
+        "firstTime": false
+      },
+      {
+        "number": 7423,
+        "title": "fix(engine): distinguish missing tool-call fallback ids from literal call ids",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7423",
+        "login": "donglovejava",
+        "avatar": "https://avatars.githubusercontent.com/u/211940267?v=4",
+        "mergedAt": "2026-11-20T12:09:55Z",
+        "firstTime": false
+      },
+      {
+        "number": 7422,
+        "title": "test(tui): prove raw and bracketed pastes stay lossless past 64 KiB",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7422",
+        "login": "donglovejava",
+        "avatar": "https://avatars.githubusercontent.com/u/211940267?v=4",
+        "mergedAt": "2026-11-20T11:59:35Z",
+        "firstTime": false
+      },
+      {
+        "number": 7421,
+        "title": "Name both AICraft hosts in the descriptor guidance",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7421",
+        "login": "BX166",
+        "avatar": "https://avatars.githubusercontent.com/u/285602114?v=4",
+        "mergedAt": "2026-11-20T11:25:14Z",
+        "firstTime": false
+      },
+      {
+        "number": 7417,
+        "title": "0.10.3 integration 1 of 3: Engine, plugin and TUI fixes",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7417",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-20T08:50:06Z",
+        "firstTime": false
+      },
+      {
+        "number": 7410,
+        "title": "feat(web): add SearchApi as a web search provider",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7410",
+        "login": "gabsferreira",
+        "avatar": "https://avatars.githubusercontent.com/u/810549?v=4",
+        "mergedAt": "2026-11-20T02:47:06Z",
+        "firstTime": false
+      },
+      {
+        "number": 7399,
+        "title": "fix(engine): unique fallback ids for non-streaming parallel tool calls",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7399",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-19T20:18:50Z",
+        "firstTime": false
+      },
+      {
+        "number": 7373,
+        "title": "build(npm,ci): Node.js 22 floor for the npm wrapper and a weekly floating-stable check (CW-8205)",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7373",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-19T17:55:46Z",
+        "firstTime": false
+      },
+      {
+        "number": 7374,
+        "title": "test(app-server): scale the SSE session TTL in the TTL-expiry test for CI",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7374",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-19T15:19:16Z",
+        "firstTime": false
+      },
+      {
+        "number": 7371,
+        "title": "fix(release): qualify cosf and IsProcessorFeaturePresent Windows static imports for 0.10.3",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7371",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-19T14:00:08Z",
+        "firstTime": false
+      },
+      {
+        "number": 7395,
+        "title": "ci: defer unreachable heapless RUSTSEC batch to unblock advisories gate",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7395",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-19T12:11:49Z",
+        "firstTime": false
+      },
+      {
+        "number": 7390,
+        "title": "0.10.3 ergonomics and truth batch: pricing, codemode-js, export error codes, redaction/Zen",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7390",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-19T10:59:36Z",
+        "firstTime": false
+      },
+      {
+        "number": 7385,
+        "title": "0.10.3 lane 8: execpolicy launcher panic and payload-hiding fixes",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7385",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-19T09:37:20Z",
+        "firstTime": false
+      },
+      {
+        "number": 7386,
+        "title": "release(0.10.3): land ci/release-prep-0103-v2 on main",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7386",
+        "login": "Hmbown",
+        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
+        "mergedAt": "2026-11-19T08:31:02Z",
+        "firstTime": false
+      },
+      {
+        "number": 7364,
+        "title": "fix(models): keep MCP tools with null-default optionals on the Moonshot route",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7364",
+        "login": "ruanchaves",
+        "avatar": "https://avatars.githubusercontent.com/u/14352388?v=4",
+        "mergedAt": "2026-11-18T10:36:25Z",
+        "firstTime": false
+      },
+      {
+        "number": 7366,
+        "title": "fix(snapshot): roll back partial file-scoped restores",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7366",
+        "login": "laozidabo",
+        "avatar": "https://avatars.githubusercontent.com/u/145752528?v=4",
+        "mergedAt": "2026-11-18T10:36:20Z",
+        "firstTime": false
+      },
+      {
+        "number": 7367,
+        "title": "fix(tui): translate tool labels, /help, /diff, composer and /status catalog text",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7367",
         "login": "luochen211",
         "avatar": "https://avatars.githubusercontent.com/u/188724350?v=4",
-        "mergedAt": "2026-11-10T10:46:38Z",
+        "mergedAt": "2026-11-18T10:36:15Z",
         "firstTime": false
       },
       {
-        "number": 7265,
-        "title": "docs(zh_hans): translate GITHUB_ACTION.md",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7265",
-        "login": "luochen211",
-        "avatar": "https://avatars.githubusercontent.com/u/188724350?v=4",
-        "mergedAt": "2026-11-10T10:46:18Z",
+        "number": 7362,
+        "title": "fix(engine): avoid rereading history for named-turn undo",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7362",
+        "login": "laozidabo",
+        "avatar": "https://avatars.githubusercontent.com/u/145752528?v=4",
+        "mergedAt": "2026-11-18T10:36:10Z",
         "firstTime": false
       },
       {
-        "number": 7264,
-        "title": "docs(zh_hans): translate RECEIPTS.md",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7264",
-        "login": "luochen211",
-        "avatar": "https://avatars.githubusercontent.com/u/188724350?v=4",
-        "mergedAt": "2026-11-10T10:45:59Z",
+        "number": 7337,
+        "title": "chore(deps): bump jsonschema from 0.57.0 to 0.61.2",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7337",
+        "login": "dependabot[bot]",
+        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
+        "mergedAt": "2026-11-18T10:13:13Z",
         "firstTime": false
       },
       {
-        "number": 7251,
-        "title": "feat(transport): allow an optional host policy on model HTTP clients",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7251",
-        "login": "zhuowp",
-        "avatar": "https://avatars.githubusercontent.com/u/9426526?v=4",
-        "mergedAt": "2026-11-09T13:27:24Z",
+        "number": 7336,
+        "title": "chore(deps): bump lru from 0.18.5 to 0.19.0",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7336",
+        "login": "dependabot[bot]",
+        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
+        "mergedAt": "2026-11-18T10:12:59Z",
         "firstTime": false
       },
       {
-        "number": 7253,
-        "title": "fix(engine): stop reporting provider timeouts as \"after 0ns\"",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7253",
+        "number": 7330,
+        "title": "build(deps): bump codewhale-hq/Codewhale/scripts/github-action/publish from b0b2b9a335cc1d24abe8a087189bed080d1cc3db to 43c87b459914d58e056e207b99b270ba5ddebe74",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7330",
+        "login": "dependabot[bot]",
+        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
+        "mergedAt": "2026-11-18T10:12:45Z",
+        "firstTime": false
+      },
+      {
+        "number": 7332,
+        "title": "build(deps): bump softprops/action-gh-release from 3.0.3 to 3.0.4",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7332",
+        "login": "dependabot[bot]",
+        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
+        "mergedAt": "2026-11-18T10:12:40Z",
+        "firstTime": false
+      },
+      {
+        "number": 7335,
+        "title": "chore(deps): bump actions/setup-java from 6.1.0 to 6.2.0",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7335",
+        "login": "dependabot[bot]",
+        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
+        "mergedAt": "2026-11-18T10:12:35Z",
+        "firstTime": false
+      },
+      {
+        "number": 7333,
+        "title": "chore(deps): bump docker/login-action from 4.7.0 to 4.8.0",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7333",
+        "login": "dependabot[bot]",
+        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
+        "mergedAt": "2026-11-18T10:12:30Z",
+        "firstTime": false
+      },
+      {
+        "number": 7360,
+        "title": "fix(tui): bound terminal snapshot wait",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7360",
+        "login": "deosiree",
+        "avatar": "https://avatars.githubusercontent.com/u/49583947?v=4",
+        "mergedAt": "2026-11-18T10:10:21Z",
+        "firstTime": false
+      },
+      {
+        "number": 7363,
+        "title": "fix(tui): recapture focus without erasing the viewport",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7363",
+        "login": "laozidabo",
+        "avatar": "https://avatars.githubusercontent.com/u/145752528?v=4",
+        "mergedAt": "2026-11-18T10:08:49Z",
+        "firstTime": false
+      },
+      {
+        "number": 7359,
+        "title": "fix(subagent): inherit the session's reviewed memory in child prompts",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7359",
         "login": "gaord",
         "avatar": "https://avatars.githubusercontent.com/u/9567937?v=4",
-        "mergedAt": "2026-11-09T07:23:40Z",
+        "mergedAt": "2026-11-17T07:16:23Z",
         "firstTime": false
       },
       {
-        "number": 7255,
-        "title": "fix(tui): keep a typed draft when a failed send comes back",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7255",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-11-09T07:23:35Z",
-        "firstTime": false
-      },
-      {
-        "number": 7254,
-        "title": "fix(engine): bound nested brace expansion and repeated globstars",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7254",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-11-09T07:23:30Z",
-        "firstTime": false
-      },
-      {
-        "number": 7230,
-        "title": "feat(tasks): pause the task wall clock for answerable human waits",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7230",
-        "login": "asto18089",
-        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
-        "mergedAt": "2026-11-08T00:42:19Z",
-        "firstTime": false
-      },
-      {
-        "number": 7245,
-        "title": "chore(deps): bump rusqlite from 0.40.2 to 0.41.1",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7245",
+        "number": 7331,
+        "title": "chore(deps): bump codewhale-hq/Codewhale from b0b2b9a335cc1d24abe8a087189bed080d1cc3db to 836ba652729f526d1727ebde7f66c3caf5656184",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7331",
         "login": "dependabot[bot]",
         "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-11-07T01:56:43Z",
+        "mergedAt": "2026-11-16T21:05:04Z",
         "firstTime": false
       },
       {
-        "number": 7234,
-        "title": "fix(fork): cut saved histories that carry workspace drift notices",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7234",
-        "login": "gaord",
-        "avatar": "https://avatars.githubusercontent.com/u/9567937?v=4",
-        "mergedAt": "2026-11-07T01:55:39Z",
-        "firstTime": false
-      },
-      {
-        "number": 7243,
-        "title": "chore(deps): bump unicode-normalization from 0.1.25 to 0.1.26",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7243",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-11-07T01:54:05Z",
-        "firstTime": false
-      },
-      {
-        "number": 7231,
-        "title": "fix(net): go direct when a local proxy disappears",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7231",
+        "number": 7349,
+        "title": "fix(client): decide the reasoning dialect by endpoint, not by model id",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7349",
         "login": "SparkofSpike",
         "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4",
-        "mergedAt": "2026-11-07T01:52:20Z",
+        "mergedAt": "2026-11-16T20:58:47Z",
         "firstTime": false
       },
       {
-        "number": 7244,
-        "title": "chore(deps): bump rmcp from 3.7.0 to 3.8.0",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7244",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-11-07T01:50:47Z",
+        "number": 7346,
+        "title": "docs: illustrate hybrid claude bundle and host hook boundary",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7346",
+        "login": "vshulcz",
+        "avatar": "https://avatars.githubusercontent.com/u/99616188?v=4",
+        "mergedAt": "2026-11-16T19:06:02Z",
         "firstTime": false
       },
       {
-        "number": 7239,
-        "title": "chore(deps): bump codewhale-hq/Codewhale from b92540d882b8e7c66389aa35e5fa0c3c178fe4ce to b0b2b9a335cc1d24abe8a087189bed080d1cc3db",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7239",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-11-07T01:50:38Z",
+        "number": 7352,
+        "title": "fix(app-server): preserve named provider in web picker",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7352",
+        "login": "Gyuke",
+        "avatar": "https://avatars.githubusercontent.com/u/63529308?v=4",
+        "mergedAt": "2026-11-16T18:46:50Z",
         "firstTime": false
       },
       {
-        "number": 7242,
-        "title": "chore(deps): bump actions/setup-java from 4.7.1 to 6.1.0",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7242",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-11-07T01:49:30Z",
+        "number": 7353,
+        "title": "fix(engine): log safe provider failure diagnostics",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7353",
+        "login": "laozidabo",
+        "avatar": "https://avatars.githubusercontent.com/u/145752528?v=4",
+        "mergedAt": "2026-11-16T18:46:46Z",
         "firstTime": false
       },
       {
-        "number": 7240,
-        "title": "chore(deps): bump codewhale-hq/Codewhale/scripts/github-action/publish from b92540d882b8e7c66389aa35e5fa0c3c178fe4ce to b0b2b9a335cc1d24abe8a087189bed080d1cc3db",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7240",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-11-07T01:48:44Z",
-        "firstTime": false
-      },
-      {
-        "number": 7241,
-        "title": "chore(deps): bump webpki-roots from 1.0.10 to 1.0.11",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7241",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-11-07T01:48:38Z",
-        "firstTime": false
-      },
-      {
-        "number": 7246,
-        "title": "chore(deps): bump similar from 3.2.0 to 3.2.1",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7246",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-11-07T01:47:08Z",
-        "firstTime": false
-      },
-      {
-        "number": 7220,
-        "title": "feat: add bounded HTTP rate-limit recovery",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7220",
-        "login": "zhuowp",
-        "avatar": "https://avatars.githubusercontent.com/u/9426526?v=4",
-        "mergedAt": "2026-11-07T01:28:23Z",
-        "firstTime": false
-      },
-      {
-        "number": 7218,
-        "title": "fix(tui): read Windows clipboard images through .NET as a fallback",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7218",
-        "login": "SparkofSpike",
-        "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4",
-        "mergedAt": "2026-11-06T04:02:35Z",
-        "firstTime": false
-      },
-      {
-        "number": 7217,
-        "title": "feat(tui): paste clipboard images and preview every attachment",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7217",
-        "login": "SparkofSpike",
-        "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4",
-        "mergedAt": "2026-11-06T03:42:28Z",
-        "firstTime": false
-      },
-      {
-        "number": 7223,
-        "title": "fix(tools): stop the verify description from teaching the hidden run_verifiers name",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7223",
-        "login": "asto18089",
-        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
-        "mergedAt": "2026-11-06T01:14:39Z",
-        "firstTime": false
-      },
-      {
-        "number": 7207,
-        "title": "fix(workspace): stop a home workspace from refusing its own junctioned state directory",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7207",
-        "login": "SparkofSpike",
-        "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4",
-        "mergedAt": "2026-11-06T01:03:44Z",
-        "firstTime": false
-      },
-      {
-        "number": 7211,
-        "title": "feat(bridges): steer a running WeCom turn instead of dropping the message",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7211",
-        "login": "gaord",
-        "avatar": "https://avatars.githubusercontent.com/u/9567937?v=4",
-        "mergedAt": "2026-11-06T01:03:36Z",
-        "firstTime": false
-      },
-      {
-        "number": 7205,
-        "title": "fix(tui): keep the draft when the command palette inserts a command",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7205",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-11-06T01:03:24Z",
-        "firstTime": false
-      },
-      {
-        "number": 7229,
-        "title": "fix(compaction): repair pre-v0.10.0 topology checkpoint placement on restore",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7229",
-        "login": "asto18089",
-        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
-        "mergedAt": "2026-11-06T01:03:16Z",
-        "firstTime": false
-      },
-      {
-        "number": 7227,
-        "title": "fix(subagent): accept absolute write paths that resolve inside the claimed workspace",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7227",
-        "login": "asto18089",
-        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
-        "mergedAt": "2026-11-06T00:58:49Z",
-        "firstTime": false
-      },
-      {
-        "number": 7215,
-        "title": "fix(engine): match brace and nested-directory globs in grep_files",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7215",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-11-06T00:57:29Z",
-        "firstTime": false
-      },
-      {
-        "number": 7212,
-        "title": "feat(bridges): accept media and voice messages on the WeCom bridge",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7212",
-        "login": "gaord",
-        "avatar": "https://avatars.githubusercontent.com/u/9567937?v=4",
-        "mergedAt": "2026-11-06T00:36:12Z",
-        "firstTime": false
-      },
-      {
-        "number": 7209,
-        "title": "fix(bridges): cap WeCom reply chunks by UTF-8 bytes",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7209",
-        "login": "gaord",
-        "avatar": "https://avatars.githubusercontent.com/u/9567937?v=4",
-        "mergedAt": "2026-11-06T00:33:49Z",
-        "firstTime": false
-      },
-      {
-        "number": 7224,
-        "title": "fix(subagent): only scan nested repositories at the worktree anchor",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7224",
-        "login": "asto18089",
-        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
-        "mergedAt": "2026-11-06T00:20:52Z",
-        "firstTime": false
-      },
-      {
-        "number": 7213,
-        "title": "fix(engine): report file_search results from the workspace root",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7213",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-11-06T00:18:16Z",
-        "firstTime": false
-      },
-      {
-        "number": 7222,
-        "title": "fix(tools): drop the false sandboxed claim from the fetch_url description",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7222",
-        "login": "asto18089",
-        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
-        "mergedAt": "2026-11-05T22:56:12Z",
-        "firstTime": false
-      },
-      {
-        "number": 7202,
-        "title": "fix(runtime): remove the isolated test state root at process exit",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7202",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-11-03T09:56:30Z",
-        "firstTime": false
-      },
-      {
-        "number": 7138,
-        "title": "feat(engine): observe background run completion",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7138",
-        "login": "zhuowp",
-        "avatar": "https://avatars.githubusercontent.com/u/9426526?v=4",
-        "mergedAt": "2026-11-03T08:40:02Z",
-        "firstTime": false
-      },
-      {
-        "number": 7201,
-        "title": "fix(tui): keep escaped characters and named delimiters in math",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7201",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-11-03T06:35:21Z",
-        "firstTime": false
-      },
-      {
-        "number": 7200,
-        "title": "fix(tui): resolve /save and /load paths against the workspace",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7200",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-11-03T05:16:59Z",
-        "firstTime": false
-      },
-      {
-        "number": 7195,
-        "title": "docs(harmonyos): describe how Codewhale runs there today",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7195",
-        "login": "gaord",
-        "avatar": "https://avatars.githubusercontent.com/u/9567937?v=4",
-        "mergedAt": "2026-11-03T05:16:52Z",
-        "firstTime": false
-      },
-      {
-        "number": 7196,
-        "title": "fix(tui): stop treating dollar amounts as inline math",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7196",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-11-03T05:16:44Z",
-        "firstTime": false
-      },
-      {
-        "number": 7193,
-        "title": "fix(tui): expand tabs in replies and sent messages",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7193",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-11-03T05:16:33Z",
-        "firstTime": false
-      },
-      {
-        "number": 7197,
-        "title": "fix(tui): size table columns from their content",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7197",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-11-03T04:43:52Z",
-        "firstTime": false
-      },
-      {
-        "number": 7199,
-        "title": "fix(engine): read text files that start with BM as text",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7199",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-11-03T04:43:46Z",
-        "firstTime": false
-      },
-      {
-        "number": 7198,
-        "title": "fix(tui): stop math with non-ASCII text from crashing the TUI",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7198",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-11-03T04:43:38Z",
-        "firstTime": false
-      },
-      {
-        "number": 7192,
-        "title": "fix(tui): decode HTML character references in replies",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7192",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-11-03T02:23:26Z",
-        "firstTime": false
-      },
-      {
-        "number": 7139,
-        "title": "fix(workflow-js): generate Windows GNU LLVM bindings",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7139",
-        "login": "zhuowp",
-        "avatar": "https://avatars.githubusercontent.com/u/9426526?v=4",
-        "mergedAt": "2026-11-02T22:27:44Z",
-        "firstTime": false
-      },
-      {
-        "number": 7187,
-        "title": "chore(deps): bump react-dom and @types/react-dom in /web",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7187",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-11-02T22:18:17Z",
-        "firstTime": false
-      },
-      {
-        "number": 7182,
-        "title": "fix(tui): render markdown images as their alt text",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7182",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-11-02T21:51:18Z",
-        "firstTime": false
-      },
-      {
-        "number": 7161,
-        "title": "chore(deps): bump uuid from 1.28.0 to 1.29.0",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7161",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-11-02T21:44:21Z",
-        "firstTime": false
-      },
-      {
-        "number": 7186,
-        "title": "fix(tui): break the line at <br>",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7186",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-11-02T21:40:57Z",
-        "firstTime": false
-      },
-      {
-        "number": 7191,
-        "title": "chore(deps): bump nixpkgs from `7a0f122` to `31ecbac`",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7191",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-11-02T19:19:19Z",
-        "firstTime": false
-      },
-      {
-        "number": 7190,
-        "title": "chore(deps): bump fenix from `e659899` to `cf57f89`",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7190",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-11-02T19:19:15Z",
-        "firstTime": false
-      },
-      {
-        "number": 7189,
-        "title": "chore(deps): bump stripe from 23.0.0 to 23.1.0 in /web",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7189",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-11-01T21:49:00Z",
-        "firstTime": false
-      },
-      {
-        "number": 7188,
-        "title": "chore(deps-dev): bump @types/node from 26.6.4 to 26.6.6 in /web",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7188",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-11-01T21:48:49Z",
-        "firstTime": false
-      },
-      {
-        "number": 7185,
-        "title": "fix(tui): close inline code at a backtick run of the same length",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7185",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-11-01T18:40:16Z",
-        "firstTime": false
-      },
-      {
-        "number": 7184,
-        "title": "fix(tui): keep the spaces in a table cell's inline code",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7184",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-11-01T13:22:23Z",
-        "firstTime": false
-      },
-      {
-        "number": 7183,
-        "title": "fix(catalog): give the bare deepseek-v4.1-flash spelling its own row",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7183",
-        "login": "SparkofSpike",
-        "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4",
-        "mergedAt": "2026-11-01T13:15:09Z",
-        "firstTime": false
-      },
-      {
-        "number": 7181,
-        "title": "fix(tui): parse a table cell's markup before wrapping it",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7181",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-11-01T06:55:25Z",
-        "firstTime": false
-      },
-      {
-        "number": 7166,
-        "title": "chore(deps): bump toml from 1.1.4+spec-1.1.0 to 1.1.6+spec-1.1.0",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7166",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-11-01T06:46:56Z",
-        "firstTime": false
-      },
-      {
-        "number": 7165,
-        "title": "chore(deps): bump htmd from 0.5.5 to 0.5.6",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7165",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-11-01T06:46:47Z",
-        "firstTime": false
-      },
-      {
-        "number": 7163,
-        "title": "chore(deps): bump liblzma from 0.4.8 to 0.4.9",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7163",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-11-01T06:46:37Z",
-        "firstTime": false
-      },
-      {
-        "number": 7180,
-        "title": "fix(session): keep history matched when turn metadata differs",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7180",
-        "login": "SparkofSpike",
-        "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4",
-        "mergedAt": "2026-11-01T06:14:14Z",
-        "firstTime": false
-      },
-      {
-        "number": 7160,
-        "title": "chore(deps): bump jsonwebtoken from 10.4.0 to 11.1.0",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7160",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-11-01T05:52:23Z",
-        "firstTime": false
-      },
-      {
-        "number": 7167,
-        "title": "chore(deps): bump codewhale-hq/Codewhale/scripts/github-action/publish from c2a48723285c48978279f6c10672bbade49cc0cb to b92540d882b8e7c66389aa35e5fa0c3c178fe4ce",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7167",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-11-01T05:29:54Z",
-        "firstTime": false
-      },
-      {
-        "number": 7164,
-        "title": "chore(deps): bump actions/download-artifact from 7.0.0 to 8.0.2",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7164",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-11-01T05:29:49Z",
-        "firstTime": false
-      },
-      {
-        "number": 7162,
-        "title": "chore(deps): bump codewhale-hq/Codewhale from c2a48723285c48978279f6c10672bbade49cc0cb to b92540d882b8e7c66389aa35e5fa0c3c178fe4ce",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7162",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-11-01T05:29:43Z",
-        "firstTime": false
-      },
-      {
-        "number": 7159,
-        "title": "chore(deps): bump docker/login-action from 4.6.0 to 4.7.0",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7159",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-11-01T05:29:38Z",
-        "firstTime": false
-      },
-      {
-        "number": 7176,
-        "title": "fix(markdown): keep a keycap in one span through the inline parser",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7176",
-        "login": "SparkofSpike",
-        "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4",
-        "mergedAt": "2026-11-01T02:32:14Z",
-        "firstTime": false
-      },
-      {
-        "number": 7177,
-        "title": "fix(goal): route a needed user answer to yield, not blocked",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7177",
-        "login": "SparkofSpike",
-        "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4",
-        "mergedAt": "2026-11-01T01:55:29Z",
-        "firstTime": false
-      },
-      {
-        "number": 7173,
-        "title": "feat(tui): let the model read the transcript compaction replaced",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7173",
-        "login": "SparkofSpike",
-        "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4",
-        "mergedAt": "2026-10-31T23:12:27Z",
-        "firstTime": false
-      },
-      {
-        "number": 7131,
-        "title": "feat(providers): add Opper as a bundled descriptor row",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7131",
-        "login": "Felixkw12",
-        "avatar": "https://avatars.githubusercontent.com/u/151852644?v=4",
-        "mergedAt": "2026-10-31T22:37:57Z",
-        "firstTime": false
-      },
-      {
-        "number": 7175,
-        "title": "fix(goal): name the ask-the-user exit in continuation prompts",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7175",
-        "login": "SparkofSpike",
-        "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4",
-        "mergedAt": "2026-10-31T22:27:51Z",
-        "firstTime": false
-      },
-      {
-        "number": 7168,
-        "title": "fix(runtime): keep private state on a filesystem that cannot express ownership",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7168",
-        "login": "gaord",
-        "avatar": "https://avatars.githubusercontent.com/u/9567937?v=4",
-        "mergedAt": "2026-10-31T20:43:12Z",
-        "firstTime": false
-      },
-      {
-        "number": 7171,
-        "title": "fix(tui): render code and links inside emphasis",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7171",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-31T19:48:48Z",
-        "firstTime": false
-      },
-      {
-        "number": 7170,
-        "title": "fix(tui): keep balanced parentheses in a markdown link's target",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7170",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-31T19:48:44Z",
-        "firstTime": false
-      },
-      {
-        "number": 7169,
-        "title": "fix(tui): drop the engine's status reply to a stream timeout change",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7169",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-31T19:48:40Z",
-        "firstTime": false
-      },
-      {
-        "number": 7117,
-        "title": "fix(setup): keep the setup checkpoint when a second instance is running",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7117",
-        "login": "SparkofSpike",
-        "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4",
-        "mergedAt": "2026-10-31T11:41:52Z",
-        "firstTime": false
-      },
-      {
-        "number": 7151,
-        "title": "Native HarmonyOS: fix the documented build, and ship a signed arm64 release",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7151",
-        "login": "gaord",
-        "avatar": "https://avatars.githubusercontent.com/u/9567937?v=4",
-        "mergedAt": "2026-10-31T06:37:50Z",
-        "firstTime": false
-      },
-      {
-        "number": 7125,
-        "title": "fix: honor local model reasoning ladders",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7125",
-        "login": "gannp",
-        "avatar": "https://avatars.githubusercontent.com/u/36723715?v=4",
-        "mergedAt": "2026-10-31T05:20:42Z",
-        "firstTime": false
-      },
-      {
-        "number": 7146,
-        "title": "fix(tui): keep the indent of a paragraph nested in a list",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7146",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-31T04:58:33Z",
-        "firstTime": false
-      },
-      {
-        "number": 7158,
-        "title": "fix(tui): end a bare URL at full-width punctuation",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7158",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-31T04:58:32Z",
-        "firstTime": false
-      },
-      {
-        "number": 7157,
-        "title": "fix(tui): keep asterisks that don't open emphasis",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7157",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-31T04:58:32Z",
-        "firstTime": false
-      },
-      {
-        "number": 7156,
-        "title": "fix(tui): render ~~~ fences as code blocks",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7156",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-31T04:58:32Z",
-        "firstTime": false
-      },
-      {
-        "number": 7152,
-        "title": "fix(tui): drop the engine's status reply to a fleet roster refresh",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7152",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-31T04:58:32Z",
-        "firstTime": false
-      },
-      {
-        "number": 7150,
-        "title": "fix(l10n): unify zh-Hans pronoun and provider/token terms",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7150",
-        "login": "luochen211",
-        "avatar": "https://avatars.githubusercontent.com/u/188724350?v=4",
-        "mergedAt": "2026-10-31T04:58:32Z",
-        "firstTime": false
-      },
-      {
-        "number": 7149,
-        "title": "chore(tui): drop blanket dead_code allows in fleet alerts and pet worker",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7149",
-        "login": "luochen211",
-        "avatar": "https://avatars.githubusercontent.com/u/188724350?v=4",
-        "mergedAt": "2026-10-31T04:58:32Z",
-        "firstTime": false
-      },
-      {
-        "number": 7147,
-        "title": "fix(tui): fork a conversation by the history it carries, not the shape it stores",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7147",
-        "login": "gaord",
-        "avatar": "https://avatars.githubusercontent.com/u/9567937?v=4",
-        "mergedAt": "2026-10-31T04:58:32Z",
-        "firstTime": false
-      },
-      {
-        "number": 7143,
-        "title": "fix(tui): detach recalled history when removing an attachment or deleting in vim",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7143",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-30T05:57:09Z",
-        "firstTime": false
-      },
-      {
-        "number": 7144,
-        "title": "fix(tui): keep the quote rail on wrapped rows of a blockquote",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7144",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-29T21:41:54Z",
-        "firstTime": false
-      },
-      {
-        "number": 7141,
-        "title": "docs(i18n): translate the review-bot row and refresh README stamps",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7141",
+        "number": 7326,
+        "title": "feat(engine): add GitHub Copilot CLI to the external agent registry",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7326",
         "login": "Aboysky",
         "avatar": "https://avatars.githubusercontent.com/u/52989177?v=4",
-        "mergedAt": "2026-10-29T08:34:33Z",
+        "mergedAt": "2026-11-16T15:28:11Z",
         "firstTime": false
       },
       {
-        "number": 7140,
-        "title": "fix(lsp): open TSX documents with typescriptreact language ID",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7140",
+        "number": 7342,
+        "title": "fix(core): keep assignments inside CLI argument values literal",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7342",
         "login": "Ricardo-M-L",
         "avatar": "https://avatars.githubusercontent.com/u/69202550?v=4",
-        "mergedAt": "2026-10-29T07:37:59Z",
+        "mergedAt": "2026-11-16T13:47:29Z",
         "firstTime": false
       },
       {
-        "number": 7121,
-        "title": "fix(commands): localize /undo feedback",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7121",
-        "login": "Aboysky",
-        "avatar": "https://avatars.githubusercontent.com/u/52989177?v=4",
-        "mergedAt": "2026-10-29T07:31:35Z",
+        "number": 7321,
+        "title": "fix(execpolicy): hold deny rules against rebound command words and more launchers",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7321",
+        "login": "luochen211",
+        "avatar": "https://avatars.githubusercontent.com/u/188724350?v=4",
+        "mergedAt": "2026-11-16T13:28:50Z",
         "firstTime": false
       },
       {
-        "number": 7127,
-        "title": "fix(tui): retain remote-control startup failure diagnostics",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7127",
-        "login": "laozidabo",
-        "avatar": "https://avatars.githubusercontent.com/u/145752528?v=4",
-        "mergedAt": "2026-10-29T07:31:26Z",
+        "number": 7318,
+        "title": "fix(sanitize): mask provider keys written next to CJK text",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7318",
+        "login": "luochen211",
+        "avatar": "https://avatars.githubusercontent.com/u/188724350?v=4",
+        "mergedAt": "2026-11-16T13:28:46Z",
         "firstTime": false
       },
       {
-        "number": 7130,
-        "title": "fix(tui): let vim Normal mode take shifted keys like G",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7130",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-29T07:31:12Z",
+        "number": 7320,
+        "title": "fix(net): match network entries written as internationalized domains",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7320",
+        "login": "luochen211",
+        "avatar": "https://avatars.githubusercontent.com/u/188724350?v=4",
+        "mergedAt": "2026-11-16T13:28:41Z",
         "firstTime": false
       },
       {
-        "number": 7126,
-        "title": "fix(tui): send a held key to vim Normal mode instead of typing it",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7126",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-29T07:30:35Z",
+        "number": 7341,
+        "title": "fix(core): preserve multiline XML tool arguments",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7341",
+        "login": "Ricardo-M-L",
+        "avatar": "https://avatars.githubusercontent.com/u/69202550?v=4",
+        "mergedAt": "2026-11-16T13:27:51Z",
         "firstTime": false
       },
       {
-        "number": 7135,
-        "title": "fix(tui): keep the turn metadata block out of /tree and /export",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7135",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-29T05:25:25Z",
-        "firstTime": false
-      },
-      {
-        "number": 7137,
-        "title": "fix(tui): route a streamed reasoning delta to the reasoning cell",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7137",
+        "number": 7325,
+        "title": "fix(app-server): show the source of an outgoing worktree-side rename",
+        "url": "https://github.com/codewhale-hq/Codewhale/pull/7325",
         "login": "SparkofSpike",
         "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4",
-        "mergedAt": "2026-10-29T04:56:37Z",
-        "firstTime": false
-      },
-      {
-        "number": 7122,
-        "title": "fix(tui): flush queued persistence before signal exit",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7122",
-        "login": "laozidabo",
-        "avatar": "https://avatars.githubusercontent.com/u/145752528?v=4",
-        "mergedAt": "2026-10-29T04:20:37Z",
-        "firstTime": false
-      },
-      {
-        "number": 7132,
-        "title": "fix(tui): put vim `$` on the line's last character",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7132",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-29T02:38:39Z",
-        "firstTime": false
-      },
-      {
-        "number": 7128,
-        "title": "Note the VS Code extension's dependency on the Runtime API",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7128",
-        "login": "gaord",
-        "avatar": "https://avatars.githubusercontent.com/u/9567937?v=4",
-        "mergedAt": "2026-10-29T02:26:38Z",
-        "firstTime": false
-      },
-      {
-        "number": 7129,
-        "title": "fix(tui): restore the build after local Ollama discovery landed",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7129",
-        "login": "gaord",
-        "avatar": "https://avatars.githubusercontent.com/u/9567937?v=4",
-        "mergedAt": "2026-10-29T02:03:42Z",
-        "firstTime": false
-      },
-      {
-        "number": 7111,
-        "title": "chore(deps): bump the npm_and_yarn group across 2 directories with 1 update",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7111",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-10-28T04:29:42Z",
-        "firstTime": false
-      },
-      {
-        "number": 7100,
-        "title": "fix(tui): stop a finished turn from blocking its session save",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7100",
-        "login": "gaord",
-        "avatar": "https://avatars.githubusercontent.com/u/9567937?v=4",
-        "mergedAt": "2026-10-28T02:28:43Z",
-        "firstTime": false
-      },
-      {
-        "number": 7094,
-        "title": "fix(tui): only say \"Model set to\" when the model changes",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7094",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-27T23:32:31Z",
-        "firstTime": false
-      },
-      {
-        "number": 7110,
-        "title": "fix(commands): don't total unreported cache tokens as 0 in /cache",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7110",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-27T23:31:29Z",
-        "firstTime": false
-      },
-      {
-        "number": 7105,
-        "title": "fix(catalog): read the token limits a live model listing states",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7105",
-        "login": "SparkofSpike",
-        "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4",
-        "mergedAt": "2026-10-27T23:30:56Z",
-        "firstTime": false
-      },
-      {
-        "number": 7101,
-        "title": "fix(commands): localize diff feedback",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7101",
-        "login": "laozidabo",
-        "avatar": "https://avatars.githubusercontent.com/u/145752528?v=4",
-        "mergedAt": "2026-10-27T23:30:44Z",
-        "firstTime": false
-      },
-      {
-        "number": 7107,
-        "title": "fix(installer): avoid downloading identical codew asset twice",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7107",
-        "login": "ddlw",
-        "avatar": "https://avatars.githubusercontent.com/u/57355329?v=4",
-        "mergedAt": "2026-10-27T23:30:39Z",
-        "firstTime": false
-      },
-      {
-        "number": 7112,
-        "title": "fix(tui): shed to the folder name before clipping the launch card's path",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7112",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-27T23:30:27Z",
-        "firstTime": false
-      },
-      {
-        "number": 7092,
-        "title": "fix(fleet): enable rename_exclusive on Android to prevent SELinux EACCES linkat fallback",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7092",
-        "login": "printf033",
-        "avatar": "https://avatars.githubusercontent.com/u/187882179?v=4",
-        "mergedAt": "2026-10-27T23:29:38Z",
-        "firstTime": false
-      },
-      {
-        "number": 7103,
-        "title": "fix(tui): keep the workspace folder in view when /context shortens its path",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7103",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-27T23:29:26Z",
-        "firstTime": false
-      },
-      {
-        "number": 7108,
-        "title": "style(tui): apply rustfmt to mcp",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7108",
-        "login": "ddlw",
-        "avatar": "https://avatars.githubusercontent.com/u/57355329?v=4",
-        "mergedAt": "2026-10-27T23:07:33Z",
-        "firstTime": false
-      },
-      {
-        "number": 7099,
-        "title": "fix(catalog): inherit model facts across a provider's host move (#7096)",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7099",
-        "login": "Hmbown",
-        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
-        "mergedAt": "2026-10-27T22:19:07Z",
-        "firstTime": false
-      },
-      {
-        "number": 7104,
-        "title": "docs(i18n): refresh README source stamps after 4cf2d2cff",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7104",
-        "login": "Aboysky",
-        "avatar": "https://avatars.githubusercontent.com/u/52989177?v=4",
-        "mergedAt": "2026-10-27T21:13:24Z",
-        "firstTime": false
-      },
-      {
-        "number": 7086,
-        "title": "feat(context): per-scope instruction budgets with visible truncation (#6526)",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7086",
-        "login": "7jrxt42BxFZo4iAnN4CX",
-        "avatar": "https://avatars.githubusercontent.com/u/72938937?v=4",
-        "mergedAt": "2026-10-27T06:26:51Z",
-        "firstTime": false
-      },
-      {
-        "number": 7097,
-        "title": "fix(tui): resolve the state root before opening session-side state",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7097",
-        "login": "SparkofSpike",
-        "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4",
-        "mergedAt": "2026-10-27T05:22:29Z",
-        "firstTime": false
-      },
-      {
-        "number": 7089,
-        "title": "fix(tui): only say \"Goal cleared.\" when there was a goal to clear",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7089",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-26T01:13:55Z",
-        "firstTime": false
-      },
-      {
-        "number": 7087,
-        "title": "fix(tui): keep the /diff pager's place when the terminal is resized",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7087",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-25T22:03:58Z",
-        "firstTime": false
-      },
-      {
-        "number": 7090,
-        "title": "fix(tui): don't print an unpriced session cost as $0.0000 in /status",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7090",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-25T20:28:57Z",
-        "firstTime": false
-      },
-      {
-        "number": 7074,
-        "title": "feat(runtime): show a turn's cost and context while it runs",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7074",
-        "login": "gaord",
-        "avatar": "https://avatars.githubusercontent.com/u/9567937?v=4",
-        "mergedAt": "2026-10-25T12:49:33Z",
-        "firstTime": false
-      },
-      {
-        "number": 7065,
-        "title": "chore(web): record v0.10.2 as the published release",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7065",
-        "login": "Hmbown",
-        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
-        "mergedAt": "2026-10-24T20:10:47Z",
-        "firstTime": false
-      },
-      {
-        "number": 7064,
-        "title": "tui: report agent state, resume command and release to Herdr",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7064",
-        "login": "dsingal0",
-        "avatar": "https://avatars.githubusercontent.com/u/170742396?v=4",
-        "mergedAt": "2026-10-24T03:39:13Z",
-        "firstTime": false
-      },
-      {
-        "number": 7063,
-        "title": "chore(deps): bump rust-i18n-support from 4.2.2 to 4.2.4",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7063",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-10-24T03:39:09Z",
-        "firstTime": false
-      },
-      {
-        "number": 7062,
-        "title": "chore(deps): bump sha2 from 0.11.0 to 0.11.1",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7062",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-10-24T03:39:06Z",
-        "firstTime": false
-      },
-      {
-        "number": 7061,
-        "title": "chore(deps): bump hyper-util from 0.1.20 to 0.1.21",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7061",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-10-24T03:39:02Z",
-        "firstTime": false
-      },
-      {
-        "number": 7060,
-        "title": "chore(deps): bump serde_json from 1.0.151 to 1.0.154",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7060",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-10-24T03:38:58Z",
-        "firstTime": false
-      },
-      {
-        "number": 7059,
-        "title": "chore(deps): bump syn from 3.0.6 to 3.0.9",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7059",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-10-24T03:38:55Z",
-        "firstTime": false
-      },
-      {
-        "number": 7057,
-        "title": "chore(deps): bump zod from 4.2.1 to 4.6.7 in /docs/examples/whalenet-reuse in the npm_and_yarn group across 1 directory",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7057",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-10-24T03:38:31Z",
-        "firstTime": false
-      },
-      {
-        "number": 7054,
-        "title": "fix(tui): show the session rename prompt once",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7054",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-23T02:10:16Z",
-        "firstTime": false
-      },
-      {
-        "number": 7052,
-        "title": "fix(tui): keep the space after an em dash when a footer notice sheds",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7052",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-22T22:17:40Z",
-        "firstTime": false
-      },
-      {
-        "number": 7053,
-        "title": "fix(tui): render the /diff pager at the width it paints",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7053",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-22T21:35:26Z",
-        "firstTime": false
-      },
-      {
-        "number": 7009,
-        "title": "refactor(commands): adopt portable core navigation Shapes (FEAT-031)",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7009",
-        "login": "aboimpinto",
-        "avatar": "https://avatars.githubusercontent.com/u/1231687?v=4",
-        "mergedAt": "2026-10-22T21:20:50Z",
-        "firstTime": false
-      },
-      {
-        "number": 7050,
-        "title": "fix(tui): use the singular for a count of one in the file activity receipt",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7050",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-22T20:50:49Z",
-        "firstTime": false
-      },
-      {
-        "number": 7041,
-        "title": "fix(shell): preserve Python stdio env defaults",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7041",
-        "login": "zhuowp",
-        "avatar": "https://avatars.githubusercontent.com/u/9426526?v=4",
-        "mergedAt": "2026-10-22T13:54:14Z",
-        "firstTime": false
-      },
-      {
-        "number": 7046,
-        "title": "fix(web): document JSONPath subset",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7046",
-        "login": "zhuowp",
-        "avatar": "https://avatars.githubusercontent.com/u/9426526?v=4",
-        "mergedAt": "2026-10-22T04:18:48Z",
-        "firstTime": false
-      },
-      {
-        "number": 7033,
-        "title": "fix(tui): keep a to-do row's status word when its title is long",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7033",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-21T09:08:35Z",
-        "firstTime": false
-      },
-      {
-        "number": 7030,
-        "title": "fix(tui): keep nested list indentation in rendered markdown",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7030",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-21T09:08:27Z",
-        "firstTime": false
-      },
-      {
-        "number": 7034,
-        "title": "fix(tui): put the approval footer's separators between its hints",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7034",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-21T09:08:18Z",
-        "firstTime": false
-      },
-      {
-        "number": 7026,
-        "title": "perf(picker): stop rebuilding catalogs per model row when /model opens",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7026",
-        "login": "SparkofSpike",
-        "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4",
-        "mergedAt": "2026-10-20T20:09:52Z",
-        "firstTime": false
-      },
-      {
-        "number": 7029,
-        "title": "fix(tui): drop the hotbar setup rows' description stub beside the detail pane",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7029",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-20T18:55:21Z",
-        "firstTime": false
-      },
-      {
-        "number": 7028,
-        "title": "fix(tui): show a scroll rail on the /statusline list when it doesn't fit",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7028",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-20T18:55:13Z",
-        "firstTime": false
-      },
-      {
-        "number": 7027,
-        "title": "fix(tui): end a clipped /feedback description at a word, with an ellipsis",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7027",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-20T18:55:04Z",
-        "firstTime": false
-      },
-      {
-        "number": 7016,
-        "title": "ci(sync): skip the CNB mirror when its token secret is absent",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7016",
-        "login": "asto18089",
-        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
-        "mergedAt": "2026-10-20T18:54:55Z",
-        "firstTime": false
-      },
-      {
-        "number": 7025,
-        "title": "fix(tui): drop the /statusline picker's padding rows when the list doesn't fit",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7025",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-19T05:59:37Z",
-        "firstTime": false
-      },
-      {
-        "number": 7024,
-        "title": "fix(tui): show a scroll rail on a settings choice list that doesn't fit",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7024",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-18T21:38:37Z",
-        "firstTime": false
-      },
-      {
-        "number": 7023,
-        "title": "fix(tui): say \"no matches\" in the /mcp status line when a search finds nothing",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7023",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-18T20:15:52Z",
-        "firstTime": false
-      },
-      {
-        "number": 7022,
-        "title": "fix(tui): size the /statusline picker for its padding rows",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7022",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-18T17:11:56Z",
-        "firstTime": false
-      },
-      {
-        "number": 7019,
-        "title": "fix(client): capture and replay Anthropic redacted thinking blocks",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7019",
-        "login": "asto18089",
-        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
-        "mergedAt": "2026-10-18T08:12:09Z",
-        "firstTime": false
-      },
-      {
-        "number": 7018,
-        "title": "fix(engine): keep turn and submission attribution on TurnComplete",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7018",
-        "login": "asto18089",
-        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
-        "mergedAt": "2026-10-18T06:05:13Z",
-        "firstTime": false
-      },
-      {
-        "number": 7014,
-        "title": "fix(client): drop sampling params for the Claude 5 generation and Haiku 5.5",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7014",
-        "login": "asto18089",
-        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
-        "mergedAt": "2026-10-18T05:52:04Z",
-        "firstTime": false
-      },
-      {
-        "number": 7020,
-        "title": "fix(route): honor a custom table's wire on runtime routes",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7020",
-        "login": "asto18089",
-        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
-        "mergedAt": "2026-10-18T05:52:00Z",
-        "firstTime": false
-      },
-      {
-        "number": 7017,
-        "title": "fix(compaction): scope legacy checkpoint recognition by era",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7017",
-        "login": "asto18089",
-        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
-        "mergedAt": "2026-10-18T05:51:55Z",
-        "firstTime": false
-      },
-      {
-        "number": 7015,
-        "title": "fix(kimi): repair empty items schemas instead of dropping the tool",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7015",
-        "login": "asto18089",
-        "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4",
-        "mergedAt": "2026-10-18T05:51:44Z",
-        "firstTime": false
-      },
-      {
-        "number": 7013,
-        "title": "fix(catalog): discover a custom relay model list",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7013",
-        "login": "SparkofSpike",
-        "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4",
-        "mergedAt": "2026-10-17T21:25:49Z",
-        "firstTime": false
-      },
-      {
-        "number": 7012,
-        "title": "fix(tui): say work, not act, in the /statusline Mode hint",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7012",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-17T17:21:54Z",
-        "firstTime": false
-      },
-      {
-        "number": 7006,
-        "title": "chore(deps): bump dtolnay/rust-toolchain from e2a55d2ffb04f378e9626c28d38b36d230d1e12f to 683b588c487a69d01f6c6ddf40f036ff682cc2c8",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7006",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-10-17T13:59:34Z",
-        "firstTime": false
-      },
-      {
-        "number": 7005,
-        "title": "chore(deps): bump actions/download-artifact from 8.0.1 to 8.0.2",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7005",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-10-17T13:59:29Z",
-        "firstTime": false
-      },
-      {
-        "number": 7003,
-        "title": "chore(deps): bump actions/setup-node from 7.0.0 to 7.1.0",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7003",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-10-17T11:54:18Z",
-        "firstTime": false
-      },
-      {
-        "number": 7011,
-        "title": "fix(tui): give the /mcp panel's detail pane the rows its text wraps to",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7011",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-17T11:38:23Z",
-        "firstTime": false
-      },
-      {
-        "number": 7010,
-        "title": "fix(tui): don't call an empty terminal dock \"reset or lost\"",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/7010",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-17T11:13:53Z",
-        "firstTime": false
-      },
-      {
-        "number": 6998,
-        "title": "fix(tui): right-align the /theme row numbers",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6998",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-17T02:24:40Z",
-        "firstTime": false
-      },
-      {
-        "number": 6995,
-        "title": "fix(tui): keep the /help head-noun shortening to English",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6995",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-17T02:24:36Z",
-        "firstTime": false
-      },
-      {
-        "number": 6993,
-        "title": "fix(tui): use the footer's own words in the settings preview",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6993",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-16T11:48:55Z",
-        "firstTime": false
-      },
-      {
-        "number": 6968,
-        "title": "0.10.2 candidate: endpoint-scoped catalog, tiered pricing and release verification",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6968",
-        "login": "Hmbown",
-        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
-        "mergedAt": "2026-10-16T06:35:47Z",
-        "firstTime": false
-      },
-      {
-        "number": 6989,
-        "title": "fix(ohos): build CMake crates with Ninja and ungate the cli sha256 helper",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6989",
-        "login": "shenjackyuanjie",
-        "avatar": "https://avatars.githubusercontent.com/u/54507071?v=4",
-        "mergedAt": "2026-10-16T03:00:05Z",
-        "firstTime": false
-      },
-      {
-        "number": 6985,
-        "title": "feat(providers): add Standard Compute as a bundled descriptor row",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6985",
-        "login": "henrikdukefoss",
-        "avatar": "https://avatars.githubusercontent.com/u/76407537?v=4",
-        "mergedAt": "2026-10-16T01:37:01Z",
-        "firstTime": false
-      },
-      {
-        "number": 6807,
-        "title": "chore(pet): reconcile the contour port with the shared terminal renderer",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6807",
-        "login": "Hmbown",
-        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
-        "mergedAt": "2026-10-15T17:45:24Z",
-        "firstTime": false
-      },
-      {
-        "number": 6965,
-        "title": "0.10.2 slices: fail-closed tier pricing (#6396), build-lock bypass fix, then Windows owner recovery (#6915)",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6965",
-        "login": "Hmbown",
-        "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4",
-        "mergedAt": "2026-10-15T15:32:47Z",
-        "firstTime": false
-      },
-      {
-        "number": 6917,
-        "title": "chore(deps): security bumps 2026-10-08",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6917",
-        "login": "devin-ai-integration[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/811515?v=4",
-        "mergedAt": "2026-10-15T15:30:29Z",
-        "firstTime": false
-      },
-      {
-        "number": 6873,
-        "title": "chore(deps): security bumps 2026-10-06",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6873",
-        "login": "devin-ai-integration[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/811515?v=4",
-        "mergedAt": "2026-10-15T15:28:29Z",
-        "firstTime": false
-      },
-      {
-        "number": 6983,
-        "title": "fix(tui): pin confined paths with O_PATH anchors on Linux so Android/Termux confined I/O works (fixes #6980)",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6983",
-        "login": "printf033",
-        "avatar": "https://avatars.githubusercontent.com/u/187882179?v=4",
-        "mergedAt": "2026-10-15T15:01:18Z",
-        "firstTime": false
-      },
-      {
-        "number": 6984,
-        "title": "fix(tui): line up the provider list's status column",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6984",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-15T14:58:38Z",
-        "firstTime": false
-      },
-      {
-        "number": 6982,
-        "title": "test(runtime-chat): give the refused admission 30 s instead of 1 s",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6982",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-15T14:57:35Z",
-        "firstTime": false
-      },
-      {
-        "number": 6979,
-        "title": "test(tui): six terminal tests no longer follow the developer's terminal",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6979",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-15T14:56:17Z",
-        "firstTime": false
-      },
-      {
-        "number": 6973,
-        "title": "refactor(commands): adopt portable config shapes for the complete config group (FEAT-028)",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6973",
-        "login": "aboimpinto",
-        "avatar": "https://avatars.githubusercontent.com/u/1231687?v=4",
-        "mergedAt": "2026-10-15T04:41:28Z",
-        "firstTime": false
-      },
-      {
-        "number": 6977,
-        "title": "test(extension-host): kill the host under a command with the default deadline",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6977",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-14T08:13:14Z",
-        "firstTime": false
-      },
-      {
-        "number": 6924,
-        "title": "feat(runtime): one control endpoint per runtime store, one driver per workspace",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6924",
-        "login": "gaord",
-        "avatar": "https://avatars.githubusercontent.com/u/9567937?v=4",
-        "mergedAt": "2026-10-14T07:31:56Z",
-        "firstTime": false
-      },
-      {
-        "number": 6943,
-        "title": "chore(tui): drop the blanket dead_code allow in five modules",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6943",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-14T05:09:07Z",
-        "firstTime": false
-      },
-      {
-        "number": 6959,
-        "title": "feat(api): read and write a workspace's project trust over the Runtime API",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6959",
-        "login": "gaord",
-        "avatar": "https://avatars.githubusercontent.com/u/9567937?v=4",
-        "mergedAt": "2026-10-14T04:02:26Z",
-        "firstTime": false
-      },
-      {
-        "number": 6958,
-        "title": "test(sessions): the picker search check no longer depends on the temp directory's name",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6958",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-14T03:43:18Z",
-        "firstTime": false
-      },
-      {
-        "number": 6956,
-        "title": "test(subagent): a git failure during worktree removal is not a test failure",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6956",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-14T02:22:51Z",
-        "firstTime": false
-      },
-      {
-        "number": 6966,
-        "title": "test(subagent): widen three short approval bounds to 30 s",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6966",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-14T00:06:48Z",
-        "firstTime": false
-      },
-      {
-        "number": 6975,
-        "title": "test(tui): fifteen more loopback fixtures stay out of an ambient proxy",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6975",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-13T23:52:19Z",
-        "firstTime": false
-      },
-      {
-        "number": 6974,
-        "title": "fix(config): write the provider-table api-key marker on a DeepSeek root key save",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6974",
-        "login": "gaord",
-        "avatar": "https://avatars.githubusercontent.com/u/9567937?v=4",
-        "mergedAt": "2026-10-13T23:51:25Z",
-        "firstTime": false
-      },
-      {
-        "number": 6967,
-        "title": "test(runtime): steer tests no longer require the two-second in-band receipt",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6967",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-13T23:46:35Z",
-        "firstTime": false
-      },
-      {
-        "number": 6949,
-        "title": "fix(subagent): re-root the state-path check when the state root is relocated",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6949",
-        "login": "SparkofSpike",
-        "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4",
-        "mergedAt": "2026-10-13T13:34:16Z",
-        "firstTime": false
-      },
-      {
-        "number": 6971,
-        "title": "test(mcp): two loopback checks no longer fail behind an HTTP proxy",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6971",
-        "login": "Lstarsky0",
-        "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4",
-        "mergedAt": "2026-10-13T12:21:05Z",
-        "firstTime": false
-      },
-      {
-        "number": 6929,
-        "title": "fix(execpolicy): a redirect is not a command separator",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6929",
-        "login": "SparkofSpike",
-        "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4",
-        "mergedAt": "2026-10-13T10:12:04Z",
-        "firstTime": false
-      },
-      {
-        "number": 6811,
-        "title": "web: pair React and React DOM 19.3",
-        "url": "https://github.com/codewhale-hq/Codewhale/pull/6811",
-        "login": "dependabot[bot]",
-        "avatar": "https://avatars.githubusercontent.com/in/29110?v=4",
-        "mergedAt": "2026-10-12T06:51:20Z",
+        "mergedAt": "2026-11-16T13:27:36Z",
         "firstTime": false
       }
     ],
     "milestones": [
       {
-        "title": "v0.10.3",
-        "url": "https://github.com/codewhale-hq/Codewhale/milestone/73",
-        "open": 23,
-        "closed": 39
-      },
-      {
-        "title": "v0.10.4",
-        "url": "https://github.com/codewhale-hq/Codewhale/milestone/75",
-        "open": 19,
-        "closed": 0
-      },
-      {
-        "title": "v0.10.5",
-        "url": "https://github.com/codewhale-hq/Codewhale/milestone/76",
-        "open": 6,
-        "closed": 0
+        "title": "v0.10.6",
+        "url": "https://github.com/codewhale-hq/Codewhale/milestone/77",
+        "open": 5,
+        "closed": 9
       },
       {
         "title": "v0.11",
         "url": "https://github.com/codewhale-hq/Codewhale/milestone/72",
-        "open": 11,
+        "open": 15,
         "closed": 45
       },
       {
@@ -1847,312 +2393,6 @@
         "url": "https://github.com/codewhale-hq/Codewhale/milestone/66",
         "open": 3,
         "closed": 36
-      }
-    ],
-    "releases": [
-      {
-        "tag": "v0.10.2",
-        "url": "https://github.com/codewhale-hq/Codewhale/releases/tag/v0.10.2",
-        "publishedAt": "2026-10-24T17:31:14Z",
-        "previousPublishedAt": "2026-10-08T01:47:44Z",
-        "authors": [
-          {
-            "login": "Hmbown",
-            "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4"
-          },
-          {
-            "login": "jayanthvee",
-            "avatar": "https://avatars.githubusercontent.com/u/156448548?v=4"
-          },
-          {
-            "login": "dajiaohuang",
-            "avatar": "https://avatars.githubusercontent.com/u/108231307?v=4"
-          },
-          {
-            "login": "gaord",
-            "avatar": "https://avatars.githubusercontent.com/u/9567937?v=4"
-          },
-          {
-            "login": "Lstarsky0",
-            "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4"
-          },
-          {
-            "login": "SparkofSpike",
-            "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4"
-          },
-          {
-            "login": "dependabot[bot]",
-            "avatar": "https://avatars.githubusercontent.com/in/29110?v=4"
-          },
-          {
-            "login": "LIghtJUNction",
-            "avatar": "https://avatars.githubusercontent.com/u/106986785?v=4"
-          },
-          {
-            "login": "aboimpinto",
-            "avatar": "https://avatars.githubusercontent.com/u/1231687?v=4"
-          },
-          {
-            "login": "printf033",
-            "avatar": "https://avatars.githubusercontent.com/u/187882179?v=4"
-          },
-          {
-            "login": "devin-ai-integration[bot]",
-            "avatar": "https://avatars.githubusercontent.com/in/811515?v=4"
-          },
-          {
-            "login": "henrikdukefoss",
-            "avatar": "https://avatars.githubusercontent.com/u/76407537?v=4"
-          },
-          {
-            "login": "shenjackyuanjie",
-            "avatar": "https://avatars.githubusercontent.com/u/54507071?v=4"
-          },
-          {
-            "login": "asto18089",
-            "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4"
-          },
-          {
-            "login": "zhuowp",
-            "avatar": "https://avatars.githubusercontent.com/u/9426526?v=4"
-          },
-          {
-            "login": "dsingal0",
-            "avatar": "https://avatars.githubusercontent.com/u/170742396?v=4"
-          }
-        ]
-      },
-      {
-        "tag": "v0.10.1",
-        "url": "https://github.com/codewhale-hq/Codewhale/releases/tag/v0.10.1",
-        "publishedAt": "2026-10-08T01:47:44Z",
-        "previousPublishedAt": "2026-09-22T17:28:34Z",
-        "authors": [
-          {
-            "login": "Water-Run",
-            "avatar": "https://avatars.githubusercontent.com/u/127740919?v=4"
-          },
-          {
-            "login": "Lstarsky0",
-            "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4"
-          },
-          {
-            "login": "gaord",
-            "avatar": "https://avatars.githubusercontent.com/u/9567937?v=4"
-          },
-          {
-            "login": "Hmbown",
-            "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4"
-          },
-          {
-            "login": "dajiaohuang",
-            "avatar": "https://avatars.githubusercontent.com/u/108231307?v=4"
-          },
-          {
-            "login": "aboimpinto",
-            "avatar": "https://avatars.githubusercontent.com/u/1231687?v=4"
-          },
-          {
-            "login": "dependabot[bot]",
-            "avatar": "https://avatars.githubusercontent.com/in/29110?v=4"
-          },
-          {
-            "login": "SparkofSpike",
-            "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4"
-          },
-          {
-            "login": "harryvgiunta",
-            "avatar": "https://avatars.githubusercontent.com/u/37885714?v=4"
-          },
-          {
-            "login": "aiapienthusiast",
-            "avatar": "https://avatars.githubusercontent.com/u/327629069?v=4"
-          },
-          {
-            "login": "Andrea-Bruno",
-            "avatar": "https://avatars.githubusercontent.com/u/21980406?v=4"
-          },
-          {
-            "login": "asto18089",
-            "avatar": "https://avatars.githubusercontent.com/u/44870036?v=4"
-          },
-          {
-            "login": "Guan0923",
-            "avatar": "https://avatars.githubusercontent.com/u/79012232?v=4"
-          },
-          {
-            "login": "hodeswildsmith455-boop",
-            "avatar": "https://avatars.githubusercontent.com/u/326881607?v=4"
-          },
-          {
-            "login": "LIghtJUNction",
-            "avatar": "https://avatars.githubusercontent.com/u/106986785?v=4"
-          }
-        ]
-      },
-      {
-        "tag": "v0.10.0",
-        "url": "https://github.com/codewhale-hq/Codewhale/releases/tag/v0.10.0",
-        "publishedAt": "2026-09-22T17:28:34Z",
-        "previousPublishedAt": "2026-09-14T03:48:56Z",
-        "authors": [
-          {
-            "login": "Hmbown",
-            "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4"
-          },
-          {
-            "login": "dependabot[bot]",
-            "avatar": "https://avatars.githubusercontent.com/in/29110?v=4"
-          },
-          {
-            "login": "aboimpinto",
-            "avatar": "https://avatars.githubusercontent.com/u/1231687?v=4"
-          },
-          {
-            "login": "zhuowp",
-            "avatar": "https://avatars.githubusercontent.com/u/9426526?v=4"
-          },
-          {
-            "login": "yetuge",
-            "avatar": "https://avatars.githubusercontent.com/u/182123929?v=4"
-          },
-          {
-            "login": "Serendo",
-            "avatar": "https://avatars.githubusercontent.com/u/8120397?v=4"
-          },
-          {
-            "login": "AdityaVG13",
-            "avatar": "https://avatars.githubusercontent.com/u/44177453?v=4"
-          },
-          {
-            "login": "gaord",
-            "avatar": "https://avatars.githubusercontent.com/u/9567937?v=4"
-          },
-          {
-            "login": "Water-Run",
-            "avatar": "https://avatars.githubusercontent.com/u/127740919?v=4"
-          }
-        ]
-      },
-      {
-        "tag": "v0.9.13",
-        "url": "https://github.com/codewhale-hq/Codewhale/releases/tag/v0.9.13",
-        "publishedAt": "2026-09-14T03:48:56Z",
-        "previousPublishedAt": "2026-09-05T09:59:53Z",
-        "authors": [
-          {
-            "login": "Hmbown",
-            "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4"
-          },
-          {
-            "login": "dependabot[bot]",
-            "avatar": "https://avatars.githubusercontent.com/in/29110?v=4"
-          },
-          {
-            "login": "wuisabel-gif",
-            "avatar": "https://avatars.githubusercontent.com/u/231155141?v=4"
-          },
-          {
-            "login": "zhuowp",
-            "avatar": "https://avatars.githubusercontent.com/u/9426526?v=4"
-          },
-          {
-            "login": "EvanProgramming",
-            "avatar": "https://avatars.githubusercontent.com/u/170803900?v=4"
-          },
-          {
-            "login": "aboimpinto",
-            "avatar": "https://avatars.githubusercontent.com/u/1231687?v=4"
-          },
-          {
-            "login": "gaord",
-            "avatar": "https://avatars.githubusercontent.com/u/9567937?v=4"
-          },
-          {
-            "login": "goransh-walia",
-            "avatar": "https://avatars.githubusercontent.com/u/276419438?v=4"
-          },
-          {
-            "login": "SparkofSpike",
-            "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4"
-          },
-          {
-            "login": "7jrxt42BxFZo4iAnN4CX",
-            "avatar": "https://avatars.githubusercontent.com/u/72938937?v=4"
-          },
-          {
-            "login": "googio",
-            "avatar": "https://avatars.githubusercontent.com/u/59339358?v=4"
-          }
-        ]
-      },
-      {
-        "tag": "v0.9.12",
-        "url": "https://github.com/codewhale-hq/Codewhale/releases/tag/v0.9.12",
-        "publishedAt": "2026-09-05T09:59:53Z",
-        "previousPublishedAt": "2026-08-23T17:39:46Z",
-        "authors": [
-          {
-            "login": "Lstarsky0",
-            "avatar": "https://avatars.githubusercontent.com/u/59827030?v=4"
-          },
-          {
-            "login": "aboimpinto",
-            "avatar": "https://avatars.githubusercontent.com/u/1231687?v=4"
-          },
-          {
-            "login": "wuisabel-gif",
-            "avatar": "https://avatars.githubusercontent.com/u/231155141?v=4"
-          },
-          {
-            "login": "Hmbown",
-            "avatar": "https://avatars.githubusercontent.com/u/101357273?v=4"
-          },
-          {
-            "login": "M-Maciej",
-            "avatar": "https://avatars.githubusercontent.com/u/130112810?v=4"
-          },
-          {
-            "login": "SparkofSpike",
-            "avatar": "https://avatars.githubusercontent.com/u/125943630?v=4"
-          },
-          {
-            "login": "h3c-hexin",
-            "avatar": "https://avatars.githubusercontent.com/u/13790929?v=4"
-          },
-          {
-            "login": "dependabot[bot]",
-            "avatar": "https://avatars.githubusercontent.com/in/29110?v=4"
-          },
-          {
-            "login": "serephus",
-            "avatar": "https://avatars.githubusercontent.com/u/14127940?v=4"
-          },
-          {
-            "login": "musichen",
-            "avatar": "https://avatars.githubusercontent.com/u/7377421?v=4"
-          },
-          {
-            "login": "gaord",
-            "avatar": "https://avatars.githubusercontent.com/u/9567937?v=4"
-          },
-          {
-            "login": "nightt5879",
-            "avatar": "https://avatars.githubusercontent.com/u/87569709?v=4"
-          },
-          {
-            "login": "devin-ai-integration[bot]",
-            "avatar": "https://avatars.githubusercontent.com/in/811515?v=4"
-          },
-          {
-            "login": "yiheng-kkk",
-            "avatar": "https://avatars.githubusercontent.com/u/272397091?v=4"
-          },
-          {
-            "login": "zhuowp",
-            "avatar": "https://avatars.githubusercontent.com/u/9426526?v=4"
-          }
-        ]
       }
     ]
   }

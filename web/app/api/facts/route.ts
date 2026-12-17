@@ -4,6 +4,7 @@ import { BUILD_FACTS, getFactsWithProvenance, type RepoFacts } from "@/lib/facts
 import { cloudFactsSummary } from "@/lib/cloud-facts";
 import { getEnv } from "@/lib/kv";
 import { liveRecord } from "@/lib/repo-activity";
+import { getRepoSnapshot } from "@/lib/repo-snapshot";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -40,7 +41,7 @@ export async function GET() {
       latestPublishedRelease: resolution.facts.latestPublishedRelease,
       releaseCounts: releaseView(resolution.facts).counts,
       cloudFacts,
-      liveRecord: liveRecord(),
+      liveRecord: liveRecord(await getRepoSnapshot()),
     },
     {
       headers: {

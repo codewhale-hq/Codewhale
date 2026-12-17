@@ -142,6 +142,11 @@ fn action_hints(app: &App) -> Vec<ActionHint> {
             ActionHint::new("Enter", app.tr(MessageId::OnboardLanguageKeep).to_string()),
             ActionHint::new("Esc", app.tr(MessageId::OnboardActionBack).to_string()),
         ],
+        OnboardingState::Provider
+            if app.view_stack.top_kind() == Some(crate::tui::views::ModalKind::AccountLogin) =>
+        {
+            Vec::new()
+        }
         OnboardingState::Provider => vec![
             ActionHint::new(
                 "Enter",
@@ -1095,6 +1100,11 @@ mod tests {
             rail.contains(tr(Locale::En, MessageId::OnboardProviderOffline).as_ref()),
             "offline exit needs its translated label: {rail}"
         );
+        app.view_stack
+            .push(crate::tui::account_login::ConnectionSetupView::new(
+                Locale::En,
+            ));
+        assert!(action_hints(&app).is_empty());
     }
 
     #[test]

@@ -19,18 +19,22 @@ const OPTIONS = [
   { id: "cargo", label: "Cargo", cmd: INSTALL_COMMANDS.cargo },
 ] as const;
 
+export type HeroInstallTab = (typeof OPTIONS)[number]["id"];
+
 export function HeroInstall({
   locale,
   ariaLabel,
   copyLabel,
   copiedLabel,
+  initialTab = "shell",
 }: {
   locale: string;
   ariaLabel: string;
   copyLabel: string;
   copiedLabel: string;
+  initialTab?: HeroInstallTab;
 }) {
-  const [selected, setSelected] = useState<(typeof OPTIONS)[number]["id"]>("shell");
+  const [selected, setSelected] = useState<HeroInstallTab>(initialTab);
   const option = OPTIONS.find((o) => o.id === selected) ?? OPTIONS[0];
   const note = selected === "windows" ? INSTALL_COPY.windowsNote : selected === "cargo" ? INSTALL_COPY.cargoNote : null;
 

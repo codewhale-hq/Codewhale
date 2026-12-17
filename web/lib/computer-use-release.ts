@@ -1,3 +1,5 @@
+import { withPublicFallback } from "./github-auth";
+
 /** The helper has its own release lifecycle, independent of the Codewhale CLI. */
 export const COMPUTER_USE_REPO = "https://github.com/codewhale-hq/codewhale-cu-plugin";
 const API = "https://api.github.com/repos/codewhale-hq/codewhale-cu-plugin";
@@ -241,13 +243,10 @@ export async function getComputerUseRelease(token?: string): Promise<ComputerUse
   if (process.env.NEXT_PHASE === "phase-production-build") return { status: "unavailable" };
   try {
     const options = { next: { revalidate: 300 }, signal: AbortSignal.timeout(5000) };
-    const response = await fetch(`${API}/releases/latest`, {
+    const response = await withPublicFallback(token, (auth) => fetch(`${API}/releases/latest`, {
       ...options,
-      headers: {
-        Accept: "application/vnd.github+json", "User-Agent": "codewhale-web", "X-GitHub-Api-Version": "2022-11-28",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-    });
+      headers: { Accept: "application/vnd.github+json", "User-Agent": "codewhale-web", "X-GitHub-Api-Version": "2022-11-28", ...auth },
+    }));
     if (response.status === 404) return { status: "pending" };
     if (!response.ok) {
       console.error("computer-use release check", response.status);

@@ -8,6 +8,7 @@ use monty_types::{
     MontyObject, MontyUuid, NameLookupResult, ObjectRef, OsPolicy, PrintWriter, ResourceLimits,
     ResourceTracker, SleepMode,
 };
+use ruff_python_parser::{Mode, lexer::lex};
 use serde_json::{Map, Value, json};
 use tokio::task::JoinSet;
 
@@ -34,6 +35,7 @@ pub(crate) async fn run_python_tools_script(
     limits: VmLimits,
 ) -> Result<Value, WorkflowPyError> {
     let wrapped = wrap_codemode_source(source);
+    let script_error = |err| map_monty_error(&cancel, user_traceback(source, err));
     let os_policy = OsPolicy {
         datetime: DateTimeSource::CallHost,
         sleep: SleepMode::CallHost,
@@ -45,7 +47,7 @@ pub(crate) async fn run_python_tools_script(
         vec!["args".to_string(), "tools".to_string()],
         CompileOptions::default(),
     )
-    .map_err(|err| WorkflowPyError::Script(err.to_string()))?
+    .map_err(script_error)?
     .with_os_policy(os_policy);
 
     let resource_limits = ResourceLimits::default()
@@ -66,7 +68,7 @@ pub(crate) async fn run_python_tools_script(
             tracker,
             PrintWriter::Callback(&mut print_cb),
         )
-        .map_err(|err| map_monty_error(&cancel, err))?;
+        .map_err(script_error)?;
 
     let mut next_dynamic_id: u128 = 1;
     let mut ns_by_uuid: HashMap<MontyUuid, String> = HashMap::new();
@@ -133,7 +135,7 @@ pub(crate) async fn run_python_tools_script(
                 };
                 progress = lookup
                     .resume(answer, PrintWriter::Callback(&mut print_cb))
-                    .map_err(|err| map_monty_error(&cancel, err))?;
+                    .map_err(script_error)?;
             }
             RunProgress::OsCall(os_call) => {
                 let exc = MontyException::new(
@@ -148,7 +150,7 @@ pub(crate) async fn run_python_tools_script(
                         ExtFunctionResult::Error(exc),
                         PrintWriter::Callback(&mut print_cb),
                     )
-                    .map_err(|err| map_monty_error(&cancel, err))?;
+                    .map_err(script_error)?;
             }
             RunProgress::FunctionCall(call) => {
                 let call_id = call.call_id;
@@ -165,7 +167,7 @@ pub(crate) async fn run_python_tools_script(
                         driver.progress(ProgressEvent::Log { message });
                         progress = call
                             .resume(MontyObject::none(), PrintWriter::Callback(&mut print_cb))
-                            .map_err(|err| map_monty_error(&cancel, err))?;
+                            .map_err(script_error)?;
                     }
                     Some(id) if id == TOOLS_ROOT_UUID => {
                         let dispatch = match fn_name.as_str() {
@@ -193,7 +195,7 @@ pub(crate) async fn run_python_tools_script(
                                 });
                                 progress = call
                                     .resume_pending(PrintWriter::Callback(&mut print_cb))
-                                    .map_err(|err| map_monty_error(&cancel, err))?;
+                                    .map_err(script_error)?;
                             }
                             Err(exc) => {
                                 progress = call
@@ -201,7 +203,7 @@ pub(crate) async fn run_python_tools_script(
                                         ExtFunctionResult::Error(exc),
                                         PrintWriter::Callback(&mut print_cb),
                                     )
-                                    .map_err(|err| map_monty_error(&cancel, err))?;
+                                    .map_err(script_error)?;
                             }
                         }
                     }
@@ -226,7 +228,7 @@ pub(crate) async fn run_python_tools_script(
                                 });
                                 progress = call
                                     .resume_pending(PrintWriter::Callback(&mut print_cb))
-                                    .map_err(|err| map_monty_error(&cancel, err))?;
+                                    .map_err(script_error)?;
                             }
                             Err(exc) => {
                                 progress = call
@@ -234,7 +236,7 @@ pub(crate) async fn run_python_tools_script(
                                         ExtFunctionResult::Error(exc),
                                         PrintWriter::Callback(&mut print_cb),
                                     )
-                                    .map_err(|err| map_monty_error(&cancel, err))?;
+                                    .map_err(script_error)?;
                             }
                         }
                     }
@@ -259,7 +261,7 @@ pub(crate) async fn run_python_tools_script(
                                 });
                                 progress = call
                                     .resume_pending(PrintWriter::Callback(&mut print_cb))
-                                    .map_err(|err| map_monty_error(&cancel, err))?;
+                                    .map_err(script_error)?;
                             }
                             Err(exc) => {
                                 progress = call
@@ -267,7 +269,7 @@ pub(crate) async fn run_python_tools_script(
                                         ExtFunctionResult::Error(exc),
                                         PrintWriter::Callback(&mut print_cb),
                                     )
-                                    .map_err(|err| map_monty_error(&cancel, err))?;
+                                    .map_err(script_error)?;
                             }
                         }
                     }
@@ -281,7 +283,7 @@ pub(crate) async fn run_python_tools_script(
                                 ExtFunctionResult::Error(exc),
                                 PrintWriter::Callback(&mut print_cb),
                             )
-                            .map_err(|err| map_monty_error(&cancel, err))?;
+                            .map_err(script_error)?;
                     }
                 }
             }
@@ -335,7 +337,7 @@ pub(crate) async fn run_python_tools_script(
                     Err(err) => {
                         pending.shutdown().await;
                         print_cb.flush_remaining();
-                        return Err(map_monty_error(&cancel, err));
+                        return Err(script_error(err));
                     }
                 }
             }
@@ -791,15 +793,72 @@ async fn invoke_tool_json(
     }
 }
 
+fn user_traceback(source: &str, err: MontyException) -> MontyException {
+    let offset = CODEMODE_PY_PRELUDE.matches('\n').count() as u32 + 2;
+    let lines = source.lines().count() as u32;
+    let mut outermost = true;
+    let frames = err
+        .traceback()
+        .iter()
+        .filter_map(|frame| {
+            if frame.filename != "execute_tools.py" {
+                return Some(frame.clone());
+            }
+            let line = frame.start.line.checked_sub(offset)?;
+            if line > lines && lines > 0 && err.exc_type() == ExcType::SyntaxError {
+                let mut frame = frame.clone();
+                frame.start.line = lines;
+                frame.end.line = lines;
+                frame.preview_line = source.lines().next_back().map(Arc::from);
+                frame.hide_caret = true;
+                return Some(frame);
+            }
+            if !(1..=lines).contains(&line) {
+                return None;
+            }
+            let mut frame = frame.clone();
+            frame.start.line = line;
+            frame.end.line = frame.end.line.saturating_sub(offset).clamp(line, lines);
+            if outermost && frame.frame_name.as_deref() == Some("__cm_entry") {
+                frame.hide_frame_name = true;
+            }
+            outermost = false;
+            Some(frame)
+        })
+        .collect();
+    MontyException::with_traceback(err.exc_type(), err.into_message(), frames)
+}
+
 fn wrap_codemode_source(source: &str) -> String {
     let mut indented = String::with_capacity(source.len() + source.lines().count() * 4 + 64);
-    for line in source.split_inclusive('\n') {
-        if line == "\n" || line == "\r\n" {
-            indented.push_str(line);
-        } else {
+    let mut append = |line: &str| {
+        if !line.is_empty() && line != "\n" && line != "\r\n" {
             indented.push_str("    ");
-            indented.push_str(line);
         }
+        indented.push_str(line);
+    };
+    if source.contains('\n')
+        && (source.contains("\"\"\"")
+            || source.contains("'''")
+            || source.contains("\\\n")
+            || source.contains("\\\r\n"))
+    {
+        let mut lexer = lex(source, Mode::Module);
+        let mut start = 0;
+        loop {
+            let token = lexer.next_token();
+            if token.is_eof() {
+                append(&source[start..]);
+                break;
+            }
+            if token.is_any_newline() {
+                let end = lexer.current_range().end().to_usize();
+                append(&source[start..end]);
+                start = end;
+            }
+        }
+    } else {
+        source.split_inclusive('\n').for_each(append);
     }
     if !indented.ends_with('\n') {
         indented.push('\n');

@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:6e4e4480960f -->
+<!-- source: README.md sha256:b8cec4430b6b -->
 <div align="center">
 
 <picture>
@@ -6,7 +6,9 @@
   <img src="../../brand/wordmark.svg" alt="Codewhale" width="320">
 </picture>
 
-**Terminaliniz için Rust ile yazılmış açık kaynaklı kodlama ajanı. Her model, çoklu ajan filoları, işletim sistemi korumalı alanı ve doğrulanabilir kayıtlar.**
+**Codewhale, Rust ile yazılmış, bir masaüstü uygulamasında veya terminalinizde kullanabileceğiniz açık kaynaklı bir kodlama ajanıdır. Her modelle çalışır, tek bir görevi birkaç ajana bölebilir ve ajanın her satırını okuyabilirsiniz.**
+
+macOS (Apple silicon veya Intel) ya da Linux x64 için [masaüstü uygulamasını](https://codewhale.net/install#desktop) indirin veya terminal uygulamasını macOS ya da Linux'a şu komutla kurun (Windows'ta winget kullanın; bkz. [Kurulum](#kurulum)):
 
 ```bash
 curl -fsSL https://codewhale.net/install.sh | sh
@@ -24,13 +26,19 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 [English](../../README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [Tiếng Việt](README.vi.md) · [Bahasa Indonesia](README.id.md) · [한국어](README.ko-KR.md) · [Español](README.es-419.md) · [Português](README.pt-BR.md) · [Русский](README.ru.md) · [Українська](README.uk.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [繁體中文](README.zh-TW.md) · [हिन्दी](README.hi.md) · [Italiano](README.it.md) · [Polski](README.pl.md) · [العربية](README.ar.md) · [Català](README.ca.md)
 
-<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="Yerel Ollama (qwen3:4b) üzerinde gerçek bir görevden sonra terminalde Codewhale v0.10.4: ls.py dosyasını düzenledi, python3 -m unittest -v test_ls.py komutunu çalıştırmadan önce onay bekledi, 2 başarılı testi çalıştırdı ve sonucu bildirdi.">
+<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="StepFun (step-5) üzerinde gerçek bir görevden sonra terminalde Codewhale v0.10.5: ls.py dosyasını düzenledi, python3 -m unittest -v test_ls.py komutunu çalıştırmadan önce onay bekledi, 2 başarılı testi çalıştırdı ve sonucu bildirdi.">
 
-<sub>Accept Edits modunda yerel Ollama (qwen3:4b) çalıştıran yayımlanmış Codewhale v0.10.4 (48669ad108fa) üzerinde gerçek oturum.</sub>
+<sub>Accept Edits modunda StepFun üzerinde step-5 çalıştıran yayımlanmış Codewhale v0.10.5 (fbfb04730783) üzerinde gerçek oturum.</sub>
 
 </div>
 
 ## Kurulum
+
+### Masaüstü uygulaması
+
+Codewhale Desktop, macOS (Apple silicon veya Intel) için imzalı ve noter onaylı (notarized) bir disk imajı, Linux x64 için ise bir apt paketi veya AppImage olarak gelir. [codewhale.net/install](https://codewhale.net/install#desktop) adresinden indirin. Kendi motorunu içerdiği için terminal uygulamasına ihtiyaç duymaz ve terminalinize bir `codewhale` komutu eklemez. Codewhale Desktop'ın Windows için indirmesi yoktur. Windows'ta terminal uygulamasını kurun.
+
+### Terminal uygulaması
 
 Yukarıdaki kurulum betiği, sağlama toplamı doğrulanmış `codewhale` ikilisini ve kısa takma adı `codew` komutunu macOS ve Linux'ta `~/.local/bin` dizinine yerleştirir. Kabuğunuz `command not found` hatası verirse `~/.local/bin` dizinini `PATH` değişkenine ekleyin ([ayrıntılar](../INSTALL.md#put-it-on-your-path)). Yerinde güncellemek için `codewhale update` komutunu çalıştırın.
 
@@ -43,6 +51,10 @@ cargo install codewhale-cli --locked                              # builds from 
 Hazır ikili dosyalar Linux, macOS ve Windows (x64 ve arm64) için yayımlanır. Scoop, Nix, Linux üzerinde Homebrew, Android/Termux (önizleme) ve manuel indirmeler [docs/INSTALL.md](../INSTALL.md) içinde; konteyner imajları ise [docs/DOCKER.md](../DOCKER.md) içinde yer alır. İki ikilinin `PATH` üzerinde birbirini gölgelememesi için her makinede tek bir kurulum yöntemi kullanın.
 
 ## Hızlı başlangıç
+
+Masaüstü uygulamasında çalışmak istediğiniz klasörü seçin, Codewhale bu klasördeki dosyalarla çalışıp çalışamayacağını sorduğunda Trust folder seçeneğini seçin, bir model sağlayıcısını API anahtarıyla bağlayın veya bilgisayarınızda çalışırken Ollama'yı seçin, ardından mesaj kutusuna bir görev yazın ([her adım](../INSTALL.md#desktop-app-first-run)).
+
+Terminalde:
 
 1. Çalışmanızı commit veya stash yapın, ardından bir git deposunun kök dizininde `codewhale` komutunu çalıştırın.
 2. Bir sağlayıcı seçmek, API anahtarı yapıştırmak ve model seçmek için `/provider` komutunu çalıştırın (veya `F3` tuşuna basın). DeepSeek varsayılandır; anahtar yapılandırılmadıysa ve yerel bir Ollama sunucusu yanıt veriyorsa, Codewhale ilk mesajınızda onun modellerini önerir.

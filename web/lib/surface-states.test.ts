@@ -9,10 +9,10 @@ import { middleware } from "../middleware";
 import { footerDocsLinks, footerLegalLinks, footerProductLinks, footerProjectLinks, navLinks, signInLink } from "./i18n/links";
 import { PERMANENT_ROUTE_REDIRECTS, REDIRECTED_ROUTES } from "./route-redirects";
 import { AVAILABILITY_ROWS, describeRow } from "./content/availability";
-import { desktopDownload, desktopDownloads, linuxDownloads, parseDesktopRelease, type DesktopReleaseFact } from "./desktop-release";
+import { aptInstallLines, desktopDownload, desktopDownloads, linuxDownloads, parseDesktopRelease, type DesktopReleaseFact } from "./desktop-release";
 import { FOUNDER_SWITCHES, FOUNDER_SWITCH_VALUES } from "./founder-switches";
 import { STATE_CHROME_KEY, SURFACE_IDS, SURFACE_STATES, stateLabel, surfaceCapabilities, surfaceState } from "./surface-states";
-import { DesktopDownloadBlock, LinuxDownloadBlock, aptInstallLines } from "../components/desktop-download";
+import { DesktopDownloadBlock, LinuxDownloadBlock } from "../components/desktop-download";
 import HomePage from "../app/[locale]/page";
 import ContributePage from "../app/[locale]/contribute/page";
 import { extractHtmlText } from "./test-html-text";
@@ -57,7 +57,7 @@ const APT = {
   keyUrl: "https://downloads.codewhale.net/desktop/apt/codewhale-archive-keyring.asc",
   suite: "stable",
   component: "main",
-  architecture: "amd64",
+  architecture: "amd64" as const,
   package: "codewhale-desktop",
   keyFingerprint: "FE6EED0815F6796F0617D07A8D1B59648C382CE9",
 };
@@ -110,7 +110,7 @@ describe("every surface state has copy in every locale", () => {
     expect(chrome.numbersAsOf).toContain("{date}");
     expect(chrome.downloadVersion).toContain("{version}");
     expect(chrome.downloadSize).toContain("{size}");
-    for (const key of ["downloadMacos", "downloadChecksum", "downloadSigned", "downloadLinux", "downloadAptTitle", "downloadAptTrust", "downloadAppImage", "downloadAppImageTrust"] as const) expect(chrome[key]).toBeTruthy();
+    for (const key of ["downloadMacos", "downloadFile", "downloadChecksum", "downloadSigned", "downloadLinux", "downloadAptTitle", "downloadAptTrust", "downloadAppImage", "downloadAppImageTrust"] as const) expect(chrome[key]).toBeTruthy();
   });
 
   it("gives every state its own word within a locale", () => {
@@ -228,7 +228,7 @@ describe("the desktop download", () => {
     expect(view.status).toBe("Released");
     expect(view.detail).not.toMatch(/No public download/);
     const html = renderToStaticMarkup(DesktopDownloadBlock({ downloads: view.downloads, locale: "en" }));
-    expect(html).toContain("Download for macOS");
+    expect(html).toContain('aria-label="Download · macOS"');
     expect(html).not.toContain("Apple silicon");
     expect(html).toContain(fixture.assets[0].url);
     expect(html).toContain("Version 1.2.3");
@@ -247,6 +247,8 @@ describe("the desktop download", () => {
     expect(html.indexOf("Apple silicon")).toBeGreaterThan(-1);
     expect(html.indexOf("Intel")).toBeGreaterThan(html.indexOf("Apple silicon"));
     for (const expected of [arm.url, intel.url, SHA, intelSha, "123.5 MB", "234.6 MB"]) expect(html).toContain(expected);
+    const names = [...html.matchAll(/aria-label="([^"]*)"/g)].map((match) => match[1]);
+    expect(names).toEqual(["Download · macOS · Apple silicon", "Download · macOS · Intel"]);
   });
 
   it.each(["en", "zh"])("renders on /app in %s only when the release object is present", async (locale) => {
@@ -260,6 +262,14 @@ describe("the desktop download", () => {
       expect(html).toContain(getChrome(locale).downloadMacos);
       expect(html).toContain("1.2.3");
     }
+  });
+
+  it("links the desktop app in the footer only while a desktop download is published", () => {
+    const chrome = getChrome("en");
+    holder.release = null;
+    expect(footerProductLinks("en", chrome).map((link) => link.href)).not.toContain("/en/app");
+    holder.release = fixture;
+    expect(footerProductLinks("en", chrome)[0]).toEqual({ href: "/en/app", label: chrome.navDesktop });
   });
 });
 
@@ -308,6 +318,16 @@ describe("the Linux desktop download", () => {
     expect(linuxDownloads(null)).toBeNull();
   });
 
+  it("labels Linux independently when macOS moves ahead and rejects conflicting Linux packages", () => {
+    const newerMac = { ...withLinux, tag: "v1.2.4", version: "1.2.4" };
+    const linux = linuxDownloads(newerMac)!;
+    expect(linux.version).toBe("1.2.3");
+    expect(renderToStaticMarkup(LinuxDownloadBlock({ linux, locale: "en" }))).toContain("Version 1.2.3");
+    const newerImage = { ...appImage, name: appImage.name.replace("1.2.3", "1.2.4"), url: appImage.url.replace("1.2.3", "1.2.4") };
+    expect(linuxDownloads({ ...newerMac, assets: [deb, newerImage] })).toBeNull();
+    expect(linuxDownloads({ ...newerMac, assets: [{ ...appImage, url: newerImage.url }] })).toBeNull();
+  });
+
   it("renders the apt lines, the key URL and the AppImage checksum", () => {
     const linux = linuxDownloads(withLinux)!;
     const lines = aptInstallLines(linux.apt!).split("\n");
@@ -335,10 +355,52 @@ describe("the Linux desktop download", () => {
     expect(describeRow(row, "en", withLinux).detail).toContain("macOS and Linux");
     expect(describeRow(row, "zh", withLinux).detail).toContain("Linux");
     const { appHeaderCopy } = await import("./content/app-page");
-    expect(appHeaderCopy("en", fixture).lede).not.toContain("Linux");
-    expect(appHeaderCopy("en", fixture).description).not.toContain("Linux");
-    expect(appHeaderCopy("en", withLinux).lede).toContain("macOS and Linux");
-    expect(appHeaderCopy("en", withLinux).description).toContain("macOS and Linux");
+    const macOnly = appHeaderCopy("en", fixture);
+    expect(macOnly.notes.mac).toContain(`Version ${fixture.version} for macOS`);
+    expect(macOnly.notes.linux).toBe("");
+    expect(macOnly.notes.other).not.toContain("Linux");
+    expect(macOnly.description).not.toContain("Linux");
+    const both = appHeaderCopy("en", withLinux);
+    expect(both.notes.linux).toContain(`Version ${fixture.version} for Linux x64`);
+    expect(both.notes.other).toContain("Linux x64");
+    expect(both.description).toContain("macOS and Linux");
+    expect(appHeaderCopy("en", null).notes).toEqual({ mac: "", linux: "", other: appHeaderCopy("en", fixture).notes.other });
+  });
+
+  it.each(["en", "zh"])("leads /app in %s with the download when the record has one, and with the terminal when it has none", async (locale) => {
+    const { default: AppPage } = await import("../app/[locale]/app/page");
+    const { APP_COPY } = await import("./content/app-page");
+    const copy = locale === "zh" ? "zh" : "en";
+
+    holder.release = withLinux;
+    const released = await render(AppPage as Page, locale);
+    const hero = released.slice(released.indexOf("<header"), released.indexOf("</header>"));
+    expect(hero).toContain(`href="${fixture.assets[0].url}"`);
+    expect(hero).toContain('href="#download"');
+    expect(hero).toContain(APP_COPY.title[copy]);
+    expect(hero).toContain(APP_COPY.lede[copy]);
+    expect(hero).not.toContain(APP_COPY.actions.install[copy]);
+    expect(hero.match(/<img /g)).toHaveLength(2);
+    expect(released).toContain('id="download"');
+    expect(released).toContain('id="download-linux"');
+    expect(released).toContain('id="first-task"');
+    expect(released).not.toContain(APP_COPY.closingTitle[copy]);
+    expect(released).not.toContain("<table");
+    const pageIds = [...released.matchAll(/ id="([^"]+)"/g)].map((match) => match[1]);
+    expect(new Set(pageIds).size).toBe(pageIds.length);
+    expect(released).toContain(AVAILABILITY_ROWS.find((row) => row.id === "desktop")!.releaseNote![copy]);
+
+    holder.release = null;
+    const unreleased = await render(AppPage as Page, locale);
+    expect(unreleased).not.toContain('id="download"');
+    expect(unreleased).not.toContain('id="first-task"');
+    expect(unreleased).not.toContain('href="#download"');
+    expect(unreleased).toContain(APP_COPY.titleNoDownload[copy]);
+    expect(unreleased).toContain(APP_COPY.ledeNoDownload[copy]);
+    expect(unreleased).not.toContain(APP_COPY.title[copy]);
+    expect(unreleased).not.toContain(APP_COPY.lede[copy]);
+    expect(unreleased).toContain(APP_COPY.actions.install[copy]);
+    expect(unreleased).toContain(APP_COPY.closingTitle[copy]);
   });
 
   it.each(["en", "zh"])("renders on /app in %s only when Linux assets are present, and macOS-only output is unchanged", async (locale) => {
@@ -348,12 +410,14 @@ describe("the Linux desktop download", () => {
     expect(macOnly).toContain(SHA);
     expect(macOnly).not.toContain("apt install");
     expect(macOnly).not.toContain(APPIMAGE_SHA);
+    expect(macOnly).not.toMatch(/Linux x64 (computer|电脑)/);
     holder.release = withLinux;
     const both = await render(AppPage as Page, locale);
     expect(both).toContain(SHA);
     expect(both).toContain(APPIMAGE_SHA);
     expect(both).toContain(APT.keyUrl);
     expect(both).toContain(`sudo apt update &amp;&amp; sudo apt install ${APT.package}`);
+    expect(both).toMatch(/Linux x64 (computer|电脑)/);
     holder.release = { ...fixture, assets: [deb, appImage] } as DesktopReleaseFact;
     expect(await render(AppPage as Page, locale)).not.toContain(APPIMAGE_SHA);
   });
@@ -467,6 +531,15 @@ describe("no page links to a missing or gone route", () => {
 });
 
 describe("numbers from the build-time snapshot carry the date they were read", () => {
+  beforeEach(() => {
+    const { readAt } = JSON.parse(readFileSync(join(WEB, "data/repo-stats-snapshot.json"), "utf8")) as { readAt: string };
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse(readAt) + 60_000 });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it.each(LOCALES)("on the home page in %s", async (locale) => {
     const snapshot = JSON.parse(readFileSync(join(WEB, "data/repo-stats-snapshot.json"), "utf8")) as { readAt: string };
     const date = new Intl.DateTimeFormat(getChrome(locale).dateLocale, { dateStyle: "medium", timeZone: "UTC" }).format(new Date(snapshot.readAt));

@@ -17,9 +17,10 @@ use serde_json::json;
 
 use crate::tools::spec::{
     ResourceClaim, ToolError, ToolExecutionOutcome, ToolResult, ToolResultContentBlock,
-    schedule_non_conflicting,
+    ToolTerminalStatus, schedule_non_conflicting,
 };
 use codewhale_models::{Tool, ToolCaller};
+use codewhale_tools::names::REQUEST_USER_INPUT_NAME;
 
 use super::ToolUseState;
 
@@ -52,17 +53,20 @@ pub const FLEET_FINAL_REPORT_NOTICE: &str = "Fleet no-progress final report: per
 pub const FLEET_NO_PROGRESS_STOP: &str = "Fleet worker stopped after repeated permission denials without new evidence. Work and tool results are retained in the transcript; review the blocker before resuming.";
 
 /// Progress observations for one provider response, independent of tool finish
-/// order. Only typed permission denials contribute to the retry guard (#6015).
+/// order. Permission denials and failed requests have separate retry budgets.
 #[derive(Default)]
 pub struct FleetDenialBatch {
     denied: std::collections::HashSet<String>,
     made_progress: bool,
+    failed: std::collections::HashSet<[u8; 32]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FleetDenialAction {
     Continue,
     SwitchStrategy,
+    RepeatedFailure,
+    StopFailures,
     FinalReport,
 }
 
@@ -73,6 +77,7 @@ pub enum FleetDenialAction {
 /// Fleet sub-agent workers run the same guard in their own loop (#6015).
 #[derive(Default)]
 pub struct FleetDenialGuard {
+    failures: std::collections::HashMap<[u8; 32], u8>,
     denied_rounds: std::collections::HashMap<String, u8>,
     switch_requested: bool,
     recovery_denied_rounds: u8,
@@ -153,6 +158,28 @@ impl FleetDenialGuard {
             batch.denied.insert(action.to_owned());
             return;
         }
+        if matches!(
+            status,
+            ToolTerminalStatus::Failed | ToolTerminalStatus::InvalidArguments
+        ) && matches!(
+            action,
+            "read_file"
+                | "write_file"
+                | "edit_file"
+                | "multi_edit"
+                | "apply_patch"
+                | "read"
+                | "write"
+                | "edit"
+        ) {
+            use sha2::{Digest, Sha256};
+            let mut hash = Sha256::new();
+            hash.update(action.as_bytes());
+            hash.update([0]);
+            hash.update(codewhale_runtime::hashing::canonical_json(input).as_bytes());
+            batch.failed.insert(hash.finalize().into());
+            return;
+        }
         let Ok(output) = result else { return };
         if status != ToolTerminalStatus::Succeeded
             || !output.success
@@ -226,11 +253,26 @@ impl FleetDenialGuard {
             return FleetDenialAction::Continue;
         }
         if batch.made_progress {
+            self.failures.clear();
             self.denied_rounds.clear();
             self.switch_requested = false;
             self.recovery_denied_rounds = 0;
             self.denial_rounds_without_progress = 0;
             return FleetDenialAction::Continue;
+        }
+        let mut repeated = 0;
+        for key in batch.failed {
+            if self.failures.len() < Self::MAX_OBSERVATIONS || self.failures.contains_key(&key) {
+                let count = self.failures.entry(key).or_default();
+                *count = count.saturating_add(1);
+                repeated = repeated.max(*count);
+            }
+        }
+        if repeated >= 4 {
+            return FleetDenialAction::StopFailures;
+        }
+        if repeated == 2 && batch.denied.is_empty() {
+            return FleetDenialAction::RepeatedFailure;
         }
         if batch.denied.is_empty() {
             return FleetDenialAction::Continue;
@@ -423,7 +465,8 @@ fn mentions_mode_word(lower: &str) -> bool {
 
 #[cfg(test)]
 pub(super) fn format_tool_error(err: &ToolError, tool_name: &str) -> String {
-    format_tool_error_with_schema(err, tool_name, None)
+    let status = ToolExecutionOutcome::from_legacy(Err(err.clone())).status;
+    format_tool_error_with_schema(err, tool_name, status, None)
 }
 
 const VALID_SHAPE_MAX_BYTES: usize = 2 * 1024;
@@ -431,8 +474,10 @@ const VALID_SHAPE_MAX_BYTES: usize = 2 * 1024;
 pub(super) fn format_tool_error_with_schema(
     err: &ToolError,
     tool_name: &str,
+    terminal_status: ToolTerminalStatus,
     input_schema: Option<&serde_json::Value>,
 ) -> String {
+    let mut feedback = json!({ "terminal_status": terminal_status.as_str() });
     let message = match err {
         ToolError::InvalidInput { message } => {
             format!("Invalid input for tool '{tool_name}': {message}")
@@ -441,13 +486,49 @@ pub(super) fn format_tool_error_with_schema(
             format!("Tool '{tool_name}' is missing required field '{field}'")
         }
         ToolError::PathEscape { path } => format!(
-            "Path escapes workspace: {}. Use a workspace-relative path or enable trust mode.",
+            "Path escapes workspace: {}. Use a permitted workspace-relative path.",
             path.display()
         ),
-        ToolError::ExecutionFailed { message, .. } => message.clone(),
-        ToolError::Timeout { seconds } => format!(
-            "Tool '{tool_name}' timed out after {seconds}s. Try a narrower scope or a longer timeout."
-        ),
+        ToolError::ExecutionFailed { message, metadata } => {
+            if tool_name == "bash"
+                && let Some(metadata) = metadata
+                && let Some(process_status) =
+                    match metadata.get("status").and_then(serde_json::Value::as_str) {
+                        Some("Failed") => Some("failed"),
+                        Some("Killed") => Some("killed"),
+                        Some("TimedOut") => Some("timed_out"),
+                        _ => None,
+                    }
+            {
+                feedback["process_status"] = json!(process_status);
+                if let Some(exit_code) = metadata
+                    .get("exit_code")
+                    .and_then(serde_json::Value::as_i64)
+                {
+                    feedback["exit_code"] = json!(exit_code);
+                }
+                if process_status == "timed_out" {
+                    feedback["timeout_phase"] = json!("execution");
+                }
+                if matches!(process_status, "killed" | "timed_out") {
+                    feedback["next_action"] = json!("check_partial_effects");
+                }
+            }
+            message.clone()
+        }
+        ToolError::Timeout { seconds } if tool_name == REQUEST_USER_INPUT_NAME => {
+            feedback["timeout_phase"] = json!("user_input");
+            feedback["next_action"] = json!("report_or_wait_for_user");
+            format!(
+                "The user input request expired after {seconds}s without an answer. Continue only with the information already available, or report the blocker and wait for instructions."
+            )
+        }
+        ToolError::Timeout { seconds } => {
+            feedback["next_action"] = json!("check_partial_effects");
+            format!(
+                "Tool '{tool_name}' timed out after {seconds}s. Check whether any work is still running or left partial effects before retrying."
+            )
+        }
         ToolError::Cancelled { message } => message.clone(),
         ToolError::NotAvailable { message } => {
             let lower = message.to_ascii_lowercase();
@@ -470,18 +551,17 @@ pub(super) fn format_tool_error_with_schema(
         }
         ToolError::PermissionDenied { message } => {
             let lower = message.to_ascii_lowercase();
-            // #3020: messages that already name the denial cause get no
-            // conflicting "Adjust approval mode" suffix. They keep the
-            // `Tool '…' was denied:` lead, which is how a receipt tells a
-            // call Codewhale blocked from one that ran and failed; an
-            // approval denial already starts `Tool '…' denied by user`.
+            // #3020: An approval denial preserves the user's decision verbatim.
+            // Other denials keep the lead that distinguishes a blocked call
+            // from one that ran and failed.
             if lower.contains("denied by user") {
-                message.clone()
+                return message.clone();
             } else if mentions_mode_word(&lower) || lower.contains("allow_shell") {
                 format!("Tool '{tool_name}' was denied: {message}")
             } else {
+                feedback["next_action"] = json!("use_permitted_approach_or_report");
                 format!(
-                    "Tool '{tool_name}' was denied: {message}. Adjust approval mode or request permission."
+                    "Tool '{tool_name}' was denied: {message}. Use another permitted approach or report the blocker."
                 )
             }
         }
@@ -492,7 +572,7 @@ pub(super) fn format_tool_error_with_schema(
         ToolError::MissingField { field } => ("missing_field", Some(field.as_str())),
         ToolError::PathEscape { .. } => ("path_escape", Some("path")),
         ToolError::NotAvailable { .. } => ("tool_not_available", Some("tool_name")),
-        _ => return message,
+        _ => return format!("{message}\nTool terminal feedback: {feedback}"),
     };
     let valid_shape = match input_schema {
         Some(schema) if schema.to_string().len() <= VALID_SHAPE_MAX_BYTES => schema.clone(),
@@ -506,16 +586,20 @@ pub(super) fn format_tool_error_with_schema(
                 .unwrap_or_default(),
             "guidance": format!("Full field types are in the advertised input schema for '{tool_name}'")
         }),
+        None if matches!(err, ToolError::NotAvailable { .. }) => serde_json::json!({
+            "type": "object",
+            "guidance": "Check which tools are available and use an advertised name."
+        }),
         None => serde_json::json!({
             "type": "object",
             "guidance": format!("Use the advertised input schema for '{tool_name}'")
         }),
     };
-    let feedback = serde_json::json!({
+    let feedback = json!({
         "category": category,
         "bad_field": bad_field,
         "valid_shape": valid_shape,
-        "retryable": true,
+        "retryable": matches!(err, ToolError::InvalidInput { .. } | ToolError::MissingField { .. }),
         "side_effect_status": "not_started"
     });
     format!("{message}\nTool validation feedback: {feedback}")

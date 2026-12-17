@@ -915,6 +915,8 @@ impl ModelPickerView {
                     row.external_agent.is_some() != agents_first,
                     !provider_matches,
                     id_rank,
+                    !row.selectable,
+                    row.not_listed.is_some(),
                     row.provider.is_some() && row.provider != Some(self.initial_provider),
                     row.external_agent.as_ref().map(external_agent_order),
                     id,
@@ -1728,7 +1730,17 @@ impl ModelPickerView {
         };
     }
 
+    fn broaden_search(&self) -> bool {
+        self.provider_filter.is_some()
+            && !self.query.trim().is_empty()
+            && self.model_row_count() == 0
+    }
+
     fn toggle_view(&mut self) {
+        if self.broaden_search() {
+            self.set_provider_filter(None);
+            return;
+        }
         self.view = self.view.next();
         self.selected_model_idx = 0;
         self.clamp_model_selection();
@@ -2241,7 +2253,7 @@ impl ModelPickerView {
             };
             let hovered = self.hovered_row == Some((state.pane, idx)) && !focused;
             let label_style = if focused {
-                menu_style::selected_row_style()
+                menu_style::selected_row_style().bold().underlined()
             } else if hovered {
                 menu_style::hovered_row_style().fg(if locked {
                     palette::TEXT_MUTED
@@ -2357,7 +2369,7 @@ impl ModelPickerView {
             let message = if self.query.is_empty() {
                 tr(self.locale, MessageId::RouteNoModels).into_owned()
             } else {
-                tr(self.locale, MessageId::RouteNoModelMatch).replace("{query}", &self.query)
+                tr(self.locale, MessageId::ExtensionsNoMatches).replace("{query}", &self.query)
             };
             lines.push(Line::from(Span::styled(
                 format!("  {message}"),
@@ -2365,7 +2377,14 @@ impl ModelPickerView {
             )));
             if !self.query.is_empty() && pane_height >= 3 {
                 lines.push(Line::from(Span::styled(
-                    format!("  {}", tr(self.locale, MessageId::ModelPickerFilterHint)),
+                    if state.pane == Pane::Model && self.broaden_search() {
+                        format!(
+                            "  Esc · {}",
+                            tr(self.locale, MessageId::RouteActionSearchAnyModel)
+                        )
+                    } else {
+                        format!("  {}", tr(self.locale, MessageId::ModelPickerFilterHint))
+                    },
                     Style::default().fg(palette::TEXT_MUTED),
                 )));
             }
@@ -2727,7 +2746,12 @@ fn picker_row_spans<'a>(
             .saturating_sub(column_edge)
             .saturating_sub(COLUMN_GAP)
             .min(columns.meta.max(MIN_META_WIDTH));
-        let meta = fit_meta_chips(&row.meta, remaining);
+        let chips = if pointer.trim().is_empty() && !row.locked && !row.dim && !row.active {
+            &row.meta[..row.meta.len().min(2)]
+        } else {
+            row.meta.as_slice()
+        };
+        let meta = fit_meta_chips(chips, remaining);
         if !meta.is_empty() {
             pad_to(&mut spans, &mut used, column_edge);
             spans.push(Span::styled(" ".repeat(COLUMN_GAP), label_style));
@@ -2812,8 +2836,10 @@ fn picker_pins_for_app(app: &App) -> Vec<PinnedModel> {
 
 fn picker_model_rows_for_app(app: &App, config: &Config) -> Vec<ModelPickerRow> {
     let mut rows = Vec::new();
-    let auto_hint = auto_picker_hint(app, config);
-    push_auto_model_row(&mut rows, app, config, &auto_hint);
+    if !app.uses_literal_auto() {
+        let auto_hint = auto_picker_hint(app, config);
+        push_auto_model_row(&mut rows, app, config, &auto_hint);
+    }
     // One snapshot supplies both IDs, capabilities, and freshness so a cache
     // replacement cannot produce mixed-generation picker rows.
     let codex_roster = codex_model_cache::model_roster_for(config);
@@ -3242,7 +3268,10 @@ fn assign_default_sections(
         let Some(default) = default
             .as_deref()
             .map(str::trim)
-            .filter(|model| !model.is_empty() && !model.eq_ignore_ascii_case("auto"))
+            .filter(|model| {
+                !model.is_empty()
+                    && (config.literal_auto_for(&admitted) || !model.eq_ignore_ascii_case("auto"))
+            })
             .map(|model| {
                 picker_visible_model_id(
                     *provider,
@@ -3652,7 +3681,9 @@ fn provider_scoped_model_ids_for_app(app: &App, include_current_model: bool) -> 
     // `include_current_model` is for completion surfaces that do not have a
     // separate custom/current-model row.
     let mut models = Vec::new();
-    push_model_id(&mut models, "auto");
+    if !app.uses_literal_auto() {
+        push_model_id(&mut models, "auto");
+    }
     for id in provider_catalog_model_ids(
         app.api_provider,
         app.provider_identity_for_persistence(),
@@ -5305,6 +5336,10 @@ impl ModalView for ModelPickerView {
             }
             // Esc carries the browsing context out so the next open can
             // restore it (#4109 picker memory).
+            KeyCode::Esc if self.broaden_search() => {
+                self.set_provider_filter(None);
+                ViewAction::None
+            }
             KeyCode::Esc if !self.query.is_empty() => {
                 self.update_query(String::new());
                 ViewAction::None
@@ -5624,6 +5659,7 @@ impl ModelPickerView {
         *self.catalog_action_hitbox.borrow_mut() = None;
         let view = self.effective_view();
         let view_action: std::borrow::Cow<'static, str> = match view {
+            _ if self.broaden_search() => tr(self.locale, MessageId::RouteActionSearchAnyModel),
             ModelListView::Configured => format!(
                 "{} ({})",
                 tr(self.locale, MessageId::RouteBrowseCatalog),
@@ -5683,19 +5719,49 @@ impl ModelPickerView {
         if inner.height >= 12 {
             footer_hints.push(ActionHint::new(
                 tr(self.locale, MessageId::RouteActionType),
-                tr(self.locale, MessageId::RouteActionSearchAnyModel),
+                if let Some(key) = self.provider_filter.as_deref() {
+                    format!(
+                        "{} · {}",
+                        tr(self.locale, MessageId::SessionsActionSearch),
+                        provider_filter_label(key)
+                    )
+                } else {
+                    tr(self.locale, MessageId::RouteActionSearchAnyModel).into_owned()
+                },
             ));
         }
-        footer_hints.push(ActionHint::new(
-            "Enter",
-            tr(self.locale, self.apply_action_id()),
-        ));
+        if self.model_row_count() > 0 {
+            let action: std::borrow::Cow<'static, str> = if !self.selected_model_is_selectable() {
+                tr(self.locale, MessageId::PickerActionUnavailable)
+            } else if self.purpose == ModelPickerPurpose::Session {
+                format!(
+                    "{} · {}",
+                    tr(self.locale, self.apply_action_id()),
+                    tr(self.locale, MessageId::ConfigSourceSession)
+                )
+                .into()
+            } else {
+                tr(self.locale, self.apply_action_id())
+            };
+            footer_hints.push(ActionHint::new("Enter", action));
+        }
         if !searching && inner.height >= 12 {
             footer_hints.push(ActionHint::new("⇧A", view_action));
         }
         footer_hints.push(ActionHint::new(
             "Esc",
-            tr(self.locale, MessageId::PickerActionCancel),
+            tr(
+                self.locale,
+                if self.broaden_search() {
+                    MessageId::RouteActionSearchAnyModel
+                } else if searching {
+                    MessageId::PickerActionClearSearch
+                } else if self.provider_filter.is_some() {
+                    MessageId::PickerActionBrowseAll
+                } else {
+                    MessageId::PickerActionCancel
+                },
+            ),
         ));
         let content = render_modal_footer(inner, buf, &footer_hints);
 
@@ -5744,6 +5810,12 @@ impl ModelPickerView {
             .and_then(|row| row.blocked_reason.as_deref())
             .map(|reason| format!(" · ! {reason}"))
             .unwrap_or_default();
+        let preview = self.purpose == ModelPickerPurpose::Session
+            && self.assignment_context.is_none()
+            && self.notice.is_none()
+            && blocked_suffix.is_empty()
+            && self.selected_model_is_selectable()
+            && self.highlighted_route().is_some();
         let status_row = Rect { height: 1, ..top };
         Paragraph::new(Line::from(vec![
             Span::styled(
@@ -5751,12 +5823,26 @@ impl ModelPickerView {
                     .as_ref()
                     .map(|(_, scope)| format!("{scope} · "))
                     .unwrap_or_else(|| {
-                        format!("{} ", tr(self.locale, MessageId::RouteProviderLabel))
+                        if preview {
+                            format!(
+                                "Enter {} → ",
+                                tr(self.locale, MessageId::ConfigSourceSession)
+                            )
+                        } else {
+                            format!("{} ", tr(self.locale, MessageId::RouteProviderLabel))
+                        }
                     }),
                 Style::default().fg(palette::TEXT_MUTED),
             ),
             Span::styled(
-                provider_label,
+                if preview {
+                    fit_identifier(
+                        &format!("{provider_label} / {}", self.resolved_model()),
+                        usize::from(top.width.saturating_sub(18)),
+                    )
+                } else {
+                    provider_label
+                },
                 Style::default().fg(palette::TEXT_PRIMARY).bold(),
             ),
             Span::styled(blocked_suffix, Style::default().fg(palette::STATUS_WARNING)),
@@ -6913,6 +6999,26 @@ mod tests {
         assert!(screen.contains("openai/saved-model"), "{screen}");
         assert!(screen.contains("⇧P pin"), "{screen}");
         assert!(!screen.contains("Unpin"), "{screen}");
+    }
+
+    #[test]
+    fn empty_scoped_search_can_expand_without_losing_the_query() {
+        let mut picker = test_picker();
+        picker.view = ModelListView::Catalog;
+        picker.model_rows[0].id = "ember".into();
+        picker.set_provider_filter(Some("anthropic".into()));
+        picker.update_query("ember".into());
+        assert_eq!(picker.model_row_count(), 0);
+        assert!(picker.broaden_search());
+        let screen = render_text(&picker, 100, 30);
+        assert!(screen.contains("No matches"));
+        picker.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(picker.provider_filter.is_none());
+        assert_eq!(picker.query, "ember");
+        assert_eq!(picker.model_row_count(), 1);
+        picker.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(picker.query.is_empty());
+        assert_eq!(picker.initial_model, "model");
     }
 
     #[test]
@@ -9137,6 +9243,7 @@ model = "gpt-5-codex"
                     id: "gpt-5.4-codex".to_string(),
                     display_name: None,
                     context_window: Some(272_000),
+                    image_input: None,
                     reasoning: Some(true),
                     efforts: vec!["low".to_string(), "medium".to_string(), "high".to_string()],
                 },
@@ -9144,6 +9251,7 @@ model = "gpt-5-codex"
                     id: "gpt-5.5-codex".to_string(),
                     display_name: None,
                     context_window: Some(272_000),
+                    image_input: None,
                     reasoning: Some(true),
                     efforts: vec!["medium".to_string(), "high".to_string(), "max".to_string()],
                 },

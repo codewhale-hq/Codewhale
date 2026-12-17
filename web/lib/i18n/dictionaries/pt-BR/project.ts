@@ -54,7 +54,6 @@ export const project = {
   giveFeedback: "Envie feedback",
   seeWhereToHelp: "Veja onde ajudar",
   mergedInTheLastFewDays: "Integrado nos últimos dias",
-  eachOfThesePullRequestsMergedUnder: "Cada uma destas alterações foi integrada com o crédito do autor no GitHub.",
   pickUpSomethingOpenNow: "Assuma algo que está em aberto",
   theseIssuesCarryTheHelpWantedLabel: "Estas issues têm a etiqueta help wanted no GitHub neste momento, e você pode comentar em uma delas para assumi-la.",
   closedOfTotalClosed: "{closed} de {total} fechadas",

@@ -2,7 +2,7 @@ import { Fragment } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { DesktopShot } from "@/components/desktop-shot";
-import { HeroInstall } from "@/components/hero-install";
+import { HeroGetStarted, HeroTerminalBox } from "@/components/hero-get-started";
 import { HeroSurfacePreview } from "@/components/hero-surface-preview";
 import { Icon } from "@/components/icon";
 import { readAsOf } from "@/components/project-pulse";
@@ -17,6 +17,7 @@ import { captureCaption, frameNote } from "@/lib/capture-caption";
 import { PARTNER_PROMO } from "@/lib/content/partner-promo";
 import { PROJECT_COPY } from "@/lib/content/project";
 import { PRODUCT_MAP_STATE_KEY, PRODUCT_MAP_TEXT_KEYS, productMap, type ProductMapId } from "@/lib/content/product-map";
+import { DESKTOP_ARCH_NAME, DESKTOP_RELEASE, desktopDownloads, linuxDownloads } from "@/lib/desktop-release";
 import { getFacts } from "@/lib/facts";
 import { fill, getChrome, getContribute, getHome, pickText, splitToken } from "@/lib/i18n/dictionaries";
 import type { HomeDict } from "@/lib/i18n/dictionaries/types";
@@ -25,6 +26,7 @@ import { pluralText } from "@/lib/i18n/plural";
 import { serializeJsonLd } from "@/lib/json-ld";
 import { RELEASED_CAPTURE_FRAMES, type ReleasedCaptureFrameId } from "@/lib/released-capture.generated";
 import { parseExclusions, repoActivityView, type ActivityPull } from "@/lib/repo-activity";
+import { freshRepoActivity, getRepoSnapshot } from "@/lib/repo-snapshot";
 import { buildSoftwareApplicationJsonLd } from "@/lib/software-application-schema";
 
 export const revalidate = 300;
@@ -33,6 +35,7 @@ const PART_DOC: Partial<Record<ProductMapId, string>> = {
   terminal: "/install",
   localBrowser: "/docs/web",
   manyAgents: "/docs/fleet",
+  desktop: "/app",
 };
 
 const SESSION_STEPS = [
@@ -43,9 +46,9 @@ const SESSION_STEPS = [
 ] as const satisfies readonly { key: string; name: keyof HomeDict; summary: keyof HomeDict }[];
 const SESSION_OPENS_ON = 3;
 const PROVIDER_ROWS = [7, 17] as const;
-const RECEIPT_ROWS_WIDE = [6, 37] as const;
-const RECEIPT_ROWS_NARROW = [2, 34] as const;
-const MERGED_ROWS = 8;
+const RECEIPT_ROWS_WIDE = [17, 37] as const;
+const RECEIPT_ROWS_NARROW = [11, 34] as const;
+const MERGED_ROWS = 4;
 const AGENT_ROLES = [
   { name: "explore", text: "agentRoleExplore" },
   { name: "implement", text: "agentRoleImplement" },
@@ -118,10 +121,7 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
   }));
 
   const desktopState = surfaceState("desktop");
-  const cloudState = surfaceState("cloud-computers");
   const desktopStateLabel = stateLabel(desktopState, locale);
-  const cloudStateLabel = stateLabel(cloudState, locale);
-  const desktopPart = parts.find((part) => part.id === "desktop");
   const released = releaseView(facts);
   const counted = (key: string, forms: HomeDict["factModels"], n: number, href: string): Fact => {
     const number = numbers.format(n);
@@ -142,7 +142,7 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
     ...(manyAgents?.state === "released" ? [plain("agents", manyAgents.name, `/${locale}${PART_DOC.manyAgents}`)] : []),
   ];
 
-  const activity = repoActivityView();
+  const activity = repoActivityView(freshRepoActivity(await getRepoSnapshot()));
   const merged = latestPerAccount(activity?.pulls ?? [], MERGED_ROWS);
   const accountForms = parseExclusions().confirmed ? contribute.mergedPeopleCount : contribute.mergedAccountsCount;
   const accounts = activity?.count != null ? pluralText(accountForms, activity.count, locale, chrome.dateLocale) : null;
@@ -159,17 +159,34 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
       </Fragment>
     ));
 
-  const install = (
-    <div className="home-install">
-      <HeroInstall locale={locale} ariaLabel={d.heroInstallAria} copyLabel={d.copy} copiedLabel={d.copied} />
-      <p className="home-version">
-        {release ? <span>{fill(d.installNote, { version: release.version })}</span> : null}
-        <a href={REPO_URL} className="home-version-link">
-          {d.readTheCode}
-        </a>
-      </p>
-    </div>
-  );
+  const macDownloads = desktopDownloads(DESKTOP_RELEASE);
+  const linux = linuxDownloads(DESKTOP_RELEASE);
+  const desktopFirst = macDownloads.length > 0;
+  const terminalBox = {
+    installAria: d.heroInstallAria,
+    copy: d.copy,
+    copied: d.copied,
+    installNote: release ? fill(d.installNote, { version: release.version }) : null,
+    readTheCode: d.readTheCode,
+    codeUrl: REPO_URL,
+  };
+  const getStartedText = {
+    downloadMacos: chrome.downloadMacos,
+    downloadAptTitle: chrome.downloadAptTitle,
+    downloadAppImage: chrome.downloadAppImage,
+    macNote: desktopFirst ? fill(d.desktopNoteMac, { version: macDownloads[0].version }) : "",
+    linuxNote: linux ? fill(d.desktopNoteLinux, { version: linux.version }) : null,
+    windowsNote: d.heroWindowsNote,
+    desktopLink: d.heroDesktopLink,
+    preferTerminal: d.heroPreferTerminal,
+    archName: DESKTOP_ARCH_NAME,
+  };
+  const install =
+    desktopFirst ? (
+      <HeroGetStarted id="home-hero-get-started" locale={locale} downloads={macDownloads} linux={linux} text={getStartedText} terminal={terminalBox} />
+    ) : (
+      <HeroTerminalBox locale={locale} {...terminalBox} />
+    );
   const factRow =
     factList.length > 0 ? (
       <ul className="home-facts" role="list" aria-label={d.factsLabel}>
@@ -195,7 +212,7 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
   const desktopPreview = (
     <figure className="home-desktop">
       <div className="figure-frame home-desktop-frame">
-        <DesktopShot id="approval" alt={d.directionShotAlt} sizes="(max-width: 64rem) 100vw, 60rem" />
+        <DesktopShot id="approval" narrow="approval-steps" alt={d.directionShotAlt} sizes="(max-width: 64rem) 100vw, 60rem" />
       </div>
       <figcaption className="home-desktop-caption">
         <Status tone={STATE_TONE[desktopState]}>
@@ -209,7 +226,8 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
   const heroShot =
     desktopState === "released" ? (
       <HeroSurfacePreview
-        label={d.shotPreview}
+        label={desktopFirst ? d.heroSurfacesAria : d.shotPreview}
+        first={desktopFirst ? "desktop" : "terminal"}
         terminalLabel={d.mapTerminal}
         desktopLabel={d.mapDesktop}
         terminal={sessionShot}
@@ -228,18 +246,8 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
           <h1 id="home-title" className="home-title">
             <span className="home-title-lead">{d.heroTitleLead}</span> <span className="home-title-answer">{titleAnswer}</span>
           </h1>
-          <p className="home-subhead">{brand(d.heroIntro)}</p>
+          <p className="home-subhead">{brand(desktopFirst ? d.heroIntro : d.heroIntroTerminal)}</p>
           {install}
-          <p className="home-version" aria-label={d.sectionDirectionHeading}>
-            <Link href={`/${locale}/app`} className="home-version-link">
-              <Status tone={STATE_TONE[desktopState]}>
-                {d.mapDesktop}: {desktopStateLabel}
-              </Status>
-            </Link>
-            <Status tone={STATE_TONE[cloudState]}>
-              {d.mapCloud}: {cloudStateLabel}
-            </Status>
-          </p>
         </div>
         <div className="home-hero-shot">{heroShot}</div>
         {factRow}
@@ -312,16 +320,7 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
           <p className="home-body"><InlineCode text={d.sectionDirectionBody} /></p>
         </div>
         <RouteMap parts={parts} engine={d.mapHeading} label={d.sectionDirectionHeading} locale={locale} />
-        <figure className="home-desktop">
-          <div className="figure-frame home-desktop-frame">
-            <DesktopShot id="approval" alt={d.directionShotAlt} sizes="(max-width: 64rem) 100vw, 64rem" />
-          </div>
-          <figcaption className="home-desktop-caption">
-            {desktopPart ? <Status tone={STATE_TONE[desktopState]}>{desktopPart.name}: {desktopPart.stateWord}</Status> : null}
-            <span className="home-caption">{d.directionShotCaption}</span>
-            <Link href={`/${locale}/app`} className="link">{d.directionShotLink}</Link>
-          </figcaption>
-        </figure>
+        {desktopState === "released" ? null : desktopPreview}
       </section>
 
       <div className="home-sections">
@@ -362,9 +361,12 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
         <div className="home-start-inner">
           <div className="home-text">
             <h2 id="home-start" className="home-h2">{d.sectionStartHeading}</h2>
-            <p className="home-body"><InlineCode text={d.sectionStartBody} /></p>
+            <p className="home-body"><InlineCode text={desktopFirst ? d.sectionStartBody : d.terminalStartBody} /></p>
           </div>
-          {install}
+          <div className="actions home-start-actions">
+            {desktopFirst ? <Link href={`/${locale}/app#download`} className="btn btn-primary btn-lg">{d.heroDesktopLink}</Link> : null}
+            <Link href={`/${locale}/install${desktopFirst ? "#terminal" : ""}`} className={`btn btn-lg ${desktopFirst ? "btn-secondary" : "btn-primary"}`}>{d.installTerminalTitle}</Link>
+          </div>
         </div>
       </section>
     </div>

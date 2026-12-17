@@ -434,6 +434,15 @@ async fn slow_account_service_does_not_delay_the_turn_and_its_read_is_used_next_
 async fn stop_ends_a_slow_account_read_at_once_for_interactive_and_hosted_turns() {
     use crate::llm_client::mock::{MockLlmClient, canned};
     let _home = crate::test_support::SealedHome::new();
+    let soul = crate::whale_soul::save("new", "Fixture voice")
+        .unwrap()
+        .unwrap();
+    let pinned_voice = crate::whale_soul::capture().await.unwrap().unwrap();
+    codewhale_config::private_directory::PrivateDirectory::inspect(soul.path.parent().unwrap())
+        .unwrap()
+        .write_owned_file("whale.toml", b"id = \"other\"\n", true)
+        .unwrap();
+    assert!(crate::whale_soul::load().is_err());
     let server =
         slow_account_service(&[("Account profile preference.", Duration::from_secs(30))]).await;
     let _account = crate::profile_constitution::serve_account_for_test(
@@ -460,6 +469,11 @@ async fn stop_ends_a_slow_account_read_at_once_for_interactive_and_hosted_turns(
         let (mut engine, handle) =
             Engine::new_with_model_client(engine_config, &config, mock.clone());
         assert_eq!(engine.host_managed_turns(), host_managed);
+        let mut prompt_context = engine.installed_next_turn_prompt_context();
+        prompt_context.whale_soul = Some(pinned_voice.clone());
+        engine
+            .refresh_pinned_header_for_turn(&prompt_context)
+            .unwrap();
         let stopper = handle.clone();
         let events = collect_timed_events(handle);
         let Op::SendMessage(spec) = external_user_message_op("Say hello", AppMode::Agent, &config)
@@ -487,6 +501,14 @@ async fn stop_ends_a_slow_account_read_at_once_for_interactive_and_hosted_turns(
             "Stop took {after_stop:?} while the account read was pending"
         );
         assert_eq!(mock.call_count(), 0);
+        assert_eq!(
+            engine
+                .session
+                .pinned_prompt_context
+                .as_ref()
+                .and_then(|context| context.whale_soul.as_ref()),
+            Some(&pinned_voice)
+        );
         let input_recorded = engine.session.messages.iter().any(|message| {
             message.role == Role::User
                 && message.content.iter().any(

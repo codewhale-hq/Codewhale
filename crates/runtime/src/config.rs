@@ -980,10 +980,6 @@ impl StatusItem {
             StatusItem::Model,
             StatusItem::ContextPercent,
             StatusItem::Cost,
-            StatusItem::Cache,
-            StatusItem::Tokens,
-            StatusItem::Ttft,
-            StatusItem::OutputRate,
         ]
     }
 
@@ -2596,6 +2592,8 @@ pub struct ProviderConfig {
     /// gateway can front models with heterogeneous windows.
     #[serde(default, alias = "modelContextWindows")]
     pub model_context_windows: Option<std::collections::BTreeMap<String, u32>>,
+    #[serde(default, alias = "literalAuto")]
+    pub literal_auto: Option<bool>,
     pub mode: Option<String>,
     /// Dual-wire dialect toggle: `openai` (default) or `anthropic`.
     /// Not a separate catalog provider — config only (DeepSeek / MiniMax /
@@ -3263,8 +3261,10 @@ impl Config {
                     approval_policy_baseline_from_permission_posture(Some(&posture))
                 });
             let approval_baseline = self.approval_policy.as_deref().or(saved_approval_baseline);
-            let parsed_controls =
-                codewhale_config::load_project_config(workspace).is_some_and(|project| {
+            let parsed_controls = match codewhale_config::load_project_config_outcome(workspace) {
+                codewhale_config::ProjectConfigOutcome::Missing => false,
+                codewhale_config::ProjectConfigOutcome::Invalid { .. } => true,
+                codewhale_config::ProjectConfigOutcome::Loaded(project) => {
                     project.approval_policy.as_deref().is_some_and(|policy| {
                         codewhale_config::project_approval_policy_is_allowed(
                             approval_baseline,
@@ -3276,7 +3276,8 @@ impl Config {
                             sandbox,
                         )
                     })
-                });
+                }
+            };
             parsed_controls || project_config_root_bool(workspace, "allow_shell") == Some(false)
         };
         if !workspace_is_home && project_controls_runtime() {
@@ -3372,7 +3373,12 @@ impl Config {
                     approval_policy_baseline_from_permission_posture(Some(&posture))
                 });
             let approval_baseline = self.approval_policy.as_deref().or(saved_approval_baseline);
-            if codewhale_config::load_project_config(workspace)
+            let project = codewhale_config::load_project_config_outcome(workspace);
+            if project.invalid().is_some() {
+                return ApprovalPolicyControl::Ambiguous;
+            }
+            if project
+                .into_config()
                 .and_then(|project| project.approval_policy)
                 .is_some_and(|policy| {
                     codewhale_config::project_approval_policy_is_allowed(approval_baseline, &policy)
@@ -3542,10 +3548,7 @@ impl Config {
 
     #[must_use]
     pub fn search_provider_resolution(&self) -> SearchProviderResolution {
-        if let Ok(raw) = std::env::var("CODEWHALE_SEARCH_PROVIDER")
-            .or_else(|_| std::env::var("DEEPSEEK_SEARCH_PROVIDER"))
-            && let Some(provider) = SearchProvider::parse(&raw)
-        {
+        if let Some(provider) = search::search_env_provider() {
             return SearchProviderResolution {
                 provider,
                 source: SearchProviderSource::EnvOverride,
@@ -3626,23 +3629,52 @@ impl Config {
         )
     }
 
+    fn search_key_owner(&self) -> SearchProvider {
+        let search = self.search.as_ref();
+        let key = search.and_then(|s| s.api_key.as_deref());
+        let tavily_key = key.is_some_and(looks_like_tavily_key);
+        if let Some(provider) = search::search_env_provider()
+            && key.is_some()
+            && key == search::search_env_key().as_deref()
+        {
+            return if tavily_key {
+                SearchProvider::Tavily
+            } else {
+                provider
+            };
+        }
+        search.and_then(|s| s.provider).unwrap_or(if tavily_key {
+            SearchProvider::Tavily
+        } else {
+            SearchProvider::Firecrawl
+        })
+    }
+
+    #[must_use]
+    pub fn active_search_key(&self) -> Option<&str> {
+        let key = self.search.as_ref()?.api_key.as_deref()?;
+        (self.search_provider() == self.search_key_owner()).then_some(key)
+    }
+
     #[must_use]
     pub fn search_provider_options(&self) -> Vec<SearchProviderOption> {
-        search_provider_options(
-            self.search_provider(),
-            self.search
-                .as_ref()
-                .and_then(|search| search.api_key.as_deref()),
-        )
+        search_provider_options(self.search_provider(), self.active_search_key())
     }
 
     /// Store a session/config provider choice and return the effective runtime
     /// provider after applying the documented environment precedence.
     pub fn set_search_provider(&mut self, provider: SearchProvider) -> SearchProvider {
+        let previous = self.search_key_owner();
         self.search
             .get_or_insert_with(SearchConfig::default)
             .provider = Some(provider);
-        self.search_provider()
+        let selected = self.search_provider();
+        if self.search_key_owner() != previous
+            && let Some(search) = self.search.as_mut()
+        {
+            search.api_key = None;
+        }
+        selected
     }
 
     /// Return `true` if the `[auto] cost_saving = true` opt-in is set
@@ -3887,6 +3919,15 @@ impl Config {
                     tracing::warn!("{msg}");
                 }
                 if let Ok(document) = toml::from_str::<toml::Value>(&contents) {
+                    if let Some(table) = document.as_table() {
+                        for (key, value) in table {
+                            if let Some(warning) =
+                                crate::config_keys::config_typo_warning(key, value)
+                            {
+                                tracing::warn!("{warning}");
+                            }
+                        }
+                    }
                     parsed.record_removable_preference_values(&document, profile);
                     codewhale_config::reject_unmanaged_tool_launcher(&document, path)?;
                 }
@@ -5290,6 +5331,13 @@ impl Config {
         None
     }
 
+    #[must_use]
+    pub fn literal_auto_for(&self, identity: &ProviderIdentity) -> bool {
+        self.provider_config_for(identity)
+            .and_then(|entry| entry.literal_auto)
+            .unwrap_or(false)
+    }
+
     pub fn set_model_context_window_for(
         &mut self,
         identity: &ProviderIdentity,
@@ -5414,13 +5462,13 @@ impl Config {
             .as_deref()
             .or(self.legacy_model.as_deref())?
             .trim();
+        let outgoing = self.active_provider_identity().ok()?;
         if value.is_empty()
-            || value.eq_ignore_ascii_case("auto")
+            || (value.eq_ignore_ascii_case("auto") && !self.literal_auto_for(&outgoing))
             || value.chars().any(char::is_control)
         {
             return None;
         }
-        let outgoing = self.active_provider_identity().ok()?;
         // An unnamed custom route stores its model in the alias itself.
         if outgoing == *incoming
             || (outgoing.provider == ProviderKind::Custom && outgoing.persisted_id().is_none())
@@ -5471,6 +5519,7 @@ impl Config {
             default_text_model: self.default_text_model.as_deref(),
             legacy_root_model: self.legacy_model.as_deref(),
             custom_models: self.custom_models.as_deref(),
+            literal_auto: self.literal_auto_for(identity),
             codex_preferred_model: (provider == ProviderKind::OpenaiCodex)
                 .then_some(&codex_preferred as &dyn Fn() -> Option<String>),
             descriptor_default,
@@ -7983,13 +8032,15 @@ pub fn is_workspace_trusted(workspace: &Path) -> bool {
             return false;
         }
     };
-    let Ok(raw) = fs::read_to_string(config_path) else {
-        return false;
-    };
-    let Ok(doc) = toml::from_str::<toml::Value>(&raw) else {
-        return false;
-    };
-    workspace_trust_level_from_doc(&doc, workspace).is_some_and(is_trusted_level)
+    let recorded = fs::read_to_string(config_path)
+        .ok()
+        .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok())
+        .and_then(|doc| workspace_trust_level_from_doc(&doc, workspace).map(is_trusted_level));
+    #[cfg(any(test, all(feature = "test-thread-scoped-state", debug_assertions)))]
+    if recorded.is_none() {
+        return crate::test_support::unsealed_workspace_trust(&workspace_config_key(workspace));
+    }
+    recorded.unwrap_or(false)
 }
 
 pub fn save_workspace_trust(workspace: &Path) -> Result<PathBuf> {
@@ -8010,6 +8061,8 @@ pub fn set_workspace_trust(workspace: &Path, trusted: bool) -> Result<PathBuf> {
         )
     })
     .with_context(|| format!("Failed to write config to {}", config_path.display()))?;
+    #[cfg(any(test, all(feature = "test-thread-scoped-state", debug_assertions)))]
+    crate::test_support::record_unsealed_workspace_trust(&project_key, trusted);
     Ok(config_path)
 }
 
@@ -8027,23 +8080,8 @@ pub fn project_receipt_for_workspace(workspace: &Path, key: &str) -> Option<Stri
         .map(str::to_owned)
 }
 
-pub fn save_workspace_project_receipt(
-    workspace: &Path,
-    key: &str,
-    digest: &str,
-) -> Result<PathBuf> {
-    let config_path = try_default_config_path()?;
-    ensure_parent_dir(&config_path)?;
-    let project_key = workspace_config_key(workspace);
-    crate::config_persistence::mutate_config_document(&config_path, |doc| {
-        crate::config_persistence::set_document_value(
-            doc,
-            &["projects", project_key.as_str(), key],
-            digest,
-        )
-    })?;
-    Ok(config_path)
-}
+mod project_receipts;
+pub use project_receipts::{save_workspace_project_receipt, save_workspace_project_receipts};
 
 pub const LSP_RECEIPT_PREFIX: &str = "lsp_";
 pub const LSP_RECEIPT_SUFFIX: &str = "_sha256";
@@ -9044,9 +9082,7 @@ fn apply_env_overrides_unlocked(config: &mut Config, policy: ConfigEnvironmentPo
         config.managed_config_path = Some(value);
     }
     if policy.permits_secret_bearing_values()
-        && let Ok(value) = std::env::var("CODEWHALE_SEARCH_API_KEY")
-            .or_else(|_| std::env::var("DEEPSEEK_SEARCH_API_KEY"))
-        && !value.trim().is_empty()
+        && let Some(value) = search::search_env_key()
     {
         config
             .search
@@ -9701,7 +9737,7 @@ fn deepseek_missing_key_message() -> &'static str {
 
 /// The Moonshot direct-platform roster, as one fact. Mirror of
 /// [`KIMI_CODE_MEMBERSHIP_MODELS`] for the pay-as-you-go product.
-pub(crate) const MOONSHOT_DIRECT_PLATFORM_MODELS: [&str; 3] = [
+pub const MOONSHOT_DIRECT_PLATFORM_MODELS: [&str; 3] = [
     MOONSHOT_KIMI_K3_MODEL,
     DEFAULT_MOONSHOT_MODEL,
     MOONSHOT_KIMI_K2_6_MODEL,
@@ -10029,7 +10065,7 @@ pub fn base_url_uses_local_host(base_url: &str) -> bool {
 
 pub fn normalize_base_url(base: &str) -> String {
     let trimmed = base.trim_end_matches('/');
-    let deepseek_domains = ["api.deepseek.com", "api.deepseeki.com"];
+    let deepseek_domains = ["api.deepseek.com"];
     if deepseek_domains
         .iter()
         .any(|domain| trimmed.contains(domain))
@@ -10423,6 +10459,7 @@ fn load_sibling_exec_policy_engine(config_path: Option<&Path>) -> Result<ExecPol
             false,
         )
     })?;
+    let _ = codewhale_config::collect_unreachable_rule_warnings(&permissions_path, &permissions);
     if permissions.is_empty() {
         Ok(ExecPolicyEngine::new(Vec::new(), Vec::new()))
     } else {
@@ -10480,6 +10517,7 @@ fn merge_provider_config(base: ProviderConfig, override_cfg: ProviderConfig) -> 
         model_context_windows: override_cfg
             .model_context_windows
             .or(base.model_context_windows),
+        literal_auto: override_cfg.literal_auto.or(base.literal_auto),
         mode: override_cfg.mode.or(base.mode),
         wire: override_cfg.wire.or(base.wire),
         responses_profile: override_cfg.responses_profile.or(base.responses_profile),

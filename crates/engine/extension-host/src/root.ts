@@ -1,7 +1,8 @@
 import { ReviewedLoader, installCompositionLoader } from './dsh/composition.ts'
 import { REVIEWED_AGENT_PRESETS_BRAND } from './dsh/agent-presets.ts'
 import { BUILTIN_DSH_ADAPTERS, DSH_ADAPTERS, type AdapterHost, type DshAdapter } from './dsh/adapters.ts'
-import { createBundledSubagentsView } from './dsh/agents.ts'
+import { bundledChildSession, clearCaptainChildrenState, createBundledSubagentsView, retireCaptainChildren, runBundledPreStep, recordTeamAttempt, teamMailForStep, teamStorageWorkspace } from './dsh/agents.ts'
+import { SESSION_PROVIDER } from './dsh/llm.ts'
 import { createBundledSystemPromptView } from './dsh/session-prompt.ts'
 /**
  * The Cordis root that plugin fibers run under.
@@ -143,6 +144,9 @@ export interface ToolInvocation {
   subagentTicket: string | undefined
   brokerTickets: ReadonlyMap<string, string>
   callerTools: readonly string[]
+  model?: string
+  teamActiveMembers?: readonly string[]
+  teamControl?: { action: 'halt', drain(ids: string[]): void }
   delegated: boolean
   ticket: string | undefined
   signal: AbortSignal
@@ -163,6 +167,26 @@ export class HostRoot {
   private readonly avatarPacks: AvatarPacks<OwnerRecord>
   private readonly mcpDefinitions:McpDefinitions<OwnerRecord>
   private readonly adapterHost: AdapterHost
+  private activateDeadlineMs = ACTIVATE_DEADLINE_MS
+  private disposeDeadlineMs = DISPOSE_DEADLINE_MS
+
+  configureLimits(limits?: { activate_deadline_ms?: unknown; dispose_deadline_ms?: unknown }): void {
+    if (!limits || typeof limits !== 'object') return
+    if (
+      typeof limits.activate_deadline_ms === 'number' &&
+      Number.isFinite(limits.activate_deadline_ms) &&
+      limits.activate_deadline_ms > 0
+    ) {
+      this.activateDeadlineMs = Math.floor(limits.activate_deadline_ms)
+    }
+    if (
+      typeof limits.dispose_deadline_ms === 'number' &&
+      Number.isFinite(limits.dispose_deadline_ms) &&
+      limits.dispose_deadline_ms > 0
+    ) {
+      this.disposeDeadlineMs = Math.floor(limits.dispose_deadline_ms)
+    }
+  }
 
   constructor(
     private readonly rpc: RpcPeer,
@@ -659,7 +683,7 @@ export class HostRoot {
       }
       const fiber = ownerStorage.run(owner, () => ownerCtx.plugin(plugin, params.config ?? {}))
       owner.fibers.push(fiber)
-      await withDeadline(Promise.resolve(fiber.await()), ACTIVATE_DEADLINE_MS, 'activation')
+      await withDeadline(Promise.resolve(fiber.await()), this.activateDeadlineMs, 'activation')
       const pending = pendingFibers(fiber)
       if (pending.length > 0) {
         throw new Error(`plugin fibers are waiting on services the host does not provide: ${pending.join(', ')}`)
@@ -748,7 +772,7 @@ export class HostRoot {
     if (!owner) return { disposed: true, leaked: [] }
     let disposed = true
     try {
-      await withDeadline(this.disposeOwner(owner), DISPOSE_DEADLINE_MS, 'dispose')
+      await withDeadline(this.disposeOwner(owner), this.disposeDeadlineMs, 'dispose')
     } catch {
       disposed = false
     }
@@ -782,6 +806,67 @@ export class HostRoot {
     ).catch(() => undefined)
   }
 
+  async runTeamControl(
+    owner: OwnerRecord,
+    request: { action: string, sessionId: string, workspace: string, model: string | undefined },
+    signal: AbortSignal,
+    dispatch: () => Promise<number>,
+  ): Promise<void> {
+    if (!owner.bundledFirstParty || owner.state !== 'active' || owner.disposing) {
+      throw new RpcError(ErrorCode.NotAvailable, 'Agent Teams owner is not active')
+    }
+    signal.throwIfAborted()
+    const { action, sessionId, workspace, model } = request
+    const stopping = action === 'halt' || action === 'discard'
+    let cancelRequested = false
+    const agent = Object.freeze({
+      ...bundledAgent(owner, sessionId, workspace, model, false),
+      ...(stopping && { cancel() {
+        signal.throwIfAborted()
+        cancelRequested = true
+      } }),
+    })
+    const invocation: ToolInvocation = {
+      owner, agent, session: agent.session, signal,
+      callId: `agent-teams/${action}`,
+      questionTicket: undefined,
+      subagentTicket: undefined,
+      ticket: undefined,
+      brokerTickets: new Map(),
+      callerTools: [],
+      delegated: false,
+      active: true,
+      pending: Promise.resolve(),
+      ...(model ? { model } : {}),
+      ...(action === 'halt' && { teamControl: {
+        action,
+        drain(ids: string[]) {
+          signal.throwIfAborted()
+          if (!cancelRequested) throw new RpcError(ErrorCode.Refused, 'Agent Teams cancellation must precede member drain')
+          for (const id of ids) {
+            const member = bundledChildSession(owner, id)
+            if (member && (member.header.parentSession !== sessionId || member.header.cwd !== agent.session.header.cwd)) {
+              throw new RpcError(ErrorCode.Refused, 'Agent Teams cannot stop a member of another conversation')
+            }
+          }
+        },
+      } }),
+    }
+    try {
+      const status = await this.toolInvocations.run(invocation, dispatch)
+      signal.throwIfAborted()
+      if (stopping && status >= 200 && status < 300 && !cancelRequested) {
+        throw new RpcError(ErrorCode.ExecutionFailed, 'Agent Teams did not request cancellation')
+      }
+      if (status >= 200 && status < 300) {
+        if (action === 'halt') clearCaptainChildrenState(owner, sessionId, agent.session.header.cwd)
+        else if (action === 'discard') retireCaptainChildren(owner, sessionId, agent.session.header.cwd)
+      }
+    } finally {
+      invocation.active = false
+    }
+  }
+
   async callTool(
     handle: number,
     input: unknown,
@@ -801,11 +886,19 @@ export class HostRoot {
     // this plugin's own directory. Both are read-only strings.
     // `core` exists only when the core gave this call a ticket (`exec.core` in shims/core.ts).
     const core = ticket === undefined ? {} : { core: makeCoreApi(this.rpc, local.owner.ref, ticket, signal) }
-    const agent = workspace && identity?.session_id ? Object.freeze({
-      id: identity.agent_id ?? identity.session_id,
-      session: Object.freeze({ header: Object.freeze({ cwd: workspace }) }),
-    }) : undefined
-    const exec = Object.freeze({ signal, callId, args: input, ...callContext(local.owner, workspace, identity), ...core, ...(agent === undefined ? {} : { agent }) })
+    const delegated = identity?.agent_id !== undefined
+    const id = identity?.agent_id ?? identity?.session_id
+    const agent = workspace && identity?.session_id && id
+      ? local.owner.bundledFirstParty
+        ? bundledAgent(local.owner, id, workspace, identity.model, delegated, identity.caller_tools)
+        : Object.freeze({ id, session: Object.freeze({ header: Object.freeze({ cwd: workspace }) }) })
+      : undefined
+    const exec = Object.freeze({
+      signal, callId, args: input, ...callContext(local.owner, workspace, identity), ...core,
+      ...(agent === undefined ? {} : { agent }),
+      ...(local.owner.bundledFirstParty && !delegated && identity?.team_roster_approved === true
+        ? { teamRosterApproved: true } : {}),
+    })
     const closed = new AbortController()
     const invocation: ToolInvocation = {
       owner: local.owner,
@@ -816,7 +909,11 @@ export class HostRoot {
       subagentTicket: identity?.subagent_ticket,
       brokerTickets: new Map((identity?.broker_tickets ?? []).map(({ service, ticket }) => [service, ticket])),
       callerTools: Object.freeze([...(identity?.caller_tools ?? [])]),
-      delegated: identity?.agent_id !== undefined,
+      ...(identity?.model ? { model: identity.model } : {}),
+      ...(local.owner.bundledFirstParty && !delegated && identity?.team_active_members
+        ? { teamActiveMembers: Object.freeze([...identity.team_active_members]) }
+        : {}),
+      delegated,
       ticket: identity?.checkpoint_ticket,
       signal: AbortSignal.any([signal, closed.signal]),
       active: true,
@@ -829,7 +926,14 @@ export class HostRoot {
       live: () => invocation.active && local.owner.state === 'active' && !local.owner.disposing,
     } : undefined
     const run = ownerStorage.run(local.owner, () => this.toolInvocations.run(invocation, () => gitInvocations.run(gitInvocation, async () => {
+      const mail = local.owner.bundledFirstParty && identity?.agent_id && definition.name === 'agent_teams_status'
+        ? teamMailForStep(local.owner, identity.agent_id) : undefined
       const value = await definition.execute(input, exec)
+      mail?.acknowledgeStatus(value)
+      if (local.owner.bundledFirstParty && identity?.agent_id
+        && (definition.name === 'agent_teams_claim_task' || definition.name === 'agent_teams_update_task')) {
+        recordTeamAttempt(local.owner, identity.agent_id, value)
+      }
       return renderResult(definition, input, value)
     })))
     try {
@@ -869,30 +973,38 @@ export class HostRoot {
       throw new RpcError(ErrorCode.NotAvailable, 'hook handle is not live for this event')
     }
     if (params.event === 'agent/pre-step') {
-      const rawMessages = Array.isArray((params.payload.input as any)?.messages)
-        ? (params.payload.input as any).messages
-        : []
-      const stepPayload = {
-        agent: {
-          id: params.payload.name,
-          session: {
-            header: {
-              id: params.payload.name,
-              cwd: params.payload.workspace,
-              version: 4,
-            },
-          },
-        },
+      const { input, name, workspace, model, call_id: turn } = params.payload
+      if (!local.owner.bundledFirstParty || !input || typeof input !== 'object' || Array.isArray(input)
+        || !Array.isArray(input.messages) || !name || !workspace) {
+        throw new RpcError(ErrorCode.InvalidParams, 'expected a bundled agent step with a session, workspace and messages')
       }
-      const run = ownerStorage.run(local.owner, async () => {
-        const decision: any = await (local.callback as any)(stepPayload, async () => ({
-          kind: 'enter',
-          messages: rawMessages,
-        }))
-        if (decision && typeof decision === 'object' && decision.kind === 'skip') {
-          return { kind: 'deny', reason: 'agent/pre-step skipped' } as HookVerdictWire
+      const delegated = input.delegated === true
+      const agent = bundledAgent(local.owner, name, workspace, model, delegated)
+      const mail = delegated && !input.messages.length ? teamMailForStep(local.owner, name) : undefined
+      const messages = mail?.messages ?? input.messages
+      const step = { agent, messages, turn, signal }
+      const run = ownerStorage.run(local.owner, async (): Promise<HookVerdictWire> => {
+        const next = async () => ({ kind: 'enter', messages })
+        const evaluate = async () => (local.callback as any)(step, next)
+        const decision = delegated && [...local.owner.hooks.values()].find(h => h.name === params.event) === local
+          ? await runBundledPreStep(local.owner, step, evaluate)
+          : await evaluate()
+        if (decision?.kind === 'skip' || decision?.kind === 'reject') {
+          mail?.discard()
+          return { kind: 'deny', reason: 'Agent Teams refused this step' }
         }
-        return { kind: 'abstain' } as HookVerdictWire
+        if (decision?.kind !== 'enter' || !Array.isArray(decision.messages)
+          || (messages.some((message, i) => decision.messages[i] !== message) && !mail?.admitted(decision.messages))) {
+          mail?.discard()
+          throw new RpcError(ErrorCode.InvalidParams, 'Agent Teams cannot replace the current input')
+        }
+        const text = decision.messages.slice(messages.length).flatMap((message: any) => message.content.map((block: any) => {
+          if (block.type !== 'text' || typeof block.text !== 'string') {
+            throw new RpcError(ErrorCode.InvalidParams, 'expected text in the Agent Teams directive')
+          }
+          return block.text
+        })).join('\n')
+        return text ? { kind: 'annotate', text } : { kind: 'abstain' }
       })
       return Promise.race([run, abortedBy(signal)])
     }
@@ -928,8 +1040,26 @@ interface InvocationIdentityWire {
   caller_tools?: string[]
   checkpoint_ticket?: string
   session_id?: string
+  model?: string
+  team_active_members?: string[]
+  team_roster_approved?: boolean
   agent_id?: string
   origin_turn_id?: string
+}
+
+function bundledAgent(owner: OwnerRecord, id: string, workspace: string, model: string | undefined, delegated: boolean, tools?: readonly string[]) {
+  const options = Object.freeze({ provider: SESSION_PROVIDER, model })
+  const cwd = teamStorageWorkspace(owner, workspace)
+  const header = Object.freeze({ id, cwd, version: 4 })
+  const session = delegated ? bundledChildSession(owner, id) : Object.freeze({
+    id,
+    header,
+    ownEvents: () => [],
+    requestHeader: () => Object.freeze({ ...header, config: options }),
+  })
+  if (!session || session.header.cwd !== cwd) throw new RpcError(ErrorCode.NotAvailable, 'Agent Teams member is not attached to this workspace')
+  const ctx = tools && Object.freeze({ tools: Object.freeze({ view: () => ({ restrictableNames: new Set(tools) }) }) })
+  return Object.freeze({ id, session, options, ctx })
 }
 
 function callContext(owner: OwnerRecord, workspace: string | undefined, identity?: InvocationIdentityWire) {

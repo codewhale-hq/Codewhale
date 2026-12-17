@@ -5,6 +5,113 @@
 
 use super::*;
 
+pub(super) fn start_fleet_preview(app: &mut App, engine: &EngineHandle, run_id: String) {
+    launch_fleet_preview(app, engine, Some(run_id));
+}
+
+pub(super) fn start_fleet_review(
+    app: &mut App,
+    engine: &EngineHandle,
+    query: crate::fleet_results::Request,
+) {
+    let permit = match dispatch_completion_permit(app) {
+        Ok(permit) => permit,
+        Err(error) => {
+            app.show_command_result(format!("Fleet · {error}"), StatusToastLevel::Error);
+            return;
+        }
+    };
+    let origin = engine.clone();
+    let workspace = app.workspace.clone();
+    let session = app.current_session_id.clone();
+    let locale = app.ui_locale;
+    use crate::fleet_results::Response;
+    tokio::spawn(async move {
+        let result = tokio::time::timeout(
+            DISPATCH_TASK_BOUND,
+            crate::fleet_results::inspect(workspace.clone(), query, locale),
+        )
+        .await;
+        permit.send(Box::new(move |app, engine, _| {
+            if workspace != app.workspace
+                || session != app.current_session_id
+                || !origin.tx_op.same_channel(&engine.tx_op)
+            {
+                return Ok(());
+            }
+            match result {
+                Ok(Ok(Response::Watch(id))) => {
+                    app.view_stack.push(
+                        crate::tui::views::fleet_missions::FleetMissionsView::with_mission(
+                            app.workspace.clone(),
+                            app.ui_locale,
+                            app.fleet_board.clone(),
+                            app.fleet_coordination_mode,
+                            Some(id),
+                        ),
+                    );
+                }
+                Ok(Ok(Response::Text(text))) => open_text_pager(app, "Fleet".to_owned(), text),
+                Ok(Ok(Response::Preview(preview))) => app.add_message(HistoryCell::System {
+                    content: preview.summary(),
+                }),
+                Ok(Err(error)) => app.show_command_result(
+                    codewhale_lane::control::sanitize_label(&error.to_string(), 220),
+                    StatusToastLevel::Error,
+                ),
+                Err(_) => app.show_command_result(
+                    app.tr(MessageId::BackgroundOutcomeTimedOut).into_owned(),
+                    StatusToastLevel::Error,
+                ),
+            }
+            app.needs_redraw = true;
+            Ok(())
+        }));
+    });
+}
+
+pub(super) fn launch_fleet_preview(app: &mut App, engine: &EngineHandle, run_id: Option<String>) {
+    let permit = match dispatch_completion_permit(app) {
+        Ok(permit) => permit,
+        Err(error) => {
+            app.show_command_result(format!("/fleet build · {error}"), StatusToastLevel::Error);
+            return;
+        }
+    };
+    let locale = app.ui_locale;
+    let origin = engine.clone();
+    let workspace = app.workspace.clone();
+    let session = app.current_session_id.clone();
+    tokio::spawn(async move {
+        let result = tokio::time::timeout(DISPATCH_TASK_BOUND, async {
+            match run_id {
+                Some(id) => crate::prepare_fleet_build(workspace.clone(), id, None, true).await,
+                None => crate::fleet_results::reopen(workspace.clone(), locale).await,
+            }
+        })
+        .await;
+        permit.send(Box::new(move |app, engine, _| {
+            if workspace != app.workspace
+                || session != app.current_session_id
+                || !origin.tx_op.same_channel(&engine.tx_op)
+            {
+                return Ok(());
+            }
+            let content = match result {
+                Ok(Ok(preview)) => preview.summary(),
+                Ok(Err(error)) => format!("/fleet build · {error}"),
+                Err(_) => format!(
+                    "/fleet build · {}",
+                    app.tr(MessageId::BackgroundOutcomeTimedOut)
+                ),
+            };
+            app.add_message(HistoryCell::System { content });
+            app.needs_redraw = true;
+            Ok(())
+        }));
+    });
+}
+
 /// How long the picker's ⇧F receipt stays in the footer: long enough to read
 /// a route and its roles, short enough to leave the chrome still.
 const FLEET_TOGGLE_TOAST_TTL_MS: u64 = 6_000;
@@ -872,8 +979,7 @@ pub(crate) async fn handle_mcp_ui_action(
     config: &Config,
     action: crate::tui::app::McpUiAction,
 ) {
-    use codewhale_engine::mcp::{self, McpWriteStatus};
-
+    use codewhale_engine::mcp::{self, McpWriteStatus, project_authority};
     let path = app.mcp_config_path.clone();
     let mut changed = false;
     let mut message = None;
@@ -969,8 +1075,7 @@ pub(crate) async fn handle_mcp_ui_action(
         }
         crate::tui::app::McpUiAction::Show => Ok(()),
         crate::tui::app::McpUiAction::ProjectReview => {
-            use codewhale_engine::mcp::project_authority::review_project_mcp;
-            match review_project_mcp(&app.workspace) {
+            match project_authority::review_project_mcp(&app.workspace) {
                 Ok(reviewed) => {
                     message = Some(format!(
                         "Project MCP servers start processes and open connections as you. Review this file and any scripts it runs before approval.\n\n{}\n\nTo approve these exact contents: /mcp approve {}",
@@ -987,10 +1092,12 @@ pub(crate) async fn handle_mcp_ui_action(
         }
         crate::tui::app::McpUiAction::ProjectApprove { digest } => {
             changed = true;
-            codewhale_engine::mcp::project_authority::approve_project_mcp(
+            project_authority::approve_project_mcp_for_profile(
                 &app.workspace,
                 digest.trim(),
+                config.account_profile.as_deref(),
             )
+            .await
             .map_err(anyhow::Error::msg)
             .map(|()| {
                 message = Some(
@@ -1746,7 +1853,16 @@ pub(crate) async fn apply_plan_handoff(
     choice: crate::tui::plan_handoff::PlanHandoffChoice,
 ) -> Result<()> {
     apply_plan_handoff_with_checkpoint(app, config, engine_handle, request_id, choice, |app| {
-        Box::pin(persist_pending_work_checkpoint(app))
+        Box::pin(async move {
+            match persist_pending_work_checkpoint(app).await? {
+                WorkProjectionPublish::Published => Ok(true),
+                WorkProjectionPublish::Unchanged => Ok(false),
+                WorkProjectionPublish::PendingNewerUpdate => {
+                    app.surface_work_projection_pending();
+                    Ok(false)
+                }
+            }
+        })
     })
     .await
 }
@@ -2366,10 +2482,21 @@ pub(crate) async fn handle_view_events(
                 .await?;
             }
             ViewEvent::UserInputSubmitted { tool_id, response } => {
+                let answer = crate::tui::user_input::answer_transcript_text(
+                    app.pending_user_input_prompt
+                        .as_ref()
+                        .filter(|(id, _)| id == &tool_id)
+                        .map(|(_, request)| request),
+                    &response,
+                );
                 let result = engine_handle
                     .submit_user_input(tool_id.clone(), response)
                     .await;
+                let delivered = result.is_ok();
                 apply_user_input_submission_result(app, &tool_id, result);
+                if delivered {
+                    crate::tui::ui::apply::record_user_input_answer(app, &tool_id, answer);
+                }
             }
             ViewEvent::UserInputCancelled { tool_id } => {
                 // A cancel is an answer too: when it cannot reach the engine
@@ -2511,19 +2638,25 @@ pub(crate) async fn handle_view_events(
                     match build_session_snapshot(app, &manager) {
                         Ok(session) => {
                             let projection = saved_work_projection(app, &session);
-                            if let Err(err) = persist_with_pending_work_boundary(
+                            match persist_with_pending_work_boundary(
                                 app,
                                 PersistRequest::SessionSnapshot(session),
                                 &projection,
                             ) {
-                                tracing::warn!(
-                                    session_id = %session_id,
-                                    error = %err,
-                                    "Could not complete active session rename Work boundary"
-                                );
-                                work_snapshot_warning = Some(format!(
-                                    "Session renamed, but Work snapshot is pending ({err})"
-                                ));
+                                Ok(WorkProjectionPublish::PendingNewerUpdate) => {
+                                    app.surface_work_projection_pending();
+                                }
+                                Ok(_) => {}
+                                Err(err) => {
+                                    tracing::warn!(
+                                        session_id = %session_id,
+                                        error = %err,
+                                        "Could not complete active session rename Work boundary"
+                                    );
+                                    work_snapshot_warning = Some(format!(
+                                        "Session renamed, but Work snapshot is pending ({err})"
+                                    ));
+                                }
                             }
                         }
                         Err(err) => {
@@ -3387,6 +3520,7 @@ pub(crate) async fn handle_view_events(
                     crate::tui::external_agent::clear_external_agent(app);
                     if !app.history.is_empty() {
                         app.history.clear();
+                        app.submit_rewrites_by_cell.clear();
                         app.streaming_message_index = None;
                         app.streaming_thinking_active_entry = None;
                         app.mark_history_updated();

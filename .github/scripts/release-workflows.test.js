@@ -172,8 +172,8 @@ for (const [file, source] of fs.readdirSync(path.join(repoRoot, ".github/workflo
 const jobNames = (source) => [...source.matchAll(/^  [A-Za-z0-9_-]+:\n    name: (.+)$/gm)].map((m) => m[1]);
 assert.deepEqual(
   [...jobNames(ci), ...jobNames(ciSuite)].filter((name) => /^Test \(/.test(name) || name === "Lint"),
-  ["Lint"],
-  "ci.yml has one Lint job and no separate Test job",
+  ["Lint", "Test (windows-latest)"],
+  "ci.yml has one Lint job and the required Windows test gate",
 );
 
 const gates = ["safety-gate", "msrv", "test-ubuntu", "test-macos", "test-windows", "portable-boundaries", "npm-wrapper-smoke", "mobile-smoke"];
@@ -624,6 +624,10 @@ assert.match(
   namedStep(release, "Require a green release-candidate receipt for this exact SHA"),
   /require-rc-receipt\.sh "\$\{GITHUB_REPOSITORY\}" "\$\{SHA\}"/,
 );
+assert.match(
+  namedStep(release, "Require a green full CI receipt for this exact SHA"),
+  /require-full-ci-receipt\.sh "\$\{GITHUB_REPOSITORY\}" "\$\{SHA\}"/,
+);
 assert.match(release, /^  resolve:\n(?:.*\n)*?      actions: read\n/m, "resolve needs actions: read for the RC receipt");
 assert.doesNotMatch(
   parity[1],
@@ -653,9 +657,18 @@ assert.match(release, /fail_on_unmatched_files:\s*true/);
 // Assets land in a draft; the whole verified set becomes public at once, and
 // derived channels (the tagged container manifest) follow the canonical release.
 assert.match(release, /files: artifacts\/\*\n\s+draft: true\n/);
+const draftVerifyStep = namedStep(release, "Verify the draft's exact asset set, then publish it at once");
 assert.match(
-  namedStep(release, "Verify the draft's exact asset set, then publish it at once"),
+  draftVerifyStep,
   /verify-release-inventory\.js \\\n\s+--draft --asset-dir artifacts --publish/,
+);
+assert.match(
+  draftVerifyStep,
+  /--verify-signature-bin artifacts\/codewhale-linux-x64/,
+);
+assert.match(
+  namedStep(artifacts, "Sign the checksum manifest when the release key is configured"),
+  /release-assets\/codewhale-linux-x64 update \\\n\s+--verify-manifest release-assets\/codewhale-artifacts-sha256\.txt \\\n\s+--signature release-assets\/codewhale-artifacts-sha256\.txt\.sig \\\n\s+--release-version "\$\{VERSION\}"/,
 );
 const releaseJob = release.match(/\n  release:\n([\s\S]*?)\n  npm:\n/);
 assert.ok(releaseJob, "public release must retain its release job");
@@ -738,18 +751,27 @@ assert.match(npmJob[1], /package-manager-cache: false/);
 assert.match(npmJob[1], /npm install --global npm@12\.0\.2/);
 const npmTagGate = namedStep(release, "Revalidate release tag before npm publish");
 const npmAssetGate = namedStep(release, "Revalidate public release assets");
+const npmCheckoutGate = namedStep(release, "Require clean release tag checkout before packing npm payload");
+const npmPackVerify = namedStep(release, "Pack and verify exact npm release payload");
 const npmPublish = namedStep(release, "Publish npm wrapper with trusted publishing");
 assert.match(npmTagGate, /verify-remote-tag\.sh/);
 assert.match(npmAssetGate, /verify-release-assets\.sh/);
 assert.match(npmAssetGate, /GH_TOKEN: \$\{\{ github\.token \}\}/);
+assert.match(npmCheckoutGate, /require-release-tag-checkout\.sh/);
+assert.match(npmPackVerify, /npm-wrapper-smoke\.js \\\n\s+--pack-and-verify/);
+assert.match(npmPackVerify, /--write-tarball-path "\$\{RUNNER_TEMP\}\/npm-tarball\.txt"/);
 assert.match(npmPublish, /working-directory: npm\/codewhale/);
 assert.match(npmPublish, /GH_TOKEN: \$\{\{ github\.token \}\}/);
-assert.match(npmPublish, /npm publish --access public/);
+assert.match(npmPublish, /npm publish "\$\{tarball\}" --access public/);
 assert.doesNotMatch(npmJob[1], /NPM_TOKEN|NODE_AUTH_TOKEN|secrets\./);
 assert.ok(
   release.indexOf("Revalidate public release assets") <
-    release.indexOf("Publish npm wrapper with trusted publishing"),
-  "npm publication must follow the public exact-asset gate",
+    release.indexOf("Require clean release tag checkout before packing npm payload") &&
+    release.indexOf("Require clean release tag checkout before packing npm payload") <
+      release.indexOf("Pack and verify exact npm release payload") &&
+    release.indexOf("Pack and verify exact npm release payload") <
+      release.indexOf("Publish npm wrapper with trusted publishing"),
+  "npm publication must follow the public exact-asset gate, clean tag checkout, and exact packed-tarball verification",
 );
 
 const cratesJob = jobBlock(release, "crates");
@@ -1215,6 +1237,35 @@ for (const [file, source] of workflowSources) {
 }
 assert.ok(pinnedRunsOn > 50, "runs-on pin contract must scan every workflow");
 
+const packagePreflight = read(".github/workflows/package-preflight.yml");
+assert.match(packagePreflight, /^on:\n  workflow_dispatch:\n    inputs:\n      expected_sha:\n/m);
+assert.match(packagePreflight, /^permissions:\n  contents: read\n\n/m);
+assert.doesNotMatch(packagePreflight, /secrets\.|: write\b|^    environment:|\bpublish-crates\.sh publish|\brelease-artifacts\.yml|\brelease-candidate\.yml/m);
+for (const job of ["crates", "windows"]) {
+  const block = jobBlock(packagePreflight, job);
+  assert.match(block, /EXPECTED_SHA: \$\{\{ inputs\.expected_sha \}\}/);
+  assert.match(block, /test "\$GITHUB_REF" = refs\/heads\/main/);
+  assert.match(block, /test "\$EXPECTED_SHA" = "\$GITHUB_SHA"/);
+  assert.match(block, /test "\$\(git rev-parse HEAD\)" = "\$GITHUB_SHA"/);
+  assert.match(block, /persist-credentials: false/);
+}
+const verifyCrates = namedStep(packagePreflight, "Verify extracted crates without uploading");
+assert.match(verifyCrates, /set -euo pipefail/);
+assert.match(verifyCrates, /CARGO_HOME="\$root\/cargo-home" CARGO_TARGET_DIR="\$root\/target"/);
+assert.match(verifyCrates, /\.\/scripts\/release\/publish-crates\.sh dry-run /);
+const verifyWindows = jobBlock(packagePreflight, "windows");
+assert.deepEqual(valuesForKey(verifyWindows, "target"), ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]);
+assert.match(verifyWindows, /test "\$EXPECTED_ARCH" = "\$RUNNER_ARCH"/);
+assert.match(verifyWindows, /build --profile dist --locked --target "\$TARGET" -p codewhale-cli/);
+assert.match(verifyWindows, /cp "\$bin_dir\/codewhale\.exe" "\$bin_dir\/codew\.exe"\s+cmp "\$bin_dir\/codewhale\.exe" "\$bin_dir\/codew\.exe"\s+for binary in codewhale codew/);
+assert.match(verifyWindows, /check-windows-imports\.py --expected-machine \$env:PLATFORM/);
+assert.match(verifyWindows, /windows-terminal-clipboard\.mjs/);
+assert.deepEqual([...packagePreflight.matchAll(/^ +path: (.+)$/gm)].map((match) => match[1]), [
+  "${{ runner.temp }}/package-preflight/verification.log",
+  "${{ runner.temp }}/windows-imports-${{ matrix.platform }}/",
+  "${{ runner.temp }}/windows-clipboard/",
+]);
+
 const nightlyCandidate = read(".github/workflows/nightly-candidate.yml");
 const fullCiReceipt = read("scripts/release/require-full-ci-receipt.sh");
 assert.match(nightlyCandidate, /^  schedule:\n    - cron: '\d+ \d+ \* \* \*'\n  workflow_dispatch:\n/m);
@@ -1260,6 +1311,15 @@ for (const job of ["Change detection", "Lint", "Shared-process tests"]) {
   assert.ok(ci.split("\n").includes(`    name: ${job}`), `ci.yml must still name the "${job}" job`);
   assert.ok(fullCiReceipt.includes(`"${job}"`), `require-full-ci-receipt.sh must check "${job}"`);
 }
+const requiredWindowsGate = jobBlock(ci, "test-windows-required");
+assert.match(requiredWindowsGate, /^    name: Test \(windows-latest\)\n/m, "ci.yml must publish the branch protection's required Windows check name");
+assert.match(requiredWindowsGate, /^    needs: \[changes, test-windows\]\n/m, "the required Windows gate must wait for change detection and the Windows test workflow");
+assert.match(jobIf(ci, "test-windows-required"), /always\(\)/, "the required Windows gate must run after a failed Windows test workflow");
+assert.match(
+  namedStep(requiredWindowsGate, "Require the Windows test workflow to pass"),
+  /WINDOWS_TEST_RESULT.*\n[\s\S]*if \[\[ "\$\{WINDOWS_TEST_RESULT\}" != "success" \]\]; then[\s\S]*exit 1/,
+  "the required Windows gate must fail unless the Windows workflow succeeded",
+);
 assert.match(ci, /^    name: Scoped test \(/m, "ci.yml must still name the Scoped test job");
 assert.match(ciSuite, /^    name: Suite check\n/m, "ci-test-suite.yml must still name the Suite check job");
 for (const os of ["ubuntu-latest", "macos-latest", "windows-latest"]) {
@@ -1280,6 +1340,8 @@ assert.match(mainLanding, /^  push:\n    branches: \[main\]\n/m, "the landing ga
 assert.doesNotMatch(landingPreflight, /scripts\/preflight\.sh/, "the landing preflight must invoke direct checks instead of retired scripts/preflight.sh");
 for (const cmd of [
   "bash scripts/sync-changelog.sh --check",
+  "python3 scripts/release/compile-changelog.py --check",
+  "python3 scripts/check-file-size-budget.py",
   "node web/scripts/check-facts.mjs",
   "node web/scripts/check-cloud-facts.mjs",
   "node web/scripts/check-release-docs.mjs",

@@ -16,6 +16,7 @@ import { withGenerationLease, type DraftClaimLockNamespace } from "./draft-claim
 import { parseModelCatalog } from "./model-catalog.mjs";
 import { parseProviderDescriptors } from "./provider-descriptors.mjs";
 import { fetchBoundedText } from "./bounded-body";
+import { withPublicFallback } from "./github-auth";
 import type { RepoFacts } from "./facts.generated";
 import { FACTS as BUILD_FACTS } from "./facts.generated";
 import { isPublishedRelease, isRepoFacts, newestPublishedRelease } from "./facts";
@@ -35,17 +36,9 @@ interface SourceMarker {
   committedAt: string;
 }
 
-async function fetchText(
-  path: string,
-  revision: string,
-  ghToken?: string,
-): Promise<string | null> {
-  const headers: Record<string, string> = {
-    "User-Agent": "codewhale-web-drift",
-  };
-  if (ghToken) headers["Authorization"] = `Bearer ${ghToken}`;
+async function fetchText(path: string, revision: string): Promise<string | null> {
   try {
-    const r = await fetchBoundedText(`${RAW_ROOT}/${revision}/${path}`, { headers });
+    const r = await fetchBoundedText(`${RAW_ROOT}/${revision}/${path}`, { headers: { "User-Agent": "codewhale-web-drift" } });
     return r.ok ? r.text : null;
   } catch {
     return null;
@@ -53,16 +46,16 @@ async function fetchText(
 }
 
 async function fetchSourceMarker(ghToken?: string): Promise<SourceMarker | null> {
-  const headers: Record<string, string> = {
-    Accept: "application/vnd.github+json",
-    "User-Agent": "codewhale-web-drift",
-    "X-GitHub-Api-Version": "2022-11-28",
-  };
-  if (ghToken) headers.Authorization = `Bearer ${ghToken}`;
   try {
-    const response = await fetchBoundedText(
-      "https://api.github.com/repos/codewhale-hq/CodeWhale/commits/main",
-      { headers },
+    const response = await withPublicFallback(ghToken, (auth) =>
+      fetchBoundedText("https://api.github.com/repos/codewhale-hq/CodeWhale/commits/main", {
+        headers: {
+          Accept: "application/vnd.github+json",
+          "User-Agent": "codewhale-web-drift",
+          "X-GitHub-Api-Version": "2022-11-28",
+          ...auth,
+        },
+      }),
     );
     if (!response.ok) return null;
     const json = JSON.parse(response.text) as {
@@ -144,13 +137,13 @@ export async function deriveFactsFromRemote(ghToken?: string): Promise<RepoFacts
   if (!source) return null;
 
   const [cargo, providerMetadata, sandboxSource, npmPkg, licText, generatedFacts, modelCatalog, latestPublishedRelease] = await Promise.all([
-    fetchText("Cargo.toml", source.revision, ghToken),
-    fetchText("crates/config/assets/provider_descriptors.json", source.revision, ghToken),
-    fetchText("crates/sandbox/src/lib.rs", source.revision, ghToken),
-    fetchText("npm/codewhale/package.json", source.revision, ghToken),
-    fetchText("LICENSE", source.revision, ghToken),
-    fetchText("web/lib/facts.generated.ts", source.revision, ghToken),
-    fetchText("crates/config/assets/catalog_corrections.json", source.revision, ghToken),
+    fetchText("Cargo.toml", source.revision),
+    fetchText("crates/config/assets/provider_descriptors.json", source.revision),
+    fetchText("crates/sandbox/src/lib.rs", source.revision),
+    fetchText("npm/codewhale/package.json", source.revision),
+    fetchText("LICENSE", source.revision),
+    fetchText("web/lib/facts.generated.ts", source.revision),
+    fetchText("crates/config/assets/catalog_corrections.json", source.revision),
     fetchLatestPublishedRelease(ghToken),
   ]);
 

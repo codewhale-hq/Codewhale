@@ -11,6 +11,7 @@
  *      add `"webServer"`, `"connection"`, `"sessionTitle"`, `"profileContext"` to
  *      BOTH `provided_services.dsh` AND `refused_services`.
  */
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { EventEmitter } from 'node:events'
 import { isAbsolute, resolve } from 'node:path'
 import { Service } from '@deepseek-ai/cordis'
@@ -88,7 +89,7 @@ export interface FetchRouteInput {
 
 interface StoredRoute {
   readonly id: number
-  readonly ownerToken: string
+  readonly owner: OwnerRecord
   readonly kind: 'exact' | 'prefix'
   readonly path: string
   readonly methods: ReadonlySet<string> | undefined
@@ -127,7 +128,7 @@ function normalizeMethods(method?: unknown, methods?: unknown): ReadonlySet<stri
   return list.length > 0 ? new Set(list) : undefined
 }
 
-function addOwnerRoute(owner: OwnerRecord, route: Omit<StoredRoute, 'id' | 'ownerToken'>): () => void {
+function addOwnerRoute(owner: OwnerRecord, route: Omit<StoredRoute, 'id' | 'owner'>): () => void {
   const ownerToken = owner.ref.owner_token
   let list = routesByOwner.get(ownerToken)
   if (!list) {
@@ -137,7 +138,7 @@ function addOwnerRoute(owner: OwnerRecord, route: Omit<StoredRoute, 'id' | 'owne
   if (list.length >= MAX_ROUTES_PER_OWNER) {
     throw new RpcError(ErrorCode.Refused, `owner exceeded ${MAX_ROUTES_PER_OWNER} registered routes`)
   }
-  const stored: StoredRoute = { ...route, id: nextRouteId++, ownerToken }
+  const stored: StoredRoute = { ...route, id: nextRouteId++, owner }
   list.push(stored)
   let disposed = false
   return () => {
@@ -477,8 +478,25 @@ async function runRpcRoute(
   }
 }
 
+const stateRequests = new AsyncLocalStorage<{ owner: OwnerRecord, workspace: string, captain: string, active: ReadonlySet<string>, signal: AbortSignal }>()
+
+export function teamStateRequest(owner: OwnerRecord | undefined) {
+  const request = stateRequests.getStore()
+  if (!request || owner !== request.owner || owner.state !== 'active' || owner.disposing || request.signal.aborted) return undefined
+  return request
+}
+
+function teamControlError(status: number, error: string, code?: string): PluginRouteDispatchResult {
+  return {
+    matched: true,
+    status,
+    headers: [{ name: 'content-type', value: 'application/json; charset=utf-8' }, { name: 'cache-control', value: 'no-store' }],
+    body_base64: Buffer.from(JSON.stringify({ error, code })).toString('base64'),
+  }
+}
+
 export async function dispatchPluginRoute(
-  host: Pick<HostRoot, 'owners'>,
+  host: Pick<HostRoot, 'owners' | 'runTeamControl'>,
   params: PluginRouteDispatchParams,
   signal: AbortSignal,
   runWithOwner: <T>(owner: OwnerRecord, fn: () => Promise<T>) => Promise<T> = (_owner, fn) => fn(),
@@ -509,13 +527,50 @@ export async function dispatchPluginRoute(
   if (!route) {
     return { matched: false, status: 404, headers: [] }
   }
+  if (route.owner.state !== 'active' || route.owner.disposing
+    || (owner !== route.owner && !Array.from(owner.views?.values() ?? []).includes(route.owner))) {
+    throw new RpcError(ErrorCode.NotAvailable, 'plugin route was withdrawn')
+  }
+  const stateRead = route.owner.bundledFirstParty && normalizedPath === '/plugins/dsh-agent-teams/state'
+  const urlPath = params.query ? `${normalizedPath}?${params.query}` : normalizedPath
+  if (stateRead) {
+    const sessions = new URL(urlPath, 'http://127.0.0.1').searchParams.getAll('session')
+    if (method !== 'GET' || !params.workspace || !isAbsolute(params.workspace)
+      || !params.session_id || params.session_id.trim() !== params.session_id
+      || sessions.length !== 1 || sessions[0] !== params.session_id) {
+      throw new RpcError(ErrorCode.Refused, 'Agent Teams state requires the active conversation and workspace')
+    }
+  }
   const headers: Record<string, string> = {}
   for (const h of params.headers) {
     const key = h.name.trim().toLowerCase()
     if (!key) continue
     headers[key] = key in headers ? `${headers[key]}, ${h.value}` : h.value
   }
-  const urlPath = params.query ? `${normalizedPath}?${params.query}` : normalizedPath
+  let control: Parameters<HostRoot['runTeamControl']>[1] | undefined
+  const halt = normalizedPath === '/plugins/dsh-agent-teams/halt'
+  if (route.owner.bundledFirstParty && (halt || normalizedPath === '/plugins/dsh-agent-teams/plan')) {
+    const refusal = checkRequestRejection({ headers })
+    if (refusal) return teamControlError(refusal.status, refusal.message)
+    if (method !== 'POST') return teamControlError(405, 'Use POST for team controls')
+    if (body.length > 1_000_000) return teamControlError(413, 'Request body is too large')
+    let payload: unknown
+    try { payload = JSON.parse(body.toString('utf8')) }
+    catch { return teamControlError(400, 'Invalid JSON request body') }
+    const { session_id: sessionId, workspace, model } = params
+    if (!workspace || !isAbsolute(workspace) || !sessionId || sessionId.trim() !== sessionId
+      || !payload || typeof payload !== 'object' || !('sessionId' in payload) || payload.sessionId !== sessionId
+      || !('teamId' in payload) || typeof payload.teamId !== 'string' || !payload.teamId.trim()) {
+      return teamControlError(403, 'A team control requires the active conversation and workspace')
+    }
+    const action = halt ? 'halt' : 'action' in payload ? payload.action : undefined
+    if (action === 'approve') return teamControlError(409, 'Approve this plan explicitly in the captain chat to start the team.', 'team_approval_turn_required')
+    if (action === 'continue') return teamControlError(409, 'Tell the captain what to change in the chat to continue planning.', 'team_feedback_turn_required')
+    if (typeof action !== 'string' || (!halt && !['discard', 'update_member', 'update_task', 'add_task', 'remove_task'].includes(action))) {
+      return teamControlError(400, 'Unknown team plan action')
+    }
+    control = { action, sessionId, workspace, model }
+  }
   const deadlineMs = Math.min(Math.max(params.deadline_ms || MAX_ROUTE_DEADLINE_MS, 100), MAX_ROUTE_DEADLINE_MS)
   const timeoutController = new AbortController()
   const timer = setTimeout(() => timeoutController.abort(), deadlineMs)
@@ -524,7 +579,7 @@ export async function dispatchPluginRoute(
   let onOuterAbort: (() => void) | undefined
 
   try {
-    const run = runWithOwner(owner, async () => {
+    const run = runWithOwner(route.owner, async () => {
       if (route.mode === 'fetch') {
         return runFetchRoute(route, method, urlPath, headers, body, combinedSignal)
       }
@@ -537,8 +592,20 @@ export async function dispatchPluginRoute(
       })
       const req = createNodeRequest(method, urlPath, headers, body)
       const { res, result } = createNodeResponse(resolveDone)
-      const handlerReturn = route.nodeHandler!(req, res)
-      await Promise.resolve(handlerReturn)
+      const dispatch = () => route.nodeHandler!(req, res)
+      if (control) {
+        await host.runTeamControl(route.owner, control, combinedSignal, async () => {
+          await dispatch()
+          return res.statusCode
+        })
+      } else if (stateRead && params.workspace && params.session_id) {
+        await stateRequests.run({
+          owner: route.owner, workspace: params.workspace, captain: params.session_id,
+          active: new Set(params.team_active_members), signal: combinedSignal,
+        }, dispatch)
+      } else {
+        await dispatch()
+      }
       if (!res.writableEnded) {
         let onInnerAbort: (() => void) | undefined
         try {
@@ -572,6 +639,7 @@ export async function dispatchPluginRoute(
   } finally {
     if (onOuterAbort) combinedSignal.removeEventListener('abort', onOuterAbort)
     clearTimeout(timer)
+    if (stateRead || control) timeoutController.abort()
   }
 }
 
@@ -670,7 +738,8 @@ export const connectionAdapter: DshAdapter = {
       }
 
       requestRejection(req?: { headers?: Record<string, string | string[] | undefined> }) {
-        return checkRequestRejection(req)
+        const refusal = checkRequestRejection(req)
+        return host.ownerOf(this.ctx)?.bundledFirstParty ? refusal?.status : refusal
       }
 
       get fetch() {

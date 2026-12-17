@@ -134,6 +134,7 @@ pub async fn update_from_chatgpt(config: &Config) -> Result<CodexModelRoster, &'
             context_window: model
                 .context_window
                 .filter(|window| (1..=16_000_000).contains(window)),
+            image_input: model.image_input,
             reasoning: model.reasoning,
             efforts: model.efforts,
         })
@@ -194,7 +195,7 @@ pub async fn update_from_chatgpt(config: &Config) -> Result<CodexModelRoster, &'
                 missing_count = missing_context_windows.len(),
                 total_count = roster.models.len(),
                 models = ?missing_context_windows,
-                "ChatGPT model roster omitted context_window for one or more models; affected models will use the unverified 128000 fallback"
+                "ChatGPT omitted context_window for some models. Those models will use their offline context defaults."
             );
         }
     }
@@ -262,7 +263,7 @@ mod tests {
         .unwrap();
         let path_a = snapshot_path(&account_a).unwrap();
         let legacy_name = path_a.file_name().unwrap().to_string_lossy().replacen(
-            "chatgpt-plan-v2-",
+            "chatgpt-plan-v3-",
             "chatgpt-plan-",
             1,
         );
@@ -273,6 +274,7 @@ mod tests {
                 id: "deepseek-flash".to_string(),
                 display_name: None,
                 context_window: None,
+                image_input: None,
                 reasoning: None,
                 efforts: Vec::new(),
             }],
@@ -355,6 +357,7 @@ mod tests {
                 id: "gpt-6.2-sol".to_string(),
                 display_name: Some("GPT-6.2-Sol".to_string()),
                 context_window: Some(500_000),
+                image_input: None,
                 reasoning: Some(true),
                 efforts: vec!["low".to_string(), "high".to_string()],
             }],

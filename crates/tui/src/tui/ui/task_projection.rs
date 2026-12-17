@@ -15,6 +15,7 @@ pub(super) async fn refresh_active_task_panel(app: &mut App) -> LiveRefresh {
     let namespace_changed = app.task_panel_session_id != app.current_session_id;
     if namespace_changed {
         app.task_panel.clear();
+        app.live_shell_previews.clear();
         app.task_panel_session_id = app.current_session_id.clone();
         app.task_panel_unavailable = false;
     }
@@ -173,6 +174,7 @@ pub(super) async fn refresh_active_task_panel(app: &mut App) -> LiveRefresh {
         None => None,
     };
     let jobs = jobs.unwrap_or_default();
+    let output_changed = refresh_shell_previews(app, &jobs);
     let shell_background_completed = project_shell_jobs(app, &mut entries, &jobs);
 
     // Report whether anything visible changed so the idle tick can skip the
@@ -181,7 +183,11 @@ pub(super) async fn refresh_active_task_panel(app: &mut App) -> LiveRefresh {
     let refresh = fold_task_panel(
         app,
         entries,
-        namespace_changed || was_unavailable || lifecycle_changed || shell_background_completed,
+        namespace_changed
+            || was_unavailable
+            || lifecycle_changed
+            || shell_background_completed
+            || output_changed,
     );
     let tip_shown = (durable_background_completed || shell_background_completed)
         && app.maybe_show_behavioral_tip(
@@ -192,6 +198,39 @@ pub(super) async fn refresh_active_task_panel(app: &mut App) -> LiveRefresh {
     } else {
         refresh
     }
+}
+
+pub(super) fn refresh_shell_previews(app: &mut App, jobs: &[ShellJobSnapshot]) -> bool {
+    let previews = jobs
+        .iter()
+        .filter(|job| {
+            job.background
+                && matches!(job.status, ShellStatus::Running)
+                && !job.owner_session_id.is_empty()
+                && app.current_session_id.as_deref() == Some(job.owner_session_id.as_str())
+        })
+        .filter_map(|job| {
+            let preview = [&job.stdout_tail, &job.stderr_tail]
+                .into_iter()
+                .find_map(|tail| {
+                    let mut plain = String::new();
+                    codewhale_sanitize::sanitize::strip_ansi_into(tail, &mut plain);
+                    let line = plain
+                        .rsplit(['\n', '\r'])
+                        .map(str::trim)
+                        .find(|line| !line.is_empty())?;
+                    let safe = codewhale_config::persistence::redact_secrets(line);
+                    let text = crate::tui::footer_ui::one_line_summary(&safe, 96);
+                    (!text.is_empty()).then_some(text)
+                })?;
+            Some((job.id.clone(), preview))
+        })
+        .collect::<std::collections::HashMap<_, _>>();
+    if app.live_shell_previews == previews {
+        return false;
+    }
+    app.live_shell_previews = previews;
+    true
 }
 
 pub(super) fn fold_task_panel(

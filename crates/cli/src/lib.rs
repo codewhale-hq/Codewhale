@@ -258,7 +258,7 @@ enum Commands {
     /// Manage durable Agent fleet runs.
     #[command(
         name = "fleet",
-        after_help = "\
+        after_help = format!("{}\n\n\
 Examples:
   codewhale fleet init
   codewhale fleet run tasks.json --max-workers 4
@@ -266,7 +266,7 @@ Examples:
 
 The durable ledger `.codewhale/fleet.jsonl`, saved rosters `fleets/<name>.toml`,
 the `[fleet]` and `[fleets.*]` config tables, and `workflow run --fleet` keep
-the Fleet name across versions."
+the Fleet name across versions.", codewhale_tui::fleet_subcommand_help())
     )]
     Fleet(TuiPassthroughArgs),
     #[command(visible_alias = "whales", about = "Manage saved agent profiles")]
@@ -603,7 +603,10 @@ fn user_facing_command() -> clap::Command {
 /// Render the completion script for `shell` from this binary's own clap tree
 /// without its hidden commands, registered for both published command names.
 fn render_completion_script(shell: Shell) -> String {
-    let full = command_with_open_gates();
+    let full = command_with_open_gates().mut_subcommand("fleet", |forwarder| {
+        codewhale_tui::fleet_command_surface()
+            .about(forwarder.get_about().cloned().unwrap_or_default())
+    });
     let mut cmd = clap::Command::new(COMPLETION_BIN_NAME)
         .version(env!("CODEWHALE_BUILD_VERSION"))
         .args(full.get_arguments().cloned())
@@ -746,6 +749,30 @@ struct UpdateArgs {
     /// Put back the version the last update replaced, and do not reinstall the rolled-back version automatically.
     #[arg(long, conflicts_with_all = ["check", "beta", "proxy"])]
     rollback: bool,
+    #[arg(
+        long,
+        hide = true,
+        value_name = "PATH",
+        requires_all = ["signature", "release_version"],
+        conflicts_with_all = ["beta", "check", "proxy", "stage", "rollback"]
+    )]
+    verify_manifest: Option<PathBuf>,
+    #[arg(
+        long,
+        hide = true,
+        value_name = "PATH",
+        requires_all = ["verify_manifest", "release_version"],
+        conflicts_with_all = ["beta", "check", "proxy", "stage", "rollback"]
+    )]
+    signature: Option<PathBuf>,
+    #[arg(
+        long,
+        hide = true,
+        value_name = "VERSION",
+        requires_all = ["verify_manifest", "signature"],
+        conflicts_with_all = ["beta", "check", "proxy", "stage", "rollback"]
+    )]
+    release_version: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -2460,6 +2487,15 @@ fn run() -> Result<()> {
     if matches!(cli.command, Some(Commands::DocsManifest)) {
         return docs_manifest::print();
     }
+    if let Some(Commands::Update(UpdateArgs {
+        verify_manifest: Some(manifest_path),
+        signature: Some(signature_path),
+        release_version: Some(release_version),
+        ..
+    })) = cli.command.as_ref()
+    {
+        return verify_release_manifest_files(manifest_path, signature_path, release_version);
+    }
     #[cfg(not(target_env = "ohos"))]
     if !inherited_listener
         && !matches!(
@@ -2558,6 +2594,11 @@ fn run() -> Result<()> {
             return Err(error);
         }
     }
+    let account_profile = cli
+        .profile
+        .clone()
+        .or_else(|| std::env::var("CODEWHALE_PROFILE").ok())
+        .or_else(|| std::env::var("DEEPSEEK_PROFILE").ok());
     let runtime_provider = top_level_provider_override(cli.provider.as_deref(), command.as_ref())?;
     let uses_raw_tui_provider = cli.provider.is_some() && runtime_provider.is_none();
     let runtime_overrides = CliRuntimeOverrides {
@@ -2600,6 +2641,15 @@ fn run() -> Result<()> {
             });
         }
     };
+    if matches!(command, None | Some(Commands::Exec(_) | Commands::Fleet(_))) {
+        for warning in
+            permission_rule_warnings(&store).chain(store.config.extras.iter().filter_map(
+                |(key, value)| codewhale_runtime::config_keys::config_typo_warning(key, value),
+            ))
+        {
+            eprintln!("warning: {warning}");
+        }
+    }
     // Root session flags only reach the TUI through the `None` branch below;
     // no subcommand handler reads them. Accepting them silently resumes
     // nothing -- `codewhale --resume abc exec "..."` would start a fresh
@@ -2803,16 +2853,16 @@ fn run() -> Result<()> {
             codewhale_account_cli::run_account_login(
                 args.no_open,
                 args.timeout_seconds,
-                cli.profile.as_deref(),
+                account_profile.as_deref(),
                 &mut store,
             )
         }
         Some(Commands::Logout(args)) => {
             if args.all {
                 confirm_logout(args.yes)?;
-                run_logout_command(&mut store, cli.profile.as_deref())
+                run_logout_command(&mut store, account_profile.as_deref())
             } else {
-                codewhale_account_cli::run_account_logout(cli.profile.as_deref(), &mut store)
+                codewhale_account_cli::run_account_logout(account_profile.as_deref(), &mut store)
             }
         }
         Some(Commands::Auth(args)) => match args.command {
@@ -2887,7 +2937,12 @@ fn run() -> Result<()> {
                 // telemetry session here would create
                 // `$CODEWHALE_HOME/telemetry` before the report could truthfully
                 // say the isolated home is missing.
-                run_auth_command_with_runtime(&mut store, command, &runtime_overrides)
+                run_auth_command_with_runtime(
+                    &mut store,
+                    command,
+                    &runtime_overrides,
+                    account_profile.as_deref(),
+                )
             }
             command => {
                 let resolved_runtime =
@@ -2897,19 +2952,23 @@ fn run() -> Result<()> {
                     Some(store.path().to_path_buf()),
                     Surface::Cli,
                 );
-                let outcome =
-                    run_auth_command_with_runtime(&mut store, command, &runtime_overrides);
+                let outcome = run_auth_command_with_runtime(
+                    &mut store,
+                    command,
+                    &runtime_overrides,
+                    account_profile.as_deref(),
+                );
                 finish_cli_telemetry(session, &outcome, cli.verbose);
                 outcome
             }
         },
         Some(Commands::Account(args)) => {
             codewhale_account_cli::reject_inline_api_key(cli.api_key.as_deref())?;
-            codewhale_account_cli::run(args, cli.profile.as_deref(), &mut store)
+            codewhale_account_cli::run(args, account_profile.as_deref(), &mut store)
         }
         Some(Commands::Dispatch(args)) => {
             codewhale_account_cli::reject_inline_api_key(cli.api_key.as_deref())?;
-            codewhale_account_cli::dispatch::run(args, cli.profile.as_deref(), &mut store)
+            codewhale_account_cli::dispatch::run(args, account_profile.as_deref(), &mut store)
         }
         Some(Commands::McpServer) => {
             let resolved_runtime = resolve_runtime_for_dispatch(&mut store, &runtime_overrides);
@@ -3498,16 +3557,10 @@ fn clear_legacy_sandbox_slot(secrets: &Secrets) -> Result<(), codewhale_secrets:
 }
 
 fn clear_account_session(profile: Option<&str>) -> Result<(), String> {
-    use codewhale_secrets::account::{
-        ACCOUNT_API_BASE_ENV, AccountSessionStore, DEFAULT_ACCOUNT_API_BASE,
-        secure_account_session_secrets,
-    };
+    use codewhale_secrets::account::{AccountSessionStore, secure_account_session_secrets};
     let secrets = secure_account_session_secrets().map_err(|error| error.to_string())?;
-    let api_base = std::env::var(ACCOUNT_API_BASE_ENV)
-        .ok()
-        .map(|value| value.trim().trim_end_matches('/').to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| DEFAULT_ACCOUNT_API_BASE.to_string());
+    let api_base =
+        codewhale_account_cli::account_api_base(None).map_err(|error| error.to_string())?;
     AccountSessionStore::new(secrets, profile, &api_base)
         .clear()
         .map_err(|error| error.to_string())
@@ -4409,17 +4462,18 @@ fn auth_get_line_with_runtime(
 
 #[cfg(test)]
 fn auth_status_all_providers(store: &ConfigStore, secrets: &Secrets) -> Vec<String> {
-    auth_status_all_providers_with_runtime(store, secrets, &CliRuntimeOverrides::default())
+    auth_status_all_providers_with_runtime(store, secrets, &CliRuntimeOverrides::default(), None)
 }
 
 fn auth_status_all_providers_with_runtime(
     store: &ConfigStore,
     secrets: &Secrets,
     runtime_overrides: &CliRuntimeOverrides,
+    profile: Option<&str>,
 ) -> Vec<String> {
     let active_provider = store.config.provider;
     let mut lines = Vec::new();
-    let account = account_status_line();
+    let account = account_status_line(profile);
     if codewhale_account_cli::ACCOUNT_SIGN_IN_OPEN
         || !(account.starts_with("account: not signed in")
             || account.starts_with("account: unavailable"))
@@ -4549,19 +4603,16 @@ fn auth_status_all_providers_with_runtime(
     lines
 }
 
-fn account_status_line() -> String {
+fn account_status_line(profile: Option<&str>) -> String {
     use codewhale_secrets::account::{
-        ACCOUNT_API_BASE_ENV, AccountSessionState, AccountSessionStore, DEFAULT_ACCOUNT_API_BASE,
-        secure_account_session_secrets,
+        AccountSessionState, AccountSessionStore, secure_account_session_secrets,
     };
-    let api_base = std::env::var(ACCOUNT_API_BASE_ENV)
-        .ok()
-        .map(|value| value.trim().trim_end_matches('/').to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| DEFAULT_ACCOUNT_API_BASE.to_string());
+    let Ok(api_base) = codewhale_account_cli::account_api_base(None) else {
+        return "account: unavailable (invalid API origin)".into();
+    };
     match secure_account_session_secrets() {
         Ok(secrets) => {
-            match AccountSessionStore::new(secrets, None, &api_base)
+            match AccountSessionStore::new(secrets, profile, &api_base)
                 .runtime_info_at(chrono::Utc::now())
             {
                 Ok(info) => {
@@ -5180,6 +5231,7 @@ fn run_auth_command_with_runtime(
     store: &mut ConfigStore,
     command: AuthCommand,
     runtime_overrides: &CliRuntimeOverrides,
+    profile: Option<&str>,
 ) -> Result<()> {
     let command = match command {
         AuthCommand::Status {
@@ -5199,6 +5251,7 @@ fn run_auth_command_with_runtime(
         command,
         &Secrets::auto_detect(),
         runtime_overrides,
+        profile,
     )
 }
 
@@ -5213,6 +5266,7 @@ fn run_auth_command_with_secrets(
         command,
         secrets,
         &CliRuntimeOverrides::default(),
+        None,
     )
 }
 
@@ -5221,6 +5275,7 @@ fn run_auth_command_with_secrets_and_runtime(
     command: AuthCommand,
     secrets: &Secrets,
     runtime_overrides: &CliRuntimeOverrides,
+    profile: Option<&str>,
 ) -> Result<()> {
     match command {
         AuthCommand::PluginLogin { .. } | AuthCommand::PluginLogout { .. } => {
@@ -5393,9 +5448,12 @@ fn run_auth_command_with_secrets_and_runtime(
                     }
                 }
                 None => {
-                    for line in
-                        auth_status_all_providers_with_runtime(store, secrets, runtime_overrides)
-                    {
+                    for line in auth_status_all_providers_with_runtime(
+                        store,
+                        secrets,
+                        runtime_overrides,
+                        profile,
+                    ) {
                         println!("{line}");
                     }
                 }
@@ -5738,6 +5796,65 @@ fn require_config_profile(path: &Path, profile: &str) -> Result<()> {
         available.join(", ")
     };
     bail!("Profile not found (name not shown). Available profiles: {available}")
+}
+
+fn verify_release_manifest_files(
+    manifest_path: &Path,
+    signature_path: &Path,
+    release_version: &str,
+) -> Result<()> {
+    let manifest_owned = manifest_path.to_path_buf();
+    let signature_owned = signature_path.to_path_buf();
+    let (manifest_bytes, signature_bytes) = std::thread::spawn(move || -> Result<_> {
+        let manifest_bytes = std::fs::read(&manifest_owned).with_context(|| {
+            format!(
+                "failed to read release manifest {}",
+                manifest_owned.display()
+            )
+        })?;
+        let signature_bytes = match std::fs::read(&signature_owned) {
+            Ok(bytes) => Some(bytes),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!(
+                        "failed to read release signature {}",
+                        signature_owned.display()
+                    )
+                });
+            }
+        };
+        Ok((manifest_bytes, signature_bytes))
+    })
+    .join()
+    .map_err(|_| anyhow!("manifest verification file reader panicked"))??;
+    let normalized_version = release_version.trim().trim_start_matches('v');
+    match codewhale_release::signing::verify_manifest(
+        release_version,
+        &manifest_bytes,
+        signature_bytes.as_deref(),
+    ) {
+        codewhale_release::signing::SignatureCheck::Verified => {
+            println!(
+                "Verified release manifest {} for {} with compiled trusted key",
+                manifest_path.display(),
+                normalized_version
+            );
+            Ok(())
+        }
+        codewhale_release::signing::SignatureCheck::Missing => bail!(
+            "release signature is missing at {}",
+            signature_path.display()
+        ),
+        codewhale_release::signing::SignatureCheck::Invalid => bail!(
+            "release manifest signature {} did not verify for {} against compiled trusted keys",
+            signature_path.display(),
+            normalized_version
+        ),
+        codewhale_release::signing::SignatureCheck::NotConfigured => {
+            bail!("no compiled trusted release keys are configured in this build")
+        }
+    }
 }
 
 fn print_settings_schema() -> Result<()> {
@@ -6604,6 +6721,16 @@ fn apply_per_run_overrides(store: &mut ConfigStore, specs: &[String]) -> Result<
     Ok(())
 }
 
+fn permission_rule_warnings(store: &ConfigStore) -> impl Iterator<Item = String> + '_ {
+    store.permissions().rule_warnings().map(|warning| {
+        format!(
+            "unreachable permissions.toml rule #{}: {}",
+            warning.rule_index + 1,
+            warning.message
+        )
+    })
+}
+
 /// Read-only runtime-schema, credential, and endpoint check, plus a report of config.toml
 /// keys nothing reads (#6563). Unread keys are warnings: they are preserved
 /// on save and never fail the check. Never prints a credential — presence
@@ -6621,6 +6748,30 @@ fn run_config_doctor(store: &ConfigStore) -> Result<()> {
         )
     {
         errors.push(format!("{error:#}"));
+    }
+    if let Some(raw) = store.original_body()
+        && let Ok(document) = toml::from_str::<toml::Value>(raw)
+    {
+        if codewhale_config::config_path_is_workspace_scoped(store.path()) {
+            if let Some(reason) = codewhale_config::project_policy_error(raw, &document) {
+                errors.push(format!("invalid project config: {reason}"));
+            }
+        } else {
+            for key in ["approval_policy", "sandbox_mode", "verbosity"] {
+                if let Some(value) = document.get(key).and_then(toml::Value::as_str)
+                    && let Some(choices) = codewhale_config::config_toml_choices(key)
+                    && !choices.contains(&value.trim().to_ascii_lowercase().as_str())
+                {
+                    errors.push(format!(
+                        "invalid {key}; expected one of {}",
+                        choices.join(", ")
+                    ));
+                }
+            }
+        }
+    }
+    for warning in permission_rule_warnings(store) {
+        println!("warning: {warning}");
     }
     if let Some(diagnostic) =
         codewhale_runtime::settings::Settings::diagnostic_for_config(store.path())?
@@ -6798,6 +6949,22 @@ fn project_config_model(workspace: &Path) -> Result<Option<String>> {
     }
 }
 
+fn route_literal_auto(
+    providers: &codewhale_config::ProvidersToml,
+    kind: ProviderKind,
+    identity: &str,
+) -> bool {
+    if kind == ProviderKind::Custom && identity != kind.as_str() {
+        return providers
+            .extras
+            .get(identity)
+            .and_then(|table| table.get("literal_auto"))
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(false);
+    }
+    providers.for_provider(kind).literal_auto.unwrap_or(false)
+}
+
 fn run_model_command(
     store: &mut ConfigStore,
     command: ModelCommand,
@@ -6884,6 +7051,7 @@ fn run_model_command(
                         &base,
                         store.config.custom_models.as_deref(),
                         model,
+                        route_literal_auto(&store.config.providers, kind, identity),
                     )
                     .map_err(|error| {
                         anyhow!(
@@ -6979,6 +7147,7 @@ fn run_model_command(
                     &base,
                     store.config.custom_models.as_deref(),
                     raw_arg,
+                    route_literal_auto(&store.config.providers, provider, identity),
                 )
                 .map_err(|error| {
                     anyhow!(
@@ -6998,7 +7167,9 @@ fn run_model_command(
             println!("provider: {identity}");
             println!(
                 "used_fallback: {}",
-                queried.is_none() || queried == Some("auto")
+                queried.is_none()
+                    || (!route_literal_auto(&store.config.providers, provider, identity)
+                        && queried == Some("auto"))
             );
             if let Some(canonical) = candidate.canonical_model() {
                 println!("canonical_model: {}", canonical.as_str());
@@ -7041,20 +7212,28 @@ fn run_model_command(
             if trimmed.is_empty() {
                 bail!("Model name cannot be empty");
             }
-            // The short names are DeepSeek's. They expand wherever a DeepSeek
-            // id is servable (DeepSeek itself and the hosts that serve its
-            // models, such as OpenRouter or Together). On a vendor that only
-            // serves its own family (OpenAI, Anthropic, ...) `pro` is that
-            // vendor's own name, so it is stored as typed.
+            // The short names are DeepSeek's, so they expand on DeepSeek's own
+            // endpoints, and on a host that lists the full name and has nothing
+            // under the short one. Any other host applies its own aliases to the
+            // name as typed.
             let expanded = canonical_model_for_set(trimmed);
-            let canonical = if expanded != trimmed
-                && model_set_route(store, resolved_runtime)?.is_some_and(|(provider, base_url)| {
-                    codewhale_config::known_foreign_model_owner(provider, expanded, &base_url)
-                        .is_some()
+            let canonical = if expanded == trimmed
+                || expanded == "auto"
+                || model_set_route(store, resolved_runtime)?.is_some_and(|(provider, base_url)| {
+                    let find = |name: &str| {
+                        codewhale_config::route::resolve_model(provider, name, None).ok()
+                    };
+                    !codewhale_config::provider_preserves_custom_base_url_model(provider, &base_url)
+                        && (matches!(
+                            provider,
+                            ProviderKind::Deepseek | ProviderKind::DeepseekAnthropic
+                        ) || find(expanded).is_some_and(|full| {
+                            full.wire_id == expanded && full.offering.is_some()
+                        }) && find(trimmed).is_some_and(|typed| typed.offering.is_none()))
                 }) {
-                trimmed
-            } else {
                 expanded
+            } else {
+                trimmed
             };
             codewhale_engine::route_preferences::set(store.path(), "model", canonical)?;
             store.reload()?;
@@ -8607,6 +8786,50 @@ mod tests {
     }
 
     #[test]
+    fn config_doctor_rejects_bogus_policies_without_echoing_values() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        for path in [
+            temp.path().join("config.toml"),
+            temp.path().join(".codewhale/config.toml"),
+        ] {
+            for key in ["approval_policy", "sandbox_mode"] {
+                write_config_fixture(&path, &format!("{key} = 'never-print-me'\n"));
+                let store = ConfigStore::load(Some(path.clone())).unwrap();
+                let error = run_config_doctor(&store).unwrap_err().to_string();
+                assert!(
+                    error.contains(key) && !error.contains("never-print-me"),
+                    "{error}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn config_doctor_warns_for_unreachable_permission_rules_by_position() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("config.toml");
+        write_config_fixture(&path, "");
+        write_config_fixture(
+            &path.with_file_name("permissions.toml"),
+            r#"
+[[rules]]
+tool = "write_file"
+path = "src/main.rs"
+action = "deny"
+[[rules]]
+tool = "*"
+action = "deny"
+"#,
+        );
+        let store = ConfigStore::load(Some(path)).unwrap();
+        let warnings: Vec<_> = permission_rule_warnings(&store).collect();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("permissions.toml rule #2"));
+        assert!(warnings[0].contains("never match"));
+        run_config_doctor(&store).expect("rule warnings are nonfatal");
+    }
+
+    #[test]
     fn config_doctor_reports_unread_keys_without_failing() {
         let temp = tempfile::tempdir().expect("tempdir");
         let path = temp.path().join("config.toml");
@@ -9343,6 +9566,157 @@ verbosity = "concise"
     }
 
     #[test]
+    fn parses_update_verify_manifest_flags() {
+        let cli = parse_ok(&[
+            "codewhale",
+            "update",
+            "--verify-manifest",
+            "artifacts/codewhale-artifacts-sha256.txt",
+            "--signature",
+            "artifacts/codewhale-artifacts-sha256.txt.sig",
+            "--release-version",
+            "v0.10.6",
+        ]);
+        let Some(Commands::Update(args)) = cli.command else {
+            panic!("expected update command");
+        };
+        assert_eq!(
+            args.verify_manifest.as_deref(),
+            Some(Path::new("artifacts/codewhale-artifacts-sha256.txt"))
+        );
+        assert_eq!(
+            args.signature.as_deref(),
+            Some(Path::new("artifacts/codewhale-artifacts-sha256.txt.sig"))
+        );
+        assert_eq!(args.release_version.as_deref(), Some("v0.10.6"));
+        assert!(Cli::try_parse_from(["codewhale", "update", "--verify-manifest", "a"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "codewhale",
+                "update",
+                "--verify-manifest",
+                "a",
+                "--signature",
+                "b",
+                "--release-version",
+                "0.10.6",
+                "--check",
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn verify_release_manifest_files_covers_all_signature_outcomes() {
+        const PROBE_ENV: &str = "CODEWHALE_TEST_VERIFY_MANIFEST_PROBE";
+        const TEST_KEY_ENV: &str = "CODEWHALE_TEST_RELEASE_PUBLIC_KEY";
+        const TEST_PUBKEY_HEX: &str =
+            "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c";
+        const MANIFEST: &[u8] =
+            b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  codewhale-linux-x64\n";
+        const VALID_SIG: &[u8] =
+            b"vX9KZ7maFenoVCheguRaHu1npjRjKTa09ZCVvF6pbL3Yad5kNHvjWBIGZZbUQM9sO5Mnp86CxWJu82jhKZDADg==";
+
+        if let Ok(mode) = std::env::var(PROBE_ENV) {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let manifest_path = tmp.path().join("codewhale-artifacts-sha256.txt");
+            let sig_path = tmp.path().join("codewhale-artifacts-sha256.txt.sig");
+            std::fs::write(&manifest_path, MANIFEST).expect("write manifest");
+
+            match mode.as_str() {
+                "with_test_key" => {
+                    let missing = verify_release_manifest_files(&manifest_path, &sig_path, "9.9.9")
+                        .expect_err("missing signature must fail");
+                    assert!(missing.to_string().contains("missing"), "{missing}");
+
+                    std::fs::write(&sig_path, b"not base64").expect("write malformed sig");
+                    let malformed =
+                        verify_release_manifest_files(&manifest_path, &sig_path, "9.9.9")
+                            .expect_err("malformed signature must fail");
+                    assert!(
+                        malformed.to_string().contains("did not verify"),
+                        "{malformed}"
+                    );
+
+                    std::fs::write(&sig_path, VALID_SIG).expect("write valid sig");
+                    verify_release_manifest_files(&manifest_path, &sig_path, "9.9.9")
+                        .expect("valid signature must verify");
+                    verify_release_manifest_files(&manifest_path, &sig_path, "v9.9.9")
+                        .expect("valid signature with v-prefix must verify");
+
+                    let wrong_version =
+                        verify_release_manifest_files(&manifest_path, &sig_path, "9.9.10")
+                            .expect_err("wrong version must fail");
+                    assert!(
+                        wrong_version.to_string().contains("did not verify"),
+                        "{wrong_version}"
+                    );
+
+                    let modified_path = tmp.path().join("modified.txt");
+                    std::fs::write(&modified_path, b"modified manifest\n")
+                        .expect("write modified manifest");
+                    let modified =
+                        verify_release_manifest_files(&modified_path, &sig_path, "9.9.9")
+                            .expect_err("modified manifest must fail");
+                    assert!(
+                        modified.to_string().contains("did not verify"),
+                        "{modified}"
+                    );
+                }
+                "without_test_key" => {
+                    let missing = verify_release_manifest_files(&manifest_path, &sig_path, "9.9.9")
+                        .expect_err("missing signature must fail");
+                    assert!(missing.to_string().contains("missing"), "{missing}");
+
+                    std::fs::write(&sig_path, b"not base64").expect("write malformed sig");
+                    let malformed =
+                        verify_release_manifest_files(&manifest_path, &sig_path, "9.9.9")
+                            .expect_err("malformed signature must fail");
+                    assert!(
+                        malformed.to_string().contains("did not verify"),
+                        "{malformed}"
+                    );
+
+                    std::fs::write(&sig_path, VALID_SIG).expect("write wrong-key sig");
+                    let wrong_key =
+                        verify_release_manifest_files(&manifest_path, &sig_path, "9.9.9")
+                            .expect_err("untrusted key signature must fail against compiled key");
+                    assert!(
+                        wrong_key.to_string().contains("did not verify"),
+                        "{wrong_key}"
+                    );
+                }
+                other => panic!("unexpected probe mode: {other}"),
+            }
+            return;
+        }
+
+        let mut probes: Vec<(&str, Option<&str>)> = vec![("without_test_key", None)];
+        if cfg!(debug_assertions) {
+            probes.push(("with_test_key", Some(TEST_PUBKEY_HEX)));
+        }
+        for (mode, test_key) in probes {
+            let mut cmd = std::process::Command::new(std::env::current_exe().expect("test binary"));
+            cmd.arg("--exact")
+                .arg("tests::verify_release_manifest_files_covers_all_signature_outcomes")
+                .arg("--test-threads=1")
+                .env(PROBE_ENV, mode);
+            if let Some(hex) = test_key {
+                cmd.env(TEST_KEY_ENV, hex);
+            } else {
+                cmd.env_remove(TEST_KEY_ENV);
+            }
+            let output = cmd.output().expect("run verify_manifest probe");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success() && stdout.contains("running 1 test"),
+                "probe ({mode}) failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            );
+        }
+    }
+
+    #[test]
     fn parses_model_command_matrix() {
         let cli = parse_ok(&["deepseek", "model", "list"]);
         assert!(matches!(
@@ -9520,21 +9894,50 @@ verbosity = "concise"
         let _config_path = ScopedEnvVar::remove("CODEWHALE_CONFIG_PATH");
         let _legacy_config_path = ScopedEnvVar::remove("DEEPSEEK_CONFIG_PATH");
         let path = home.path().join("config.toml");
-        for (provider, expected) in [
-            (ProviderKind::Openai, "pro"),
-            (ProviderKind::Anthropic, "pro"),
-            (ProviderKind::Deepseek, "deepseek-v4-pro"),
-            // Hosts that serve DeepSeek but do not resolve `pro` themselves.
-            (ProviderKind::Openrouter, "deepseek-v4-pro"),
-            (ProviderKind::Together, "deepseek-v4-pro"),
+        let dated = "deepseek-v4.1-flash-1214";
+        for (provider, base_url, typed, expected) in [
+            (ProviderKind::Openai, None, "pro", "pro"),
+            (ProviderKind::Anthropic, None, "pro", "pro"),
+            (ProviderKind::Openrouter, None, "pro", "pro"),
+            (ProviderKind::Openrouter, None, dated, dated),
+            (ProviderKind::Openrouter, None, "AUTO", "auto"),
+            (ProviderKind::Together, None, "pro", "pro"),
+            (ProviderKind::Together, None, dated, dated),
+            (
+                ProviderKind::ModelstudioCodingPlan,
+                None,
+                "pro",
+                "deepseek-v4-pro",
+            ),
+            (ProviderKind::ModelstudioCodingPlan, None, dated, dated),
+            (ProviderKind::Deepseek, None, "pro", "deepseek-v4-pro"),
+            (ProviderKind::Deepseek, None, dated, "deepseek-flash"),
+            (
+                ProviderKind::DeepseekAnthropic,
+                None,
+                "pro",
+                "deepseek-v4-pro",
+            ),
+            (
+                ProviderKind::Deepseek,
+                Some("http://127.0.0.1:8000/v1"),
+                "pro",
+                "pro",
+            ),
         ] {
-            std::fs::write(&path, format!("provider = \"{}\"\n", provider.as_str())).unwrap();
+            let mut config = format!("provider = \"{}\"\n", provider.as_str());
+            if let Some(base_url) = base_url {
+                config.push_str(&format!(
+                    "\n[providers.deepseek]\nbase_url = \"{base_url}\"\n"
+                ));
+            }
+            std::fs::write(&path, config).unwrap();
             let mut store = ConfigStore::load(Some(path.clone())).unwrap();
             let runtime = resolved_runtime_for_test(provider, ProviderSource::Config);
             run_model_command(
                 &mut store,
                 ModelCommand::Set {
-                    model: "pro".into(),
+                    model: typed.into(),
                 },
                 None,
                 &runtime,
@@ -9550,7 +9953,22 @@ verbosity = "concise"
                     .model
                     .as_deref(),
                 Some(expected),
-                "{provider:?}"
+                "{provider:?} {typed}"
+            );
+        }
+    }
+
+    #[test]
+    fn hosts_with_deepseek_models_resolve_a_stored_short_name_themselves() {
+        for provider in [ProviderKind::Openrouter, ProviderKind::Together] {
+            let resolved = codewhale_config::route::resolve_model(provider, "pro", None).unwrap();
+            assert!(
+                resolved
+                    .wire_id
+                    .to_ascii_lowercase()
+                    .ends_with("deepseek-v4-pro"),
+                "{provider:?}: {}",
+                resolved.wire_id
             );
         }
     }
@@ -10726,6 +11144,23 @@ verbosity = "concise"
     }
 
     #[test]
+    fn fleet_help_and_completion_expose_the_forwarded_commands() {
+        let help = help_for(&["codewhale", "fleet", "--help"]);
+        let bash = render_completion_script(Shell::Bash);
+        for command in codewhale_tui::fleet_command_surface().get_subcommands() {
+            let name = command.get_name();
+            assert!(
+                help.lines()
+                    .any(|line| line.split_whitespace().next() == Some(name)),
+                "{name} missing from Fleet help"
+            );
+            assert!(bash.contains(name), "{name} missing from completions");
+        }
+        assert!(bash.contains("--expect"));
+        assert!(bash.contains("--task"));
+    }
+
+    #[test]
     fn serve_help_documents_forwarded_runtime_modes() {
         let help = help_for(&["codewhale", "serve", "--help"]);
         for flag in ["--http", "--mobile", "--web", "--mcp", "--acp"] {
@@ -11841,7 +12276,7 @@ verbosity = "concise"
         let list = row(auth_list_lines_with_runtime(&store, &secrets, &swapped));
         assert!(list.ends_with("not-sent"), "{list}");
         let all = row(auth_status_all_providers_with_runtime(
-            &store, &secrets, &swapped,
+            &store, &secrets, &swapped, None,
         ));
         assert!(all.contains("not sent on this route"), "{all}");
         for text in [&get, &status, &list, &all] {
@@ -13546,7 +13981,8 @@ verbosity = "concise"
         }
 
         let all =
-            auth_status_all_providers_with_runtime(&store, &secrets, &runtime_overrides).join("\n");
+            auth_status_all_providers_with_runtime(&store, &secrets, &runtime_overrides, None)
+                .join("\n");
         let xai_row = all
             .lines()
             .find(|line| line.starts_with("xai"))
@@ -14500,6 +14936,8 @@ verbosity = "concise"
         };
 
         let _lock = env_lock();
+        let _api = ScopedEnvVar::remove("CODEWHALE_API_BASE");
+        let _cloud = ScopedEnvVar::remove("CODEWHALE_CLOUD_API_BASE");
         let dir = tempfile::TempDir::new().expect("tempdir");
         let home = dir
             .path()
@@ -14532,8 +14970,26 @@ verbosity = "concise"
             })
             .expect("seed account session");
 
+        let other = AccountSessionStore::new(
+            secure_account_session_secrets().unwrap(),
+            Some("work"),
+            DEFAULT_ACCOUNT_API_BASE,
+        );
+        let default = AccountSessionStore::new(
+            secure_account_session_secrets().unwrap(),
+            None,
+            DEFAULT_ACCOUNT_API_BASE,
+        );
+        assert!(account_status_line(Some("work")).contains("not signed in"));
+        other
+            .save(default.snapshot().unwrap().load().unwrap().unwrap().bundle)
+            .unwrap();
+        assert!(!account_status_line(Some("work")).contains("not signed in"));
+
         run_logout_command_with_secrets(&mut store, &secrets, None).expect("logout should succeed");
 
+        assert!(other.snapshot().unwrap().load().unwrap().is_some());
+        assert!(account_status_line(None).contains("not signed in"));
         assert!(
             secrets
                 .get(codewhale_secrets::LEGACY_SANDBOX_TOKEN_SLOT)

@@ -490,8 +490,8 @@ equivalent is unset.
 
 ### Account provider keys
 
-`/connect` offers Connect on this computer, and Continue with Codewhale once
-accounts open (see [Account](ACCOUNT.md)). The
+`/connect` offers Connect on this computer, and Continue with Codewhale
+in the 0.10.6 preview (see [Account](ACCOUNT.md)). The
 account path signs in and lists usable model connections reported by the
 account service. When none are ready, it offers retry or on-computer setup.
 Sign-in alone does not supply model access or change the selected model.
@@ -508,8 +508,7 @@ codewhale account keys remove deepseek   # remove the account's saved key
 Login never uploads local keys, and removing an account key does not change
 local copies or revoke the key at the provider.
 
-The account session is separate from provider keys. Starting a new sign-in is
-closed until accounts open; once they do, `/login` signs in inside
+The account session is separate from provider keys. In the 0.10.6 preview, `/login` signs in inside
 the TUI and `codewhale login` does so from the shell. `codewhale account status`
 inspects it. `/logout`, `codewhale logout` and `codewhale account logout` remove
 only the account session for the selected `--profile`. The explicit
@@ -518,6 +517,30 @@ Account sessions use the private `0600`
 Codewhale secrets file, scoped to the profile and account API origin; they do
 not use the OS keychain. The older `codewhale cloud ...` spelling remains an
 alias for account commands.
+
+With a compatible account server, set `CODEWHALE_DEVICE_ENROLLMENT=1`
+and run `codewhale login` or `/login` to try device approval. Confirm the
+code and listed capabilities in your browser. Remote control still requires
+separate approval for each folder. Provider keys stay in the account vault.
+
+Upgrading preserves your existing login. On approval, the server replaces
+the previous model access for this device and returns a receipt. In the
+default production profile, a matching legacy remote-control enrollment
+is retired once this device proves it holds the original credential.
+Reapprove each folder separately with `/rc`. Other accounts and profiles
+keep their independent grants. If the connection drops during activation,
+run the same login command to resume.
+Enrolled profiles continue to require device approval on subsequent sign-ins.
+Browser sign-out only ends the browser session. Approve the device again
+after 30 idle days or 90 days from approval, whichever comes first.
+
+To use account connectors in the device preview, review a trusted project's
+`.codewhale/mcp.json`. The reserved server name is `codewhale-account` and its
+only supported URL is `https://api.codewhale.net/api/plugins/mcp`. Leave
+authentication and headers unset. Use `/mcp review`, check the complete file,
+then run `/mcp approve` with that exact digest and `/mcp reload`. An account,
+profile or device change requires fresh approval. The project never receives
+the account credential.
 
 ### Portable config bundles
 
@@ -1191,17 +1214,15 @@ synthesis sub-agent and no per-call `raw = true` escape.
 routing with `CODEWHALE_ADAPTIVE_OUTPUT_ROUTING=1`; they set where a result
 stops being inline and becomes handle-only evidence.
 
-Two optional byte ceilings (#5367) apply either way. They raise the
-model-visible floor and never lower it:
+Two optional byte ceilings (#5367) apply either way:
 
-- `read_result_max_bytes` — cap for a single `read` / `read_file`
-  result. Absent keeps the compile-time defaults (100000 bytes for
-  `read`, which has no line cap; 16KiB / 500 lines for `read_file`).
-  For `read` this is the middle of a three-layer budget: the model's
-  own per-call `max_bytes` (hard maximum 500000) raises the budget for
-  one call, this setting raises the floor for the whole process, and
-  either way 2MiB is the absolute ceiling. Highest wins; neither layer
-  can lower a budget the other granted.
+- `read_result_max_bytes` sets the process-wide text window cap for
+  `read` and `read_file`. The default for lowercase `read` is 51,200
+  bytes and up to 2,000 lines. The legacy `read_file` window defaults
+  to 16 KiB and 500 lines. This setting can raise each default up to
+  2 MiB. A lowercase `read` call can narrow its numbered text window
+  with `max_bytes`. See the [tool surface](TOOL_SURFACE.md#default-active-contract)
+  for continuation behavior.
 - `tool_result_max_bytes` — cap for a generic tool result after
   spillover. Absent keeps the 12K-character compact floor (48K on
   windows ≥500K tokens). Hard cap is 2MiB.
@@ -1299,7 +1320,8 @@ rung:
 7. `fallback` — the static per-provider capability path when no catalog offering
    matches the resolved route (see
    [`MODELS_AND_PROVIDERS.md`](MODELS_AND_PROVIDERS.md)): 200,000 for
-   Anthropic-wire routes, 128,000 for `openai-codex`, 8,192 for Ollama,
+   Anthropic-wire routes, 272,000 for `gpt-6.3-astra` on `openai-codex`,
+   128,000 for other `openai-codex` models, 8,192 for Ollama,
    otherwise Codewhale's reviewed per-model limits
    (`codewhale_models::context_window_for_model`), and finally 128,000 when the
    model is unknown.
@@ -1503,11 +1525,10 @@ by one rule, per file and per `[profiles.<name>]`:
 The key goes with DeepSeek (or the literal custom route). It follows the
 endpoint to another vendor only when the same table sets `provider` to that
 vendor, the host is that vendor's own, and the vendor's table has no key. When
-no `provider` is set, a NIM host still selects `nvidia-nim` and
-`api.deepseeki.com` still selects `deepseek-cn`. A `[vision_model]` without a
-key of its own keeps using the top-level key. A profile's top-level
-`base_url` now overrides the base file's `[providers.deepseek] base_url`
-(before, the base table silently won).
+no `provider` is set, a NIM host still selects `nvidia-nim`. A
+`[vision_model]` without a key of its own keeps using the top-level key.
+A profile's top-level `base_url` now overrides the base file's
+`[providers.deepseek] base_url` (before, the base table silently won).
 
 When a top-level value and its table disagree, the table's `base_url` and the
 top-level `api_key` are used, which is what the runtime sent before.
@@ -1669,7 +1690,7 @@ the `CODEWHALE_*` value wins.
   to off, because a typo in a kill switch must never resolve to "on". See
   [`TELEMETRY.md`](TELEMETRY.md).
 - `CODEWHALE_TELEMETRY_ENDPOINT` / `DEEPSEEK_TELEMETRY_ENDPOINT` (legacy alias)
-  — `https://`, or plain `http://` only for loopback. Overrides the config file.
+  — `https://`, or plain `http://` only for literal loopback IPs. Overrides the config file.
   Unset selects the shipped default,
   `https://telemetry.codewhale.net/v1/telemetry`; setting it to the **empty
   string** routes batches to a local dry-run file and contacts nobody. Either
@@ -2537,7 +2558,7 @@ deferred follow-up.
   is then written to `$CODEWHALE_HOME/telemetry/dryrun.jsonl` and no HTTP client
   is constructed at all, so you can read exactly what would have been sent. Any
   other value replaces the default outright. `https://` is required; plain
-  `http://` is accepted only for loopback hosts, and there is no environment
+  `http://` is accepted only for literal loopback IPs, and there is no environment
   variable that overrides that refusal. A rejected endpoint turns telemetry off
   for the run rather than falling back to plaintext or to the default. Override
   per process with `CODEWHALE_TELEMETRY_ENDPOINT` (legacy alias
@@ -3517,7 +3538,9 @@ and retire when that request settles. Repeated live notices keep their first
 expiry; a later routine update does not hide an unresolved warning at completion.
 Optional plugin suggestion toasts and contextual tips share one session guidance
 budget. `/config contextual_tips off` hides those toasts while preserving
-required notices and explicit plugin review requests.
+required notices and explicit plugin review requests. Add `--save` to keep it
+off and to stop Desktop agents from offering connector setup or plugin review,
+because Desktop reads the saved setting.
 
 #### What a notification can contain
 
@@ -4006,6 +4029,19 @@ Codewhale ranks the returned rows by `score`, highest first, and applies
 `max_results` to that ranking; rows an instance reports without a usable score
 keep their original relative order.
 
+**Searching Chinese, Japanese and Korean sources.** If a keyless search
+misses a Chinese page, try separate searches for `安装教程`, `安装 教程` and
+`安裝教學`. The search backend decides how to split words. Codewhale keeps
+the original query and does not send extra requests for spelling variants.
+To try a different index, set `[search] provider` to `"baidu"`, `"bocha"` or
+`"metaso"` with a key for that service. The selected service receives the query.
+
+With Bing or DuckDuckGo, pass a region to `web_search` when it matters.
+For example, use `"locale": "ja-JP"` for `東京天気` or `"ko-KR"` for Korean
+results. A query containing common Han characters without kana, Hangul or
+an explicit locale defaults to `zh-CN`. For Taiwan or Hong Kong use `zh-TW`
+or `zh-HK`.
+
 **Metaso** ([metaso.cn](https://metaso.cn)) requires a user-supplied key. Set
 `METASO_API_KEY` or `[search] api_key`; Codewhale does not ship a shared key.
 
@@ -4044,12 +4080,12 @@ add a SearchApi model provider.
 `POST https://api.deepseek.com/v1/tools/search`. Set `provider = "deepseek"`
 (`deep-seek` and `deepseek-search` are also accepted) and supply `[search] api_key`
 or the `DEEPSEEK_API_KEY` env var, in that order. The saved DeepSeek model-provider
-key is not reused by this search backend. Queries are truncated to 128 Unicode
-characters. The backend clamps counts to 1–50; the shared search tool currently
-caps requests at 10 results. Query operators such as `site:`, `lang:`,
-`after:`, and `before:` are passed through; the `recency` and `locale` knobs are
-ignored. Results include title, URL, and snippet, falling back to summary when a
-snippet is empty.
+key is not reused by this search backend. A query longer than 128 Unicode
+characters is refused, not shortened. The backend clamps counts to 1–50; the
+shared search tool currently caps requests at 10 results. Query operators such
+as `site:`, `lang:`, `after:`, and `before:` are passed through; the `recency`
+and `locale` knobs are ignored. Results include title, URL, and snippet, falling
+back to summary when a snippet is empty.
 
 **Tavily** ([tavily.com](https://tavily.com)) is selected automatically when a
 Tavily key is present and no provider is pinned: `TAVILY_API_KEY` set, or

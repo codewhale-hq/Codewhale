@@ -26,7 +26,7 @@ run_fixture() {
     RUST_MIN_STACK="$fixture_stack" \
     CARGO_HOME="$fixture/cargo" RUSTUP_HOME="$fixture/rustup" \
     TEST_FIXTURE="$fixture" TEST_TOOLCHAIN="$fixture/toolchain" \
-    TMPDIR="$fixture/tmp with spaces" \
+    TMPDIR="$fixture/tmp with spaces//" \
     CODEWHALE_DEV_CACHE_QUIET=1 CODEWHALE_SCCACHE=0 \
     PATH="$fixture/bin:/usr/bin:/bin" "$@"
 }
@@ -38,6 +38,7 @@ run_isolated() {
 run_isolated sh -c '
   set -eu
   test "$HOME" != "$1/outer/home"
+  case "$HOME" in "$1/tmp with spaces"/codewhale-test-home.*/home) ;; *) exit 1 ;; esac
   test "$USERPROFILE" = "$HOME"
   test -d "$HOME/.codewhale"
   test -d "$HOME/AppData/Roaming"

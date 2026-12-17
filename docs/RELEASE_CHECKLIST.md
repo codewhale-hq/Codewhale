@@ -40,6 +40,14 @@ known limitations and publication approval. These proofs are separate.
 
 ## 1. CHANGELOG entry exists for the version
 
+- [ ] Fold the pending `changes/*.md` fragments: `prepare-release.sh X.Y.Z`
+      (section 2) runs `scripts/release/compile-changelog.py X.Y.Z`, which
+      merges them and any `## [Unreleased]` lines into `## [X.Y.Z]` in Keep a
+      Changelog order, adds the compare link, deletes the fragments and
+      regenerates `crates/tui/CHANGELOG.md`. Preview first with
+      `python3 scripts/release/compile-changelog.py X.Y.Z --dry-run`, or run it
+      on its own (`--date YYYY-MM-DD` to set the heading date). Then write the
+      summary paragraph under the heading by hand.
 - [ ] `CHANGELOG.md` has a `## [X.Y.Z] - YYYY-MM-DD` heading at the top
 - [ ] The entry credits every external contributor, integrated contributor,
       linked issue reporter, reproduction/log provider, reviewer, and
@@ -63,8 +71,8 @@ known limitations and publication approval. These proofs are separate.
       not edit that file by hand, and do not copy the full root changelog
       into it — older entries live in `docs/CHANGELOG_ARCHIVE.md`.
 - [ ] Run `scripts/release/check-feature-release-notes.sh vPREV HEAD`. Every
-      issue-linked `feat` commit must leave a receipt in `CHANGELOG.md` or the
-      archive; the Version drift CI gate runs the same check with full history.
+      issue-linked `feat` commit must leave a receipt in `CHANGELOG.md`, the
+      archive or a pending fragment; the Version drift CI gate runs the same check with full history.
 - [ ] Stamp `docs/features.toml`: every row with `since = "unreleased"` whose
       feature is in this release's binary or tagged tree gets
       `since = "X.Y.Z"`, decided row by row against the code and this
@@ -91,8 +99,9 @@ known limitations and publication approval. These proofs are separate.
       and lock, public source-candidate facts, and README
       install-tag examples; it refreshes the Cargo/npm locks, regenerates
       `crates/tui/CHANGELOG.md` and `web/lib/facts.generated.ts`, and ends
-      by running the version and OHOS gates. Write the CHANGELOG entry
-      **before** running it. The helper is safe to rerun at the requested
+      by running the version and OHOS gates. It folds pending changelog
+      fragments into the `## [X.Y.Z]` section first; write the summary
+      paragraph after it runs. The helper is safe to rerun at the requested
       workspace version; it skips replacements but refreshes both generated
       files and reruns the gates.
 - [ ] Legacy `npm/deepseek-tui/` is retired from the repository; npmjs
@@ -274,6 +283,10 @@ requests. Routine engine releases do not use it; each ships as the
 full `X.Y.Z`. The plain `X.Y.Z` path is unchanged and remains the
 authority.
 
+- [ ] `prepare-release.sh` does not fold changelog fragments for a prerelease;
+      they stay pending for the stable `X.Y.Z`. Preview the notes with
+      `python3 scripts/release/compile-changelog.py X.Y.Z --dry-run` and copy
+      what the checkpoint ships into the prerelease section by hand.
 - [ ] Write the CHANGELOG section as `## [X.Y.Z-prerelease] - YYYY-MM-DD` with a
       compare link from the last published tag, for example
       `[0.11.0-beta.1]: https://github.com/codewhale-hq/CodeWhale/compare/v0.10.3...v0.11.0-beta.1`.
@@ -351,7 +364,7 @@ authority.
       gh release view vX.Y.Z --repo codewhale-hq/CodeWhale --json body \
         --jq '.body | test("## (Contributors|Credits)")'
       ```
-- [ ] Releases from 0.10.5 on are signed: the release assets include
+- [ ] Verify that the signed release assets include
       `codewhale-artifacts-sha256.txt.sig`. The tag release fails when the
       signing key secret is absent; a candidate run may still be unsigned. A
       missing `.sig` on a published release is a release blocker.

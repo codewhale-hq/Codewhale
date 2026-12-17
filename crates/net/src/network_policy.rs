@@ -39,6 +39,7 @@
 //! `~/.codewhale/audit.log`). Best-effort: write failures are logged but do
 //! not block the call.
 
+use codewhale_release::http_guard::{host_matches, normalize_host};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr};
@@ -382,63 +383,6 @@ impl NetworkPolicy {
         self.proxy
             .iter()
             .any(|entry| host_matches(entry, &normalized))
-    }
-}
-
-/// Normalize a host for matching: lowercase, trim whitespace, strip a single
-/// trailing dot (FQDN form), and strip a leading `*.` or `.` for entries that
-/// are written that way in config (we treat both as subdomain wildcards on
-/// the *match* side, but on input normalization we keep the leading dot so
-/// `host_matches` can detect the wildcard intent).
-fn normalize_host(host: &str) -> String {
-    let trimmed = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    let (wildcard, name) = match trimmed.strip_prefix("*.") {
-        Some(rest) => (".", rest),
-        None => match trimmed.strip_prefix('.') {
-            Some(rest) => (".", rest),
-            None => ("", trimmed.as_str()),
-        },
-    };
-    if wildcard.is_empty() {
-        let unbracketed = name
-            .strip_prefix('[')
-            .and_then(|rest| rest.strip_suffix(']'))
-            .unwrap_or(name);
-        if let Ok(v6) = unbracketed.parse::<std::net::Ipv6Addr>() {
-            return v6.to_string();
-        }
-    }
-    // Only a bare host goes through the URL parser: an entry with URL syntax
-    // in it would otherwise turn into a different host (`例子.com@evil.com`
-    // into `evil.com`), so it keeps matching nothing, as it did before.
-    if name.is_ascii()
-        || name.contains(['@', '/', '\\', '?', '#', ':'])
-        || name.chars().any(char::is_whitespace)
-    {
-        return format!("{wildcard}{name}");
-    }
-    let ascii = reqwest::Url::parse(&format!("http://{name}/"))
-        .ok()
-        .and_then(|url| {
-            url.host_str()
-                .map(|host| host.trim_end_matches('.').to_owned())
-        })
-        .unwrap_or_else(|| name.to_string());
-    format!("{wildcard}{ascii}")
-}
-
-/// Match a single allow/deny entry against an already-normalized host.
-fn host_matches(entry: &str, normalized_host: &str) -> bool {
-    let entry_norm = normalize_host(entry);
-    if let Some(suffix) = entry_norm.strip_prefix('.') {
-        // Wildcard subdomain rule. Match any host ending in `.suffix`, but
-        // *not* the bare `suffix` itself (per spec).
-        if suffix.is_empty() || normalized_host.parse::<IpAddr>().is_ok() {
-            return false;
-        }
-        normalized_host.ends_with(&format!(".{suffix}"))
-    } else {
-        entry_norm == normalized_host
     }
 }
 

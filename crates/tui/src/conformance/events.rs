@@ -32,12 +32,14 @@ use serde_json::{Value, json};
 
 use codewhale_config::AppMode;
 use codewhale_execpolicy::ApprovalMode;
-use codewhale_models::{MessageRequest, MessageResponse, StreamEvent};
+use codewhale_models::{
+    ContentBlock, Message, MessageRequest, MessageResponse, Role, StreamEvent, SystemPrompt,
+};
 use codewhale_protocol::ids::{SessionId, ThreadId};
 
 use super::golden::{self, Failures, Masker, Sandbox};
 use super::stream_json;
-use codewhale_engine::compaction::CompactionConfig;
+use codewhale_engine::compaction::{CompactionConfig, estimate_input_tokens_for_pressure};
 use codewhale_engine::core::engine::{Engine, EngineConfig};
 use codewhale_engine::core::events::Event;
 use codewhale_engine::core::ops::{Op, TurnSpec, UserInputProvenance};
@@ -515,15 +517,68 @@ fn protocol_ids() -> ProtocolIds {
     }
 }
 
+fn normalize_harness_meter(
+    meter: &str,
+    messages: &[Message],
+    system: Option<&SystemPrompt>,
+    workspace: &Path,
+) -> Result<String> {
+    let context = |history: &[Message]| {
+        let tokens = estimate_input_tokens_for_pressure(history, system);
+        crate::tui::footer_ui::format_token_count_compact(tokens as u64)
+    };
+    let expected = format!(" | ctx {}/", context(messages));
+    let (prefix, suffix) = meter.split_once(&expected).ok_or_else(|| {
+        anyhow!("harness meter {meter:?} disagrees with the session estimate {expected:?}")
+    })?;
+    let actual = format!("\nCurrent workspace: {}\n", workspace.display());
+    let recorded = "\nCurrent workspace: /codewhale/crates/tui/tests/fixtures/conformance/events/isolated/turn/workspace\n";
+    let mut history = messages.to_vec();
+    for message in &mut history {
+        if message.role != Role::User {
+            continue;
+        }
+        for block in &mut message.content {
+            if let ContentBlock::Text { text, .. } = block
+                && text.starts_with("<turn_meta>\n")
+            {
+                *text = text.replacen(&actual, recorded, 1);
+            }
+        }
+    }
+    Ok(format!("{prefix} | ctx {}/{suffix}", context(&history)))
+}
+
 /// Project, drop, mask and order engine events into golden lines.
-pub(super) fn normalize_events(events: &[Event], masker: &mut Masker) -> Vec<Value> {
+pub(super) fn normalize_events(events: &[Event], masker: &mut Masker) -> Result<Vec<Value>> {
     let ids = protocol_ids();
     let mut lines: Vec<Value> = Vec::new();
+    let mut snapshot = None;
     for event in events {
         let mut value = serde_json::to_value(event_to_protocol(event, &ids)).expect("EventMsg");
         let kind = value["event"].as_str().unwrap_or_default().to_string();
         if kind == "tool_call_heartbeat" {
             continue;
+        }
+        if let Event::SessionUpdated {
+            messages,
+            system_prompt,
+            workspace,
+            ..
+        } = event
+        {
+            snapshot = Some((
+                messages.as_slice(),
+                system_prompt.as_ref(),
+                workspace.as_path(),
+            ));
+        }
+        if kind == "provider_request_receipt"
+            && let Some(Value::String(meter)) = value.pointer_mut("/receipt/harness_meter")
+        {
+            let (messages, system, workspace) =
+                snapshot.ok_or_else(|| anyhow!("harness meter without a session snapshot"))?;
+            *meter = normalize_harness_meter(meter, messages, system, workspace)?;
         }
         if let Some(map) = value.as_object_mut() {
             map.remove("thread_id");
@@ -539,7 +594,7 @@ pub(super) fn normalize_events(events: &[Event], masker: &mut Masker) -> Vec<Val
     }
     order_parallel_batches(&mut lines);
     order_parallel_completions(&mut lines);
-    lines
+    Ok(lines)
 }
 
 /// The activity and tool events a parallel batch emits.
@@ -891,7 +946,13 @@ fn run_case_with_deadline(name: &str, case: &Value, failures: &mut Failures, dea
         return;
     }
     let mut masker = sandbox.masker(VOLATILE_KEYS);
-    let mut lines = normalize_events(&record.events, &mut masker);
+    let mut lines = match normalize_events(&record.events, &mut masker) {
+        Ok(lines) => lines,
+        Err(error) => {
+            failures.push(name, error.to_string());
+            return;
+        }
+    };
     let summary = json!({
         "model_requests": provider.stream_requests(),
         "non_streaming_requests": provider.other_requests(),
@@ -912,6 +973,42 @@ fn run_case_with_deadline(name: &str, case: &Value, failures: &mut Failures, dea
             &golden::jsonl(&lines),
         ),
     );
+}
+
+#[test]
+fn harness_meter_checks_raw_usage_and_normalizes_only_the_workspace() {
+    let sample = |workspace: &str, prompt: &str| {
+        let messages = [Message {
+            role: Role::User,
+            content: vec![
+                ContentBlock::Text {
+                    text: prompt.into(),
+                    cache_control: None,
+                },
+                ContentBlock::Text {
+                    text: format!("<turn_meta>\nCurrent workspace: {workspace}\n</turn_meta>"),
+                    cache_control: None,
+                },
+            ],
+        }];
+        let system = SystemPrompt::Text("x".repeat(7200));
+        let tokens = estimate_input_tokens_for_pressure(&messages, Some(&system));
+        let meter = format!(
+            "[harness] step 2 | ctx {}/1.0M (0%) | in 150 out 20 | $0.000 | 0s",
+            crate::tui::footer_ui::format_token_count_compact(tokens as u64)
+        );
+        let normalize =
+            |value| normalize_harness_meter(value, &messages, Some(&system), Path::new(workspace));
+        assert!(normalize("[harness] step 2 | ctx 9.9k/1.0M (0%)").is_err());
+        let normalized = normalize(&meter).expect("valid meter");
+        assert!(normalized.ends_with("/1.0M (0%) | in 150 out 20 | $0.000 | 0s"));
+        (meter, normalized)
+    };
+    let short = sample("/w", "hello");
+    let long = sample(&format!("/{}", "temp/".repeat(110)), "hello");
+    assert_ne!(short.0, long.0);
+    assert_eq!(short.1, long.1);
+    assert_ne!(short.1, sample("/w", &"hello".repeat(150)).1);
 }
 
 #[test]

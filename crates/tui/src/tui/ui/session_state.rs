@@ -108,9 +108,10 @@ pub(crate) fn saved_work_projection(app: &App, session: &SavedSession) -> SavedW
 pub(crate) async fn publish_saved_work_projection(
     app: &mut App,
     projection: &SavedWorkProjection,
-) -> Result<bool, String> {
+) -> Result<WorkProjectionPublish, String> {
     let Some(work) = app.runtime_services.work.clone() else {
-        return Ok(false);
+        app.retire_work_projection_pending();
+        return Ok(WorkProjectionPublish::Unchanged);
     };
     let published = work
         .publish_pending_matching(
@@ -121,10 +122,15 @@ pub(crate) async fn publish_saved_work_projection(
                 .and_then(|state| state.graph.as_ref()),
         )
         .await?;
-    if !published && work.has_pending_publish() {
-        return Err("a newer Work update remains pending".to_string());
+    if published {
+        app.retire_work_projection_pending();
+        return Ok(WorkProjectionPublish::Published);
     }
-    Ok(published)
+    if work.has_pending_publish() {
+        return Ok(WorkProjectionPublish::PendingNewerUpdate);
+    }
+    app.retire_work_projection_pending();
+    Ok(WorkProjectionPublish::Unchanged)
 }
 
 #[cfg(test)]
@@ -196,15 +202,97 @@ pub(crate) fn expect_fresh_session(app: &mut App, id: &str) -> Result<(), String
     Ok(())
 }
 
-pub(crate) async fn persist_pending_work_checkpoint(app: &mut App) -> Result<bool, String> {
+#[derive(Default)]
+pub(super) struct WorkCheckpointRetry {
+    session: Option<String>,
+    owner: Option<codewhale_engine::session_manager::SessionWriteOwner>,
+    revision: u64,
+    failures: usize,
+    retry_at: Option<Instant>,
+}
+
+impl WorkCheckpointRetry {
+    #[cfg(test)]
+    pub(super) fn attempts(&self) -> usize {
+        self.failures
+    }
+
+    pub(super) async fn refresh(&mut self, app: &mut App, now: Instant) {
+        const DELAYS: [u64; 3] = [5, 15, 60];
+        let Some(revision) = app
+            .runtime_services
+            .work
+            .as_ref()
+            .and_then(|work| work.pending_revision())
+        else {
+            if self.failures > 0 {
+                app.retire_work_projection_pending();
+                *self = Self::default();
+            }
+            return;
+        };
+        if app.dispatch_in_flight {
+            return;
+        }
+        if self.failures > 0
+            && self.session == app.current_session_id
+            && self.owner == app.session_write_owner
+            && self.revision == revision
+        {
+            if self.retry_at.is_none_or(|deadline| now < deadline) {
+                return;
+            }
+        } else {
+            self.failures = 0;
+            self.session.clone_from(&app.current_session_id);
+            self.owner.clone_from(&app.session_write_owner);
+            self.revision = revision;
+        }
+        let error = match persist_pending_work_checkpoint(app).await {
+            Err(error) => error,
+            Ok(WorkProjectionPublish::PendingNewerUpdate) => {
+                if app
+                    .runtime_services
+                    .work
+                    .as_ref()
+                    .and_then(|work| work.pending_revision())
+                    != Some(revision)
+                {
+                    return;
+                }
+                "Work state was unavailable for the checkpoint".to_string()
+            }
+            Ok(_) => {
+                *self = Self::default();
+                return;
+            }
+        };
+        self.retry_at = DELAYS
+            .get(self.failures)
+            .map(|seconds| now + Duration::from_secs(*seconds));
+        self.failures += 1;
+        if self.retry_at.is_none() {
+            tracing::warn!(%error, attempts = self.failures, "background Work checkpoint retries paused until work or session changes");
+            app.surface_work_checkpoint_failure(&error);
+        } else {
+            tracing::debug!(%error, attempts = self.failures, "background Work checkpoint retry scheduled");
+        }
+    }
+}
+
+pub(crate) async fn persist_pending_work_checkpoint(
+    app: &mut App,
+) -> Result<WorkProjectionPublish, String> {
     if app.dispatch_in_flight {
-        return Ok(false);
+        return Ok(WorkProjectionPublish::Unchanged);
     }
     let Some(work) = app.runtime_services.work.clone() else {
-        return Ok(false);
+        app.retire_work_projection_pending();
+        return Ok(WorkProjectionPublish::Unchanged);
     };
     if !work.has_pending_publish() {
-        return Ok(false);
+        app.retire_work_projection_pending();
+        return Ok(WorkProjectionPublish::Unchanged);
     }
     let manager = SessionManager::default_location()
         .map_err(|err| format!("could not open sessions directory: {err}"))?;
@@ -213,9 +301,9 @@ pub(crate) async fn persist_pending_work_checkpoint(app: &mut App) -> Result<boo
     if app.current_session_id.is_none() {
         app.set_current_session_id(Some(session.metadata.id.clone()));
     }
-    if !try_persist_session(app, PersistRequest::SaveCheckpoint { session }) {
-        return Err("persistence actor is unavailable".to_string());
-    }
+    let mut request = PersistRequest::SaveCheckpoint { session };
+    prepare_session_publication(app, &mut request)?;
+    persistence_actor::persist_checked(request)?;
     publish_saved_work_projection(app, &projection).await
 }
 
@@ -223,7 +311,7 @@ pub(crate) fn persist_with_pending_work_boundary(
     app: &mut App,
     mut request: PersistRequest,
     projection: &SavedWorkProjection,
-) -> Result<(), String> {
+) -> Result<WorkProjectionPublish, String> {
     prepare_session_publication(app, &mut request)?;
     let has_pending = app
         .runtime_services
@@ -231,13 +319,20 @@ pub(crate) fn persist_with_pending_work_boundary(
         .as_ref()
         .is_some_and(|work| work.has_pending_publish());
     if !has_pending {
-        return persistence_actor::persist_checked(request);
+        persistence_actor::persist_checked(request)?;
+        app.retire_work_projection_pending();
+        return Ok(WorkProjectionPublish::Unchanged);
     }
     if !persistence_actor::try_persist(request) {
         return Err("persistence actor is unavailable".to_string());
     }
-    app.publish_saved_work_state(projection.owner.as_deref(), projection.state.as_ref())
-        .map(|_| ())
+    match app.publish_saved_work_state(projection.owner.as_deref(), projection.state.as_ref()) {
+        Ok(outcome) => Ok(outcome),
+        Err(err) => {
+            tracing::warn!(%err, "session saved; Work views remain pending");
+            Ok(WorkProjectionPublish::PendingNewerUpdate)
+        }
+    }
 }
 
 pub(crate) fn restore_matching_offline_queue_state(
@@ -583,13 +678,20 @@ pub(crate) fn persist_recovery_snapshot(app: &mut App) {
     if app.current_session_id.is_none() {
         app.set_current_session_id(Some(session.metadata.id.clone()));
     }
-    if let Err(err) = persist_with_pending_work_boundary(
+    match persist_with_pending_work_boundary(
         app,
         PersistRequest::SaveCheckpoint { session },
         &projection,
     ) {
-        tracing::error!(%err, "recovery snapshot save failed; in-progress turn not durably persisted");
-        surface_session_save_failure(app, &err);
+        Ok(WorkProjectionPublish::PendingNewerUpdate) => {
+            tracing::debug!("recovery snapshot saved; a newer Work update remains pending");
+            app.surface_work_projection_pending();
+        }
+        Ok(_) => {}
+        Err(err) => {
+            tracing::error!(%err, "recovery snapshot save failed; in-progress turn not durably persisted");
+            surface_session_save_failure(app, &err);
+        }
     }
 }
 
@@ -627,13 +729,20 @@ pub(crate) fn persist_full_reset_snapshot(app: &mut App) {
     };
     let projection = saved_work_projection(app, &session);
     app.set_current_session_id(Some(session.metadata.id.clone()));
-    if let Err(err) = persist_with_pending_work_boundary(
+    match persist_with_pending_work_boundary(
         app,
         PersistRequest::CompletedCommit { session },
         &projection,
     ) {
-        tracing::error!(%err, "reset snapshot save failed");
-        surface_session_save_failure(app, &err);
+        Ok(WorkProjectionPublish::PendingNewerUpdate) => {
+            tracing::debug!("reset snapshot saved; a newer Work update remains pending");
+            app.surface_work_projection_pending();
+        }
+        Ok(_) => {}
+        Err(err) => {
+            tracing::error!(%err, "reset snapshot save failed");
+            surface_session_save_failure(app, &err);
+        }
     }
 }
 
@@ -974,6 +1083,7 @@ pub(crate) fn restore_queued_message(
     was_held: bool,
     message: QueuedMessage,
 ) {
+    let message = message.into_authored();
     if message.extension_command.is_some() {
         app.restore_unsent_message(message);
         return;
@@ -995,6 +1105,7 @@ pub(crate) fn restore_queued_or_draft_message(
     recovery: DispatchRecovery,
     message: QueuedMessage,
 ) {
+    let message = message.into_authored();
     if message.extension_command.is_some() {
         app.restore_unsent_message(message);
         return;
@@ -1286,10 +1397,11 @@ pub(crate) fn keep_unsent_message_for_connect(app: &mut App, message: QueuedMess
 pub(crate) fn take_back_unsent_submission(app: &mut App) -> Option<QueuedMessage> {
     let submission = app.unanswered_submission.take()?;
     let cell = submission.history_cell;
-    let bubble_is_last = cell + 1 == app.history.len()
+    let painted = 1 + usize::from(submission.message.submit_rewrite.is_some());
+    let bubble_is_last = cell + painted == app.history.len()
         && matches!(
             &app.history[cell],
-            HistoryCell::User { content } if content == &submission.message.display
+            HistoryCell::User { content } if content == submission.message.authored_text()
         );
     if bubble_is_last {
         app.truncate_history_to(cell);
@@ -1312,7 +1424,7 @@ pub(crate) fn restore_failed_immediate_submit(
         "immediate user message dispatch failed; restored composer"
     );
     app.stash_typed_draft_before_restore();
-    app.input = message.display;
+    app.input = message.authored_text().to_owned();
     app.cursor_position = app.input.chars().count();
     app.active_skill = message.skill_instruction;
     app.active_skill_provenance = message.skill_provenance;

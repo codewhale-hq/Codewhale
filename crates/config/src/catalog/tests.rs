@@ -1127,7 +1127,7 @@ fn bundled_asset_yields_real_chat_offerings_for_key_models() {
     );
     assert!(
         glm54.cost.is_none(),
-        "GLM-5.4 has no USD PAYG row: Coding Plan credit multipliers only"
+        "GLM-5.4 Coding Plan pricing must not inherit USD PAYG metadata"
     );
 
     let kimi_k27 = find(&rows, "moonshot", "kimi-k2.7-code");
@@ -1518,7 +1518,16 @@ fn stepfun_bundled_coding_models_preserve_default_and_plan_pricing_boundary() {
         assert!(row.cost.is_none(), "Step Plan shares ids, not PAYG billing");
         assert_eq!(row.modalities.as_ref().unwrap().output, ["text"]);
     }
-    for model_id in ["step-5", "step-5-preview"] {
+    for (model_id, expected_efforts) in [
+        (
+            "step-5",
+            serde_json::json!(["low", "medium", "high", "xhigh", "max"]),
+        ),
+        (
+            "step-5-preview",
+            serde_json::json!(["low", "medium", "high"]),
+        ),
+    ] {
         let step5 = rows
             .iter()
             .find(|row| row.wire_model_id == model_id)
@@ -1529,10 +1538,7 @@ fn stepfun_bundled_coding_models_preserve_default_and_plan_pricing_boundary() {
             step5.modalities.as_ref().unwrap().input,
             ["text", "image", "video"]
         );
-        assert_eq!(
-            step5.reasoning_options[0]["values"],
-            serde_json::json!(["low", "medium", "high"])
-        );
+        assert_eq!(step5.reasoning_options[0]["values"], expected_efforts);
     }
     let march = rows
         .iter()
@@ -1577,6 +1583,15 @@ const LIVE_CORRECTION_FIXTURE: &str = r#"{
           "id": "deepseek-v4-pro",
           "limit": { "context": 1000000, "output": 393216 },
           "cost": { "input": 0.435, "output": 0.87 }
+        }
+      }
+    },
+    "openrouter": {
+      "id": "openrouter",
+      "models": {
+        "deepseek/deepseek-v4.1-flash-1214": {
+          "id": "deepseek/deepseek-v4.1-flash-1214",
+          "cost": { "input": 0.15, "output": 0.6 }
         }
       }
     },
@@ -1629,6 +1644,7 @@ fn live_refresh_cannot_undo_a_withheld_price() {
         ("xiaomi-mimo", "mimo-v2.6-pro"),
         ("modelstudio-token-plan", "qwen3.8-max"),
         ("deepseek", "deepseek-v4-pro"),
+        ("openrouter", "deepseek/deepseek-v4.1-flash-1214"),
     ] {
         let row = find(&rows, provider, model);
         assert_eq!(row.cost, None, "{provider}/{model} keeps no flat price");
@@ -1857,5 +1873,50 @@ fn reasoning_controls_correction_holds_on_a_live_row() {
         )
         .is_err(),
         "a reasoning correction needs a reason"
+    );
+}
+
+#[test]
+fn deepseek_flash_1214_replaces_only_stale_direct_metadata() {
+    let old = "deepseek/deepseek-v4.1-flash-1017";
+    let current = "deepseek/deepseek-v4.1-flash-1214";
+    let row = serde_json::json!({"canonical_model_id":old});
+    let data = serde_json::json!({"providers":{
+        "deepseek":{"models":{"deepseek-flash":row,"deepseek-v4-flash":{"base_model":old},"deepseek-v4-flash-vision-exp":row,"other":row}},
+        "openrouter":{"models":{"deepseek-flash":row}}
+    }});
+    let parsed = ModelsDevCatalog::parse_json(&data.to_string()).unwrap();
+    let live = live_offerings_from_models_dev(&parsed, 10);
+    for id in [
+        "deepseek-flash",
+        "deepseek-v4-flash",
+        "deepseek-v4-flash-vision-exp",
+    ] {
+        assert_eq!(
+            parsed
+                .provider_model("deepseek", id)
+                .unwrap()
+                .canonical_id(),
+            Some(old)
+        );
+        for rows in [live.as_slice(), seed_catalog_offerings()] {
+            let flash = rows
+                .iter()
+                .find(|r| r.provider == "deepseek" && r.wire_model_id == id)
+                .unwrap();
+            assert_eq!(flash.canonical_model.as_deref(), Some(current));
+        }
+    }
+    for row in live
+        .iter()
+        .filter(|r| r.provider == "openrouter" || r.wire_model_id == "other")
+    {
+        assert_eq!(row.canonical_model.as_deref(), Some(old));
+    }
+    let next = ModelsDevCatalog::parse_json(&data.to_string().replace(old, "future")).unwrap();
+    assert!(
+        live_offerings_from_models_dev(&next, 11)
+            .iter()
+            .all(|r| r.canonical_model.as_deref() == Some("future"))
     );
 }

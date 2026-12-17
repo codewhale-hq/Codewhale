@@ -100,7 +100,7 @@ export const PRODUCT_COPY = {
   ],
 
   availabilityHeading: { en: "Where it runs", zh: "运行平台" },
-  availability: AVAILABILITY_ROWS.filter((row) => row.pages.includes("product")),
+  availability: AVAILABILITY_ROWS,
 
   controlHeading: { en: "Set permissions", zh: "设置权限" },
   modes: [

@@ -348,6 +348,9 @@ fn registry_reserves_creator_tool_names_for_creator_host_only() {
             "CORDIS_INSPECT_LIST",
             "cordis_inspect_query",
             "Cordis_Inspect_Query",
+            "session_get",
+            "MEMORY_GET",
+            "context_archive_get",
         ] {
             let err = register(&mut registry, owner, name)
                 .expect_err(&format!("{name} must be refused for {}", owner.plugin_id));
@@ -2618,6 +2621,9 @@ async fn ordinary_exit_rejects_requests_from_a_drained_calls_waker() {
                 subagent_ticket: None,
                 broker_tickets: None,
                 caller_tools: None,
+                model: None,
+                team_active_members: Vec::new(),
+                team_roster_approved: None,
                 session_id: None,
                 agent_id: None,
                 origin_turn_id: None,
@@ -2683,6 +2689,9 @@ async fn idle_retirement_seals_admission_and_does_not_wait_for_heartbeat() {
                 subagent_ticket: None,
                 broker_tickets: None,
                 caller_tools: None,
+                model: None,
+                team_active_members: Vec::new(),
+                team_roster_approved: None,
                 session_id: None,
                 agent_id: None,
                 origin_turn_id: None,
@@ -2784,6 +2793,9 @@ async fn two_dirty_teardowns_wait_for_a_live_call_then_replay_without_spending_c
                 subagent_ticket: None,
                 broker_tickets: None,
                 caller_tools: None,
+                model: None,
+                team_active_members: Vec::new(),
+                team_roster_approved: None,
                 session_id: None,
                 agent_id: None,
                 origin_turn_id: None,
@@ -3365,9 +3377,15 @@ async fn replay_rechecks_persisted_disable_and_keeps_workspace_tools_separate() 
         matches!(manager.status(), HostStatus::Restarting { .. })
     })
     .await;
+    assert!(!first.selection_settled());
+    assert!(!second.selection_settled());
+    assert!(!second.sync_within(Duration::from_millis(5)).await);
+    assert_eq!(manager.spawn_attempts(), 1);
     // Keep the engine's snapshot stale deliberately. Replay must consult the
     // persisted state rather than restoring the previous owner's authority.
     a.disable("crash-tool");
+    assert!(second.sync_within(Duration::from_secs(15)).await);
+    assert!(second.selection_settled());
     wait_host(&manager, || {
         manager.spawn_attempts() == 2
             && manager
@@ -5835,4 +5853,27 @@ fn materialize_file_atomically_replaces_read_only_bundle_without_leaking_temp_fi
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(entries, vec!["asset.mjs".to_string()]);
+}
+
+#[test]
+fn first_sync_wait_expands_with_scaled_activate_deadline() {
+    let default_manager = Arc::new(ExtensionHostManager::new(ExtensionHostOptions::default()));
+    let default_attachment = default_manager.attach(Arc::new(PluginRegistry::default()));
+    assert_eq!(
+        default_attachment.first_sync_wait(Duration::from_secs(10)),
+        Duration::from_secs(10)
+    );
+
+    let scaled_manager = Arc::new(ExtensionHostManager::new(ExtensionHostOptions {
+        supervision: super::SupervisionOptions {
+            activate_deadline: Duration::from_secs(20),
+            ..Default::default()
+        },
+        ..Default::default()
+    }));
+    let scaled_attachment = scaled_manager.attach(Arc::new(PluginRegistry::default()));
+    assert_eq!(
+        scaled_attachment.first_sync_wait(Duration::from_secs(10)),
+        Duration::from_secs(25)
+    );
 }

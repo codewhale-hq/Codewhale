@@ -27,6 +27,32 @@ fn tool(name: &str) -> Tool {
     }
 }
 
+#[test]
+fn regex_search_keeps_name_and_full_schema_matches_in_catalog_order() {
+    let mut first = tool("Άλφα");
+    first.description = "First description".into();
+    first.input_schema = json!({"properties":{"liveState":{"enum":["ColdStorage"]}}});
+    let mut second = tool("Second");
+    second.input_schema = first.input_schema.clone();
+    let catalog = [first, second];
+    for (query, limit, expected) in [
+        ("^ΆΛΦΑ$", 2, &["Άλφα"][..]),
+        (
+            r#""livestate":\{"enum":\["coldstorage"\]"#,
+            2,
+            &["Άλφα", "Second"],
+        ),
+        (r"^άλφα\nfirst description\n\{", 2, &["Άλφα"]),
+        ("first description|second", 1, &["Άλφα"]),
+    ] {
+        assert_eq!(
+            super::discover_tools_with_regex_in(catalog.iter(), query, limit).unwrap(),
+            expected,
+            "{query}"
+        );
+    }
+}
+
 /// The shared launcher applies policy only where enforcement is available.
 /// The model-facing description must not promise unconditional isolation.
 #[test]
@@ -1091,6 +1117,7 @@ fn bm25_tool_search_expands_curated_synonyms_without_false_substring_hits() {
         "todo_write",
         "tasks",
         "thread_status",
+        "session_search",
         "prune_cache",
     ]
     .into_iter()
@@ -1131,6 +1158,8 @@ fn bm25_tool_search_expands_curated_synonyms_without_false_substring_hits() {
         ("http", "Web"),
         ("url", "Web"),
         ("definition", "lsp"),
+        ("defined", "lsp"),
+        ("yesterday", "session_search"),
         ("references", "lsp"),
         ("diagnostics", "lsp"),
         ("checklist", "todo_write"),
@@ -1262,6 +1291,16 @@ fn program_discovery_resolves_one_name_and_reports_cuts_and_gaps() {
         "{ambiguous}"
     );
 
+    let cut = discover(json!({"mode":"search","query":"dup_run","max_results":1})).unwrap();
+    assert_eq!(cut["total"], 2);
+    assert_eq!(cut["truncated"], true);
+    assert_eq!(cut["tools"].as_array().unwrap().len(), 1);
+    assert!(
+        cut["tools"][0]["signature"]
+            .as_str()
+            .unwrap()
+            .contains("args:")
+    );
     let listed = discover(json!({"mode": "list", "max_results": 3})).unwrap();
     assert_eq!(listed["total"], 6);
     assert_eq!(listed["truncated"], true);

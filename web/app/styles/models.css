@@ -18,9 +18,6 @@
 .models-routes .tile p { color: var(--muted); font-size: var(--text-ui); line-height: 1.6; }
 .models-routes .tile code { font-family: var(--font-mono); font-size: var(--text-mono); overflow-wrap: anywhere; }
 .models-route-title { font-size: var(--text-heading); }
-.models-env { display: grid; gap: var(--space-2); margin: 0; }
-.models-env dt { color: var(--muted); font-size: var(--text-caption); }
-.models-env dd { margin: 0; }
 .models-count { margin-inline-start: auto; color: var(--muted); font-size: var(--text-ui); font-weight: 400; }
 .disclosure-row > summary .models-count + .disclosure-chevron { margin-inline-start: 0; }
 .models-reasoning {

@@ -1643,6 +1643,73 @@ with node kinds (`conversation | fork | fleet_coordinator | fleet_worker | subag
 and recorded edge kinds (`fork | spawned | coordinates | resumed_from | unknown`).
 Legacy records without recorded origin or edge kind report `"unknown"`.
 
+When `thread_child_outcomes` is `true`, summary rows with a `parent_thread_id`
+also carry `parent_edge_kind` in the same vocabulary: `spawned` for a session
+the parent delegated, `fork` for a fork, `coordinates` for a Fleet worker, and
+`unknown` for a record written before the edge kind was saved. The value is
+derived when the row is read and is never written back. Root rows omit it. A
+Whale home row carries `whale_id` (`"default"` for the main Whale). `GET
+/v1/threads` keeps returning the raw record.
+
+`PATCH /v1/threads/{id}` accepts `whale_id` once, on a root conversation that
+has none: `"default"` or a valid saved whale ID. Changing or clearing it is
+refused with `400`. A saved whale ID must name a saved native whale: an
+unsaved ID or an ACP whale is refused with `400`. The whale's saved
+`permission_posture` applies unless the request sends one, and its saved
+`child_posture` becomes the conversation's child ceiling, capped at its
+permission posture. Choosing a home that gains a child ceiling is refused while
+a turn is running.
+
+A Whale home receives one `status` item for each delegated child that settles,
+in the home's latest turn, as a normal `item.completed` event. Its `summary`
+reads `Session "<title>" finished` (or `failed`, `stopped`, `interrupted`) and
+`metadata.child_outcome` holds the structured outcome:
+
+```json
+{
+  "version": 1,
+  "agent_id": "agent_7f2c",
+  "child_thread_id": "thr_subagent_…",
+  "title": "Fix the parser",
+  "edge": "spawned",
+  "state": "completed",
+  "continuable": false,
+  "summary": "Parser fixed; tests pass.",
+  "pull_request": {
+    "repository": "octo/widgets",
+    "number": 43,
+    "url": "https://github.com/octo/widgets/pull/43",
+    "state": "draft",
+    "head_sha": "…",
+    "recorded_at": "2026-12-13T10:00:00Z"
+  },
+  "pull_request_lookup": "skipped",
+  "origin_turn_id": "turn_…",
+  "terminal_seq": 17,
+  "finished_at": "2026-12-13T10:00:00Z"
+}
+```
+
+`state` is `completed`, `failed`, `cancelled`, `interrupted` or
+`budget_exhausted`. `child_thread_id`, `pull_request` and `origin_turn_id` may
+be `null`. The item ID is derived from the parent, the child and the terminal
+transition. A resumed child that settles again posts a second item. On attach
+or the next turn the Engine checks pending reports and repairs missing
+`item.completed` events without starting a model turn. Archived homes wait
+until reopened. Workers recorded before this field existed are not backfilled.
+In a Whale home, `agent.completed` carries the worker state without a second
+`item` or `item_id`. Ordinary conversations keep their original
+`agent.completed` item. The background-completion wake is unchanged.
+
+`pull_request_lookup` is `skipped`. Reports use only pull requests recorded
+on the child before the report is saved. The Engine does no background GitHub
+lookup. When `thread_pull_request_refs` is `true`, `PUT
+/v1/threads/{id}/pull-request` records one directly with `{"url", "repository"?,
+"number"?, "state"?, "head_sha"?}`. The URL must be an `https://github.com`
+pull request that agrees with `repository` and `number`. `state` is `open`
+(default), `draft`, `merged` or `closed`. Summary rows and the thread record
+carry it as `pull_request`. Forks do not inherit it.
+
 ### Conversation modes
 
 `GET /v1/modes` lists the conversation modes a client can offer when it starts
@@ -2548,12 +2615,30 @@ This persisted project decision is separate from a thread’s `trust_mode` / Ful
   characters). `last_error` is omitted when the server is ready or connecting,
   when its configuration changed since the failure, and when its reviewed
   plugin authority no longer holds.
+- `GET /v1/apps/mcp/servers/{name}` reports `desktop_bearer` for a Desktop
+  token binding and `desktop_bearer_active` for a matching grant on this
+  workspace's enabled global server. Replacing or clearing the grant retires
+  the previous session and its tool list. Neither field exposes a secret.
+  An eligible [reviewed plugin server](MCP.md#plugin-contributed-mcp) can
+  instead include a `plugin_bearer` object. Its binding covers the approved
+  source, server, endpoint, workspace and account session. The object reports
+  the plugin ID, review hashes, state generation and active state. An active
+  grant has an opaque lease that identifies which grant to disconnect.
+  The supervised Desktop channel delivers the token or disconnects the local
+  grant. The token remains valid at the provider until it expires or is revoked.
+  Check tool discovery separately before continuing a pending request.
 - `GET /v1/apps/mcp/tools?server=<optional>` — lists model-visible tools, each
   carrying an optional `ui` object (`resource_uri`, `visibility`, `entrypoints`)
   when the server declares SEP-1865 MCP Apps metadata (`_meta.ui` or legacy
   `_meta["ui/resourceUri"]`). Tools with `visibility: ["app"]` stay hidden from
   this endpoint and model tool lists and are invoked by the owning server's UI
   frame through `POST /v1/apps/mcp/servers/{name}/tools/call`.
+  With `connect=true` and a named server, the runtime can refresh a changed
+  plugin after checking its reviewed configuration and workspace policy.
+  A saved account alone does not prove that the server offers a callable tool.
+  Desktop delivers a local bearer grant to its supervised Engine over a private
+  channel scoped to the workspace and server. This endpoint does not accept
+  connector secrets. Tool execution still requires its own permission.
 - `POST /v1/apps/mcp/servers/{name}/resources/read` — reads a validated `ui://`
   resource from the named enabled MCP server and requires a
   `text/html;profile=mcp-app` content payload whose URI matches the request.
@@ -2963,7 +3048,10 @@ thread deletion.
     now because those active peers do not include that host service in their own
     review.
 - `GET /v1/apps/plugins/{selector}` — flattens the summary entry with bundle
-  metadata (`repository`, `license`, `keywords`, `staged`), `review` (confirmation
+  metadata (`repository`, `license`, `keywords`, `staged`), `installed_from`
+  (the folder, repository or download a user-scoped plugin was installed from,
+  without credentials or a query string; omitted when the installer left no
+  record and for built-in and project plugins), `review` (confirmation
   `token`, capabilities, and optional `host_services` preview for interactive
   person review), `reviewed_at` (`string | null`, RFC 3339 timestamp of the
   latest recorded review, distinct from when the plugin was enabled), and
@@ -3372,7 +3460,7 @@ files itself.
   cloud computers belong to the Apps control plane (ASCII Box for Managed
   Computer), not to a second authority inside Core
 
-A remote Codewhale is a `serve --http` runtime with a token — that is the
+A remote Codewhale is an `app-server --http` runtime with a token — that is the
 whole attach model. These routes describe and probe it; they never execute
 a remote request on the local machine.
 
@@ -4298,7 +4386,7 @@ The runtime API ships with a built-in dev-origin allow-list:
 `http://127.0.0.1:1420`. To add additional origins (e.g.
 when developing a UI on Vite's default `:5173`), use any of:
 
-- CLI flag (repeatable): `codewhale serve --http --cors-origin http://localhost:5173`
+- CLI flag (repeatable): `codewhale app-server --http --cors-origin http://localhost:5173`
 - Env var (comma-separated): `DEEPSEEK_CORS_ORIGINS="http://localhost:5173,http://localhost:8080"`
 - Config (`~/.codewhale/config.toml`):
   ```toml
@@ -4407,7 +4495,8 @@ Fleet helpers cover this HTTP surface:
 `reviveWorker` resumes a stopped, failed, or interrupted native Fleet worker from
 its saved checkpoint while keeping `worker_id` and `runtime_thread_id` unchanged
 and recording `"continued from checkpoint"` as the turn input source; retired or
-unprovable workers return `409 Conflict`. `PATCH /v1/fleet/workers/{worker_id}`
+unprovable workers return `409 Conflict`. If the turn cannot start, the worker
+keeps its earlier result and attempt number. `PATCH /v1/fleet/workers/{worker_id}`
 (capability `fleet_worker_model_hotswitch`) validates `WorkerModelPool` and
 model/route preflight before saving, defers mid-turn switches to the next turn
 boundary, emits `thread.model_changed`, and refuses external/remote workers.

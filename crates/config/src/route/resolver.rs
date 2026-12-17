@@ -77,6 +77,15 @@ pub fn resolve_model(
     raw: &str,
     base_url: Option<&str>,
 ) -> Result<ResolvedModel, RouteError> {
+    resolve_model_with_literal_auto(provider, raw, base_url, false)
+}
+
+pub fn resolve_model_with_literal_auto(
+    provider: ProviderKind,
+    raw: &str,
+    base_url: Option<&str>,
+    literal_auto: bool,
+) -> Result<ResolvedModel, RouteError> {
     let pulled = crate::cloud_facts::overlay::pulled_registry();
     let offerings: &[ProviderModelOffering] = match pulled.as_deref() {
         Some(reg) => reg.compiled.route_offerings.as_slice(),
@@ -85,7 +94,15 @@ pub fn resolve_model(
     let naming = pulled
         .as_deref()
         .and_then(|reg| reg.compiled.naming.get(provider.as_str()));
-    resolve_model_against_offerings(provider, raw, base_url, offerings, &[], naming)
+    resolve_model_against_offerings(
+        provider,
+        raw,
+        base_url,
+        offerings,
+        &[],
+        naming,
+        literal_auto,
+    )
 }
 
 #[must_use]
@@ -183,12 +200,13 @@ fn resolve_model_against_offerings(
     offerings: &[ProviderModelOffering],
     configured_offerings: &[(String, ProviderModelOffering)],
     pulled_naming: Option<&CompiledNamingRules>,
+    literal_auto: bool,
 ) -> Result<ResolvedModel, RouteError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
         return Err(RouteError::EmptyModel);
     }
-    if trimmed.eq_ignore_ascii_case(AUTO_SENTINEL) {
+    if !literal_auto && trimmed.eq_ignore_ascii_case(AUTO_SENTINEL) {
         return Ok(ResolvedModel {
             logical: AUTO_SENTINEL.to_string(),
             wire_id: AUTO_SENTINEL.to_string(),
@@ -399,6 +417,7 @@ pub struct RouteRequest {
 pub struct RouteResolver {
     offerings: Vec<ProviderModelOffering>,
     configured_offerings: Vec<(String, ProviderModelOffering)>,
+    chatgpt_image_inputs: std::collections::BTreeMap<String, bool>,
     follow_registry_overlay: bool,
     go_catalog: Option<std::sync::Arc<GoCatalogRoutes>>,
 }
@@ -468,6 +487,7 @@ impl RouteResolver {
         Self {
             offerings: default_offerings(),
             configured_offerings: Vec::new(),
+            chatgpt_image_inputs: Default::default(),
             follow_registry_overlay: true,
             go_catalog: None,
         }
@@ -502,9 +522,19 @@ impl RouteResolver {
         Self {
             offerings,
             configured_offerings: Vec::new(),
+            chatgpt_image_inputs: Default::default(),
             follow_registry_overlay: false,
             go_catalog: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_chatgpt_image_inputs(
+        mut self,
+        inputs: impl IntoIterator<Item = (String, bool)>,
+    ) -> Self {
+        self.chatgpt_image_inputs = inputs.into_iter().collect();
+        self
     }
 
     pub fn with_go_catalog_routes(
@@ -605,7 +635,15 @@ impl RouteResolver {
     /// Returns [`RouteError`] when the model is empty, the provider is invalid,
     /// or a clearly-foreign model is requested for a strict direct provider.
     pub fn resolve(&self, req: &RouteRequest) -> Result<ReadyRouteCandidate, RouteError> {
-        self.resolve_inner(req, false)
+        self.resolve_inner(req, false, false)
+    }
+
+    pub fn resolve_with_literal_auto(
+        &self,
+        req: &RouteRequest,
+        literal_auto: bool,
+    ) -> Result<ReadyRouteCandidate, RouteError> {
+        self.resolve_inner(req, false, literal_auto)
     }
 
     /// Resolve with catalog facts authenticated against this exact endpoint.
@@ -620,13 +658,22 @@ impl RouteResolver {
         &self,
         req: &RouteRequest,
     ) -> Result<ReadyRouteCandidate, RouteError> {
-        self.resolve_inner(req, true)
+        self.resolve_inner(req, true, false)
+    }
+
+    pub fn resolve_with_endpoint_catalog_authority_and_literal_auto(
+        &self,
+        req: &RouteRequest,
+        literal_auto: bool,
+    ) -> Result<ReadyRouteCandidate, RouteError> {
+        self.resolve_inner(req, true, literal_auto)
     }
 
     fn resolve_inner(
         &self,
         req: &RouteRequest,
         endpoint_catalog_authoritative: bool,
+        literal_auto: bool,
     ) -> Result<ReadyRouteCandidate, RouteError> {
         let pulled = self
             .follow_registry_overlay
@@ -643,6 +690,7 @@ impl RouteResolver {
             return self.resolve_scoped(
                 req,
                 endpoint_catalog_authoritative,
+                literal_auto,
                 active_offerings,
                 active_naming,
             );
@@ -675,12 +723,14 @@ impl RouteResolver {
         let scoped = Self {
             offerings: scoped_offerings,
             configured_offerings: scoped_configured,
+            chatgpt_image_inputs: self.chatgpt_image_inputs.clone(),
             follow_registry_overlay: false,
             go_catalog: self.go_catalog.clone(),
         };
         scoped.resolve_scoped(
             req,
             endpoint_catalog_authoritative,
+            literal_auto,
             &scoped.offerings,
             active_naming,
         )
@@ -690,6 +740,7 @@ impl RouteResolver {
         &self,
         req: &RouteRequest,
         endpoint_catalog_authoritative: bool,
+        literal_auto: bool,
         offerings: &[ProviderModelOffering],
         pulled_naming: Option<&CompiledNamingRules>,
     ) -> Result<ReadyRouteCandidate, RouteError> {
@@ -742,7 +793,7 @@ impl RouteResolver {
 
         // 3. `auto` is an opt-in sentinel: resolve to the provider default wire
         //    id without treating "auto" as a literal model name.
-        let is_auto = logical_model.is_auto();
+        let is_auto = logical_model.is_auto() && !literal_auto;
 
         // 4. Map the selector to a wire id within provider scope.
         //    Prefixed selectors are preserved VERBATIM as the wire id.
@@ -779,6 +830,7 @@ impl RouteResolver {
                 require_catalog_match,
                 offerings,
                 pulled_naming,
+                literal_auto,
             )?
         };
         let connection_base = req
@@ -869,6 +921,16 @@ impl RouteResolver {
                     source: super::OverrideSource::UserModelMetadata,
                 });
             }
+        }
+        if provider_kind == ProviderKind::OpenaiCodex && !custom_endpoint {
+            selected.capabilities.image_input = match self
+                .chatgpt_image_inputs
+                .get(selected.wire_model_id.as_str())
+            {
+                Some(true) => super::CapabilityState::Supported,
+                Some(false) => super::CapabilityState::Unsupported,
+                None => super::CapabilityState::Unknown,
+            };
         }
         if provider_kind == ProviderKind::Zai {
             let effective_base_url = req
@@ -1022,6 +1084,7 @@ impl RouteResolver {
         require_catalog_match: bool,
         offerings: &[ProviderModelOffering],
         pulled_naming: Option<&CompiledNamingRules>,
+        literal_auto: bool,
     ) -> Result<ResolvedOffering, RouteError> {
         let resolved = resolve_model_against_offerings(
             provider_kind,
@@ -1030,6 +1093,7 @@ impl RouteResolver {
             offerings,
             &self.configured_offerings,
             pulled_naming,
+            literal_auto,
         )?;
         if let Some(offering) = resolved.offering {
             return Ok(ResolvedOffering::from_offering(&offering));
@@ -1197,10 +1261,13 @@ fn strip_http_scheme(base_url: &str) -> Option<&str> {
 }
 
 /// Extract the bare host from an authority+path string: take the authority up
-/// to the first `/`, drop any `user@` userinfo and `:port` suffix, and unwrap
-/// `[..]` IPv6 brackets.
+/// to the first `/`, `?`, or `#`, drop any `user@` userinfo and `:port`
+/// suffix, and unwrap `[..]` IPv6 brackets.
 fn host_of_authority(rest: &str) -> &str {
-    let authority = rest.split('/').next().unwrap_or(rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    if authority.contains('\\') {
+        return authority;
+    }
     // Drop userinfo (`user:pass@host`) if present.
     let authority = authority.rsplit('@').next().unwrap_or(authority);
     if let Some(inner) = authority.strip_prefix('[') {
@@ -1233,7 +1300,7 @@ fn is_loopback_host(host: &str) -> bool {
 
 #[cfg(test)]
 mod loopback_tests {
-    use super::{endpoint_uses_insecure_http, is_loopback_host};
+    use super::{endpoint_uses_insecure_http, host_of_authority, is_loopback_host};
 
     #[test]
     fn loopback_matches_only_real_loopback_addresses() {
@@ -1261,6 +1328,38 @@ mod loopback_tests {
         // a real remote host dressed up as 127.* is insecure http
         assert!(endpoint_uses_insecure_http(
             "http://127.evil.example.com/v1"
+        ));
+    }
+
+    #[test]
+    fn host_of_authority_ends_at_query_and_fragment() {
+        assert_eq!(host_of_authority("localhost/v1"), "localhost");
+        assert_eq!(host_of_authority("localhost:8000/v1"), "localhost");
+        assert_eq!(host_of_authority("me@localhost:8000/v1"), "localhost");
+        assert_eq!(host_of_authority("[::1]:9000/v1"), "::1");
+        assert_eq!(host_of_authority("localhost?x=1"), "localhost");
+        assert_eq!(host_of_authority("127.0.0.1#frag"), "127.0.0.1");
+        assert_eq!(host_of_authority("x#@localhost"), "x");
+        assert_eq!(host_of_authority("x:80?y@localhost"), "x");
+    }
+
+    #[test]
+    fn insecure_http_flags_query_and_fragment_disguises() {
+        assert!(endpoint_uses_insecure_http("http://x#@localhost"));
+        assert!(endpoint_uses_insecure_http("http://x?@localhost"));
+        assert!(endpoint_uses_insecure_http("http://x:80#y@localhost"));
+        assert!(!endpoint_uses_insecure_http("http://127.0.0.1#@x.example"));
+        assert!(!endpoint_uses_insecure_http("http://localhost?x=1"));
+        assert!(!endpoint_uses_insecure_http("http://[::1]:9000/v1"));
+    }
+
+    #[test]
+    fn insecure_http_flags_backslash_authorities() {
+        assert!(endpoint_uses_insecure_http("http://evil.com\\@localhost"));
+        assert!(endpoint_uses_insecure_http("http://localhost\\@evil.com"));
+        assert!(!endpoint_uses_insecure_http("http://localhost/\\@evil.com"));
+        assert!(!endpoint_uses_insecure_http(
+            "http://localhost/%5C@evil.com"
         ));
     }
 }

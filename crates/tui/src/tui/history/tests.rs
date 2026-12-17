@@ -2603,6 +2603,7 @@ fn replay_update_plan_uses_tool_result_status() {
     let tool_result = |id: &str, is_error: Option<bool>| Message {
         role: Role::User,
         content: vec![ContentBlock::ToolResult {
+            execution: None,
             execution_id: None,
             tool_use_id: id.to_string(),
             content: if is_error == Some(true) {
@@ -3917,6 +3918,7 @@ fn save_and_load_session_preserves_rich_update_plan_tool_payload() {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "plan-1".to_string(),
                 content: "Plan updated".to_string(),
@@ -4078,4 +4080,886 @@ fn queued_tool_cells_use_neutral_dim_non_animated_state_and_support_approval_hol
         queued_exec_rendered.contains("queued"),
         "{queued_exec_rendered}"
     );
+}
+
+/// `/resume` replays the saved transcript through `history_cells_from_message*`.
+/// Every tool card used to be rebuilt here only for `update_plan` and
+/// `show_data`; the rest of a tool-using turn came back as nothing, so the
+/// conversation looked like the model had answered from thin air. These cases
+/// pin one card per family plus the two degradation rules: a call whose result
+/// is missing renders as stopped, and a call whose result failed renders as
+/// failed.
+#[test]
+fn resumed_transcript_rebuilds_every_tool_card_family() {
+    let call = |id: &str, name: &str, input: serde_json::Value| Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            execution_id: None,
+            id: id.to_string(),
+            name: name.to_string(),
+            input,
+            caller: None,
+            thought_signature: None,
+        }],
+    };
+    let result = |id: &str, content: &str, is_error: Option<bool>| Message {
+        role: Role::User,
+        content: vec![ContentBlock::ToolResult {
+            execution: None,
+            execution_id: None,
+            tool_use_id: id.to_string(),
+            content: content.to_string(),
+            is_error,
+            content_blocks: None,
+        }],
+    };
+
+    type ReplayCase = (Message, Message, fn(&HistoryCell) -> bool, &'static str);
+    let cases: [ReplayCase; 9] = [
+        (
+            call("t1", "read_file", serde_json::json!({"path": "src/lib.rs"})),
+            result("t1", "file body", None),
+            |cell| matches!(cell, HistoryCell::Tool(ToolCell::Exploring(_))),
+            "read",
+        ),
+        (
+            call(
+                "t2",
+                "exec_shell",
+                serde_json::json!({"command": "cargo test"}),
+            ),
+            result("t2", "test output", None),
+            |cell| matches!(cell, HistoryCell::Tool(ToolCell::Exec(_))),
+            "shell",
+        ),
+        (
+            call(
+                "t3",
+                "write_file",
+                serde_json::json!({"path": "src/lib.rs", "content": "x"}),
+            ),
+            result("t3", r#"{"message": "Wrote src/lib.rs"}"#, None),
+            |cell| matches!(cell, HistoryCell::Tool(ToolCell::PatchSummary(_))),
+            "file mutation",
+        ),
+        (
+            call("t4", "review", serde_json::json!({"target": "diff"})),
+            result("t4", "no findings", None),
+            |cell| matches!(cell, HistoryCell::Tool(ToolCell::Review(_))),
+            "review",
+        ),
+        (
+            call(
+                "t5",
+                "mcp_linear_get_issue",
+                serde_json::json!({"id": "CW-1"}),
+            ),
+            result("t5", "issue body", None),
+            |cell| matches!(cell, HistoryCell::Tool(ToolCell::Mcp(_))),
+            "MCP",
+        ),
+        (
+            call("t6", "view_image", serde_json::json!({"path": "shot.png"})),
+            result("t6", "image", None),
+            |cell| matches!(cell, HistoryCell::Tool(ToolCell::ViewImage(_))),
+            "image",
+        ),
+        (
+            call(
+                "t7",
+                "web_search",
+                serde_json::json!({"query": "sqlite wal"}),
+            ),
+            result("t7", r#"{"results": [{"ref_id": "r1"}]}"#, None),
+            |cell| matches!(cell, HistoryCell::Tool(ToolCell::WebSearch(_))),
+            "web search",
+        ),
+        (
+            call("t8", "grep_files", serde_json::json!({"pattern": "TODO"})),
+            result("t8", "src/a.rs:1: TODO", None),
+            |cell| matches!(cell, HistoryCell::Tool(ToolCell::Exploring(_))),
+            "grep",
+        ),
+        (
+            call("t9", "update_plan", serde_json::json!({"plan": []})),
+            result("t9", "Plan updated", None),
+            |cell| matches!(cell, HistoryCell::Tool(ToolCell::PlanUpdate(_))),
+            "plan",
+        ),
+    ];
+
+    for (call, result, is_family, label) in cases {
+        let transcript = [call.clone(), result];
+        let cells = super::history_cells_from_message_with_results(&call, &transcript);
+        let [cell] = cells.as_slice() else {
+            panic!("{label}: a resumed tool call must render exactly one card, got {cells:?}");
+        };
+        assert!(is_family(cell), "{label}: wrong card family: {cell:?}");
+        let status = match cell {
+            HistoryCell::Tool(tool) => tool.status(),
+            _ => None,
+        };
+        assert_eq!(status, Some(ToolStatus::Success), "{label}: {cell:?}");
+    }
+}
+
+#[test]
+fn resumed_tool_card_without_a_saved_result_reads_as_stopped_not_success() {
+    let call = Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            execution_id: None,
+            id: "orphan".to_string(),
+            name: "exec_shell".to_string(),
+            input: serde_json::json!({"command": "sleep 60"}),
+            caller: None,
+            thought_signature: None,
+        }],
+    };
+    let cells = super::history_cells_from_message_with_results(&call, std::slice::from_ref(&call));
+    let [HistoryCell::Tool(tool)] = cells.as_slice() else {
+        panic!("a call cut off before its result must still show its card, got {cells:?}");
+    };
+    assert_eq!(tool.status(), Some(ToolStatus::Stopped));
+    assert!(!tool.is_success(), "an unpaired call is not a success");
+}
+
+#[test]
+fn resumed_tool_card_keeps_the_failure_it_recorded() {
+    let call = Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            execution_id: None,
+            id: "failed".to_string(),
+            name: "exec_shell".to_string(),
+            input: serde_json::json!({"command": "false"}),
+            caller: None,
+            thought_signature: None,
+        }],
+    };
+    let result = Message {
+        role: Role::User,
+        content: vec![ContentBlock::ToolResult {
+            execution: None,
+            execution_id: None,
+            tool_use_id: "failed".to_string(),
+            content: "exit status 1".to_string(),
+            is_error: Some(true),
+            content_blocks: None,
+        }],
+    };
+    let cells = super::history_cells_from_message_with_results(&call, &[call.clone(), result]);
+    let [HistoryCell::Tool(tool)] = cells.as_slice() else {
+        panic!("expected one failed card, got {cells:?}");
+    };
+    assert_eq!(tool.status(), Some(ToolStatus::Failed));
+    let rendered = lines_text(&cells[0].transcript_lines(100));
+    assert!(
+        rendered.contains("exit status 1"),
+        "a resumed failure keeps its output: {rendered}"
+    );
+}
+
+#[test]
+fn resumed_view_image_failure_and_unpaired_call_do_not_fabricate_success() {
+    let failed_call = Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            execution_id: None,
+            id: "img-fail".to_string(),
+            name: "view_image".to_string(),
+            input: serde_json::json!({"path": "missing.png"}),
+            caller: None,
+            thought_signature: None,
+        }],
+    };
+    let failed_result = Message {
+        role: Role::User,
+        content: vec![ContentBlock::ToolResult {
+            execution: None,
+            execution_id: None,
+            tool_use_id: "img-fail".to_string(),
+            content: "image file not found".to_string(),
+            is_error: Some(true),
+            content_blocks: None,
+        }],
+    };
+    let failed_cells = super::history_cells_from_message_with_results(
+        &failed_call,
+        &[failed_call.clone(), failed_result],
+    );
+    let [HistoryCell::Tool(failed_tool)] = failed_cells.as_slice() else {
+        panic!("expected one failed view_image card, got {failed_cells:?}");
+    };
+    assert_eq!(failed_tool.status(), Some(ToolStatus::Failed));
+    assert!(!failed_tool.is_success());
+    let rendered = lines_text(&failed_cells[0].transcript_lines(100));
+    assert!(rendered.contains("image file not found"), "{rendered}");
+
+    let unpaired_call = Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            execution_id: None,
+            id: "img-orphan".to_string(),
+            name: "view_image".to_string(),
+            input: serde_json::json!({"path": "cut-off.png"}),
+            caller: None,
+            thought_signature: None,
+        }],
+    };
+    let unpaired_cells = super::history_cells_from_message_with_results(
+        &unpaired_call,
+        std::slice::from_ref(&unpaired_call),
+    );
+    let [HistoryCell::Tool(unpaired_tool)] = unpaired_cells.as_slice() else {
+        panic!("expected one stopped view_image card, got {unpaired_cells:?}");
+    };
+    assert_eq!(unpaired_tool.status(), Some(ToolStatus::Stopped));
+    assert!(!unpaired_tool.is_success());
+}
+
+#[test]
+fn a_resumed_answer_rejoins_the_transcript_after_its_call() {
+    let call = Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            execution_id: None,
+            id: "ask-1".to_string(),
+            name: "request_user_input".to_string(),
+            input: serde_json::json!({
+                "questions": [{
+                    "id": "pick",
+                    "question": "Which one?",
+                    "options": [{"label": "Ship it"}, {"label": "Hold"}],
+                }],
+            }),
+            caller: None,
+            thought_signature: None,
+        }],
+    };
+    let result = Message {
+        role: Role::User,
+        content: vec![ContentBlock::ToolResult {
+            execution: None,
+            execution_id: None,
+            tool_use_id: "ask-1".to_string(),
+            content: serde_json::json!({
+                "answers": [{"id": "pick", "kind": "choice", "label": "Ship it", "value": "Ship it"}],
+            })
+            .to_string(),
+            is_error: None,
+            content_blocks: None,
+        }],
+    };
+    let transcript = vec![call.clone(), result];
+    let cells = super::history_cells_from_message_with_results(&call, &transcript);
+    let [HistoryCell::Tool(_), HistoryCell::Answer { content }] = cells.as_slice() else {
+        panic!("the call must land before its restored answer, got {cells:?}");
+    };
+    assert_eq!(content, "Ship it");
+}
+
+#[test]
+fn a_resumed_answer_names_the_header_that_asked_each_question() {
+    let call = Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            execution_id: None,
+            id: "ask-many".to_string(),
+            name: "request_user_input".to_string(),
+            input: serde_json::json!({
+                "questions": [
+                    {"id": "a", "header": "Scope", "question": "How wide?", "options": [{"label": "Narrow"}]},
+                    {"id": "b", "header": "Ship", "question": "When?", "options": [{"label": "Now"}]},
+                ],
+            }),
+            caller: None,
+            thought_signature: None,
+        }],
+    };
+    let result = Message {
+        role: Role::User,
+        content: vec![ContentBlock::ToolResult {
+            execution: None,
+            execution_id: None,
+            tool_use_id: "ask-many".to_string(),
+            content: serde_json::json!({
+                "answers": [
+                    {"id": "a", "kind": "choice", "label": "Narrow", "value": "Narrow"},
+                    {"id": "b", "kind": "choice", "label": "Now", "value": "Now"},
+                ],
+            })
+            .to_string(),
+            is_error: None,
+            content_blocks: None,
+        }],
+    };
+    let transcript = vec![call.clone(), result];
+    let cells = super::history_cells_from_message_with_results(&call, &transcript);
+    let [HistoryCell::Tool(_), HistoryCell::Answer { content }] = cells.as_slice() else {
+        panic!("expected one restored answer, got {cells:?}");
+    };
+    assert_eq!(content, "Scope: Narrow\nShip: Now");
+}
+
+#[test]
+fn a_resumed_answer_that_no_longer_parses_leaves_only_the_call() {
+    let call = Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            execution_id: None,
+            id: "ask-big".to_string(),
+            name: "request_user_input".to_string(),
+            input: serde_json::json!({"questions": [{"id": "pick", "question": "Which?", "options": []}]}),
+            caller: None,
+            thought_signature: None,
+        }],
+    };
+    let result = Message {
+        role: Role::User,
+        content: vec![ContentBlock::ToolResult {
+            execution: None,
+            execution_id: None,
+            tool_use_id: "ask-big".to_string(),
+            content: "[output spilled to art_abc123]".to_string(),
+            is_error: None,
+            content_blocks: None,
+        }],
+    };
+    let transcript = vec![call.clone(), result];
+    let cells = super::history_cells_from_message_with_results(&call, &transcript);
+    let [HistoryCell::Tool(_), HistoryCell::System { content }] = cells.as_slice() else {
+        panic!("an unreadable result must not invent a message, got {cells:?}");
+    };
+    assert_eq!(
+        content.as_str(),
+        codewhale_localization::tr(
+            codewhale_localization::Locale::En,
+            codewhale_localization::MessageId::UserInputAnswerUnrebuildable,
+        )
+        .as_ref(),
+        "the missing message is named rather than skipped silently"
+    );
+}
+
+#[test]
+fn a_resumed_skipped_question_leaves_no_message_behind() {
+    let call = Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            execution_id: None,
+            id: "ask-skip".to_string(),
+            name: "request_user_input".to_string(),
+            input: serde_json::json!({"questions": [{"id": "pick", "question": "Which?", "options": []}]}),
+            caller: None,
+            thought_signature: None,
+        }],
+    };
+    let result = Message {
+        role: Role::User,
+        content: vec![ContentBlock::ToolResult {
+            execution: None,
+            execution_id: None,
+            tool_use_id: "ask-skip".to_string(),
+            content: serde_json::json!({
+                "answers": [{"id": "pick", "kind": "skipped", "label": "", "value": ""}],
+            })
+            .to_string(),
+            is_error: None,
+            content_blocks: None,
+        }],
+    };
+    let transcript = vec![call.clone(), result];
+    let cells = super::history_cells_from_message_with_results(&call, &transcript);
+    let [HistoryCell::Tool(_)] = cells.as_slice() else {
+        panic!("a skipped question is not an answer, got {cells:?}");
+    };
+}
+
+fn answer_call(id: &str) -> ContentBlock {
+    ContentBlock::ToolUse {
+        execution_id: None,
+        id: id.to_string(),
+        name: "request_user_input".to_string(),
+        input: serde_json::json!({
+            "questions": [{"id": "pick", "header": "Pick", "question": "Which?", "options": [{"label": "Ship it"}]}],
+        }),
+        caller: None,
+        thought_signature: None,
+    }
+}
+
+fn answer_result(id: &str, content: String, is_error: Option<bool>) -> ContentBlock {
+    ContentBlock::ToolResult {
+        execution: None,
+        execution_id: None,
+        tool_use_id: id.to_string(),
+        content,
+        is_error,
+        content_blocks: None,
+    }
+}
+
+fn shipped_answer() -> String {
+    serde_json::json!({
+        "answers": [{"id": "pick", "kind": "choice", "label": "Ship it", "value": "Ship it"}],
+    })
+    .to_string()
+}
+
+fn recorded_input_transcript(name: &str, content: String) -> [Message; 2] {
+    let mut call = answer_call("provider-id");
+    let ContentBlock::ToolUse {
+        execution_id,
+        name: spelling,
+        ..
+    } = &mut call
+    else {
+        unreachable!()
+    };
+    *execution_id = Some("host-id".into());
+    *spelling = name.into();
+    let record = codewhale_protocol::ToolExecutionRecord {
+        hook_input: None,
+resolved_name: Some("request_user_input".into()),
+        native_user_input: true,
+        request: Some(serde_json::from_value(serde_json::json!({
+            "questions": [
+                {"id":"actual", "header":"Release", "question":"When?", "options":[{"label":"Wait"}, {"label":"Today"}]},
+                {"id":"other", "header":"Notes", "question":"Comments?", "allow_free_text":true}
+            ]
+        })).unwrap()),
+        answers: Some(serde_json::from_value(serde_json::json!([
+            {"id":"actual", "kind":"choice", "label":"Wait", "value":"Wait"},
+            {"id":"other", "kind":"skipped", "label":"", "value":""}
+        ])).unwrap()),
+    };
+    [
+        Message {
+            role: Role::Assistant,
+            content: vec![call],
+        },
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                execution: Some(Box::new(record)),
+                execution_id: Some("host-id".into()),
+                tool_use_id: "provider-id".into(),
+                content,
+                is_error: Some(false),
+                content_blocks: None,
+            }],
+        },
+    ]
+}
+
+#[test]
+fn recorded_answer_replays_the_native_sheet_once_after_alias_resolution_and_spill() {
+    for output in [
+        shipped_answer(),
+        "[artifact only]".into(),
+        "altered by hook".into(),
+    ] {
+        let transcript = recorded_input_transcript("RequestUserInput", output);
+        let cells = transcript
+            .iter()
+            .flat_map(|message| {
+                super::history_cells_from_message_with_results(message, &transcript)
+            })
+            .collect::<Vec<_>>();
+        let [
+            HistoryCell::Tool(ToolCell::Generic(card)),
+            HistoryCell::Answer { content },
+        ] = cells.as_slice()
+        else {
+            panic!("expected one card followed by one recorded answer, got {cells:?}");
+        };
+        assert_eq!(card.name, "request_user_input");
+        assert_eq!(content, "Release: Wait");
+    }
+}
+
+#[test]
+fn recorded_answer_follows_the_saved_branch_without_adding_a_model_message() {
+    let tmp = tempfile::tempdir().unwrap();
+    let manager = SessionManager::new(tmp.path().join("sessions")).unwrap();
+    let transcript = recorded_input_transcript("request-user-input", "[artifact only]".into());
+    let session = create_saved_session(&transcript, "test-model", tmp.path(), 0, None);
+    manager.save_session(&session).unwrap();
+    let mut loaded = manager.load_session(&session.metadata.id).unwrap();
+    let answers = |messages: &[Message]| {
+        messages
+            .iter()
+            .flat_map(|message| super::history_cells_from_message_with_results(message, messages))
+            .filter_map(|cell| match cell {
+                HistoryCell::Answer { content } => Some(content),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(answers(&loaded.messages), ["Release: Wait"]);
+    let call = loaded.journal.as_ref().unwrap().root_to_leaf()[0]
+        .id
+        .clone();
+    let leaf = loaded.leaf_id.clone().unwrap();
+    loaded.journal_branch_to(&call).unwrap();
+    assert!(answers(&loaded.messages).is_empty());
+    loaded.journal_branch_to(&leaf).unwrap();
+    assert_eq!(answers(&loaded.messages), ["Release: Wait"]);
+    assert_eq!(loaded.messages.as_slice(), transcript.as_slice());
+}
+
+#[test]
+fn recorded_answer_cannot_be_supplied_by_a_plugin_or_an_unresolved_call() {
+    for (native, name) in [
+        (false, Some("request_user_input")),
+        (true, None),
+        (true, Some("request-user-input")),
+        (false, Some("RequestUserInput")),
+    ] {
+        let mut transcript = recorded_input_transcript("request_user_input", shipped_answer());
+        let ContentBlock::ToolResult {
+            execution: Some(record),
+            ..
+        } = &mut transcript[1].content[0]
+        else {
+            unreachable!()
+        };
+        record.native_user_input = native;
+        record.resolved_name = name.map(str::to_string);
+        let cells = super::history_cells_from_message_with_results(&transcript[0], &transcript);
+        assert!(
+            matches!(cells.as_slice(), [HistoryCell::Tool(_)]),
+            "{cells:?}"
+        );
+    }
+}
+
+#[test]
+fn recorded_answer_never_falls_back_to_the_original_request_or_result() {
+    for fault in [
+        "no request",
+        "no answers",
+        "wrong question",
+        "invented choice",
+    ] {
+        let mut transcript = recorded_input_transcript("request_user_input", shipped_answer());
+        let ContentBlock::ToolResult {
+            execution: Some(record),
+            ..
+        } = &mut transcript[1].content[0]
+        else {
+            unreachable!()
+        };
+        match fault {
+            "no request" => record.request = None,
+            "no answers" => record.answers = None,
+            "wrong question" => record.answers.as_mut().unwrap()[0].id = "pick".into(),
+            _ => record.answers.as_mut().unwrap()[0].value = "Ship it".into(),
+        }
+        let cells = super::history_cells_from_message_with_results(&transcript[0], &transcript);
+        assert!(
+            matches!(
+                cells.as_slice(),
+                [HistoryCell::Tool(_), HistoryCell::System { .. }]
+            ),
+            "{fault}: {cells:?}"
+        );
+    }
+}
+
+#[test]
+fn recorded_answer_requires_one_successful_host_execution() {
+    for fault in ["failed", "duplicate", "unpaired", "provider only"] {
+        let mut transcript =
+            recorded_input_transcript("request_user_input", shipped_answer()).to_vec();
+        let ContentBlock::ToolResult {
+            execution_id,
+            is_error,
+            ..
+        } = &mut transcript[1].content[0]
+        else {
+            unreachable!()
+        };
+        match fault {
+            "failed" => *is_error = Some(true),
+            "duplicate" => transcript.push(transcript[1].clone()),
+            "unpaired" => *execution_id = Some("different".into()),
+            _ => {
+                *execution_id = None;
+                let ContentBlock::ToolUse { execution_id, .. } = &mut transcript[0].content[0]
+                else {
+                    unreachable!()
+                };
+                *execution_id = None;
+            }
+        }
+        let cells = super::history_cells_from_message_with_results(&transcript[0], &transcript);
+        assert!(
+            matches!(cells.as_slice(), [HistoryCell::Tool(_)]),
+            "{fault}: {cells:?}"
+        );
+    }
+}
+
+#[test]
+fn a_resumed_answer_must_match_the_saved_question_and_choices() {
+    let call = Message {
+        role: Role::Assistant,
+        content: vec![answer_call("ask")],
+    };
+    for content in [
+        shipped_answer().replace("pick", "other"),
+        shipped_answer().replace("Ship it", "Unknown"),
+    ] {
+        let result = Message {
+            role: Role::User,
+            content: vec![answer_result("ask", content, None)],
+        };
+        let transcript = vec![call.clone(), result];
+        let cells = super::history_cells_from_message_with_results(&call, &transcript);
+        assert!(matches!(
+            cells.as_slice(),
+            [HistoryCell::Tool(_), HistoryCell::System { .. }]
+        ));
+    }
+}
+
+#[test]
+fn a_resumed_answer_trails_every_card_from_the_same_message() {
+    let read = ContentBlock::ToolUse {
+        execution_id: None,
+        id: "read-1".to_string(),
+        name: "read_file".to_string(),
+        input: serde_json::json!({"path": "src/lib.rs"}),
+        caller: None,
+        thought_signature: None,
+    };
+    let call = Message {
+        role: Role::Assistant,
+        content: vec![answer_call("ask-1"), read],
+    };
+    let results = Message {
+        role: Role::User,
+        content: vec![
+            answer_result("ask-1", shipped_answer(), None),
+            answer_result("read-1", "file body".to_string(), None),
+        ],
+    };
+    let transcript = vec![call.clone(), results];
+    let cells = super::history_cells_from_message_with_results(&call, &transcript);
+    let [
+        HistoryCell::Tool(_),
+        HistoryCell::Tool(_),
+        HistoryCell::Answer { content },
+    ] = cells.as_slice()
+    else {
+        panic!("the answer must trail both cards, as the live path leaves it, got {cells:?}");
+    };
+    assert_eq!(content, "Ship it");
+}
+
+#[test]
+fn a_resumed_answer_with_a_failed_call_is_not_replayed() {
+    let call = Message {
+        role: Role::Assistant,
+        content: vec![answer_call("ask-1")],
+    };
+    let results = Message {
+        role: Role::User,
+        content: vec![answer_result("ask-1", shipped_answer(), Some(true))],
+    };
+    let transcript = vec![call.clone(), results];
+    let cells = super::history_cells_from_message_with_results(&call, &transcript);
+    let [HistoryCell::Tool(_)] = cells.as_slice() else {
+        panic!("a failed call recorded no answer, got {cells:?}");
+    };
+}
+
+#[test]
+fn a_resumed_answer_without_a_readable_request_is_not_replayed() {
+    let call = Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            execution_id: None,
+            id: "ask-1".to_string(),
+            name: "request_user_input".to_string(),
+            input: serde_json::json!({}),
+            caller: None,
+            thought_signature: None,
+        }],
+    };
+    let results = Message {
+        role: Role::User,
+        content: vec![answer_result("ask-1", shipped_answer(), None)],
+    };
+    let transcript = vec![call.clone(), results];
+    let cells = super::history_cells_from_message_with_results(&call, &transcript);
+    let [HistoryCell::Tool(_), HistoryCell::System { content }] = cells.as_slice() else {
+        panic!("an undecodable request must not invent a headerless answer, got {cells:?}");
+    };
+    assert_eq!(
+        content.as_str(),
+        codewhale_localization::tr(
+            codewhale_localization::Locale::En,
+            codewhale_localization::MessageId::UserInputAnswerUnrebuildable,
+        )
+        .as_ref(),
+        "the missing message is named rather than skipped silently"
+    );
+}
+
+#[test]
+fn a_resumed_answer_survives_context_its_call_got_from_a_hook() {
+    let call = Message {
+        role: Role::Assistant,
+        content: vec![answer_call("ask-1")],
+    };
+    let with_hook_context = format!(
+        "{}\n\n[hook context] prepared by the release hook",
+        shipped_answer()
+    );
+    let results = Message {
+        role: Role::User,
+        content: vec![answer_result("ask-1", with_hook_context, None)],
+    };
+    let transcript = vec![call.clone(), results];
+    let cells = super::history_cells_from_message_with_results(&call, &transcript);
+    let [HistoryCell::Tool(_), HistoryCell::Answer { content }] = cells.as_slice() else {
+        panic!("a hook's context must not swallow the answer, got {cells:?}");
+    };
+    assert_eq!(content, "Ship it");
+}
+
+#[test]
+fn a_reused_provider_id_does_not_replay_an_earlier_turns_answer() {
+    let first_call = Message {
+        role: Role::Assistant,
+        content: vec![answer_call("call_0")],
+    };
+    let first_answer = Message {
+        role: Role::User,
+        content: vec![answer_result("call_0", shipped_answer(), None)],
+    };
+    let second_call = Message {
+        role: Role::Assistant,
+        content: vec![answer_call("call_0")],
+    };
+    let second_answer = Message {
+        role: Role::User,
+        content: vec![answer_result(
+            "call_0",
+            serde_json::json!({
+                "answers": [{"id": "pick", "kind": "choice", "label": "Hold", "value": "Hold"}],
+            })
+            .to_string(),
+            None,
+        )],
+    };
+    let transcript = vec![first_call, first_answer, second_call.clone(), second_answer];
+    let cells = super::history_cells_from_message_with_results(&second_call, &transcript);
+    let [HistoryCell::Tool(_)] = cells.as_slice() else {
+        panic!("an ambiguous id must not replay a choice, got {cells:?}");
+    };
+}
+
+#[test]
+fn a_call_whose_earlier_twin_answered_alone_is_not_replayed() {
+    let first_call = Message {
+        role: Role::Assistant,
+        content: vec![answer_call("call_0")],
+    };
+    let first_answer = Message {
+        role: Role::User,
+        content: vec![answer_result("call_0", shipped_answer(), None)],
+    };
+    // The reused id's second call has not answered, so the history holds one
+    // result for two calls.
+    let second_call = Message {
+        role: Role::Assistant,
+        content: vec![answer_call("call_0")],
+    };
+    let transcript = vec![first_call, first_answer, second_call.clone()];
+    let cells = super::history_cells_from_message_with_results(&second_call, &transcript);
+    let [HistoryCell::Tool(_)] = cells.as_slice() else {
+        panic!("two calls and one result must not replay the answered one, got {cells:?}");
+    };
+}
+
+#[test]
+fn a_reserved_name_in_another_case_still_restores() {
+    // `is_reserved_tool_name` ignores case but not separators, so these two
+    // spellings are the built-in and no plugin can own them.
+    for name in ["request_user_input", "REQUEST_USER_INPUT"] {
+        let call = Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolUse {
+                execution_id: None,
+                id: format!("ask-{name}"),
+                name: name.to_string(),
+                input: serde_json::json!({
+                    "questions": [{"id": "pick", "question": "Which?", "options": [{"label": "Ship it"}]}],
+                }),
+                caller: None,
+                thought_signature: None,
+            }],
+        };
+        let results = Message {
+            role: Role::User,
+            content: vec![answer_result(
+                &format!("ask-{name}"),
+                shipped_answer(),
+                None,
+            )],
+        };
+        let transcript = vec![call.clone(), results];
+        let cells = super::history_cells_from_message_with_results(&call, &transcript);
+        let [HistoryCell::Tool(_), HistoryCell::Answer { content }] = cells.as_slice() else {
+            panic!("{name}: a reserved spelling must still restore, got {cells:?}");
+        };
+        assert_eq!(content, "Ship it", "{name}");
+    }
+}
+
+#[test]
+fn an_unreserved_spelling_a_third_party_could_own_is_not_replayed_as_an_answer() {
+    // These are not reserved (`is_reserved_tool_name` ignores case only), so a
+    // plugin or dynamic tool can own them and return its own `{"answers": …}`
+    // shape. Reading it as the person's words would write text they never said
+    // into the verbatim record.
+    for name in [
+        "RequestUserInput",
+        "request-user-input",
+        "request_user_input_tool",
+        "request_user_inputtool",
+    ] {
+        let call = Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolUse {
+                execution_id: None,
+                id: format!("ask-{name}"),
+                name: name.to_string(),
+                input: serde_json::json!({
+                    "questions": [{"id": "pick", "question": "Which?", "options": [{"label": "Ship it"}]}],
+                }),
+                caller: None,
+                thought_signature: None,
+            }],
+        };
+        let results = Message {
+            role: Role::User,
+            content: vec![answer_result(
+                &format!("ask-{name}"),
+                shipped_answer(),
+                None,
+            )],
+        };
+        let transcript = vec![call.clone(), results];
+        let cells = super::history_cells_from_message_with_results(&call, &transcript);
+        let [HistoryCell::Tool(_)] = cells.as_slice() else {
+            panic!(
+                "{name}: a tool outside the reserved name must not speak for the person, got {cells:?}"
+            );
+        };
+    }
 }

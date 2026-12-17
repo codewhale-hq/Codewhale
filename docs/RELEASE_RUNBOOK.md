@@ -122,12 +122,12 @@ a Linux test receipt. The final manual full-CI dispatch forces the real Linux,
 macOS and Windows gates; keep its exact-SHA evidence rather than substituting
 an older run.
 
-Releases are signed from 0.10.5. `release-artifacts.yml` signs the checksum
+Codewhale 0.10.5 was the first signed release. `release-artifacts.yml` signs the checksum
 manifest with the `CODEWHALE_RELEASE_SIGNING_KEY` Actions secret when it is
 configured. `release.yml` sets `require_signature`, so a tag release fails
-when the key is absent; a release candidate without the key is unsigned, and
-an unsigned build makes automatic updates wait for each user's OK. Builds carrying the release public key refuse a missing or
-invalid signature, so every release after 0.10.5 must be signed. Confirm
+when the key is absent. A candidate may lack a manifest signature. Builds
+that carry the release public key reject missing or invalid signatures.
+Every subsequent release must be signed. Confirm
 `codewhale-artifacts-sha256.txt.sig` is among the release assets before the
 release is announced.
 
@@ -143,6 +143,19 @@ SHA/result:
 ```bash
 ./scripts/release/publish-crates.sh dry-run
 ```
+
+If the local volume cannot fit the extracted build, run the same dry run on
+a fresh hosted runner. Confirm that the selected commit is still on main.
+
+```bash
+gh workflow run package-preflight.yml --ref main -f expected_sha="$(git rev-parse HEAD)"
+```
+
+Keep the successful Cargo job URL and its verification log for that SHA.
+The same workflow starts both Windows dist binaries on native x64 and ARM64
+runners, checks the import profiles and exercises text paste on x64. It keeps
+test evidence for seven days. It has no signing or publication step. Full CI,
+the release candidate, installer checks and oldest-OS acceptance remain separate.
 
 Both modes validate publication order against the locked workspace graph, then
 run one `cargo publish --dry-run --locked --registry crates-io` covering all
@@ -434,8 +447,9 @@ Release preparation lands directly on canonical `main` in verified slices. The s
 `scripts/release/ensure-release-on-main.sh` for tag pushes and manual dispatches,
 and fails branch-only release sources before assets are published.
 
-1. Write the CHANGELOG entry, then run
-   `./scripts/release/prepare-release.sh X.Y.Z` — it bumps every
+1. Run `./scripts/release/prepare-release.sh X.Y.Z`, then write the release
+   summary under the new heading — it folds the pending `changes/*.md`
+   fragments into `## [X.Y.Z]` (`scripts/release/compile-changelog.py`), bumps every
    version-bearing file (workspace + crate pins + npm wrapper + Runtime SDK +
    VS Code extension/lock + public source-candidate
    facts + README install tags), refreshes the Cargo/npm locks and generated

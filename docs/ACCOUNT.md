@@ -11,13 +11,13 @@ service.
 
 ## Sign in
 
-In Codewhale 0.10.5, starting a new sign-in from the terminal is closed until
-accounts open: `codewhale login` and `/login` say that accounts are not open
-yet and point you to `/provider`, and `/login` is not listed in the command
-menu. A profile that is already signed in keeps working: `codewhale account
-status`, the other `codewhale account` commands, `/connect account` and
-`/logout` are unchanged, and so is a machine key in `CODEWHALE_API_KEY`. The
-rest of this section describes sign-in as it works when accounts are open.
+The 0.10.6 preview restores terminal sign-in for existing accounts. On
+0.10.5, sign in from Settings > Account in Codewhale Desktop instead.
+
+Desktop and the terminal share a session on the same computer when the
+profile and service match. The terminal uses `--profile` first, then
+`CODEWHALE_PROFILE`, then the legacy `DEEPSEEK_PROFILE`, then `default`.
+Signing out on either surface signs out that profile on both.
 
 In the terminal UI:
 
@@ -36,9 +36,10 @@ Both open a browser page where you approve the sign-in. `codewhale login
 shell. The command waits up to 10 minutes; change that with
 `--timeout-seconds`. In the terminal UI you can cancel the wait.
 
-Signing in keeps your selected model and does not upload any key that is
-already on this machine. Signing in alone does not give you model access:
-connect a model with `/connect`, or keep using the one you have.
+Signing in keeps your selected model. Use `/connect` to add a model.
+If you run `codewhale login` in an interactive terminal, you may also see
+[cloud key choices](#keys-for-cloud-computers). Press Enter to skip this step.
+Signing in alone never uploads a model key.
 
 Check who you are signed in as:
 
@@ -79,7 +80,32 @@ pushed without writing it. `codewhale account pull --dry-run` shows the
 account's copy without writing local files; importing it into local settings
 is not available yet.
 
+## Keys for cloud computers
+
+When your account supports this feature, run `codewhale login` to choose
+which saved API keys or plan keys your cloud computers can use. Check the
+destination account, enter the numbers you want separated by commas, then
+type `save` to confirm. Browser sign-ins and environment variables stay
+on your device. Check the confirmation for each key.
+
+To stop sharing a key, run `codewhale login` again. Choose `remove`, select
+the key and confirm. **A running computer can still have a copy in memory.**
+For each running computer with a connected conversation, use that conversation
+ID and the built-in provider ID shown after removal. For example, both Step billing routes use `stepfun`.
+
+```sh
+codewhale dispatch --thread CONVERSATION_ID --clear-key stepfun
+```
+
+This clears the current provider key for **every session on that computer**,
+including a replacement entered manually for the same provider ID. It leaves other computers
+and saved account keys alone. To stop compute, [pause the computer](CLOUD_DISPATCH.md).
+To invalidate the original key everywhere, revoke it with the provider.
+
 ## Provider keys saved in the account
+
+The commands below manage a separate set of keys. They do not list or
+remove the cloud computer connections saved during `codewhale login`.
 
 An account that supports saved provider keys can hold a key so that cloud
 conversations can use it. These are keys Codewhale presents to a model
@@ -95,8 +121,7 @@ codewhale account keys remove deepseek
 - `list` shows which providers are configured. It never prints a key.
 - `set` saves a key. `--api-key-stdin` reads it from standard input, so it
   does not appear in your shell history; `--from-local` uploads the key this
-  machine already resolves for that provider. This is the only way a local key
-  reaches the account.
+  machine already resolves for that provider.
 - `remove` deletes the account's copy. It does not change the local copy or
   revoke the key at the provider.
 

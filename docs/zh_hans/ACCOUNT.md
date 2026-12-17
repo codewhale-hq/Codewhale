@@ -1,13 +1,15 @@
 # 登录 Codewhale 账号
 
 > 英文原文：[ACCOUNT.md](../ACCOUNT.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-12-06。
+> 最后与英文同步日期（last synced with English revision）：2026-12-14。
 
-使用 Codewhale 并不需要账号。未登录状态下，使用你自己的提供商密钥或本地模型即可在本地正常运行；参见[提供商](./PROVIDERS.md)。账号提供跨单台机器之外的能力：云电脑、账号对话、已保存的智能体、保存在账号中的提供商密钥，以及用于 CI 的机器令牌。你的账号具体包含哪些能力，取决于账号本身以及所部署的服务。
+使用 Codewhale 并不需要账号。未登录状态下，使用你自己的提供商密钥或本地模型即可在本地正常运行；参见[提供商](./PROVIDERS.md)。账号提供跨单台机器之外的能力：云电脑、账号对话、已命名的智能体、保存在账号中的提供商密钥，以及用于 CI 的机器令牌。你的账号具体包含哪些能力，取决于账号本身以及所部署的服务。
 
 ## 登录
 
-在 Codewhale 0.10.5 中，在账号开放之前，从终端发起新的登录流程处于关闭状态：`codewhale login` 和 `/login` 会提示账号尚未开放并引导你使用 `/provider`，且 `/login` 不会出现在命令菜单中。已经登录过的配置档（profile）仍可继续使用：`codewhale account status`、其他 `codewhale account` 命令、`/connect account` 和 `/logout` 均不受影响，通过 `CODEWHALE_API_KEY` 使用的机器令牌也不受影响。本节其余内容说明账号开放后的登录方式。
+0.10.6 预览版为已有账号恢复了终端登录。在 0.10.5 中，请改为在 Codewhale 桌面应用的 Settings > Account 中登录。
+
+在同一台电脑上，桌面应用和终端在配置档（profile）与服务一致时共享会话。终端依次使用 `--profile`、`CODEWHALE_PROFILE`、旧版 `DEEPSEEK_PROFILE`，最后使用 `default`。在任一端退出登录，都会同时退出该配置档在两端的登录。
 
 在终端界面中：
 
@@ -80,7 +82,7 @@ codewhale account api-keys list
 codewhale account api-keys revoke TOKEN_ID
 ```
 
-`create` 只会打印一次密钥原文，请妥善保存到你的 CI 密钥管理器中。可通过 `--expires-in-days` 和一个或多个 `--scope` 值（`account:read`、`agent:run`、`models:infer`；省略时默认全部包含）来限制权限范围。`list` 仅显示名称和 ID，绝不显示密钥原文。
+`create` 只会打印一次密钥原文，请妥善保存到你的 CI 密钥管理器中。可通过 `--expires-in-days` 和一个或多个 `--scope` 值（`account:read`、`agent:run`、`models:infer`；省略时默认全部包含）来限制有效期和权限范围。`list` 仅显示名称和 ID，绝不显示密钥原文。
 
 在任务中将令牌设置为 `CODEWHALE_API_KEY`。设置该环境变量后，会优先使用它而不是浏览器会话，且 `codewhale account whoami` 会报告该令牌所认证的账号。管理云电脑、项目、GitHub 访问权限和智能体的命令需要交互式登录，会拒绝机器令牌。
 
@@ -92,7 +94,7 @@ GitHub 审查工作流就使用了机器令牌；参见 [GitHub 审查机器人]
 | --- | --- |
 | `codewhale account computers` | 列出、创建、暂停和管理云电脑。 |
 | `codewhale dispatch`、`codewhale account session` | 在云电脑上发起或继续对话。参见[云电脑调度](../CLOUD_DISPATCH.md)。 |
-| `codewhale account agents` | 管理已保存的智能体及其保存的模型。 |
+| `codewhale account agents` | 管理已命名的智能体及其保存的模型。 |
 | `codewhale account projects`、`codewhale account github` | 列出项目以及该账号可使用的 GitHub 仓库。 |
 
 `codewhale cloud ...` 是 `codewhale account ...` 的旧写法，目前仍可使用。为任意命令加上 `--help` 可查看其选项。

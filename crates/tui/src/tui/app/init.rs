@@ -444,7 +444,11 @@ impl App {
         // Remembered route choices were resolved once into Config. The
         // chooser and hotbar must not revive archived Settings values.
         let mut provider_models = HashMap::new();
+        let mut literal_auto_providers = std::collections::HashSet::new();
         for identity in config.provider_identities() {
+            if config.literal_auto_for(&identity) {
+                literal_auto_providers.insert(identity.key.to_string());
+            }
             if let Some(model) = config
                 .provider_config_for(&identity)
                 .and_then(|entry| entry.model.as_ref())
@@ -455,7 +459,13 @@ impl App {
         if let Some(identity) = &provider_identity {
             provider_models.insert(identity.key.to_string(), model.clone());
         }
-        let auto_model = model.trim().eq_ignore_ascii_case("auto");
+        // Providers with `literal_auto` give `auto` a provider-specific
+        // meaning: any spelling stays a fixed model selection.
+        let auto_model = provider_identity
+            .as_ref()
+            .map(|identity| !config.literal_auto_for(identity))
+            .unwrap_or(true)
+            && model.trim().eq_ignore_ascii_case("auto");
         // `settings.toml [enabled_models]` is no longer read (#6533): the
         // picker ranks by use, which this index derives from saved sessions.
         let route_usage = codewhale_engine::model_relevance::SharedRouteUsage::default();
@@ -887,6 +897,7 @@ impl App {
             plugin_cta: crate::tui::plugin_suggestions::PluginCtaState::from_settings(&settings),
             model,
             provider_models,
+            literal_auto_providers,
             route_usage,
             configured_models: config.custom_models.clone().unwrap_or_default(),
             pinned_models: settings.pinned_models.clone(),
@@ -1043,6 +1054,7 @@ impl App {
             notified_task_ids: HashSet::new(),
             subagent_cache_received_at: None,
             agent_focus: None,
+            agent_scroll_positions: VecDeque::new(),
             agent_queued_follow_ups: HashMap::new(),
             last_agent_progress_redraw: None,
             ui_theme,
@@ -1170,6 +1182,7 @@ impl App {
             tool_cells: HashMap::new(),
             tool_details_by_cell: HashMap::new(),
             context_references_by_cell: HashMap::new(),
+            submit_rewrites_by_cell: HashMap::new(),
             session_context_references: Vec::new(),
             active_cell: None,
             active_cell_revision: 0,
@@ -1230,6 +1243,7 @@ impl App {
             memory_size_hint: None,
             workspace_notes: Vec::new(),
             task_panel: Vec::new(),
+            live_shell_previews: HashMap::new(),
             task_panel_session_id: None,
             task_panel_unavailable: false,
             automation_panel: crate::tui::automation_panel::AutomationPanelState::default(),

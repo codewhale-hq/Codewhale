@@ -180,6 +180,8 @@ pub struct AvailableModel {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_context_window_percent: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_input: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub efforts: Vec<String>,
@@ -240,6 +242,7 @@ pub struct CodewhaleClient {
     /// Where `api_key` came from (secret store slot, config file, env var
     /// name, CLI, OAuth, …), named in authentication errors (#6528).
     api_key_source: String,
+    device_models: Option<device_models::DeviceModels>,
     /// For a subscription sign-in route (ChatGPT, xAI OAuth): which account
     /// is signed in and how to switch, appended to plan-quota errors. Holds
     /// an account label only, never token material.
@@ -291,6 +294,7 @@ pub struct CodewhaleClient {
     configured_models: Arc<Vec<codewhale_config::catalog::configured::ConfiguredModel>>,
     context_window_override: Option<u32>,
     model_context_windows: Option<std::collections::BTreeMap<String, u32>>,
+    literal_auto: bool,
     /// Non-secret limits frozen from the same resolved candidate as the
     /// endpoint and wire model. Auxiliary calls carry only this client, so
     /// they must not reconstruct output caps with `None` and discard a custom
@@ -598,6 +602,7 @@ impl Clone for CodewhaleClient {
             http1_client: self.http1_client.clone(),
             api_key: self.api_key.clone(),
             api_key_source: self.api_key_source.clone(),
+            device_models: self.device_models.clone(),
             subscription_limit_guidance: self.subscription_limit_guidance.clone(),
             resume_account_scope: self.resume_account_scope.clone(),
             exec_plugin_grant: self.exec_plugin_grant,
@@ -618,6 +623,7 @@ impl Clone for CodewhaleClient {
             configured_models: Arc::clone(&self.configured_models),
             context_window_override: self.context_window_override,
             model_context_windows: self.model_context_windows.clone(),
+            literal_auto: self.literal_auto,
             route_limits: self.route_limits,
             context_window: self.context_window,
             route_facts: self.route_facts.clone(),
@@ -1313,10 +1319,9 @@ fn chat_completions_url(
 }
 
 fn is_official_deepseek_beta_base_url(base_url: &str) -> bool {
-    matches!(
-        base_url.trim_end_matches('/').to_ascii_lowercase().as_str(),
-        "https://api.deepseek.com/beta" | "https://api.deepseeki.com/beta"
-    )
+    base_url
+        .trim_end_matches('/')
+        .eq_ignore_ascii_case("https://api.deepseek.com/beta")
 }
 
 fn body_uses_strict_tools(body: &Value) -> bool {
@@ -1693,11 +1698,12 @@ impl CodewhaleClient {
     ) -> Result<(Box<Config>, CapturedClientPreflight)> {
         let admitted = Self::admit_candidate_route(&config, candidate)?;
         codewhale_runtime::runtime_control::owner_work(move || {
-            let captured = Self::capture_route_preflight_inputs(
+            let mut captured = Self::capture_route_preflight_inputs(
                 &config,
                 &admitted.identity,
                 &admitted.base_url,
             )?;
+            device_models::renew_captured(&config, &mut captured)?;
             Ok((config, captured))
         })
         .await
@@ -1846,28 +1852,6 @@ impl CodewhaleClient {
         })
     }
 
-    fn capture_route_credentials(
-        config: &Config,
-        identity: &ProviderIdentity,
-        base_url: &str,
-    ) -> Result<CapturedRouteCredentials> {
-        if identity.provider == ProviderKind::OpenaiCodex
-            && crate::pricing::is_official_chatgpt_api(base_url)
-        {
-            return Ok(CapturedRouteCredentials::Codex(config.codex_credentials()?));
-        }
-        if let Some(credentials) = config.xai_oauth_route_credentials() {
-            return Ok(CapturedRouteCredentials::Xai(credentials?));
-        }
-        let ((api_key, api_key_source), account_owner) =
-            config.active_route_api_key_with_owner()?;
-        Ok(CapturedRouteCredentials::ApiKey {
-            api_key,
-            api_key_source,
-            account_owner,
-        })
-    }
-
     fn from_parts(
         base_url: String,
         default_model: String,
@@ -1926,6 +1910,7 @@ impl CodewhaleClient {
         let model_context_windows = config
             .model_context_windows_for(&admitted_identity)
             .cloned();
+        let literal_auto = config.literal_auto_for(&admitted_identity);
         let plugin_provider = admitted.plugin_provider;
         let base_url = admitted.base_url;
         let openrouter_vendor = admitted.openrouter_vendor;
@@ -2062,8 +2047,16 @@ impl CodewhaleClient {
         } else {
             None
         };
-        let auth_disabled =
-            auth_mode_disables_api_key(auth_mode.as_deref()) || claude_org.is_some();
+        let device_models = device_models::DeviceModels::bind(
+            config,
+            &admitted_identity,
+            &base_url,
+            &api_key,
+            resume_account_scope.as_deref(),
+        )?;
+        let auth_disabled = auth_mode_disables_api_key(auth_mode.as_deref())
+            || claude_org.is_some()
+            || device_models.is_some();
         if api_provider == ProviderKind::OpencodeGo
             && opencode_catalog::official_listing(&config.base_url_for_route(&admitted_identity))
             && (auth_disabled || api_key.trim().is_empty())
@@ -2182,6 +2175,7 @@ impl CodewhaleClient {
             go_route: admitted.go_route,
             models_http_client,
             http1_client,
+            device_models,
             api_key,
             api_key_source,
             subscription_limit_guidance,
@@ -2204,6 +2198,7 @@ impl CodewhaleClient {
             configured_models: Arc::new(config.custom_models.clone().unwrap_or_default()),
             context_window_override,
             model_context_windows,
+            literal_auto,
             route_limits,
             context_window: None,
             route_facts,
@@ -2251,6 +2246,9 @@ impl CodewhaleClient {
                 .await
                 .map(|(request, _)| request)
                 .map_err(anyhow::Error::new);
+        }
+        if let Some(models) = &self.device_models {
+            return models.authorize(request).await;
         }
         if self.plugin_provider.is_none() {
             return Ok(request);
@@ -2530,9 +2528,12 @@ impl CodewhaleClient {
         );
         let resolver = &catalog.resolver;
         if catalog.endpoint_catalog_authoritative {
-            resolver.resolve_with_endpoint_catalog_authority(&request)
+            resolver.resolve_with_endpoint_catalog_authority_and_literal_auto(
+                &request,
+                self.literal_auto,
+            )
         } else {
-            resolver.resolve(&request)
+            resolver.resolve_with_literal_auto(&request, self.literal_auto)
         }
         .map_err(anyhow::Error::msg)
     }
@@ -2558,10 +2559,11 @@ impl CodewhaleClient {
         self.declared_wire_model(model)
             .map(str::to_string)
             .unwrap_or_else(|| {
-                codewhale_config::route::resolve_model(
+                codewhale_config::route::resolve_model_with_literal_auto(
                     self.api_provider,
                     model,
                     Some(self.catalog_base_url()),
+                    self.literal_auto,
                 )
                 .map_or_else(|_| model.trim().to_string(), |resolved| resolved.wire_id)
             })
@@ -2618,6 +2620,7 @@ impl CodewhaleClient {
             &self.configured_models,
             (self.api_provider == ProviderKind::Custom).then_some(self.wire_format),
             None,
+            self.literal_auto,
         )
         .ok()
         .filter(|route| {
@@ -2807,7 +2810,10 @@ impl CodewhaleClient {
             .http2_keep_alive_timeout(config.http2_keep_alive_timeout())
             .min_tls_version(reqwest::tls::Version::TLS_1_2)
             .retry(reqwest::retry::never());
-        if api_provider == ProviderKind::OpenaiCodex {
+        if matches!(
+            api_provider,
+            ProviderKind::OpenaiCodex | ProviderKind::Deepseek | ProviderKind::DeepseekAnthropic
+        ) {
             builder = builder.redirect(reqwest::redirect::Policy::none());
         }
         if force_http1 {
@@ -3439,6 +3445,13 @@ impl CodewhaleClient {
         request: MessageRequest,
         stream: bool,
     ) -> Result<PreparedOutboundRequest> {
+        let mut request = request;
+        crate::image_attach::project_screen_images(
+            &mut request.messages,
+            self.api_provider.as_str(),
+            &self.base_url,
+            &request.model,
+        );
         let mut prepared = self.prepare_outbound_request_body(request.clone(), stream)?;
         let original_bytes = prepared.serialized_body_bytes()?;
         if original_bytes <= prepared::REQUEST_BODY_BYTE_TRIGGER {
@@ -3710,6 +3723,7 @@ impl CodewhaleClient {
                     self.context_window_for_model(&request.model),
                     strict_tools_disabled,
                     route_reasoning_options,
+                    self.literal_auto,
                 )?;
                 if let Some(effort) = published_wire_effort.as_deref() {
                     if wire.body.get("reasoning_effort").is_some() {
@@ -4517,6 +4531,7 @@ impl CodewhaleClient {
                         .and_then(|limit| limit.context)
                         .and_then(|n| u32::try_from(n).ok()),
                     effective_context_window_percent: None,
+                    image_input: None,
                     reasoning: row.reasoning,
                     efforts: Vec::new(),
                 })
@@ -4832,39 +4847,47 @@ impl CodewhaleClient {
     /// The refresh is non-fatal: on failure, persisted prior rows and static
     /// seeds remain available with a typed failed receipt.
     pub fn spawn_active_provider_catalog_refresh(config: &Config) {
-        // Unit tests use explicit fixture refreshes; never probe a developer's provider.
+        // Unit tests probe a loopback fixture only under an explicit opt-in;
+        // never a developer's provider.
         #[cfg(any(
             test,
             feature = "test-support",
             all(feature = "test-thread-scoped-state", debug_assertions)
         ))]
-        let _ = config;
-        #[cfg(not(any(
+        if !Self::startup_probe_allowed_for_route(&config.active_route_base_url()) {
+            return;
+        }
+        let Ok(identity) = config.active_provider_identity() else {
+            return;
+        };
+        let provider = identity.provider;
+        // Custom hosts include Baseten (its `/models` dialect is detected
+        // at fetch time) and every other custom host. A private route is
+        // the only place its roster exists, and a failed probe stays
+        // non-fatal.
+        if !crate::provider_catalog_live::provider_owns_live_catalog(
+            provider,
+            &config.active_route_base_url(),
+        ) {
+            return;
+        }
+
+        #[cfg(any(
             test,
             feature = "test-support",
             all(feature = "test-thread-scoped-state", debug_assertions)
-        )))]
-        {
-            let Ok(identity) = config.active_provider_identity() else {
-                return;
-            };
-            let provider = identity.provider;
-            // Custom hosts include Baseten (its `/models` dialect is detected
-            // at fetch time) and every other custom host. A private route is
-            // the only place its roster exists, and a failed probe stays
-            // non-fatal.
-            if !crate::provider_catalog_live::provider_owns_live_catalog(
-                provider,
-                &config.active_route_base_url(),
-            ) {
-                return;
-            }
-
-            let config = config.clone();
-            tokio::spawn(async move {
-                let _ = crate::provider_lake::update_provider_catalog(&config, &identity).await;
-            });
-        }
+        ))]
+        let env_ticket = crate::test_support::env_scope_ticket();
+        let config = config.clone();
+        tokio::spawn(async move {
+            #[cfg(any(
+                test,
+                feature = "test-support",
+                all(feature = "test-thread-scoped-state", debug_assertions)
+            ))]
+            let _membership = crate::test_support::join_env_scope(env_ticket);
+            let _ = crate::provider_lake::update_provider_catalog(&config, &identity).await;
+        });
     }
 
     /// Best-effort refresh of every configured route that owns its own
@@ -4883,37 +4906,70 @@ impl CodewhaleClient {
     /// rather than reimplemented. Failures stay non-fatal: a route that cannot
     /// answer keeps its persisted and configured rows.
     pub fn spawn_configured_provider_catalog_refresh(config: &Config) {
-        #[cfg(any(
-            test,
-            feature = "test-support",
-            all(feature = "test-thread-scoped-state", debug_assertions)
-        ))]
-        let _ = config;
-        #[cfg(not(any(
-            test,
-            feature = "test-support",
-            all(feature = "test-thread-scoped-state", debug_assertions)
-        )))]
-        {
-            let active = config.active_provider_identity().ok();
-            for identity in crate::provider_lake::configured_providers(config) {
-                if active.as_ref() == Some(&identity) {
-                    continue;
-                }
-                let base_url = config.base_url_for_route(&identity);
-                if !crate::provider_catalog_live::provider_owns_live_catalog(
-                    identity.provider,
-                    &base_url,
-                ) {
-                    continue;
-                }
-                let route_config = config.clone();
-                tokio::spawn(async move {
-                    let _ = crate::provider_lake::update_provider_catalog(&route_config, &identity)
-                        .await;
-                });
+        let active = config.active_provider_identity().ok();
+        for identity in crate::provider_lake::configured_providers(config) {
+            if active.as_ref() == Some(&identity) {
+                continue;
             }
+            let base_url = config.base_url_for_route(&identity);
+            if !crate::provider_catalog_live::provider_owns_live_catalog(
+                identity.provider,
+                &base_url,
+            ) {
+                continue;
+            }
+            #[cfg(any(
+                test,
+                feature = "test-support",
+                all(feature = "test-thread-scoped-state", debug_assertions)
+            ))]
+            if !Self::startup_probe_allowed_for_route(&base_url) {
+                continue;
+            }
+            #[cfg(any(
+                test,
+                feature = "test-support",
+                all(feature = "test-thread-scoped-state", debug_assertions)
+            ))]
+            let env_ticket = crate::test_support::env_scope_ticket();
+            let route_config = config.clone();
+            tokio::spawn(async move {
+                #[cfg(any(
+                    test,
+                    feature = "test-support",
+                    all(feature = "test-thread-scoped-state", debug_assertions)
+                ))]
+                let _membership = crate::test_support::join_env_scope(env_ticket);
+                let _ =
+                    crate::provider_lake::update_provider_catalog(&route_config, &identity).await;
+            });
         }
+    }
+
+    #[cfg(any(
+        test,
+        feature = "test-support",
+        all(feature = "test-thread-scoped-state", debug_assertions)
+    ))]
+    fn startup_probe_allowed_for_route(base_url: &str) -> bool {
+        std::env::var_os("CODEWHALE_TEST_LOOPBACK_CATALOG_PROBE").is_some()
+            && Self::loopback_route_base_url(base_url)
+    }
+
+    #[cfg(any(
+        test,
+        feature = "test-support",
+        all(feature = "test-thread-scoped-state", debug_assertions)
+    ))]
+    fn loopback_route_base_url(base_url: &str) -> bool {
+        reqwest::Url::parse(base_url).ok().is_some_and(|url| {
+            url.host_str().is_some_and(|host| {
+                host.eq_ignore_ascii_case("localhost")
+                    || host
+                        .parse::<std::net::IpAddr>()
+                        .is_ok_and(|address| address.is_loopback())
+            })
+        })
     }
 
     pub async fn synthesize_speech(
@@ -5125,6 +5181,9 @@ impl CodewhaleClient {
     ) -> String {
         // Rotated opaque bearer values are not part of this client's frozen
         // redaction list. Do not disclose a dynamic OAuth endpoint's body.
+        if self.device_models.is_some() {
+            return "Codewhale account model request failed".into();
+        }
         if self.plugin_provider.is_some() {
             return "plugin provider request failed".into();
         }
@@ -5799,6 +5858,7 @@ impl CodewhaleClient {
         let _inference = self.acquire_remote_control_inference_permit().await;
         let _permit = self.acquire_provider_request_permit().await;
         let cacheable = allow_response_cache
+            && self.device_models.is_none()
             && codewhale_runtime::llm_response_cache::request_is_cacheable(&request);
         let mut prepared = self.prepare_outbound_request(request.clone(), false)?;
         let mut warning = prepared.tool_projection_warning();
@@ -6660,7 +6720,24 @@ struct OpenRouterPricing {
     #[serde(default)]
     input_cache_write: Option<String>,
     #[serde(default)]
+    overrides: Option<Value>,
+    #[serde(default)]
     tiers: Option<Value>,
+}
+
+impl OpenRouterPricing {
+    fn is_time_dependent(&self) -> bool {
+        self.overrides
+            .as_ref()
+            .and_then(Value::as_array)
+            .is_some_and(|rules| {
+                rules.iter().any(|rule| {
+                    ["utc_days", "utc_start", "utc_end"]
+                        .iter()
+                        .any(|key| rule.get(*key).is_some())
+                })
+            })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -6873,6 +6950,17 @@ fn parse_chatgpt_row_context_window(fields: &serde_json::Map<String, Value>) -> 
         .and_then(parse_chatgpt_context_window_value)
 }
 
+fn parse_chatgpt_image_input(fields: &serde_json::Map<String, Value>) -> Option<bool> {
+    let Some(modalities) = fields.get("input_modalities") else {
+        return Some(true);
+    };
+    let items = modalities.as_array()?;
+    if items.is_empty() || !items.iter().all(Value::is_string) {
+        return None;
+    }
+    Some(items.iter().any(|item| item.as_str() == Some("image")))
+}
+
 fn parse_chatgpt_row_reasoning(
     fields: &serde_json::Map<String, Value>,
 ) -> (Option<bool>, Vec<String>) {
@@ -6989,6 +7077,7 @@ pub fn parse_models_response_for_provider(
                 created: None,
                 context_window,
                 effective_context_window_percent,
+                image_input: parse_chatgpt_image_input(&row.fields),
                 reasoning,
                 efforts,
             });
@@ -7011,6 +7100,7 @@ pub fn parse_models_response(payload: &str) -> Result<Vec<AvailableModel>> {
             display_name: None,
             context_window: None,
             effective_context_window_percent: None,
+            image_input: None,
             reasoning: None,
             efforts: Vec::new(),
         })
@@ -7398,7 +7488,17 @@ fn catalog_delta_from_models_body(
         let offerings: Vec<_> = or_models
             .iter()
             .filter_map(|item| {
-                openrouter_to_catalog_offering(item, &provider, &fingerprint, fetched_at).ok()
+                let mut row =
+                    openrouter_to_catalog_offering(item, &provider, &fingerprint, fetched_at)
+                        .ok()?;
+                if item
+                    .pricing
+                    .as_ref()
+                    .is_some_and(OpenRouterPricing::is_time_dependent)
+                {
+                    row.cost = Some(Default::default());
+                }
+                Some(row)
             })
             .collect();
         let skipped = or_models.len() - offerings.len();
@@ -8489,6 +8589,9 @@ impl CodewhaleClient {
                 self.wire_format
             );
         }
+        if self.api_provider == ProviderKind::Deepseek && !(1..=4096).contains(&max_tokens) {
+            bail!("DeepSeek FIM accepts 1 to 4096 output tokens");
+        }
         let url = api_url_with_suffix(&self.base_url, "beta/completions", None);
         let model = self.wire_model_for_route(model);
         let max_tokens = self.bounded_output_tokens(
@@ -8534,6 +8637,7 @@ mod chat;
 mod claude_org;
 mod deepseek_effort;
 mod deepseek_tools;
+mod device_models;
 pub mod gemini;
 pub(crate) mod minimax_speech;
 pub(crate) mod opencode_catalog;
@@ -8605,6 +8709,7 @@ pub use prepared::{
     CallerStreamMode, EndpointIdentity, PreparedOutboundRequest, RouteShape, WireBodyView,
     WireDialect,
 };
+pub(crate) use provider_native_search::SearchRefused;
 pub use provider_native_search::{ProviderNativeSearchClient, ProviderNativeSearchRequest};
 
 /// Whether a route speaks ordinary `/chat/completions` (not Messages or Responses).

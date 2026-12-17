@@ -20,7 +20,7 @@
 
 use super::policy::{
     DEFAULT_DENY_GLOBS, ResolvedSandboxOverlay, SandboxOverlay, SandboxPolicy,
-    env_placeholder_sbpl_regex, glob_to_sbpl_regex,
+    env_placeholder_sbpl_regex, env_sbpl_prefix, glob_to_sbpl_regex,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -221,6 +221,14 @@ pub fn create_seatbelt_args_with_overlay(
     args
 }
 
+fn append_env_denial(profile: &mut String, root: &Path) {
+    let prefix = env_sbpl_prefix(root).replace('"', "\\\"");
+    let placeholder = env_placeholder_sbpl_regex(root).replace('"', "\\\"");
+    profile.push_str(&format!(
+        "(deny file-read* file-write* (require-all (regex #\"{prefix}(\\.[^/]*)?$\") (require-not (regex #\"{placeholder}\"))))\n"
+    ));
+}
+
 pub(crate) fn create_restricted_seatbelt_args(
     command: Vec<String>,
     sandbox_cwd: &Path,
@@ -256,6 +264,7 @@ pub(crate) fn create_restricted_seatbelt_args(
             escape(&data)
         ));
     }
+    append_env_denial(&mut profile, Path::new("/"));
     for path in denied_read_subpaths {
         profile.push_str(&format!(
             "\n(deny file-read* (subpath \"{}\"))",
@@ -398,25 +407,14 @@ fn generate_policy_with_scratch_and_overlay(
 
     if !default_globs.is_empty() {
         full_policy.push_str("\n\n; Kernel-enforced default deny globs\n");
-        let allow_placeholder_write = !matches!(policy, SandboxPolicy::ReadOnly { .. });
         for pattern in default_globs {
-            if let Some(regex) = glob_to_sbpl_regex(pattern, cwd) {
+            if pattern.trim() == ".env.*" {
+                append_env_denial(&mut full_policy, cwd);
+            } else if let Some(regex) = glob_to_sbpl_regex(pattern, cwd) {
                 let escaped = regex.replace('"', "\\\"");
                 full_policy.push_str(&format!(
                     "(deny file-read* file-write* (regex #\"{escaped}\"))\n"
                 ));
-                if pattern.trim() == ".env.*" {
-                    let placeholder_regex = env_placeholder_sbpl_regex(cwd).replace('"', "\\\"");
-                    if allow_placeholder_write {
-                        full_policy.push_str(&format!(
-                            "(allow file-read* file-write* (regex #\"{placeholder_regex}\"))\n"
-                        ));
-                    } else {
-                        full_policy.push_str(&format!(
-                            "(allow file-read* (regex #\"{placeholder_regex}\"))\n"
-                        ));
-                    }
-                }
             }
         }
     }
@@ -1280,6 +1278,13 @@ mod existing_tests {
         std::fs::write(root.join(".env.local"), "LOCAL_SECRET=1").expect("write .env.local");
         std::fs::write(root.join(".env.example"), "EXAMPLE=1").expect("write .env.example");
 
+        std::fs::create_dir_all(root.join(".codewhale")).expect("mkdir .codewhale");
+        let nested = root.join("apps/backend");
+        std::fs::create_dir_all(&nested).expect("mkdir backend");
+        for name in [".env", ".env.local", ".env.sample", ".envrc"] {
+            std::fs::write(nested.join(name), "fixture").expect("write fixture");
+        }
+
         let run = |policy: &SandboxPolicy, denied: &[PathBuf], script: &str| {
             let args = create_seatbelt_args(
                 vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()],
@@ -1294,6 +1299,59 @@ mod existing_tests {
                 .output()
                 .expect("run sandbox-exec")
         };
+
+        for (name, allowed) in [
+            (".env", false),
+            (".env.local", false),
+            (".env.sample", true),
+            (".envrc", true),
+        ] {
+            let script = format!("cat apps/backend/{name}");
+            assert_eq!(
+                run(&SandboxPolicy::read_only(), &[], &script)
+                    .status
+                    .success(),
+                allowed,
+                "{name}"
+            );
+        }
+        assert!(
+            !run(
+                &SandboxPolicy::default(),
+                &[nested.join(".env.sample")],
+                "cat apps/backend/.env.sample",
+            )
+            .status
+            .success()
+        );
+        assert!(
+            !run(
+                &SandboxPolicy::default(),
+                &[],
+                "echo x > apps/backend/.env.production",
+            )
+            .status
+            .success()
+        );
+
+        assert!(
+            run(
+                &SandboxPolicy::default(),
+                &[],
+                "echo x >> apps/backend/.env.sample"
+            )
+            .status
+            .success()
+        );
+        assert!(
+            !run(
+                &SandboxPolicy::from_profile(crate::policy::SandboxProfile::Strict),
+                &[],
+                "echo x > .codewhale/.env.example"
+            )
+            .status
+            .success()
+        );
 
         assert!(
             run(&SandboxPolicy::read_only(), &[], "cat .env.example")
@@ -1339,5 +1397,20 @@ mod existing_tests {
             .success(),
             "explicit denied_read_subpaths must override placeholder exemption"
         );
+    }
+
+    #[test]
+    fn restricted_seatbelt_denies_dotenv_without_granting_placeholder_access() {
+        let fixture = tempfile::tempdir().expect("tempdir");
+        let args = create_restricted_seatbelt_args(
+            vec!["/usr/bin/true".to_owned()],
+            fixture.path(),
+            &[],
+            &[],
+        );
+        let profile = &args[1];
+        assert!(profile.contains(r"^/(.*/)?\.[eE][nN][vV]"));
+        assert!(profile.contains("(require-not (regex"));
+        assert!(!profile.contains("(allow file-read* (regex"));
     }
 }

@@ -106,7 +106,7 @@ pub fn is_available() -> bool {
 // --- WAV encoding ----------------------------------------------------------
 
 /// Encode raw 16kHz mono S16_LE PCM samples as a WAV buffer.
-fn encode_wav(samples: &[i16]) -> Vec<u8> {
+pub fn encode_wav(samples: &[i16]) -> Vec<u8> {
     encode_wav_with_rate(samples, 16000)
 }
 
@@ -263,12 +263,24 @@ fn chat_completions_url(base_url: &str) -> String {
     format!("{}/chat/completions", base_url.trim_end_matches('/'))
 }
 
+fn deepseek_endpoint(url: &str) -> bool {
+    reqwest::Url::parse(url).ok().is_some_and(|url| {
+        url.host_str().is_some_and(|host| {
+            host.trim_end_matches('.')
+                .eq_ignore_ascii_case("api.deepseek.com")
+        })
+    })
+}
+
 async fn post_chat_completions(
     api_key: &str,
     base_url: &str,
     mut body: serde_json::Value,
     openrouter_vendor: Option<&str>,
 ) -> Result<serde_json::Value, String> {
+    if deepseek_endpoint(base_url) {
+        return Err("DeepSeek accepts audio only through whole-file ASR".into());
+    }
     crate::client::apply_openrouter_vendor(&mut body, openrouter_vendor);
     let _inference = crate::client::acquire_remote_control_inference_participant().await;
     let client = codewhale_release::tls::reqwest_client();
@@ -483,26 +495,44 @@ pub async fn transcribe_groq(audio_samples: &[i16]) -> Result<String, String> {
     transcribe_with_model(&api_key, base_url, audio_samples, GROQ_ASR_MODEL, None).await
 }
 
+fn uses_deepseek(config: &Config) -> bool {
+    config.active_provider_identity().is_ok_and(|identity| {
+        matches!(
+            identity.provider,
+            codewhale_config::ProviderKind::Deepseek
+                | codewhale_config::ProviderKind::DeepseekAnthropic
+        )
+    })
+}
+
+fn allows_chat_audio(config: &Config) -> bool {
+    config.active_provider_identity().is_ok()
+        && !uses_deepseek(config)
+        && !deepseek_endpoint(&config.active_route_base_url())
+}
+
 pub fn resolve_asr_choice(config: &Config) -> (String, String) {
     let read = || {
         let explicit = std::env::var("CODEWHALE_ASR_MODEL")
             .ok()
-            .and_then(|value| explicit_asr_choice(&value));
-        let (kind, model) = explicit.unwrap_or_else(|| match detect_free_asr() {
-            "local-whisper" => ("local-whisper", "tiny"),
-            "groq" => ("groq", GROQ_ASR_MODEL),
-            _ if config.active_provider_identity().is_ok_and(|identity| {
-                matches!(
-                    identity.provider,
-                    codewhale_config::ProviderKind::Deepseek
-                        | codewhale_config::ProviderKind::DeepseekAnthropic
-                )
-            }) =>
-            {
-                ("deepseek", crate::deepseek_media::DEEPSEEK_ASR_MODEL)
-            }
-            _ => ("provider", ASR_MODEL),
-        });
+            .filter(|value| !value.trim().is_empty());
+        let selected = match explicit {
+            Some(value) => explicit_asr_choice(&value),
+            None => Some(match detect_free_asr() {
+                "local-whisper" => ("local-whisper", "tiny"),
+                "groq" => ("groq", GROQ_ASR_MODEL),
+                _ if uses_deepseek(config) => {
+                    ("deepseek", crate::deepseek_media::DEEPSEEK_ASR_MODEL)
+                }
+                _ => ("provider", ASR_MODEL),
+            }),
+        };
+        let (kind, model) = match selected {
+            Some(("provider", _)) if !allows_chat_audio(config) => ("unsupported", ""),
+            Some(("deepseek", _)) if !uses_deepseek(config) => ("unsupported", ""),
+            Some(choice) => choice,
+            None => ("unsupported", ""),
+        };
         (kind.to_string(), model.to_string())
     };
     #[cfg(any(test, feature = "test-support"))]
@@ -516,20 +546,17 @@ pub fn resolve_asr_choice(config: &Config) -> (String, String) {
 }
 
 fn explicit_asr_choice(value: &str) -> Option<(&'static str, &'static str)> {
-    let m = value.trim().to_ascii_lowercase();
-    if m.contains("local") || m.contains("whisper.cpp") || m.contains("whisper-cpp") {
-        return Some(("local-whisper", "tiny"));
+    match value.trim().to_ascii_lowercase().as_str() {
+        "local" | "local-whisper" | "whisper.cpp" | "whisper-cpp" | "faster-whisper" => {
+            Some(("local-whisper", "tiny"))
+        }
+        "groq" | "whisper" | GROQ_ASR_MODEL => Some(("groq", GROQ_ASR_MODEL)),
+        "deepseek" | crate::deepseek_media::DEEPSEEK_ASR_MODEL => {
+            Some(("deepseek", crate::deepseek_media::DEEPSEEK_ASR_MODEL))
+        }
+        "mimo" | "xiaomi" | "xiaomi-mimo" | ASR_MODEL => Some(("provider", ASR_MODEL)),
+        _ => None,
     }
-    if m.contains("groq") || m.contains("whisper") {
-        return Some(("groq", GROQ_ASR_MODEL));
-    }
-    if m.contains("deepseek") {
-        return Some(("deepseek", crate::deepseek_media::DEEPSEEK_ASR_MODEL));
-    }
-    if m.contains("mimo") || m.contains("xiaomi") {
-        return Some(("provider", ASR_MODEL));
-    }
-    None
 }
 
 // --- Headless capture (HTTP/native-client path) ----------------------------
@@ -623,13 +650,16 @@ pub async fn dictate_once(
     if !is_available() {
         return Err(DictateError::NoRecorder);
     }
+    let (asr_kind, asr_model) = resolve_asr_choice(config);
+    if asr_kind == "unsupported" {
+        return Err(unsupported_asr());
+    }
     let (samples, _duration) = tokio::task::spawn_blocking(record_audio)
         .await
         .ok()
         .flatten()
         .ok_or(DictateError::NoSpeech)?;
 
-    let (asr_kind, asr_model) = resolve_asr_choice(config);
     let assisted = asr_kind == "provider" && matches!(&mode, DictateMode::Control(_));
     let composer = match &mode {
         DictateMode::Control(composer) => Some(composer.as_str()),
@@ -654,6 +684,28 @@ pub async fn dictate_once(
     })
 }
 
+fn unsupported_asr() -> DictateError {
+    DictateError::InvalidInput("unsupported ASR model or incompatible active provider".into())
+}
+
+async fn transcribe_complete_deepseek_file(
+    config: &Config,
+    bytes: &[u8],
+    mime: &str,
+) -> Result<String, DictateError> {
+    if !uses_deepseek(config) {
+        return Err(unsupported_asr());
+    }
+    let file =
+        crate::deepseek_media::AsrFile::parse(bytes, mime).map_err(DictateError::InvalidInput)?;
+    let (base_url, api_key) = crate::deepseek_media::resolve_deepseek_config_auth(config)
+        .ok_or(DictateError::NoProviderAuth)?;
+    crate::deepseek_media::transcribe_deepseek_file(&base_url, &api_key, file)
+        .await
+        .map(|response| response.text)
+        .map_err(DictateError::Transcription)
+}
+
 /// One selected ASR route for both native/HTTP and TUI capture. A failure
 /// stays on that route: it must not upload the recording to another provider.
 pub async fn transcribe_selected(
@@ -666,21 +718,10 @@ pub async fn transcribe_selected(
         "local-whisper" => transcribe_local_whisper(samples).await,
         "groq" => transcribe_groq(samples).await,
         "deepseek" => {
-            let (base_url, api_key) = crate::deepseek_media::resolve_deepseek_config_auth(config)
-                .ok_or(DictateError::NoProviderAuth)?;
-            let wav = encode_wav(samples);
-            crate::deepseek_media::transcribe_deepseek_bytes(
-                &base_url,
-                &api_key,
-                &wav,
-                "voice.wav",
-                "audio/wav",
-                None,
-            )
-            .await
-            .map(|response| response.text)
+            return transcribe_complete_deepseek_file(config, &encode_wav(samples), "audio/wav")
+                .await;
         }
-        _ => {
+        "provider" if allows_chat_audio(config) => {
             let key = config
                 .active_route_api_key()
                 .map_err(|_| DictateError::NoProviderAuth)?;
@@ -695,6 +736,7 @@ pub async fn transcribe_selected(
                 None => transcribe(&key, &base, samples, vendor.as_deref()).await,
             }
         }
+        _ => return Err(unsupported_asr()),
     };
     text.map_err(DictateError::Transcription)
 }
@@ -858,10 +900,29 @@ pub fn upload_available(config: &Config) -> bool {
             }
         }
         "deepseek" => crate::deepseek_media::resolve_deepseek_config_auth(config).is_some(),
-        _ => config
+        "provider" => config
             .active_route_api_key_read_only()
             .is_ok_and(|value| !value.trim().is_empty()),
+        _ => false,
     }
+}
+
+pub fn deepseek_tts_stream_available(config: &Config) -> bool {
+    crate::deepseek_media::resolve_deepseek_config_auth(config)
+        .is_some_and(|(root, _)| pcm_route(&root))
+}
+
+fn pcm_route(root: &str) -> bool {
+    if root.eq_ignore_ascii_case("https://api.deepseek.com") {
+        return true;
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    if reqwest::Url::parse(root)
+        .is_ok_and(|url| url.scheme() == "http" && url.host_str() == Some("127.0.0.1"))
+    {
+        return true;
+    }
+    false
 }
 
 pub fn tts_available(config: &Config) -> bool {
@@ -884,7 +945,7 @@ pub async fn transcribe_uploaded_audio(
     audio_bytes: &[u8],
     mime_type: &str,
     mode: DictateMode,
-    language: Option<&str>,
+    _language: Option<&str>,
 ) -> Result<DictationOutcome, DictateError> {
     if audio_bytes.is_empty() {
         return Err(DictateError::InvalidInput(
@@ -901,24 +962,9 @@ pub async fn transcribe_uploaded_audio(
     let (asr_kind, asr_model) = resolve_asr_choice(config);
     let assisted = asr_kind == "provider" && matches!(&mode, DictateMode::Control(_));
     let text = if asr_kind == "deepseek" {
-        let (base_url, api_key) = crate::deepseek_media::resolve_deepseek_config_auth(config)
-            .ok_or(DictateError::NoProviderAuth)?;
-        let file_name = if canonical_mime == "audio/ogg" {
-            "voice.ogg"
-        } else {
-            "voice.wav"
-        };
-        crate::deepseek_media::transcribe_deepseek_bytes(
-            &base_url,
-            &api_key,
-            audio_bytes,
-            file_name,
-            canonical_mime,
-            language,
-        )
-        .await
-        .map(|response| response.text)
-        .map_err(DictateError::Transcription)?
+        transcribe_complete_deepseek_file(config, audio_bytes, canonical_mime).await?
+    } else if asr_kind == "unsupported" {
+        return Err(unsupported_asr());
     } else {
         if canonical_mime != "audio/wav" {
             return Err(DictateError::InvalidInput(format!(
@@ -951,6 +997,34 @@ pub async fn transcribe_uploaded_audio(
         asr_kind,
         asr_model,
     })
+}
+
+pub type DeepseekPcmStream =
+    std::pin::Pin<Box<dyn futures_util::Stream<Item = std::io::Result<Vec<u8>>> + Send + 'static>>;
+
+pub async fn stream_deepseek_tts_pcm(
+    config: &Config,
+    text: &str,
+    voice: Option<&str>,
+    filter_markdown: bool,
+) -> Result<DeepseekPcmStream, VoiceTtsError> {
+    let (_, voice_id, _, _) =
+        crate::deepseek_media::validate_deepseek_tts_inputs(None, text, None, voice, "pcm")
+            .map_err(VoiceTtsError::InvalidInput)?;
+    let (base_url, api_key) = crate::deepseek_media::resolve_deepseek_config_auth(config)
+        .ok_or_else(|| {
+            VoiceTtsError::NoProviderAuth(
+                "PCM streaming requires an active DeepSeek provider and API key".into(),
+            )
+        })?;
+    if !pcm_route(&base_url) {
+        return Err(VoiceTtsError::InvalidInput(
+            "PCM streaming requires an official DeepSeek route".into(),
+        ));
+    }
+    crate::deepseek_media::stream_pcm(&base_url, &api_key, text, voice_id, filter_markdown)
+        .await
+        .map_err(VoiceTtsError::SynthesisFailed)
 }
 
 pub async fn synthesize_voice_tts(
@@ -1054,7 +1128,7 @@ pub async fn synthesize_voice_tts_with_options(
     }
 
     Err(VoiceTtsError::NoProviderAuth(
-        "voice TTS requires a configured DeepSeek or Xiaomi MiMo API key".to_string(),
+        "voice TTS requires an active DeepSeek or Xiaomi MiMo provider and API key".to_string(),
     ))
 }
 
@@ -1217,6 +1291,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn deepseek_pcm_route_requires_the_official_host() {
+        assert!(pcm_route("https://api.deepseek.com"));
+        for root in [
+            "https://api.deepseek.com.example.org",
+            "https://example.org",
+            "http://api.deepseek.com",
+        ] {
+            assert!(!pcm_route(root));
+        }
+    }
+
+    #[tokio::test]
+    async fn deepseek_mismatched_voice_routes_never_upload_or_fall_back() {
+        use crate::test_support::{EnvVarGuard, lock_test_env};
+        let server = wiremock::MockServer::start().await;
+        let _lock = lock_test_env();
+        let _base = EnvVarGuard::remove("CODEWHALE_BASE_URL");
+        let _ds_base = EnvVarGuard::remove("DEEPSEEK_BASE_URL");
+        let _ds_key = EnvVarGuard::remove("DEEPSEEK_API_KEY");
+        let _cli_key = EnvVarGuard::remove(codewhale_config::CLI_API_KEY_ENV);
+        let config: Config = toml::from_str(&format!(
+            "provider = \"deepseek\"\n[providers.deepseek]\napi_key = \"synthetic\"\nbase_url = \"{}/v1\"\n[providers.openai]\napi_key = \"other\"\nbase_url = \"{}/v1\"\n",
+            server.uri(), server.uri()
+        )).unwrap();
+        for override_name in ["mimo", "unknown-deepseek", "unknown-whisper"] {
+            let _asr = EnvVarGuard::set("CODEWHALE_ASR_MODEL", override_name);
+            assert_eq!(resolve_asr_choice(&config).0, "unsupported");
+            assert!(!upload_available(&config));
+        }
+        for kind in ["provider", "unrecognized"] {
+            let error = transcribe_selected(&config, kind, &[0; 16], Some("private"))
+                .await
+                .unwrap_err();
+            assert_eq!(error.reason(), "invalid_input");
+        }
+        assert!(deepseek_endpoint("https://API.DEEPSEEK.COM./v1"));
+        let _asr = EnvVarGuard::set("CODEWHALE_ASR_MODEL", "deepseek");
+        let error =
+            transcribe_uploaded_audio(&config, b"RIFFfake", "audio/wav", DictateMode::Insert, None)
+                .await
+                .unwrap_err();
+        assert_eq!(error.reason(), "invalid_input");
+        let mut other = config.clone();
+        other.provider = Some("openai".into());
+        assert!(!upload_available(&other));
+        assert!(!deepseek_tts_stream_available(&other));
+        assert!(!tts_available(&other));
+        assert!(tts_voices(&other).is_empty());
+        assert!(
+            synthesize_voice_tts(&other, "private", None, None)
+                .await
+                .is_err()
+        );
+        assert!(
+            stream_deepseek_tts_pcm(&other, "private", None, true)
+                .await
+                .is_err()
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn deepseek_uploaded_audio_and_tts_work_with_deepseek_config() {
         use crate::test_support::{EnvVarGuard, lock_test_env};
         use wiremock::matchers::{method, path};
@@ -1262,6 +1398,8 @@ mod tests {
         );
         assert!(upload_available(&config));
         assert!(tts_available(&config));
+        assert!(deepseek_tts_stream_available(&config));
+        assert_eq!(tts_voices(&config), &["stella", "tide"]);
 
         let wav = encode_wav(&[0; 320]);
         let outcome =
@@ -1280,5 +1418,21 @@ mod tests {
         assert_eq!(tts.audio_bytes, b"RIFF_TTS");
         assert_eq!(tts.provider, "deepseek");
         assert_eq!(tts.voice, "tide");
+        let control = transcribe_uploaded_audio(
+            &config,
+            &wav,
+            "audio/wav",
+            DictateMode::Control("private draft".into()),
+            Some("en"),
+        )
+        .await
+        .unwrap();
+        assert!(!control.assisted);
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[2].url.path(), "/v1/tools/asr");
+        let body = String::from_utf8_lossy(&requests[2].body);
+        assert!(!body.contains("private draft"));
+        assert!(!body.contains("language"));
     }
 }

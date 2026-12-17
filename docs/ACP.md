@@ -49,9 +49,10 @@ If the editor cannot find `codewhale`, give the full path that
 - Approve or deny a tool call when Codewhale asks.
 
 The agent can read and search files, use Git, apply patches and, when the
-editor provides a terminal and your configuration allows shell commands, run
-foreground shell commands. It can also use reviewed plugin tools
-and the MCP servers you configured in Codewhale.
+editor provides a terminal and you set `allow_shell = true` in your user
+configuration, run foreground shell commands. Full Access alone does not
+enable the shell. The agent can also use reviewed plugin tools and the MCP
+servers you configured in Codewhale.
 
 ## Permissions
 
@@ -67,9 +68,14 @@ command. The editor can see it but cannot widen it.
 
 Each approval is for that one call. The editor cannot grant a remembered
 permission. Plan stays read-only even under Full Access. Your typed permission
-rules, hooks and repository rules apply as they do in the terminal; see
+rules and repository rules apply as they do in the terminal. See
 [Modes and permissions](MODES.md) and
 [Authorization order](AUTHORIZATION_ORDER.md).
+
+ACP runs the workspace’s enabled foreground [`tool_call_before` hooks](HOOKS.md)
+before executing a tool. A denial stops the call even in Full Access. Project
+hooks still require trust and approval. Background hooks, shell environment
+hooks and completion scripts stay off for ACP turns.
 
 At startup Codewhale writes one line to standard error naming the permission
 and sandbox it will run with. Look for it in the editor's agent log when a

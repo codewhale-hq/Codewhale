@@ -3462,7 +3462,7 @@ async fn dsh_terminal_ends_plugin_shells_when_disabled_or_revoked_while_keeping_
     f.manager = ExtensionHostManager::with_builtin_modules(ExtensionHostOptions::default(), &[]);
     {
         let mut registry = f.manager.shared.registry.lock().unwrap();
-        for id in ["a", "b"] {
+        for id in ["revoke-a", "revoke-b"] {
             let owner = registry
                 .begin_owner(
                     HostCohort::reviewed(),
@@ -3473,7 +3473,7 @@ async fn dsh_terminal_ends_plugin_shells_when_disabled_or_revoked_while_keeping_
                 )
                 .unwrap();
             registry.mark_active(&owner);
-            if id == "a" {
+            if id == "revoke-a" {
                 f.owner = owner;
             } else {
                 f.other = owner;
@@ -3486,7 +3486,14 @@ async fn dsh_terminal_ends_plugin_shells_when_disabled_or_revoked_while_keeping_
         .with_terminal_tools()
         .build(ToolContext::new(&workspace))
         .all();
-    f.gate = f.gate.clone().for_extension(f.caller(), specs);
+    f.gate = f.gate.clone().for_extension(
+        ExtensionCaller {
+            origin: "extension:revoke-a".into(),
+            tool: "revoke_a_tool".into(),
+            scope: "ext:revoke-a@hash".into(),
+        },
+        specs,
+    );
     f.context.elevated_sandbox_policy = Some(SandboxPolicy::DangerFullAccess);
     f.context.state_namespace = "thread-revoke".into();
     f.in_session("terminal-session-revoke");
@@ -3501,7 +3508,7 @@ async fn dsh_terminal_ends_plugin_shells_when_disabled_or_revoked_while_keeping_
     .unwrap();
     let colliding = terminal_session::get_or_create(
         "thread-revoke",
-        "dsh:a:b:x",
+        "dsh:revoke-a:b:x",
         &workspace,
         SandboxPolicy::DangerFullAccess,
         &f.context.shell_manager,
@@ -3553,11 +3560,11 @@ async fn dsh_terminal_ends_plugin_shells_when_disabled_or_revoked_while_keeping_
             json!({"command": "printf 'cmd-started\\n'; sleep 30", "session": "work", "timeout_secs": 2}),
         ),
         async {
-            until("dsh:a:work command running", || {
+            until("dsh:revoke-a:work command running", || {
                 terminal_session::owned_sessions(&workspace, "thread-revoke")
                     .is_ok_and(|entries| {
                         entries.iter().any(|info| {
-                            info.name == "dsh:a:work"
+                            info.name == "dsh:revoke-a:work"
                                 && terminal_session::lookup(
                                     &workspace,
                                     Some("thread-revoke"),
@@ -3606,13 +3613,13 @@ async fn dsh_terminal_ends_plugin_shells_when_disabled_or_revoked_while_keeping_
         "thread's own term-1 must remain: {remaining:?}"
     );
     assert!(
-        remaining.contains(&"dsh:a:b:x".to_string()),
+        remaining.contains(&"dsh:revoke-a:b:x".to_string()),
         "non-plugin-matching name must remain: {remaining:?}"
     );
     assert!(
         !remaining
             .iter()
-            .any(|name| name == "dsh:a:idle" || name == "dsh:a:work"),
+            .any(|name| name == "dsh:revoke-a:idle" || name == "dsh:revoke-a:work"),
         "plugin shells must be gone: {remaining:?}"
     );
     assert!(

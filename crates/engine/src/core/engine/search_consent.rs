@@ -29,6 +29,16 @@ pub(super) enum SearchConsentStep {
     Steered,
 }
 
+impl super::EngineConfig {
+    pub(super) fn pin_search_provider(&mut self, provider: SearchProvider) {
+        if self.search_provider != provider {
+            self.search_api_key = None;
+            self.search_provider = provider;
+        }
+        self.search_native.get_or_insert(false);
+    }
+}
+
 impl Engine {
     fn persisted_search_choice(&self) -> Option<PersistedSearchChoice> {
         let path = self.api_config.loaded_config_path.as_deref()?;
@@ -261,8 +271,7 @@ impl Engine {
         if value == SearchThirdParty::On
             && let Some(provider) = pinned
         {
-            self.config.search_provider = provider;
-            self.config.search_native.get_or_insert(false);
+            self.config.pin_search_provider(provider);
             self.third_party_search.choose(Some(ChosenSearch {
                 provider,
                 native_off: self.config.search_native == Some(false),
@@ -276,7 +285,7 @@ impl Engine {
     }
 
     pub(super) fn apply_search_choice(&self, mut context: ToolContext) -> ToolContext {
-        context.search_provider = self.config.search_provider;
+        consent::select_search_provider(&mut context, self.config.search_provider);
         if self.config.search_native == Some(false) {
             context.provider_native_search = None;
         }

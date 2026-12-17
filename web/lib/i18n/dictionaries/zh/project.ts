@@ -54,7 +54,6 @@ export const project = {
   giveFeedback: "提交反馈",
   seeWhereToHelp: "看看哪里需要帮助",
   mergedInTheLastFewDays: "最近几天合并的改动",
-  eachOfThesePullRequestsMergedUnder: "这里的每项改动合入时都保留了作者的 GitHub 署名。",
   pickUpSomethingOpenNow: "现在就可以认领的工作",
   theseIssuesCarryTheHelpWantedLabel: "这些 issue 现在在 GitHub 上带有 help wanted 标签，你可以留言认领其中一个。",
   closedOfTotalClosed: "已关闭 {closed} / {total}",

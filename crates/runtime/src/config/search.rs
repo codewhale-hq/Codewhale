@@ -169,6 +169,20 @@ pub fn tavily_env_key() -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+pub(super) fn search_env_provider() -> Option<SearchProvider> {
+    std::env::var("CODEWHALE_SEARCH_PROVIDER")
+        .or_else(|_| std::env::var("DEEPSEEK_SEARCH_PROVIDER"))
+        .ok()
+        .and_then(|raw| SearchProvider::parse(&raw))
+}
+
+pub(super) fn search_env_key() -> Option<String> {
+    std::env::var("CODEWHALE_SEARCH_API_KEY")
+        .or_else(|_| std::env::var("DEEPSEEK_SEARCH_API_KEY"))
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+}
+
 /// The key a Tavily request should send.
 ///
 /// Dedicated env wins over the generic `[search] api_key` so resolution and

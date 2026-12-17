@@ -70,6 +70,7 @@ export async function assembleTeamSnapshot(ctx, stateRoot, workspace, state, opt
             model: member.model?.trim() ?? '',
             reasoningEffort: member.reasoningEffort?.trim() ?? '',
             ...includePlanText ? { executionPrompt: member.executionPrompt ?? '' } : {},
+            ...(state.phase === 'staged' ? { toolPolicy: member.toolPolicy, toolFilter: member.toolFilter } : {}),
             status: member.status,
             activity: options.historic === true
                 ? 'idle'
@@ -119,7 +120,7 @@ export async function assembleTeamSnapshot(ctx, stateRoot, workspace, state, opt
         tasks: tasks.map((task) => ({
             id: task.id,
             subject: task.subject,
-            ...includePlanText ? { description: task.description ?? '' } : {},
+            description: task.description ?? '',
             status: task.status,
             state: taskVisualState(task.status, task.dependencies, tasks),
             assignee: task.assignee ?? '',

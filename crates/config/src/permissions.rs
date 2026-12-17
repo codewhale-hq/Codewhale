@@ -107,6 +107,23 @@ impl PermissionsSnapshot {
 }
 
 impl PermissionsToml {
+    pub fn rule_warnings(&self) -> impl Iterator<Item = PermissionRuleWarning> + '_ {
+        self.rules
+            .iter()
+            .enumerate()
+            .filter_map(|(rule_index, rule)| {
+                let message = unreachable_rule_warning(rule)?;
+                Some(PermissionRuleWarning {
+                    rule_index,
+                    tool: rule.tool.clone(),
+                    message: codewhale_sanitize::redact::redact_secrets(&message)
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .collect(),
+                })
+            })
+    }
+
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.rules.is_empty()
@@ -168,29 +185,22 @@ pub fn resolve_permissions_path(config_path: Option<PathBuf>) -> Result<PathBuf>
     checked_permissions_path_for_config_path(&resolve_config_path(config_path)?)
 }
 
-fn collect_unreachable_rule_warnings(
+pub fn collect_unreachable_rule_warnings(
     path: &Path,
-    rules: &[ToolAskRule],
+    permissions: &PermissionsToml,
 ) -> Vec<PermissionRuleWarning> {
-    let mut warnings = Vec::new();
-    for (index, rule) in rules.iter().enumerate() {
-        if let Some(message) = unreachable_rule_warning(rule) {
+    permissions
+        .rule_warnings()
+        .inspect(|warning| {
             tracing::warn!(
                 target: "codewhale::config::permissions",
                 path = %path.display(),
-                rule_index = index + 1,
-                tool = %rule.tool,
-                warning = %message,
+                rule_index = warning.rule_index + 1,
+                warning = %warning.message,
                 "unreachable permissions.toml rule"
             );
-            warnings.push(PermissionRuleWarning {
-                rule_index: index,
-                tool: rule.tool.clone(),
-                message,
-            });
-        }
-    }
-    warnings
+        })
+        .collect()
 }
 
 /// Load the active sibling permission rules with confirmation tokens suitable
@@ -208,7 +218,7 @@ pub fn load_permissions_snapshot(config_path: Option<PathBuf>) -> Result<Permiss
     let removal_tokens = (0..permissions.rules.len())
         .map(|index| permission_removal_token(&path, &raw, index))
         .collect();
-    let warnings = collect_unreachable_rule_warnings(&path, &permissions.rules);
+    let warnings = collect_unreachable_rule_warnings(&path, &permissions);
     Ok(PermissionsSnapshot {
         path,
         file_state,
@@ -303,7 +313,7 @@ pub fn remove_permission_rule(
 pub(crate) fn load_sibling_permissions(config_path: &Path) -> Result<PermissionsToml> {
     let permissions_path = checked_permissions_path_for_config_path(config_path)?;
     let (_, _, permissions) = read_permissions_state(&permissions_path)?;
-    let _ = collect_unreachable_rule_warnings(&permissions_path, &permissions.rules);
+    let _ = collect_unreachable_rule_warnings(&permissions_path, &permissions);
     Ok(permissions)
 }
 

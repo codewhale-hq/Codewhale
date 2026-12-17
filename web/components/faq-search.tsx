@@ -1,7 +1,6 @@
 "use client";
 
 import { useState, useMemo, useRef, useCallback, useEffect } from "react";
-import { faqSourceHref } from "@/lib/faq-source";
 import { fill, getFaq } from "@/lib/i18n/dictionaries";
 import { extractText } from "@/lib/react-text";
 import { highlightSpan, normalizeQuery } from "@/lib/search-utils";
@@ -12,7 +11,6 @@ import { WhalePose } from "./whale-pose";
 export interface FaqSearchItem {
   q: string;
   a: React.ReactNode;
-  sources?: string[];
 }
 
 /* ------------------------------------------------------------------ */
@@ -49,14 +47,13 @@ export function FaqSearch({
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // Precompute haystack for each item (question + answer text + sources).
+  // Precompute haystack for each item (question + answer text).
   const haystacks = useMemo(
     () =>
       items.map((item) => {
         const parts = [
           item.q,
           extractText(item.a),
-          ...(item.sources ?? []),
         ];
         return normalizeQuery(parts.join(" "));
       }),
@@ -137,21 +134,6 @@ export function FaqSearch({
               </summary>
               <div className={`disclosure-body prose faq-answer ${t.answerClassName}`.trimEnd()}>
                 <div>{item.a}</div>
-                {item.sources && item.sources.length > 0 && (
-                  <p className="faq-sources">
-                    <span>{t.sourcesLabel}:</span>
-                    {item.sources.map((s) => {
-                      const href = faqSourceHref(s);
-                      return href ? (
-                        <a key={s} href={href} target="_blank" rel="noreferrer">
-                          {s}
-                        </a>
-                      ) : (
-                        <code key={s}>{s}</code>
-                      );
-                    })}
-                  </p>
-                )}
               </div>
             </details>
           ))}

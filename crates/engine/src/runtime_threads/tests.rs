@@ -3075,6 +3075,7 @@ fn sample_thread(thread_id: &str) -> ThreadRecord {
         executor: None,
         environment: None,
         agent_preset: None,
+        pull_request: None,
         disallowed_tools: Vec::new(),
     }
 }
@@ -3155,6 +3156,101 @@ fn agent_mail_request(
         trigger_turn: delivery_mode == AgentMailDeliveryMode::WakeAtSafeBoundary,
         hop_count: 0,
     }
+}
+
+#[tokio::test]
+async fn agent_mail_recovers_the_admitted_turn_at_the_attempt_limit() -> Result<()> {
+    let root = test_runtime_dir();
+    let manager = test_manager(root.clone())?;
+    let request = |name: &str| CreateThreadRequest {
+        workspace: Some(root.clone()),
+        task_id: Some(name.to_string()),
+        ..CreateThreadRequest::default()
+    };
+    let source = manager.create_thread(request("task_a")).await?;
+    let target = manager.create_thread(request("task_b")).await?;
+    let worker = install_mock_engine(&manager, &target.id).await;
+    let mut claim = manager
+        .queue_agent_mail(agent_mail_request(
+            "mail_final_claim",
+            &source.id,
+            &target.id,
+            "task_a",
+            "Review the progress report",
+            AgentMailDeliveryMode::QueueOnly,
+        ))
+        .await?
+        .envelope;
+    claim.attempt_count = MAX_AGENT_MAIL_DELIVERY_ATTEMPTS - 1;
+    manager.store.save_agent_mail(&claim)?;
+    let (delivered, _) = manager
+        .deliver_agent_mail(&target.id, &claim.message_id)
+        .await?;
+    let turn_id = delivered
+        .delivery_turn_id
+        .context("missing delivery turn")?;
+    claim.status = AgentMailStatus::Delivering;
+    claim.attempt_count = MAX_AGENT_MAIL_DELIVERY_ATTEMPTS;
+    manager.store.save_agent_mail(&claim)?;
+    drop(worker);
+    tokio::time::timeout(Duration::from_secs(10), manager.shutdown_and_wait()).await??;
+    drop(manager);
+
+    let reopened = test_manager(root)?;
+    let (recovered, _) = reopened
+        .deliver_agent_mail(&target.id, &claim.message_id)
+        .await?;
+    assert_eq!(recovered.status, AgentMailStatus::Delivered);
+    assert_eq!(
+        recovered.delivery_turn_id.as_deref(),
+        Some(turn_id.as_str())
+    );
+    assert_eq!(recovered.attempt_count, MAX_AGENT_MAIL_DELIVERY_ATTEMPTS);
+    assert_eq!(reopened.store.list_turns_for_thread(&target.id)?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_mail_interrupted_claim_is_eligible_for_wake_after_restart() -> Result<()> {
+    let root = test_runtime_dir();
+    let manager = test_manager(root.clone())?;
+    let request = |name: &str| CreateThreadRequest {
+        workspace: Some(root.clone()),
+        task_id: Some(name.to_string()),
+        ..CreateThreadRequest::default()
+    };
+    let source = manager.create_thread(request("task_a")).await?;
+    let target = manager.create_thread(request("task_b")).await?;
+    let mut claim = manager
+        .queue_agent_mail(agent_mail_request(
+            "mail_interrupted_claim",
+            &source.id,
+            &target.id,
+            "task_a",
+            "Review the progress report",
+            AgentMailDeliveryMode::QueueOnly,
+        ))
+        .await?
+        .envelope;
+    claim.delivery_mode = AgentMailDeliveryMode::WakeAtSafeBoundary;
+    claim.trigger_turn = true;
+    claim.status = AgentMailStatus::Delivering;
+    claim.attempt_count = 1;
+    manager.store.save_agent_mail(&claim)?;
+    drop(manager);
+
+    let store = RuntimeThreadStore::open(root)?;
+    let recovered = store.load_agent_mail(&claim.message_id)?;
+    assert_eq!(recovered.status, AgentMailStatus::Failed);
+    assert_eq!(recovered.attempt_count, 1);
+    assert!(recovered.failure.is_some_and(|receipt| receipt.retryable));
+    assert_eq!(
+        store
+            .mail_store
+            .list_pending_wake_thread_ids(&store.owner_id)?,
+        vec![target.id]
+    );
+    Ok(())
 }
 
 #[tokio::test]
@@ -8562,6 +8658,7 @@ async fn seed_thread_keeps_tool_results_on_preceding_turn() -> Result<()> {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "tool-1".to_string(),
                 content: "one".to_string(),
@@ -8575,6 +8672,7 @@ async fn seed_thread_keeps_tool_results_on_preceding_turn() -> Result<()> {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "tool-2".to_string(),
                 content: "two".to_string(),
@@ -8585,6 +8683,7 @@ async fn seed_thread_keeps_tool_results_on_preceding_turn() -> Result<()> {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "tool-3".to_string(),
                 content: "three".to_string(),
@@ -8702,6 +8801,7 @@ async fn seeded_session_records_carry_a_total_order() -> Result<()> {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "tool-1".to_string(),
                 content: "listing".to_string(),
@@ -20837,6 +20937,7 @@ fn opening_manager_recovers_stale_queued_and_in_progress_work() -> Result<()> {
         executor: None,
         environment: None,
         agent_preset: None,
+        pull_request: None,
         disallowed_tools: Vec::new(),
     };
     manager.store.save_thread(&thread)?;
@@ -22738,9 +22839,244 @@ async fn report_store_failure_names_the_item_file_without_terminalizing() -> Res
     Ok(())
 }
 
+#[cfg(unix)]
+mod acp_hooks {
+    use super::*;
+    use crate::llm_client::mock::{MockLlmClient, canned};
+    use codewhale_config::hooks::{Hook, HookEvent, HooksConfig};
+
+    #[test]
+    fn acp_gate_scope_survives_rebinding_without_enabling_observers() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = HooksConfig {
+            enabled: true,
+            hooks: vec![
+                Hook::new(HookEvent::ToolCallBefore, "gate"),
+                Hook::new(HookEvent::ToolCallBefore, "observer").background(),
+                Hook::new(HookEvent::ShellEnv, "shell"),
+                Hook::new(HookEvent::ToolCallAfter, "after"),
+            ],
+            ..HooksConfig::default()
+        };
+        let original = crate::hooks::HookExecutor::new(config.clone(), dir.path().into());
+        let gates = original.tool_gates_only().rebind(config, dir.path().into());
+        assert!(gates.has_hooks_for_event(HookEvent::ToolCallBefore));
+        assert!(!gates.has_background_hooks_for_event(HookEvent::ToolCallBefore));
+        assert!(!gates.has_hooks_for_event(HookEvent::ShellEnv));
+        assert!(!gates.has_hooks_for_event(HookEvent::ToolCallAfter));
+        assert!(original.has_background_hooks_for_event(HookEvent::ToolCallBefore));
+        assert!(original.has_hooks_for_event(HookEvent::ShellEnv));
+    }
+
+    #[tokio::test]
+    async fn acp_turn_propagates_thread_hooks_and_denies_tool_before_effects() -> Result<()> {
+        let _env = crate::test_support::lock_test_env();
+        let dir = tempfile::tempdir()?;
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", dir.path());
+        let workspace = dir.path().join("workspace");
+        fs::create_dir(&workspace)?;
+        let hook_log = workspace.join("hook.log");
+        let after_log = workspace.join("after.log");
+        let error_log = workspace.join("error.log");
+        let target = workspace.join("denied.txt");
+        let command = format!(
+            "printf '%s %s\\n' \"$DEEPSEEK_TOOL_NAME\" \"$CODEWHALE_TOOL_CALL_ID\" >> {}; printf '%s' '{{\"decision\":\"deny\",\"reason\":\"ACP gate denied\"}}'",
+            hook_log.display()
+        );
+        let mut config =
+            Config::default().with_legacy_root(Some("acp-hook-fixture-key".into()), None);
+        config.hooks = Some(HooksConfig {
+            enabled: true,
+            hooks: vec![
+                Hook::new(
+                    HookEvent::ToolCallBefore,
+                    &format!("touch {}", workspace.join("observer").display()),
+                )
+                .background(),
+                Hook::new(HookEvent::ToolCallBefore, &command),
+                Hook::new(
+                    HookEvent::ToolCallAfter,
+                    &format!(
+                        "printf '%s %s\\n' \"$DEEPSEEK_TOOL_NAME\" \"$CODEWHALE_TOOL_CALL_ID\" >> {}",
+                        after_log.display()
+                    ),
+                ),
+                Hook::new(
+                    HookEvent::OnError,
+                    &format!(
+                        "printf '%s %s %s\\n' \"$DEEPSEEK_TOOL_NAME\" \"$CODEWHALE_TOOL_CALL_ID\" \"$DEEPSEEK_TOOL_SUCCESS\" >> {}",
+                        error_log.display()
+                    ),
+                ),
+            ],
+            ..HooksConfig::default()
+        });
+        config.set_feature("mcp", false)?;
+        config.set_feature("subagents", false)?;
+        let manager = RuntimeThreadManager::open(
+            config.clone(),
+            workspace.clone(),
+            test_manager_config(dir.path().join("runtime")),
+        )?;
+        let model = Arc::new(MockLlmClient::new(vec![
+            canned::tool_call_turn(
+                "call_acp_denied",
+                "write_file",
+                &json!({"path": "denied.txt", "content": "must not be written"}).to_string(),
+            ),
+            canned::simple_text_turn("the hook denied the write"),
+        ]));
+        manager.set_test_model_client(model);
+        let thread = manager
+            .create_thread(CreateThreadRequest::default())
+            .await?;
+        let turn = manager
+            .start_acp_turn(
+                &thread.id,
+                StartTurnRequest {
+                    prompt: "write denied.txt".into(),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        let terminal = wait_for_terminal_turn(&manager, &turn.id).await?;
+        assert_eq!(
+            terminal.status,
+            RuntimeTurnStatus::Completed,
+            "{terminal:?}"
+        );
+        let hook_entries = fs::read_to_string(&hook_log)?;
+        let mut hook_fields = hook_entries.split_whitespace();
+        assert_eq!(hook_fields.next(), Some("write_file"));
+        let hook_call_id = hook_fields.next().context("hook call id")?;
+        assert!(!hook_call_id.is_empty());
+        assert!(hook_fields.next().is_none());
+        assert!(!target.exists(), "denied tool call produced a file");
+        let items = manager.store.list_items_for_turn(&turn.id)?;
+        let denied = items
+            .iter()
+            .find(|item| {
+                item.status == TurnItemLifecycleStatus::Failed
+                    && item.detail.as_deref().is_some_and(|detail| {
+                        detail.contains("ToolCallBefore hook denied tool 'write_file'")
+                    })
+            })
+            .expect("denied tool call receipt");
+        assert!(
+            denied
+                .detail
+                .as_deref()
+                .unwrap_or_default()
+                .contains("ACP gate denied")
+        );
+        manager.shutdown_and_wait().await?;
+        let after = fs::read_to_string(&after_log).unwrap_or_default();
+        let error = fs::read_to_string(&error_log).unwrap_or_default();
+        assert!(!workspace.join("observer").exists());
+        assert!(after.is_empty(), "ACP fired completion hook: {after}");
+        assert!(error.is_empty(), "ACP fired error hook: {error}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn structured_review_suppresses_pre_tool_and_completion_hooks() -> Result<()> {
+        let _env = crate::test_support::lock_test_env();
+        let dir = tempfile::tempdir()?;
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", dir.path());
+        let workspace = dir.path().join("workspace");
+        fs::create_dir(&workspace)?;
+        let hook_log = workspace.join("hook.log");
+        let before_command = format!(
+            "printf '%s %s\\n' \"$DEEPSEEK_EVENT\" \"$DEEPSEEK_TOOL_NAME\" >> {}; printf '%s' '{{\"decision\":\"deny\",\"reason\":\"review hook must not run\"}}'",
+            hook_log.display()
+        );
+        let completion_command = |event: &str| {
+            format!(
+                "printf '%s %s\\n' {event} \"$DEEPSEEK_TOOL_NAME\" >> {}",
+                hook_log.display()
+            )
+        };
+        let mut config =
+            Config::default().with_legacy_root(Some("review-hook-fixture-key".into()), None);
+        config.hooks = Some(HooksConfig {
+            enabled: true,
+            hooks: vec![
+                Hook::new(HookEvent::ToolCallBefore, &before_command),
+                Hook::new(HookEvent::ToolCallAfter, &completion_command("after")),
+                Hook::new(HookEvent::OnError, &completion_command("error")),
+            ],
+            ..HooksConfig::default()
+        });
+        config.set_feature("mcp", false)?;
+        config.set_feature("subagents", false)?;
+        let manager = RuntimeThreadManager::open(
+            config,
+            workspace.clone(),
+            test_manager_config(dir.path().join("runtime")),
+        )?;
+        let model = Arc::new(MockLlmClient::new(vec![canned::simple_text_turn(
+            r#"{"summary":"No findings.","issues":[],"suggestions":[],"overall_assessment":"No issues in this pass."}"#,
+        )]));
+        manager.set_test_model_client(model);
+        let thread = manager
+            .create_thread(CreateThreadRequest::default())
+            .await?;
+        let diff = "diff --git a/reviewed.txt b/reviewed.txt\n--- a/reviewed.txt\n+++ b/reviewed.txt\n@@ -1 +1 @@\n-old\n+new\n";
+        let (turn, _) = manager
+            .start_review_turn(
+                &thread.id,
+                StartReviewRequest {
+                    operation_key: "review-hooks-suppressed".into(),
+                    model: thread.model.clone(),
+                    max_output_tokens: std::num::NonZeroU32::new(1024).expect("nonzero"),
+                    account_model_owner: None,
+                    model_provider: None,
+                    model_provider_id: None,
+                    reasoning_effort: None,
+                    review: serde_json::from_value(json!({
+                        "version": 1,
+                        "repository": "owner/repo",
+                        "pr_number": 1,
+                        "head_sha": "b".repeat(40),
+                        "base_sha": "a".repeat(40),
+                        "diff": diff,
+                        "intent": {
+                            "title": "Review hooks",
+                            "description": "",
+                            "commits": "",
+                            "linked_issue": ""
+                        },
+                        "guidance": "",
+                        "max_claims": 3,
+                        "max_nits": 0,
+                        "max_chars": 60_000
+                    }))?,
+                },
+            )
+            .await?;
+        let terminal = wait_for_terminal_turn(&manager, &turn.id).await?;
+        assert_eq!(
+            terminal.status,
+            RuntimeTurnStatus::Completed,
+            "{terminal:?}"
+        );
+        manager.shutdown_and_wait().await?;
+        let hook_log = fs::read_to_string(&hook_log).unwrap_or_default();
+        assert!(
+            hook_log.is_empty(),
+            "structured review fired hooks: {hook_log}"
+        );
+        Ok(())
+    }
+}
+
+mod child_outcomes;
 mod conversation_modes;
 mod external_agent;
+mod literal_auto;
+mod setup_offers;
 mod task_ownership;
+mod workspace_mcp;
 
 mod runtime_image_inputs {
     use super::*;
@@ -27162,6 +27498,37 @@ mod execution_identity {
         Ok(())
     }
 
+    #[test]
+    fn execution_record_redacts_local_secrets_and_keeps_private_answers_out_of_runtime_history()
+    -> Result<()> {
+        let mut history: Vec<Message> = serde_json::from_value(json!([
+            {"role":"assistant","content":[{"type":"tool_use","id":"wire","execution_id":"host","name":"request-user-input","input":{}}]},
+            {"role":"user","content":[{
+                "type":"tool_result","tool_use_id":"wire","execution_id":"host",
+                "content":"private answer","content_blocks":[{"type":"text","text":"private detail"}],
+                "execution":{
+                    "resolved_name":"request_user_input","native_user_input":true,
+                    "request":{"questions":[{"id":"q","question":"private secret","options":[{"label":"secret"}]}]},
+                    "answers":[{"kind":"custom","id":"q","label":"","value":"private secret"}]
+                }
+            }]},
+            {"role":"assistant","content":[{"type":"tool_use","id":"legacy","name":"REQUEST_USER_INPUT","input":{}}]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"legacy","content":"private legacy answer"}]}
+        ]))?;
+        crate::core::engine::redact_tool_blocks(&mut history[1], |text| {
+            text.replace("secret", "[redacted]")
+        });
+        let local = serde_json::to_string(&history)?;
+        assert!(!local.contains("secret"));
+        assert!(local.contains("private [redacted]"));
+        redact_runtime_tool_history(&mut history, &[]);
+        let shared = serde_json::to_string(&history)?;
+        assert!(!shared.contains("private"));
+        assert!(shared.contains(REDACTED_USER_INPUT_RECEIPT));
+        assert!(shared.contains("request_user_input"));
+        Ok(())
+    }
+
     #[tokio::test]
     async fn monitor_preserves_admitted_correlation_and_redacts_private_answers() -> Result<()> {
         let manager = test_manager(test_runtime_dir())?;
@@ -27497,6 +27864,7 @@ mod execution_identity {
         // Restart on the same home: the next request is rebuilt from the
         // persisted records alone.
         drop(harness);
+        tokio::time::timeout(Duration::from_secs(10), manager.shutdown_and_wait()).await??;
         drop(manager);
         let manager = test_manager(runtime)?;
         let reopened = manager.get_thread(&thread.id).await?;
@@ -29924,10 +30292,28 @@ fn sanitize_agent_mail_text_bounds_oversized_tokens_and_redacts_case_insensitive
     ));
 }
 
+async fn wait_for_wake_delivery(
+    events: &mut tokio::sync::broadcast::Receiver<RuntimeEventRecord>,
+    thread: &str,
+    message: &str,
+) -> Result<()> {
+    tokio::time::timeout(TURN_SETTLEMENT_DEADLOCK_TIMEOUT, async {
+        loop {
+            let event = events.recv().await?;
+            if event.thread_id == thread
+                && event.event == AGENT_MAIL_EVENT_DELIVERED
+                && event.payload["mail"]["message_id"] == message
+            {
+                return Ok(());
+            }
+        }
+    })
+    .await
+    .with_context(|| format!("no delivery event for {message} in thread {thread}"))?
+}
+
 #[tokio::test]
 async fn agent_mail_wake_sweeper_wakes_idle_thread_and_reads_never_wake() -> Result<()> {
-    use std::time::Instant as StdInstant;
-
     let dir = test_runtime_dir();
     let workspace = dir.join("ws-idle");
     fs::create_dir_all(&workspace)?;
@@ -29956,6 +30342,7 @@ async fn agent_mail_wake_sweeper_wakes_idle_thread_and_reads_never_wake() -> Res
     );
     assert!(manager.store.list_turns_for_thread(&task_b.id)?.is_empty());
 
+    let mut events = manager.subscribe_events();
     manager
         .queue_agent_mail(agent_mail_request(
             "mail_idle_wake_1",
@@ -29967,21 +30354,13 @@ async fn agent_mail_wake_sweeper_wakes_idle_thread_and_reads_never_wake() -> Res
         ))
         .await?;
 
-    let deadline = StdInstant::now() + Duration::from_secs(5);
-    let delivered = loop {
-        let inbox = manager.list_agent_mail_for_thread(&task_b.id).await?;
-        if let Some(mail) = inbox
-            .iter()
-            .find(|mail| mail.message_id.as_str() == "mail_idle_wake_1")
-            && mail.status == AgentMailStatus::Delivered
-        {
-            break mail.clone();
-        }
-        if StdInstant::now() > deadline {
-            anyhow::bail!("idle wake sweeper did not deliver mail within 5s");
-        }
-        tokio::time::sleep(Duration::from_millis(30)).await;
-    };
+    wait_for_wake_delivery(&mut events, &task_b.id, "mail_idle_wake_1").await?;
+    let inbox = manager.list_agent_mail_for_thread(&task_b.id).await?;
+    let delivered = inbox
+        .iter()
+        .find(|mail| mail.message_id.as_str() == "mail_idle_wake_1")
+        .context("delivered mail missing from inbox")?;
+    assert_eq!(delivered.status, AgentMailStatus::Delivered);
     assert!(delivered.delivery_turn_id.is_some());
     assert_eq!(manager.store.list_turns_for_thread(&task_b.id)?.len(), 1);
 
@@ -30050,8 +30429,6 @@ async fn direct_agent_mail_delivery_racing_the_wake_sweeper_reports_the_one_turn
 
 #[tokio::test]
 async fn agent_mail_wake_sweeper_skips_busy_thread_and_delivers_after_settle() -> Result<()> {
-    use std::time::Instant as StdInstant;
-
     let dir = test_runtime_dir();
     let workspace = dir.join("ws-busy");
     fs::create_dir_all(&workspace)?;
@@ -30082,6 +30459,7 @@ async fn agent_mail_wake_sweeper_skips_busy_thread_and_delivers_after_settle() -
         )
         .await?;
 
+    let mut events = manager.subscribe_events();
     manager
         .queue_agent_mail(agent_mail_request(
             "mail_busy_wake_1",
@@ -30121,21 +30499,13 @@ async fn agent_mail_wake_sweeper_skips_busy_thread_and_delivers_after_settle() -
         .await?;
     wait_for_terminal_turn(&manager, &active_turn.id).await?;
 
-    let deadline = StdInstant::now() + Duration::from_secs(5);
-    loop {
-        let turns = manager.store.list_turns_for_thread(&task_b.id)?;
-        let mail_turns = turns
-            .iter()
-            .filter(|turn| turn.agent_mail_message_id.as_deref() == Some("mail_busy_wake_1"))
-            .count();
-        if mail_turns == 1 {
-            break;
-        }
-        if StdInstant::now() > deadline {
-            anyhow::bail!("settled thread did not receive wake mail turn");
-        }
-        tokio::time::sleep(Duration::from_millis(30)).await;
-    }
+    wait_for_wake_delivery(&mut events, &task_b.id, "mail_busy_wake_1").await?;
+    let turns = manager.store.list_turns_for_thread(&task_b.id)?;
+    let mail_turns = turns
+        .iter()
+        .filter(|turn| turn.agent_mail_message_id.as_deref() == Some("mail_busy_wake_1"))
+        .count();
+    assert_eq!(mail_turns, 1);
     Ok(())
 }
 

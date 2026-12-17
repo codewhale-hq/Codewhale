@@ -1102,8 +1102,8 @@ pub enum ApprovalRequestDisposition {
 /// closed), then the full-access policy-hold denial, then the `Never` denial —
 /// the live posture wins over any remembered grant (approvals J) — then
 /// auto-approval (full access or a session grant), and only finally a modal.
-/// Extension-origin, creator human-decision and search-consent forced calls
-/// reach that modal under Full Access and interactive Auto-Review with the
+/// Extension-origin, creator human-decision, search-consent and DeepSeek
+/// page-address forced calls reach that modal under Full Access and interactive Auto-Review with the
 /// owner present; no remembered grant can satisfy them. `approval_key` is a
 /// Rust-minted key, never an extension label or a claim supplied by the host.
 #[must_use]

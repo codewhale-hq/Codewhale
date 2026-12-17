@@ -21,7 +21,8 @@ use super::executor::{
 };
 use super::host::FleetHostErrorKind;
 use super::ledger::{
-    FleetEventReplayError, FleetLedger, FleetLedgerState, FleetTaskLedgerStatus, FleetTaskState,
+    FleetEventReplayError, FleetLedger, FleetLedgerState, FleetReviveLease, FleetTaskLedgerStatus,
+    FleetTaskState,
 };
 use super::scheduler::{FleetScheduler, FleetSchedulerPolicy};
 use super::task_spec::{
@@ -35,9 +36,11 @@ use codewhale_runtime::config::Config;
 const DEFAULT_STALE_AFTER_SECONDS: u64 = 300;
 
 #[derive(Debug, thiserror::Error)]
-#[error("worker {worker_id} task changed before it could be restarted")]
-struct FleetRestartChanged {
-    worker_id: String,
+pub enum FleetRestartConflict {
+    #[error("worker {worker_id} task changed before it could be restarted")]
+    Changed { worker_id: String },
+    #[error("Fleet worker {worker_id} coordination state is busy; retry restart")]
+    Busy { worker_id: String },
 }
 
 #[derive(Clone)]
@@ -248,7 +251,11 @@ pub struct FleetExecutorTickReport {
 /// the classification depend on prose that any refactor could silently change.
 #[derive(Debug, thiserror::Error)]
 pub enum FleetControlError {
-    /// The exact worker exists (or does not) but has no leased task to cancel.
+    #[error("no Fleet worker with id {worker_id} in this workspace's ledger")]
+    UnknownWorker { worker_id: String },
+    #[error("worker {worker_id} no longer has that running Fleet task")]
+    LeaseChanged { worker_id: String },
+    /// The worker exists but has no leased task to cancel.
     #[error("worker {worker_id} has no running Fleet task")]
     NoActiveTask { worker_id: String },
     /// No durable run with that exact id in this workspace's ledger.
@@ -256,8 +263,29 @@ pub enum FleetControlError {
     UnknownRun { run_id: String },
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FleetCheckCounts {
+    pub passed: usize,
+    pub failed: usize,
+    pub unchecked: usize,
+}
+
+impl FleetCheckCounts {
+    pub fn record(&mut self, receipt: &FleetReceipt) {
+        if receipt.completion() != FleetCompletion::Finished {
+            return;
+        }
+        match receipt.verification() {
+            FleetVerification::Passed => self.passed += 1,
+            FleetVerification::Failed => self.failed += 1,
+            FleetVerification::Unchecked => self.unchecked += 1,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct FleetStatusSnapshot {
+    pub checks: FleetCheckCounts,
     pub runs: usize,
     pub queued: usize,
     pub running: usize,
@@ -272,6 +300,130 @@ pub struct FleetStatusSnapshot {
     pub cancelled: usize,
     pub stale: usize,
     pub workers: BTreeMap<String, FleetWorkerStatus>,
+    pub worker_labels: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FleetWorkerPresentation {
+    pub display_name: String,
+    pub assignment_name: Option<String>,
+    pub file_scope: Vec<String>,
+    pub title: Option<String>,
+    pub lifecycle: &'static str,
+    pub status: FleetWorkerStatus,
+}
+
+impl FleetWorkerPresentation {
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        matches!(self.lifecycle, "starting" | "working")
+    }
+
+    #[must_use]
+    pub fn label(&self) -> String {
+        format!(
+            "{} · {}",
+            self.title.as_deref().unwrap_or(&self.display_name),
+            self.lifecycle
+        )
+    }
+}
+
+#[must_use]
+pub fn present_worker(state: &FleetLedgerState, worker_id: &str) -> FleetWorkerPresentation {
+    let current = active_task_for_worker(state, worker_id)
+        .or_else(|| latest_task_for_worker(state, worker_id));
+    let run = current
+        .and_then(|task| state.runs.get(&task.entry.run_id.0))
+        .or_else(|| {
+            state
+                .runs
+                .values()
+                .filter(|run| run.worker_specs.iter().any(|worker| worker.id == worker_id))
+                .max_by(|a, b| a.created_at.cmp(&b.created_at))
+        });
+    let named = run
+        .and_then(|run| {
+            run.worker_specs
+                .iter()
+                .find(|worker| worker.id == worker_id)
+        })
+        .map(|worker| worker.name.trim())
+        .filter(|name| !name.is_empty() && *name != worker_id);
+    let display_name = match named {
+        Some(name) => name.to_string(),
+        None => worker_id
+            .rsplit_once('-')
+            .and_then(|(_, index)| index.parse::<usize>().ok())
+            .map_or_else(
+                || worker_id.to_string(),
+                |index| format!("Local worker {index}"),
+            ),
+    };
+    let task_spec = current.and_then(|task| task_spec_for_state(state, task));
+    let assignment_name = task_spec
+        .as_ref()
+        .map(|task| task.name.trim().to_string())
+        .filter(|name| !name.is_empty());
+    let file_scope: Vec<String> = task_spec
+        .as_ref()
+        .and_then(|task| task.workspace.as_ref())
+        .map(|workspace| {
+            workspace
+                .writable_paths
+                .iter()
+                .take(8)
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    let title = assignment_name.as_ref().map(|name| {
+        if file_scope.is_empty() {
+            name.clone()
+        } else {
+            format!("{name} · {}", file_scope.join(", "))
+        }
+    });
+    let live = run.is_some_and(|run| {
+        !matches!(
+            state
+                .run_status_overrides
+                .get(&run.id.0)
+                .unwrap_or(&run.status),
+            FleetRunStatus::Completed | FleetRunStatus::Failed | FleetRunStatus::Cancelled
+        )
+    });
+    let lifecycle = match current.map(|task| (task, task.status)) {
+        Some((task, FleetTaskLedgerStatus::Leased)) => {
+            if state.latest_events.values().any(|event| {
+                event.worker_id == worker_id
+                    && event.run_id == task.entry.run_id
+                    && event.task_id == task.entry.task_id
+            }) {
+                "working"
+            } else {
+                "starting"
+            }
+        }
+        Some((_, FleetTaskLedgerStatus::Completed)) => "finished",
+        Some((_, FleetTaskLedgerStatus::Failed)) => "failed",
+        Some((_, FleetTaskLedgerStatus::Cancelled)) => "interrupted",
+        Some((_, FleetTaskLedgerStatus::Enqueued)) | None => "waiting",
+    };
+    let status = match state.workers.get(worker_id) {
+        Some(status) if *status != FleetWorkerStatus::Unknown => status.clone(),
+        _ if matches!(lifecycle, "starting" | "working") => FleetWorkerStatus::Busy,
+        _ if live => FleetWorkerStatus::Online,
+        _ => FleetWorkerStatus::Unknown,
+    };
+    FleetWorkerPresentation {
+        display_name,
+        assignment_name,
+        file_scope,
+        title,
+        lifecycle,
+        status,
+    }
 }
 
 /// Outcome of resuming a fleet run from durable ledger state after a manager
@@ -307,6 +459,7 @@ pub struct FleetWorkerInspection {
     pub receipt_summary: Option<String>,
     pub last_error: Option<String>,
     pub alert_state: Option<String>,
+    pub presentation: FleetWorkerPresentation,
     /// Lightweight projection from the sub-agent worker runtime.
     /// Populated when a sub-agent manager is attached.
     pub runtime_state: Option<FleetWorkerRuntimeProjection>,
@@ -339,6 +492,14 @@ struct FleetExecutorTaskContext {
 }
 
 impl FleetManager {
+    pub fn require_workspace_trust(workspace: &Path) -> Result<()> {
+        anyhow::ensure!(
+            workspace.is_dir() && codewhale_runtime::config::is_workspace_trusted(workspace),
+            "Fleet needs permission for this project. Review this folder in Desktop and choose Trust folder, or open Codewhale here and run /trust on --save."
+        );
+        Ok(())
+    }
+
     pub fn open(workspace: impl AsRef<Path>) -> Result<Self> {
         let workspace = workspace.as_ref().to_path_buf();
         let ledger = std::sync::Arc::new(FleetLedger::open(&workspace)?);
@@ -661,6 +822,7 @@ impl FleetManager {
         descriptor: ManagedFleetRunDescriptor,
         warnings: Vec<String>,
     ) -> Result<FleetRunReport> {
+        Self::require_workspace_trust(&self.workspace)?;
         // The single funnel: `create_run` and `create_queued_run` both land
         // here, so counting at either of those would double-count a plain
         // `fleet run`. Count only after author input, member selection, and
@@ -774,6 +936,7 @@ impl FleetManager {
     /// Terminal runs are never reactivated through this method; the existing
     /// explicit worker restart control remains separate.
     pub fn activate_run(&self, run_id: &FleetRunId) -> Result<FleetRunReport> {
+        Self::require_workspace_trust(&self.workspace)?;
         self.ensure_external_worker_credentials()?;
         let state = self.ledger.rebuild_state()?;
         let run =
@@ -857,6 +1020,7 @@ impl FleetManager {
         max_workers: usize,
         unavailable_workers: &BTreeSet<String>,
     ) -> Result<FleetTickReport> {
+        Self::require_workspace_trust(&self.workspace)?;
         if !self.reconcile_coordination_worker_statuses(run_id, &BTreeMap::new())? {
             return Ok(FleetTickReport::default());
         }
@@ -958,14 +1122,7 @@ impl FleetManager {
                 .fleet_worker_records_for_workspace(&self.workspace)
                 .map_err(anyhow::Error::msg)?
             {
-                let current = state
-                    .tasks
-                    .values()
-                    .filter(|task| task.entry.run_id.0 == record.spec.run_id)
-                    .filter(|task| {
-                        task.leased_to.as_deref() == Some(record.spec.worker_id.as_str())
-                    })
-                    .max_by_key(|task| task.lifecycle_seq);
+                let current = registered_assignment(&state, &record.spec);
                 let Some(current) = current else {
                     continue;
                 };
@@ -1124,6 +1281,7 @@ impl FleetManager {
         run_id: &FleetRunId,
         now: DateTime<Utc>,
     ) -> Result<FleetResumeReport> {
+        Self::require_workspace_trust(&self.workspace)?;
         // Reuse the shared scheduler recovery engine over the same ledger so
         // resume and steady-state supervision converge on one store and one
         // retry/escalation policy. The manager's `stale_after` becomes the
@@ -1354,14 +1512,7 @@ impl FleetManager {
                         .launch_manifest
                         .as_ref()
                         .map_or(0, |manifest| manifest.generation);
-                    let task = state
-                        .tasks
-                        .values()
-                        .filter(|task| {
-                            task.entry.run_id == *run_id
-                                && task.leased_to.as_deref() == Some(record.spec.worker_id.as_str())
-                        })
-                        .max_by_key(|task| task.lifecycle_seq);
+                    let task = registered_assignment(&state, &record.spec);
                     anyhow::ensure!(
                         executor
                             .tracked_attempt(&record.spec.worker_id)
@@ -1374,9 +1525,12 @@ impl FleetManager {
                 }
             }
         }
+        let mut launch_error = reconciliation_error;
         if reconciled {
-            report.started +=
-                self.start_leased_workers(run_id, executor, codewhale_binary, model)?;
+            match self.start_leased_workers(run_id, executor, codewhale_binary, model) {
+                Ok(count) => report.started += count,
+                Err(error) => launch_error = Some(error),
+            }
         }
         for worker_id in executor.worker_ids() {
             if let Some(outcome) = executor.prepared_terminal_outcome(&worker_id) {
@@ -1483,7 +1637,7 @@ impl FleetManager {
             }
         }
         self.refresh_run_status(run_id)?;
-        if let Some(error) = reconciliation_error {
+        if let Some(error) = launch_error {
             return Err(error);
         }
         Ok(report)
@@ -1530,11 +1684,8 @@ impl FleetManager {
             .collect();
         let receipt_summary = latest_receipt_for_worker(&state, worker_id).map(receipt_summary);
         let last_error = latest_error_for_worker(&state, worker_id);
-        let status = state
-            .workers
-            .get(worker_id)
-            .cloned()
-            .unwrap_or(FleetWorkerStatus::Unknown);
+        let presentation = present_worker(&state, worker_id);
+        let status = presentation.status.clone();
         let latest_heartbeat_at = state
             .heartbeats
             .get(worker_id)
@@ -1587,6 +1738,7 @@ impl FleetManager {
             receipt_summary,
             last_error,
             alert_state,
+            presentation,
             runtime_state,
         })
     }
@@ -1594,27 +1746,27 @@ impl FleetManager {
     pub fn interrupt_worker(&self, worker_id: &str) -> Result<FleetWorkerInspection> {
         let state = self.ledger.rebuild_state()?;
         let Some(task) = active_task_for_worker(&state, worker_id) else {
-            return Err(FleetControlError::NoActiveTask {
+            let known = state.workers.contains_key(worker_id);
+            let worker_id = worker_id.to_string();
+            let error = if known {
+                FleetControlError::NoActiveTask { worker_id }
+            } else {
+                FleetControlError::UnknownWorker { worker_id }
+            };
+            return Err(error.into());
+        };
+        if !self.ledger.interrupt_lease(task, worker_id, &timestamp())? {
+            return Err(FleetControlError::LeaseChanged {
                 worker_id: worker_id.to_string(),
             }
             .into());
-        };
-        let cancelled = self.ledger.cancel_task_if_active(
-            &task.entry.run_id,
-            &task.entry.task_id,
-            Some(worker_id),
-            &timestamp(),
-            Some("operator"),
-            Some("operator"),
-        )?;
-        if !cancelled {
-            bail!("worker {worker_id} no longer has that running Fleet task");
         }
         self.refresh_run_status(&task.entry.run_id)?;
         self.inspect_worker(worker_id)
     }
 
-    pub fn revive_native_worker(&self, worker_id: &str) -> Result<FleetWorkerInspection> {
+    pub fn begin_native_revive(&self, worker_id: &str) -> Result<FleetReviveLease> {
+        Self::require_workspace_trust(&self.workspace)?;
         let state = self.ledger.rebuild_state()?;
         if state.workers.get(worker_id) == Some(&FleetWorkerStatus::Retired) {
             bail!("Fleet worker '{worker_id}' is retired and cannot be revived");
@@ -1624,19 +1776,39 @@ impl FleetManager {
         else {
             bail!("Fleet worker '{worker_id}' has no Fleet task to revive");
         };
-        let now = timestamp();
-        if !self.ledger.revive_worker_lease(
-            &task.entry.run_id,
-            &task.entry.task_id,
-            worker_id,
-            &now,
-        )? {
-            bail!("Fleet worker '{worker_id}' cannot be revived in ledger");
+        self.ledger
+            .revive_worker_lease(
+                &task.entry.run_id,
+                &task.entry.task_id,
+                worker_id,
+                &timestamp(),
+            )?
+            .ok_or_else(|| anyhow!("Fleet worker '{worker_id}' cannot be revived in ledger"))
+    }
+
+    pub fn confirm_native_revive(&self, lease: &FleetReviveLease) -> Result<FleetWorkerInspection> {
+        self.ledger.append_event_if_leased(
+            &lease.run_id,
+            &lease.worker_id,
+            &lease.task_id,
+            lease.attempt,
+            &timestamp(),
+            FleetWorkerEventPayload::Running,
+        )?;
+        self.refresh_run_status(&lease.run_id)?;
+        self.inspect_worker(&lease.worker_id)
+    }
+
+    pub fn withdraw_native_revive(&self, lease: &FleetReviveLease) -> Result<bool> {
+        let withdrawn = self.ledger.withdraw_unstarted_revive(lease)?;
+        if withdrawn {
+            self.refresh_run_status(&lease.run_id)?;
         }
-        self.inspect_worker(worker_id)
+        Ok(withdrawn)
     }
 
     pub fn restart_worker(&self, worker_id: &str) -> Result<FleetRestartReport> {
+        Self::require_workspace_trust(&self.workspace)?;
         self.ensure_external_worker_credentials()?;
         let state = self.ledger.rebuild_state()?;
         let Some(task) = active_task_for_worker(&state, worker_id)
@@ -1655,7 +1827,10 @@ impl FleetManager {
         let mut coordination_guard = match &self.sub_agent_manager {
             Some(manager) => {
                 let Ok(guard) = manager.try_write() else {
-                    bail!("Fleet worker {worker_id} coordination state is busy; retry restart");
+                    return Err(FleetRestartConflict::Busy {
+                        worker_id: worker_id.to_string(),
+                    }
+                    .into());
                 };
                 Some(guard)
             }
@@ -1705,7 +1880,7 @@ impl FleetManager {
             },
         )?;
         if !restarted {
-            return Err(FleetRestartChanged {
+            return Err(FleetRestartConflict::Changed {
                 worker_id: worker_id.to_string(),
             }
             .into());
@@ -2060,6 +2235,7 @@ impl FleetManager {
             if executor.is_tracking(worker_id) {
                 continue;
             }
+            Self::require_workspace_trust(&self.workspace)?;
             let Some(task_spec) = run
                 .task_specs
                 .iter()
@@ -2173,6 +2349,7 @@ impl FleetManager {
                         worker_id: worker_id.to_string(),
                     };
                     let terminal = FleetWorkerTerminalEvent {
+                        changes: Default::default(),
                         payload: FleetWorkerEventPayload::Failed {
                             reason: format!("worker launch preparation failed: {err:#}"),
                             recoverable: false,
@@ -2188,6 +2365,7 @@ impl FleetManager {
                     continue;
                 }
             };
+            Self::require_workspace_trust(&self.workspace)?;
             if let Some(guard) = coordination_guard.as_mut() {
                 guard.activate_registered_worker_attempt(&runtime.launch_spec)?;
             }
@@ -2239,6 +2417,7 @@ impl FleetManager {
                         worker_id: worker_id.to_string(),
                     };
                     let terminal = FleetWorkerTerminalEvent {
+                        changes: Default::default(),
                         payload: FleetWorkerEventPayload::Failed {
                             reason: err.message,
                             recoverable,
@@ -2363,6 +2542,7 @@ impl FleetManager {
         }
 
         let FleetWorkerTerminalEvent {
+            changes,
             payload,
             exit_code,
             tail_payloads,
@@ -2411,12 +2591,15 @@ impl FleetManager {
             resolved_route,
             effective_permissions,
         };
-        let receipt = if task.task_spec.scorer.is_some() || terminal_completed {
+        let mut check_detail = None;
+        let mut receipt = if terminal_completed {
             let verification =
                 verify_task_result(&self.workspace, &task.task_spec, &verification_input);
+            check_detail = verification.evidence.first().cloned();
             prepare_verification_receipt(&self.workspace, &verification_input, verification)?
         } else {
             FleetReceipt {
+                outcome: None,
                 run_id: task.entry.run_id.clone(),
                 task_id: task.entry.task_id.clone(),
                 worker_id: task.worker_id.clone(),
@@ -2442,6 +2625,12 @@ impl FleetManager {
                 effective_permissions: verification_input.effective_permissions,
             }
         };
+        receipt.outcome = Some(changes.with_check_detail(check_detail).finish(
+            &self.workspace,
+            &task.task_spec,
+            &payload,
+            &receipt,
+        ));
         let final_status = (matches!(
             receipt.result,
             FleetTaskResult::Fail | FleetTaskResult::Timeout
@@ -2510,7 +2699,8 @@ impl FleetManager {
             &task.entry.task_id,
             &task.worker_id,
         )?;
-        let receipt = FleetReceipt {
+        let mut receipt = FleetReceipt {
+            outcome: None,
             run_id: task.entry.run_id.clone(),
             task_id: task.entry.task_id.clone(),
             worker_id: task.worker_id.clone(),
@@ -2528,6 +2718,12 @@ impl FleetManager {
         let payload = FleetWorkerEventPayload::Cancelled {
             cancelled_by: Some(format!("driver-timeout-{}-seconds", limit.as_secs())),
         };
+        receipt.outcome = Some(super::outcome::ObservedChanges::default().finish(
+            &self.workspace,
+            &task.task_spec,
+            &payload,
+            &receipt,
+        ));
         Ok(Some(FleetPreparedTaskOutcome {
             payload,
             tail_payloads: Vec::new(),
@@ -2733,12 +2929,19 @@ impl FleetManager {
         } else {
             FleetRunStatus::Completed
         };
+        let completed = status == FleetRunStatus::Completed
+            && state.run_status_overrides.get(&run_id.0) != Some(&FleetRunStatus::Completed);
         self.ledger
             .update_run_status(run_id, status, &timestamp())
-            .context("updating Fleet run status")
+            .context("updating Fleet run status")?;
+        if completed && let Err(error) = super::build::record_completion(&self.workspace, &run_id.0)
+        {
+            tracing::debug!(%error, "Fleet web build fingerprint unavailable");
+        }
+        Ok(())
     }
 
-    fn status_from_state(
+    pub(super) fn status_from_state(
         &self,
         run_filter: Option<&FleetRunId>,
         state: &FleetLedgerState,
@@ -2748,9 +2951,39 @@ impl FleetManager {
             workers: state.workers.clone(),
             ..FleetStatusSnapshot::default()
         };
+        for run in state
+            .runs
+            .values()
+            .filter(|run| run_filter.is_none_or(|id| run.id == *id))
+        {
+            let leased = state
+                .tasks
+                .values()
+                .filter(|task| task.entry.run_id == run.id)
+                .filter_map(|task| task.leased_to.as_deref());
+            for worker_id in run
+                .worker_specs
+                .iter()
+                .map(|worker| worker.id.as_str())
+                .chain(leased)
+            {
+                let view = present_worker(state, worker_id);
+                snapshot
+                    .workers
+                    .insert(worker_id.to_string(), view.status.clone());
+                snapshot
+                    .worker_labels
+                    .insert(worker_id.to_string(), view.label());
+            }
+        }
         for task in state.tasks.values() {
             if run_filter.is_some_and(|run_id| task.entry.run_id != *run_id) {
                 continue;
+            }
+            if let Some(receipt) = state.task_result(&task.entry.run_id, &task.entry.task_id) {
+                snapshot.checks.record(receipt);
+            } else if task.status == FleetTaskLedgerStatus::Completed {
+                snapshot.checks.unchecked += 1;
             }
             match task.status {
                 FleetTaskLedgerStatus::Enqueued => snapshot.queued += 1,
@@ -2832,7 +3065,7 @@ fn default_local_worker_with_name(worker_id: &str, index: usize) -> FleetWorkerS
     }
 }
 
-fn default_local_worker(worker_id: &str) -> FleetWorkerSpec {
+pub(crate) fn default_local_worker(worker_id: &str) -> FleetWorkerSpec {
     FleetWorkerSpec {
         environment: None,
         id: worker_id.to_string(),
@@ -3104,7 +3337,10 @@ pub fn resolve_task_cwd(workspace: &Path, task: &FleetTaskSpec) -> Result<PathBu
     .map_err(anyhow::Error::new)
 }
 
-fn bind_fleet_launch_attempt(mut spec: AgentWorkerSpec, attempt: u32) -> AgentWorkerSpec {
+pub(crate) fn bind_fleet_launch_attempt(
+    mut spec: AgentWorkerSpec,
+    attempt: u32,
+) -> AgentWorkerSpec {
     // The outer machine-readable cap is workspace-relative and cannot yet be
     // intersected into a grandchild's narrower launch context. Fleet workers
     // are therefore truthful leaves in v0.9.1: the nested-agent surface is
@@ -3116,6 +3352,25 @@ fn bind_fleet_launch_attempt(mut spec: AgentWorkerSpec, attempt: u32) -> AgentWo
         manifest.profile.max_spawn_depth = 0;
     }
     spec
+}
+
+fn registered_assignment<'a>(
+    state: &'a FleetLedgerState,
+    spec: &AgentWorkerSpec,
+) -> Option<&'a FleetTaskState> {
+    let held = || {
+        state.tasks.values().filter(|task| {
+            task.entry.run_id.0 == spec.run_id
+                && task.leased_to.as_deref() == Some(spec.worker_id.as_str())
+        })
+    };
+    held()
+        .find(|task| {
+            spec.session_name.as_deref()
+                == Some(format!("fleet-{}-{}", spec.worker_id, task.entry.task_id).as_str())
+        })
+        .or_else(|| held().find(|task| task.status == FleetTaskLedgerStatus::Leased))
+        .or_else(|| held().max_by_key(|task| task.lifecycle_seq))
 }
 
 fn validate_registered_launch_spec(
@@ -3295,7 +3550,181 @@ mod tests {
     use tempfile::TempDir;
 
     fn test_manager(workspace: impl AsRef<Path>) -> Result<FleetManager> {
+        crate::test_support::trust_workspace(workspace.as_ref());
         FleetManager::open(workspace).map(|manager| manager.with_route_config(test_route_config()))
+    }
+
+    #[test]
+    fn fleet_needs_the_selected_project_and_rechecks_after_revocation() -> Result<()> {
+        let base = TempDir::new()?;
+        let workspace = base.path().join("chosen");
+        std::fs::create_dir(&workspace)?;
+        crate::test_support::trust_workspace(base.path());
+        crate::test_support::trust_workspace(&base.path().join("sibling"));
+        let manager = FleetManager::open(&workspace)?.with_route_config(test_route_config());
+        let document = || FleetTaskSpecDocument {
+            name: Some("Project trust".into()),
+            labels: BTreeMap::new(),
+            security_policy: None,
+            workers: Vec::new(),
+            tasks: vec![task("review")],
+            usage_ceiling: None,
+        };
+        assert!(manager.create_queued_run(document(), 1).is_err());
+        assert!(manager.rebuild_state()?.runs.is_empty());
+        crate::test_support::trust_workspace(&workspace);
+        let report = manager.create_queued_run(document(), 1)?;
+        codewhale_runtime::config::set_workspace_trust(&workspace, false)?;
+        let before = std::fs::read(manager.ledger_path())?;
+        assert!(manager.activate_run(&report.run_id).is_err());
+        assert!(manager.schedule_run(&report.run_id, 1).is_err());
+        assert!(manager.resume_run(&report.run_id).is_err());
+        assert!(manager.restart_worker(&report.worker_ids[0]).is_err());
+        assert!(manager.begin_native_revive(&report.worker_ids[0]).is_err());
+        assert_eq!(std::fs::read(manager.ledger_path())?, before);
+        let status = manager.run_status(&report.run_id)?;
+        assert_eq!(status.queued, 1);
+        assert_eq!(status.running, 0);
+        manager.stop_run(&report.run_id)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_reused_worker_reconciles_against_its_registered_assignment() -> Result<()> {
+        let dir = TempDir::new()?;
+        let manager = test_manager(dir.path())?;
+        let ledger = FleetLedger::open(dir.path())?;
+        let at = "2026-12-13T08:00:00Z";
+        let run: FleetRun = serde_json::from_value(serde_json::json!({
+            "id": "reuse", "name": "Reuse", "status": "running", "created_at": at,
+            "task_specs": [
+                {"id": "first", "name": "First", "instructions": "Write"},
+                {"id": "second", "name": "Second", "instructions": "Write",
+                 "workspace": {"writable_paths": ["out"]}}
+            ]
+        }))?;
+        ledger.create_run(&run)?;
+        for id in ["first", "second"] {
+            ledger.enqueue(serde_json::from_value(serde_json::json!({
+                "run_id": "reuse", "task_id": id, "priority": 0, "enqueued_at": at
+            }))?)?;
+        }
+        ledger.lease_task(&run.id, "first", "w", at, None)?;
+        for seq in 1..=6 {
+            ledger.append_event(FleetWorkerEvent {
+                seq,
+                run_id: run.id.clone(),
+                worker_id: "w".to_string(),
+                task_id: "first".to_string(),
+                timestamp: at.to_string(),
+                payload: FleetWorkerEventPayload::Running,
+                extra: BTreeMap::new(),
+            })?;
+        }
+        ledger.mark_task_terminal_status(
+            &run.id,
+            "first",
+            Some("w"),
+            at,
+            FleetTaskLedgerStatus::Completed,
+        )?;
+        ledger.lease_task(&run.id, "second", "w", at, None)?;
+        let state = manager.rebuild_state()?;
+        let seq = |id: &str| state.tasks[&format!("reuse:{id}")].lifecycle_seq;
+        assert!(seq("first") > seq("second"));
+        let mut spec = worker_runtime::fleet_task_to_worker_spec_with_profiles(
+            "w",
+            "reuse",
+            &run.task_specs[1],
+            &default_local_worker("w"),
+            "auto",
+            dir.path(),
+            dir.path(),
+            &[],
+            None,
+        )?;
+        let assigned = |spec: &AgentWorkerSpec| {
+            registered_assignment(&state, spec).map(|t| t.entry.task_id.clone())
+        };
+        assert_eq!(assigned(&spec).as_deref(), Some("second"));
+        spec.session_name = Some("fleet-w-first".to_string());
+        assert_eq!(assigned(&spec).as_deref(), Some("first"));
+        spec.session_name = None;
+        assert_eq!(assigned(&spec).as_deref(), Some("second"));
+        Ok(())
+    }
+
+    #[test]
+    fn native_workers_present_a_name_title_and_live_state() -> Result<()> {
+        let dir = TempDir::new()?;
+        let manager = test_manager(dir.path())?;
+        let ledger = FleetLedger::open(dir.path())?;
+        let at = "2026-12-13T08:00:00Z";
+        let worker = "fleet-81c29bfc-local-1";
+        let run: FleetRun = serde_json::from_value(serde_json::json!({
+            "id": "fleet-81c29bfc", "name": "Counter", "status": "running", "created_at": at,
+            "task_specs": [{
+                "id": "behavior", "name": "Make the counter work", "instructions": "Write",
+                "workspace": {"writable_paths": ["behavior"]}
+            }],
+            "worker_specs": [{"id": worker, "name": worker, "host": {"kind": "local"}}]
+        }))?;
+        ledger.create_run(&run)?;
+        ledger.enqueue(serde_json::from_value(serde_json::json!({
+            "run_id": "fleet-81c29bfc", "task_id": "behavior", "priority": 0, "enqueued_at": at
+        }))?)?;
+        let view = || present_worker(&manager.rebuild_state().unwrap(), worker);
+        let idle = view();
+        assert_eq!(idle.display_name, "Local worker 1");
+        assert_eq!(
+            (idle.lifecycle, idle.status.clone()),
+            ("waiting", FleetWorkerStatus::Online)
+        );
+        ledger.lease_task(&run.id, "behavior", worker, at, None)?;
+        let starting = view();
+        assert_eq!(
+            (starting.lifecycle, starting.status.clone()),
+            ("starting", FleetWorkerStatus::Busy)
+        );
+        assert_eq!(
+            starting.title.as_deref(),
+            Some("Make the counter work · behavior")
+        );
+        assert_eq!(starting.file_scope, ["behavior"]);
+        ledger.append_event(FleetWorkerEvent {
+            seq: 1,
+            run_id: run.id.clone(),
+            worker_id: worker.to_string(),
+            task_id: "behavior".to_string(),
+            timestamp: at.to_string(),
+            payload: FleetWorkerEventPayload::Running,
+            extra: BTreeMap::new(),
+        })?;
+        let working = view();
+        assert_eq!(
+            (working.lifecycle, working.status.clone()),
+            ("working", FleetWorkerStatus::Busy)
+        );
+        assert!(working.is_active());
+        let inspection = manager.inspect_worker(worker)?;
+        assert_eq!(inspection.status, FleetWorkerStatus::Busy);
+        assert_eq!(inspection.presentation, working);
+        let lines = super::super::control::status_lines(&manager.run_status(&run.id)?);
+        assert!(
+            lines.iter().any(|line| line.trim()
+                == format!("Make the counter work · behavior · working · busy ({worker})")),
+            "{lines:?}"
+        );
+        ledger.mark_task_terminal_status(
+            &run.id,
+            "behavior",
+            Some(worker),
+            at,
+            FleetTaskLedgerStatus::Completed,
+        )?;
+        assert_eq!(view().lifecycle, "finished");
+        assert!(!view().is_active());
+        Ok(())
     }
 
     fn test_route_config() -> Config {
@@ -4291,6 +4720,7 @@ mod tests {
                 .unwrap();
             ledger
                 .record_receipt(FleetReceipt {
+                    outcome: None,
                     run_id: run_id.clone(),
                     task_id: task_id.to_string(),
                     worker_id,
@@ -5026,7 +5456,10 @@ while :; do sleep 1; done
                                 Ok(_) => break,
                                 Err(error) => {
                                     assert!(
-                                        error.downcast_ref::<FleetRestartChanged>().is_some(),
+                                        matches!(
+                                            error.downcast_ref::<FleetRestartConflict>(),
+                                            Some(FleetRestartConflict::Changed { .. })
+                                        ),
                                         "{error:#}"
                                     );
                                     let before = active_task_for_worker(&before, &worker_id)
@@ -5651,6 +6084,10 @@ exit 0
 
         assert_eq!(status.completed, 1);
         assert_eq!(status.partial, 1);
+        assert_eq!(status.checks.unchecked, 1);
+        let lines = super::super::control::status_lines(&status);
+        assert_eq!(lines[1], "checks: passed=0 failed=0 unchecked=1");
+        assert!(!lines[0].contains("partial="));
         assert_eq!(status.failed, 0);
         let state = manager.ledger.rebuild_state().unwrap();
         let receipt = &state.receipts[&format!("{}:task-a", report.run_id.0)];
@@ -5695,6 +6132,7 @@ exit 7
 
         assert_eq!(status.completed, 0);
         assert_eq!(status.partial, 0);
+        assert_eq!(status.checks, FleetCheckCounts::default());
         assert_eq!(status.failed, 1);
         assert_eq!(status.task_failed, 1);
         let state = manager.ledger.rebuild_state().unwrap();

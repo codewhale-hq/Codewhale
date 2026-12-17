@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:6e4e4480960f -->
+<!-- source: README.md sha256:b8cec4430b6b -->
 <div align="center">
 
 <picture>
@@ -6,7 +6,9 @@
   <img src="../../brand/wordmark.svg" alt="Codewhale" width="320">
 </picture>
 
-**وكيل برمجة مفتوح المصدر بلغة Rust لطرفيتك. أي نموذج، أساطيل متعددة الوكلاء، عزل على مستوى نظام التشغيل، وإيصالات قابلة للتحقق.**
+**Codewhale وكيل برمجة مفتوح المصدر، مكتوب بلغة Rust، يمكنك استخدامه في تطبيق سطح مكتب أو في طرفيتك. يعمل مع أي نموذج، ويستطيع تقسيم مهمة واحدة على عدة وكلاء، وكل سطر من الوكيل متاح لك لتقرأه.**
+
+نزّل [تطبيق سطح المكتب](https://codewhale.net/install#desktop) لنظام macOS (Apple silicon أو Intel) أو Linux x64، أو ثبّت تطبيق الطرفية على macOS أو Linux بهذا الأمر (على Windows استخدم winget؛ راجع [التثبيت](#التثبيت)):
 
 ```bash
 curl -fsSL https://codewhale.net/install.sh | sh
@@ -24,13 +26,19 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 [English](../../README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [Tiếng Việt](README.vi.md) · [Bahasa Indonesia](README.id.md) · [한국어](README.ko-KR.md) · [Español](README.es-419.md) · [Português](README.pt-BR.md) · [Русский](README.ru.md) · [Українська](README.uk.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [繁體中文](README.zh-TW.md) · [हिन्दी](README.hi.md) · [Türkçe](README.tr.md) · [Italiano](README.it.md) · [Polski](README.pl.md) · [Català](README.ca.md)
 
-<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="Codewhale v0.10.4 في الطرفية بعد مهمة حقيقية على Ollama المحلي (qwen3:4b): عدّل ملف ls.py، وانتظر الموافقة قبل تشغيل python3 -m unittest -v test_ls.py، وشغّل اختبارين ناجحين ثم عرض النتيجة.">
+<img src="../../web/public/codewhale-tui-latest.png" width="760" alt="Codewhale v0.10.5 في الطرفية بعد مهمة حقيقية على StepFun (step-5): عدّل ملف ls.py، وانتظر الموافقة قبل تشغيل python3 -m unittest -v test_ls.py، وشغّل اختبارين ناجحين ثم عرض النتيجة.">
 
-<sub>جلسة حقيقية على الإصدار المنشور Codewhale v0.10.4 (48669ad108fa) باستخدام Ollama المحلي (qwen3:4b) في وضع Accept Edits.</sub>
+<sub>جلسة حقيقية على الإصدار المنشور Codewhale v0.10.5 (fbfb04730783) باستخدام step-5 على StepFun في وضع Accept Edits.</sub>
 
 </div>
 
 ## التثبيت
+
+### تطبيق سطح المكتب
+
+يأتي Codewhale Desktop بصورة قرص موقّعة وموثّقة (notarized) لنظام macOS (Apple silicon أو Intel)، وبحزمة apt أو AppImage لنظام Linux x64. نزّله من [codewhale.net/install](https://codewhale.net/install#desktop). يتضمن محركه الخاص، فلا يحتاج إلى تطبيق الطرفية، ولا يضيف الأمر `codewhale` إلى طرفيتك. لا يتوفر تنزيل من Codewhale Desktop لنظام Windows. على Windows، ثبّت تطبيق الطرفية.
+
+### تطبيق الطرفية
 
 يضع سكربت التثبيت أعلاه الملف التنفيذي `codewhale` المتحقق من بصمته والاختصار `codew` في `~/.local/bin` على macOS وLinux. إذا أبلغت الصدفة عن `command not found`، فأضف `~/.local/bin` إلى `PATH` ([التفاصيل](../INSTALL.md#put-it-on-your-path)). وللترقية في المكان نفسه شغّل `codewhale update`.
 
@@ -43,6 +51,10 @@ cargo install codewhale-cli --locked                              # builds from 
 تتوفر ملفات تنفيذية جاهزة لأنظمة Linux وmacOS وWindows (معماريتي x64 وarm64). تجد طرق Scoop وNix وHomebrew على Linux وAndroid/Termux (معاينة) والتنزيل اليدوي في [docs/INSTALL.md](../INSTALL.md)، وصور الحاويات في [docs/DOCKER.md](../DOCKER.md). استخدم طريقة تثبيت واحدة لكل جهاز حتى لا يحجب ملفان تنفيذيان بعضهما في `PATH`.
 
 ## البدء السريع
+
+في تطبيق سطح المكتب، اختر المجلد الذي تريد العمل فيه، واختر Trust folder عندما يسألك Codewhale هل يمكنه العمل مع الملفات في ذلك المجلد، ثم اربط مزوّد نماذج بمفتاح API الخاص به أو اختر Ollama أثناء تشغيله على حاسوبك، ثم اكتب مهمة في مربع الرسالة ([كل خطوة](../INSTALL.md#desktop-app-first-run)).
+
+في الطرفية:
 
 1. احفظ عملك عبر commit أو stash، ثم شغّل `codewhale` من جذر مستودع git.
 2. شغّل `/provider` (أو اضغط `F3`) لاختيار مزوّد، ولصق مفتاح API، واختيار نموذج. DeepSeek هو الافتراضي؛ وإذا لم يكن هناك مفتاح مُعَدّ وكان خادم Ollama محلي يستجيب، فسيعرض Codewhale نماذجه عند أول رسالة لك.

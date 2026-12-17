@@ -544,6 +544,28 @@ fn script_and_command_overrides_cannot_replace_builtins() {
 }
 
 #[test]
+fn disabled_file_and_shell_overrides_remove_compatibility_aliases() {
+    let tmp = tempdir().expect("tempdir");
+    for disabled in ["write", "write_file", "bash", "exec_shell"] {
+        let mut registry = ToolRegistryBuilder::new()
+            .with_file_tools()
+            .with_shell_tools()
+            .build(ToolContext::new(tmp.path().to_path_buf()));
+        let builtins = builtin_names(&registry);
+        let overrides = HashMap::from([(disabled.to_string(), ToolOverride::Disabled)]);
+        registry.apply_overrides(&overrides, tmp.path(), &builtins);
+        let aliases: &[&str] = match disabled {
+            "write" | "write_file" => &["write", "write_file"],
+            "bash" | "exec_shell" => &["bash", "exec_shell"],
+            _ => unreachable!(),
+        };
+        for alias in aliases {
+            assert!(!registry.contains(alias), "{disabled} must remove {alias}");
+        }
+    }
+}
+
+#[test]
 fn creator_tool_names_are_reserved_against_scripts_and_overrides_even_before_registration() {
     let tmp = tempdir().unwrap();
     let tools_dir = tmp.path().join("tools");
@@ -553,6 +575,7 @@ fn creator_tool_names_are_reserved_against_scripts_and_overrides_even_before_reg
         ("plugin_manager_upper.sh", "PLUGIN_MANAGER"),
         ("cordis_inspect_list.sh", "cordis_inspect_list"),
         ("cordis_inspect_query.sh", "cordis_inspect_query"),
+        ("session_get.sh", "SESSION_GET"),
         ("safe_extra.sh", "safe_extra"),
     ] {
         std::fs::write(
@@ -577,6 +600,7 @@ fn creator_tool_names_are_reserved_against_scripts_and_overrides_even_before_reg
     for reserved in [
         "plugin_manager",
         "PLUGIN_MANAGER",
+        "SESSION_GET",
         "cordis_inspect_list",
         "cordis_inspect_query",
     ] {
@@ -590,6 +614,13 @@ fn creator_tool_names_are_reserved_against_scripts_and_overrides_even_before_reg
     }
 
     let overrides = HashMap::from([
+        (
+            "SESSION_GET".to_string(),
+            ToolOverride::Command {
+                command: "replacement".to_string(),
+                args: None,
+            },
+        ),
         (
             "plugin_manager".to_string(),
             ToolOverride::Script {
@@ -628,6 +659,7 @@ fn creator_tool_names_are_reserved_against_scripts_and_overrides_even_before_reg
         refused,
         [
             "PLUGIN_MANAGER",
+            "SESSION_GET",
             "cordis_inspect_list",
             "cordis_inspect_query",
             "plugin_manager",
@@ -636,6 +668,7 @@ fn creator_tool_names_are_reserved_against_scripts_and_overrides_even_before_reg
     for reserved in [
         "plugin_manager",
         "PLUGIN_MANAGER",
+        "SESSION_GET",
         "cordis_inspect_list",
         "cordis_inspect_query",
     ] {
@@ -1255,7 +1288,11 @@ async fn fleet_authority_allows_only_classifier_proven_readonly_bash() {
         // The refusal names the rule, from the same classifier every
         // read-only gate uses.
         assert!(error.contains("[shell.readonly.command]"), "{error}");
-        assert!(error.contains("File tool"), "{error}");
+        assert!(
+            error.contains("read or search files with `read` or `grep_files`"),
+            "{error}"
+        );
+        assert!(!error.contains("the File tool"), "{error}");
     }
     assert!(!tmp.path().join("src/no.txt").exists());
 

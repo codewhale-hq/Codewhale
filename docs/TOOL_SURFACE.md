@@ -59,7 +59,7 @@ The direct schemas deliberately stay small:
 
 | Tool | Input | Purpose |
 |---|---|---|
-| `read` | `path`, optional `offset`, optional `limit` | Read a bounded file window with explicit continuation or truncation notices. |
+| `read` | `path`, optional `offset`, `limit`, `max_bytes`, `pages` | Read a bounded file window with explicit continuation or truncation notices. |
 | `write` | `path`, `content` | Create or replace a file. |
 | `edit` | `path`, `edits` | Apply one or more unambiguous text replacements against one original snapshot. |
 | `file_search` | `query`, optional `path`, `limit`, `extensions`, `exclude` | Find files by name, path fragment or glob and return bounded, ranked matches. Respects ignore files; `exclude` replaces default exclusions. |
@@ -73,8 +73,28 @@ The direct schemas deliberately stay small:
 | `task_shell_wait` | `task_id`, optional `wait`, `timeout_ms`, `cancel`, `gate` | Poll or stop a background shell task. Completion still arrives as a runtime event, so use it for early output, true barriers, or gate evidence. |
 | `present` | `files`, optional `note` | Declare 1–32 existing workspace files as final deliverables with a read-only SHA-256 handoff receipt; nothing is copied or moved. |
 | `load_skill` | optional `name`, `query` | Load a named skill's `SKILL.md` body and companion-file list; omit `name` or use `name="list"` to list eligible skills, or use `query` to search names and descriptions. |
-| `execute_tools` | `code` | Run a JavaScript program that discovers, loads and calls tools through one gate (code mode). |
+| `execute_tools` | `code` | Run a Python program that discovers, loads and calls tools through one gate (code mode). |
 | `tool_search` | `query`, optional matching controls | Discover policy-allowed deferred tools and add selected schemas to this conversation's toolbox. Offered only where `execute_tools` is not eager. |
+
+For lowercase `read`, `max_bytes` accepts integers from 64 through 2,097,152.
+It can narrow the existing window. Omit it or pass `null` to use the existing
+cap of 51,200 bytes or the operator's `[workshop] read_result_max_bytes`.
+The cap covers numbered text, line breaks and truncation markers. The header
+and continuation footer are outside the cap. It applies to plain text and
+extracted PDF text.
+Inline images use their existing media limits.
+
+Continue with the footer's 1-based `offset` for the first omitted line. If
+the first line of a window cannot fit, `read` displays a marked UTF-8 prefix
+of that line and continues at the following line. Increase `max_bytes`
+within the operator's cap to see more of the same line. The existing
+2,000-character limit still applies to each line.
+
+If `apply_patch` cannot locate a hunk or finds several matches, use `read`
+to inspect the reported lines and regenerate the patch with unique context.
+For a shell working directory error, check the path in the message. Correct
+an explicitly requested directory directly. If the saved session workspace
+is gone, restore it or switch with `/workspace <path>`.
 
 Tools keep their names across modes. Plan omits shell tools such as `bash` from
 model requests, tool search and `execute_tools` discovery, and refuses shell calls and file mutations.
@@ -161,7 +181,7 @@ dependencies are available.
 
 MCP tools are dynamic. Successfully connected servers register names such as
 `mcp_<server>_<tool>` from `~/.codewhale/mcp.json`; a failed or disabled server
-must not be presented as available. MCP and plugin tools are normally deferred. When the composition VM is eager and the turn admits exactly one compact named batch schema, `execute_tools` also accepts `{batch:{tool,arguments}}` instead of JavaScript. The VM forwards the data through the same nested gate, bounds and receipts; the server tool stays deferred unless explicitly requested. The current server routes and turn permissions narrow the shortcut’s member names; its nested dispatch checks the offered members after hooks. The server supplies a bounded guide to their arguments. Other tools stay searchable; `[tools].always_load` still makes individual schemas eager.
+must not be presented as available. MCP and plugin tools are normally deferred. When the composition VM is eager and the turn admits exactly one compact named batch schema, `execute_tools` also accepts the data-only `{batch:{tool,arguments}}` form. The VM forwards the data through the same nested gate, bounds and receipts; the server tool stays deferred unless explicitly requested. The current server routes and turn permissions narrow the shortcut’s member names; its nested dispatch checks the offered members after hooks. The server supplies a bounded guide to their arguments. Other tools stay searchable; `[tools].always_load` still makes individual schemas eager.
 
 For an unstarted configured server, an MCP-focused search (`tools.search` or
 `tools.list` in a program, or `tool_search`) first performs bounded discovery
@@ -177,10 +197,22 @@ commands own a separate pool.
 
 ### Code mode (`execute_tools`)
 
+Write a Python function body. Use top-level `await` and `return` directly.
+Start with discovery when you are unsure of a tool name or its parameters.
+
+```python
+matches = await tools.search("prune_context")
+return await tools.describe(["prune_context"]) if matches else []
+```
+
+Tracebacks count from the first line of the submitted program. A multiline
+string keeps its original indentation, including whitespace sent to a file
+tool. Check the value before writing it.
+
 For a known sequence, prefer a tool’s own batch operation. Use `execute_tools` when the next call depends on an intermediate result, and return the verified outcome. Search unknown names and schemas before acting. An unexpected state, refusal, uncertain delivery or direct-only decision ends that sequence.
 
 `execute_tools` is engine-injected, alongside the synthetic interpreter tools.
-It runs a JavaScript program whose only host surface is the `tools` object:
+It runs a Python program that accesses tools through the `tools` object:
 `await tools.call(name, args)`, `await tools.<namespace>.<op>(args)`, the
 discovery calls `tools.list`, `tools.search` and `tools.describe`, and
 `tools.load`. It is the default way to compose several tool calls — MCP and
@@ -213,10 +245,12 @@ envelope; surfaces without eager `execute_tools` offer `tool_search` instead.
   the full output.
 - **Discovery without re-pinning.** Discovery inside a program never activates
   a tool, so the request's tool array and the session-pinned prefix do not
-  change. `tools.list(namespace?, {limit})` returns an array of names,
-  signatures and summaries, 200 by default and 500 at most; a cut list also
+  change. `await tools.list()` accepts optional `namespace` and `limit`
+  keyword arguments and returns names, namespaces and summaries. The default
+  limit is 200 and the maximum is 500. A cut list also
   carries `total` and `truncated: true`.
-  `tools.search(query, {namespace, limit})` ranks matches.
+  `await tools.search(query)` returns ranked matches with signatures and
+  accepts the same optional keyword arguments.
   `tools.describe(names)` adds the full description for each name; a name that
   does not exist comes back as a `missing` entry with `suggestions`. An entry
   marked `direct_only` exists but cannot be called from a program.
@@ -244,6 +278,13 @@ from a resumed session still runs. Set `code_mode = false` (or run with
 `--disable code_mode`) to defer `execute_tools` and offer `tool_search`
 instead. The flag is session configuration, so the prompt prefix stays stable
 within a session.
+
+In the root session, direct calls and Python programs can use
+`prune_context` to inspect older messages. Plan mode allows inspection only.
+In a mode that allows changes, combine all edits in one `apply` call per
+tool batch. Message numbers can change after an edit, so inspect again
+before the next batch of edits. The current turn stays protected, including
+any follow-up instructions sent while it runs.
 
 Sub-agents get `execute_tools` on the same terms, unless their role is limited
 to the read-only evidence tools or an explicit tool list leaves it out. A

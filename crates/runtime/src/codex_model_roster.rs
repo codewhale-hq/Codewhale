@@ -52,6 +52,8 @@ pub struct CodexModelMetadata {
     #[serde(default)]
     pub display_name: Option<String>,
     pub context_window: Option<u32>,
+    #[serde(default)]
+    pub image_input: Option<bool>,
     pub reasoning: Option<bool>,
     pub efforts: Vec<String>,
 }
@@ -78,6 +80,17 @@ impl CodexModelRoster {
         self.models
             .iter()
             .find(|model| model.id.eq_ignore_ascii_case(id.trim()))
+    }
+
+    #[must_use]
+    pub fn fresh_image_input(&self, id: &str) -> Option<bool> {
+        if self.freshness != CodexModelCacheFreshness::Fresh {
+            return None;
+        }
+        self.models
+            .iter()
+            .find(|model| model.id == id)
+            .and_then(|model| model.image_input)
     }
 
     #[must_use]
@@ -157,7 +170,7 @@ pub fn snapshot_path(config: &Config) -> Option<PathBuf> {
     let registration = crate::oauth::official_chatgpt_registration(config).ok()?;
     let catalog_path = crate::catalog_cache::cache_path()?;
     Some(catalog_path.parent()?.join(format!(
-        "chatgpt-plan-v2-{}.json",
+        "chatgpt-plan-v3-{}.json",
         registration_key(
             &registration.issuer,
             &registration.client_id,
@@ -268,6 +281,7 @@ pub fn install_test_chatgpt_roster(config: &Config, ids: &[&str]) -> anyhow::Res
                 id: (*id).to_string(),
                 display_name: None,
                 context_window: None,
+                image_input: None,
                 reasoning: None,
                 efforts: Vec::new(),
             })
@@ -317,6 +331,7 @@ mod tests {
             id: id.to_string(),
             display_name: Some(format!("Label for {id}")),
             context_window: None,
+            image_input: None,
             reasoning: None,
             efforts: Vec::new(),
         }
@@ -360,6 +375,27 @@ mod tests {
         assert!(metadata.efforts.is_empty());
         assert_eq!(roster.source, "chatgpt_plan_api");
         assert!(roster.observation_persisted);
+    }
+
+    #[test]
+    fn image_support_requires_fresh_and_exact_model_evidence() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("roster.json");
+        let now = Utc::now();
+        let mut vision = model("vision");
+        vision.image_input = Some(true);
+        let mut text = model("text");
+        text.image_input = Some(false);
+        save(&path, now, vec![vision, text, model("unspecified")]);
+        let fresh = load_snapshot(&path, now);
+        assert_eq!(fresh.fresh_image_input("vision"), Some(true));
+        assert_eq!(fresh.fresh_image_input("text"), Some(false));
+        assert_eq!(fresh.fresh_image_input("unspecified"), None);
+        assert_eq!(fresh.fresh_image_input("VISION"), None);
+        let stale = load_snapshot(&path, now + Duration::hours(25));
+        assert_eq!(stale.freshness, CodexModelCacheFreshness::Stale);
+        assert_eq!(stale.fresh_image_input("vision"), None);
+        assert_eq!(stale.fresh_image_input("text"), None);
     }
 
     #[test]

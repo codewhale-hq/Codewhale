@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FACTS } from "./facts.generated";
 import { withBuildProvenance, isPublishedRelease, type RepoFacts } from "./facts";
 import { fetchRepoStats, readRepoStatsSnapshot } from "./github";
+import { desktopDownloads, linuxDownloads } from "./desktop-release";
 import { buildLlmsTxt } from "./llms-txt";
 import { buildSoftwareApplicationJsonLd } from "./software-application-schema";
 import { AVAILABILITY_ROWS } from "./content/availability";
@@ -189,5 +190,14 @@ describe("no price, currency amount or plan name in the public surface", () => {
   it("holds for the software-application structured data and the sitemap", () => {
     expect(JSON.stringify(buildSoftwareApplicationJsonLd(published))).not.toMatch(STRUCTURED_PRICE);
     for (const entry of sitemap()) expect(entry.url, entry.url).not.toMatch(/pric|plans?\b|tier|billing|checkout|merch/i);
+  });
+});
+
+describe("the published desktop record", () => {
+  it("carries the Linux x64 apt source and AppImage that the get-started copy names beside the Mac downloads", () => {
+    if (desktopDownloads().length === 0) return;
+    const linux = linuxDownloads();
+    expect(linux?.apt, "apt source").toBeTruthy();
+    expect(linux?.appImage, "AppImage").toBeTruthy();
   });
 });

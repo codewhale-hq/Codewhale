@@ -68,6 +68,14 @@ pub struct FleetBoardPost {
     pub created_at_ms: u64,
 }
 
+impl FleetBoardPost {
+    pub(crate) fn is_coordinator_stall(&self) -> bool {
+        self.kind == FleetBoardPostKind::Stall
+            && self.author == "monitor"
+            && matches!(self.mentions.as_slice(), [target] if target == "coordinator")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FleetPlanGoal {
     pub title: String,

@@ -85,7 +85,7 @@ enum TranscriptBlockKind {
 impl TranscriptBlockKind {
     fn for_cell(cell: &HistoryCell) -> Self {
         match cell {
-            HistoryCell::User { .. } => Self::User,
+            HistoryCell::User { .. } | HistoryCell::Answer { .. } => Self::User,
             HistoryCell::Thinking { .. } => Self::Reasoning,
             HistoryCell::Assistant { .. } => Self::Answer,
             HistoryCell::Tool(tool) if tool.is_durable_work_receipt() => Self::DurableWork,
