@@ -208,12 +208,12 @@ public listing does not verify the key). For team billing accounts, configure
 <https://docs.primeintellect.ai/inference/overview>.
 
 Nodecode (`nodecode`, aliases `nodecode-ai`, `nodecode-cyber`) is an
-OpenAI-compatible endpoint with architectural Zero Data Retention serving
-`nodecode-cyber-v1` (default, 1M context, 131K max output, abliterated
-DeepSeek V4.1 Flash 1017 for coding and authorized security testing) and
-`nodecode-decide-v1` (classifier model). The authority is the public
-`GET https://api.nodecode.ai/v1/models` (which also lists the non-chat image
-model `nodecode-image-v1`). Inference requires `NODECODE_API_KEY` from
+OpenAI-compatible endpoint. Its default, `nodecode-cyber-v1`, is a DeepSeek V4.1
+Flash 1017 variant with refusals removed, offered for coding and authorized
+security testing. `nodecode-decide-v1` is a classifier. The authority for models
+and limits is the public `GET https://api.nodecode.ai/v1/models`; Codewhale
+leaves its image model out of the chat picker. Inference requires
+`NODECODE_API_KEY` from
 [nodecode.ai/account/keys](https://nodecode.ai/account/keys); a public listing
 does not verify the key. Docs: <https://nodecode.ai/docs/cyber>.
 

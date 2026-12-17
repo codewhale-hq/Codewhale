@@ -3672,7 +3672,7 @@
       "discovery": "public_models_endpoint",
       "docs_url": "https://nodecode.ai/docs/cyber",
       "credential_url": "https://nodecode.ai/account/keys",
-      "guidance": "OpenAI-compatible endpoint with architectural Zero Data Retention (Chat Completions + public GET /v1/models). Default model is nodecode-cyber-v1 (1M context, 131K max output, abliterated DeepSeek V4.1 Flash 1017 for coding and authorized security testing); nodecode-decide-v1 is a classifier model and nodecode-image-v1 is an image model. Live /v1/models is the model authority. Store NODECODE_API_KEY, not a raw key. A public listing does not verify the key.",
+      "guidance": "OpenAI-compatible endpoint (Chat Completions + public GET /v1/models). The default, nodecode-cyber-v1, is a security-testing model with refusals removed; nodecode-decide-v1 is a classifier. Live /v1/models is the model authority. Store NODECODE_API_KEY, not a raw key. A public listing does not verify the key.",
       "aliases": [
         "nodecode-ai",
         "nodecode_ai",
