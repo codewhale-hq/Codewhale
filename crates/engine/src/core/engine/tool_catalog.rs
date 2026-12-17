@@ -390,7 +390,7 @@ fn prune_context_tool() -> Tool {
     Tool {
         tool_type: None,
         name: PRUNE_CONTEXT_NAME.to_string(),
-        description: "Inspect conversation message IDs or offload/remove stale earlier outputs to free context window space before compaction. Active-turn messages are protected; offloaded messages remain recoverable via retrieve_tool_result.".to_string(),
+        description: "Inspect conversation message IDs or offload/remove stale earlier outputs to free context window space before compaction. Applying rewrites history, so the next request loses provider cache reuse after the earliest changed message. Active-turn messages are protected; offloaded messages remain recoverable via retrieve_tool_result.".to_string(),
         input_schema: json!({
             "type": "object",
             "properties": {

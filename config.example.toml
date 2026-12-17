@@ -1734,6 +1734,10 @@ base_url = "https://integrate.api.nvidia.com/v1"
 # # Disable a tool entirely — removes it from the model-visible catalog.
 # "Web" = { type = "disabled" }
 #
+# # Keep the model from rewriting earlier messages to free context. Pruning
+# # loses provider cache reuse from the earliest changed message on.
+# "prune_context" = { type = "disabled" }
+#
 # # Add a tool backed by a script. Relative paths resolve against plugin_dir.
 # "audited_shell" = { type = "script", path = "audit-shell.sh" }
 #

@@ -58,7 +58,7 @@ make that cost small or prove a provider cache miss:
 | Session construction | `initial` |
 
 History resets that legitimately invalidate the tail (not the header) are
-logged as `reset:<what>` — `reset:compaction`, `reset:clear`, and
+logged as `reset:<what>` — `reset:compaction`, `reset:clear`, `reset:prune`, and
 `reset:image_window` when a provider's per-request image limit moves the
 request image window (the oldest images go as fixed text notes).
 
@@ -86,6 +86,29 @@ Tool-result redaction (`prepare_model_bound_request`) is content-preserving
 when no secret is configured (the common case), so it does not move the prefix.
 When a configured secret appears in a tool result, redacting it is a security
 requirement that correctly overrides cache stability for that one message.
+
+## What `prune_context` costs
+
+`prune_context` is the one tool that lets the model rewrite earlier history. An
+`offload` or `remove` changes the message list at the earliest message it
+touches, so the next request resends everything after that message without
+provider cache reuse. On a route where cached input is much cheaper than fresh
+input, pruning an early message can cost more than it saves unless many more
+requests follow.
+
+- `inspect` is free of that cost. It lists message sizes and estimates, for each
+  suggested offload, the tokens freed and the later tokens that would be resent.
+- `apply` reports the same resent estimate and is logged as `reset:prune`.
+- The estimates are local. They do not prove a provider cache miss or a price.
+- The Engine never loads the tool by itself. Version 0.10.5 added it to the live
+  tool list when context passed half the window, which re-pinned the whole
+  prefix even when nothing was pruned (#7810).
+- The model hears about the tool from tool discovery and from one `[harness]`
+  notice when context first passes half the window. The base prompt does not
+  mention it.
+
+To guarantee that the model cannot rewrite history, turn the tool off. This also
+removes the notice. See [Turn off `prune_context`](CONFIGURATION.md#turn-off-prune_context).
 
 ## Compaction summary requests
 
