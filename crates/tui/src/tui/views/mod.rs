@@ -101,6 +101,7 @@ pub enum ModalKind {
     /// Router setup (`/router`, `/model router`): presets for `[auto.router]`.
     RouterSetup,
     AgentBoard,
+    AgentView,
     PlanArtifact,
 }
 
@@ -1133,6 +1134,7 @@ pub enum ViewEvent {
         persist: bool,
     },
     SubAgentsRefresh,
+    StopActiveTurn,
     SidebarAgentCancel {
         agent_id: String,
     },
@@ -1643,6 +1645,10 @@ pub trait ModalView: std::any::Any {
         None
     }
 
+    fn pending_approval_request(&self) -> Option<&crate::tui::approval::ApprovalRequest> {
+        None
+    }
+
     /// The tool decision this card waits on, including an elevation retry.
     /// Retirement shares identity without granting initial approval authority.
     fn tool_decision_request_id(&self) -> Option<&str> {
@@ -1828,6 +1834,13 @@ impl ViewStack {
             .any(|view| view.tool_decision_request_id() == Some(id))
     }
 
+    pub fn pending_approval_requests(&self) -> Vec<crate::tui::approval::ApprovalRequest> {
+        self.views
+            .iter()
+            .filter_map(|view| view.pending_approval_request().cloned())
+            .collect()
+    }
+
     pub fn tool_decision_request_ids(&self) -> Vec<String> {
         self.views
             .iter()
@@ -1967,6 +1980,10 @@ impl ViewStack {
     pub(crate) fn top_model_picker(
         &mut self,
     ) -> Option<&mut crate::tui::model_picker::ModelPickerView> {
+        self.views.last_mut()?.as_any_mut().downcast_mut()
+    }
+
+    pub(crate) fn top_agent_view(&mut self) -> Option<&mut crate::tui::agent_view::AgentView> {
         self.views.last_mut()?.as_any_mut().downcast_mut()
     }
 

@@ -3437,6 +3437,18 @@ pub(crate) async fn handle_view_events(
             ViewEvent::HotbarDisableRequested => {
                 disable_hotbar(app, config);
             }
+            ViewEvent::StopActiveTurn => {
+                if app.is_loading {
+                    if !crate::tui::external_agent::interrupt_external_turn(app) {
+                        engine_handle.cancel();
+                    }
+                    mark_active_turn_cancelled_locally(app);
+                    app.show_event_notice(
+                        parent_stop_status(app, "Request cancelled"),
+                        StatusToastLevel::Warning,
+                    );
+                }
+            }
             ViewEvent::SubAgentsRefresh => {
                 app.show_command_result(
                     "Refreshing sub-agents...".to_string(),
