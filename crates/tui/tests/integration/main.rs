@@ -38,5 +38,7 @@ mod reasoning_content_replayed_after_tool_call;
 mod shell_denial_acceptance;
 mod skill_cli;
 mod telemetry_contract;
+#[cfg(unix)]
+mod tool_policy_acceptance;
 mod verifiers_harness_contract;
 mod workflow_tool_stream_acceptance;

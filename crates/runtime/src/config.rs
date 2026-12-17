@@ -6801,6 +6801,16 @@ impl Config {
         (directory == owned).then_some(directory)
     }
 
+    #[must_use]
+    pub fn fleet_worker_tools(&self) -> Option<ToolsConfig> {
+        let mut overrides = self.tools.as_ref()?.overrides.clone()?;
+        overrides.retain(|_, entry| matches!(entry, ToolOverride::Disabled));
+        (!overrides.is_empty()).then(|| ToolsConfig {
+            overrides: Some(overrides),
+            ..ToolsConfig::default()
+        })
+    }
+
     /// Resolve the MCP config path.
     #[must_use]
     pub fn mcp_config_path(&self) -> PathBuf {
