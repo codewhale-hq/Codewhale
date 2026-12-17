@@ -4083,9 +4083,10 @@ with title, URL, and snippet from
 `provider = "specstream"` (`spec-stream` and `spec_stream` are also accepted) and
 supply `[search] api_key` or the `SPECSTREAM_API_KEY` env var. Results are read
 from `data.sources`; a source with an empty snippet uses its joined
-`highlights`, and a source without a URL is skipped. An HTTP error reports the
-API's `error.message`. This is a search-tool backend only; it does not add a
-SpecStream model provider.
+`highlights`, and a source without a URL is skipped. After an HTTP error the
+search falls back to DuckDuckGo, then Bing, and the search receipt records that
+SpecStream was unavailable. This is a search-tool backend only; it does not add
+a SpecStream model provider.
 
 **DeepSeek** ([docs](https://api-docs.deepseek.com/guides/search)) uses
 `POST https://api.deepseek.com/v1/tools/search`. Set `provider = "deepseek"`

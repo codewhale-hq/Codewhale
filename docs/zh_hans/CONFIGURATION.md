@@ -1986,7 +1986,7 @@ Codewhale 按 `score` 从高到低排序返回行，再对排序结果应用 `ma
 
 **SearchApi**([searchapi.io](https://www.searchapi.io))通过 `GET https://www.searchapi.io/api/v1/search?engine=google` 返回 Google 自然搜索结果，包含标题、URL 和摘要片段。把 `[search] api_key` 设为你的 SearchApi key，或用 `SEARCHAPI_API_KEY` 环境变量。`num` 最多生效 10 条，更大的值会被 API 截断。Google 没有返回结果时，响应是不含 `organic_results` 的 HTTP 200，Codewhale 把它视为零结果（因此照常回落到 DuckDuckGo），而不是错误。部分排名较低的行以 `google.com/goto?url=...` 重定向作为链接，原样传递。这只是搜索工具后端；它不添加 SearchApi 模型提供商。
 
-**SpecStream**([docs](https://specstream.ai/docs))通过 `GET https://api.specstream.ai/v1/web-search?speed=fast` 返回排序后的网页来源，包含标题、URL 和摘要片段。设置 `provider = "specstream"`（也接受 `spec-stream` 和 `spec_stream`），并提供 `[search] api_key` 或 `SPECSTREAM_API_KEY` 环境变量。结果从 `data.sources` 读取；摘要片段为空的来源使用拼接后的 `highlights`，没有 URL 的来源会被跳过。HTTP 错误会显示 API 返回的 `error.message`。这只是搜索工具后端；它不添加 SpecStream 模型提供商。
+**SpecStream**([docs](https://specstream.ai/docs))通过 `GET https://api.specstream.ai/v1/web-search?speed=fast` 返回排序后的网页来源，包含标题、URL 和摘要片段。设置 `provider = "specstream"`（也接受 `spec-stream` 和 `spec_stream`），并提供 `[search] api_key` 或 `SPECSTREAM_API_KEY` 环境变量。结果从 `data.sources` 读取；摘要片段为空的来源使用拼接后的 `highlights`，没有 URL 的来源会被跳过。遇到 HTTP 错误时，搜索会回落到 DuckDuckGo，然后是 Bing，搜索回执会记录 SpecStream 不可用。这只是搜索工具后端；它不添加 SpecStream 模型提供商。
 
 **DeepSeek**([docs](https://api-docs.deepseek.com/guides/search))使用 `POST https://api.deepseek.com/v1/tools/search`。设置 `provider = "deepseek"`（也接受 `deep-seek` 和 `deepseek-search`），并依次从 `[search] api_key` 或 `DEEPSEEK_API_KEY` 环境变量读取 key。此搜索后端不复用已保存的 DeepSeek 模型提供商 key。查询截断为 128 个 Unicode 字符。后端把数量限制在 1–50；共享搜索工具目前每次最多请求 10 条结果。`site:`、`lang:`、`after:`、`before:` 等查询运算符原样传递；`recency` 和 `locale` 两项被忽略。结果包含标题、URL 和摘要片段；摘要片段为空时回退到 summary。
 
