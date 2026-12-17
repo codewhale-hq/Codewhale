@@ -23,7 +23,6 @@ export const RELEASE_CONTRIBUTORS: string[] = [
   "@BaoBaoGitHub",
   "@NginxL",
   "@SparkofSpike",
-  "@ThomShark",
   "@asto18089",
   "@founden-bot",
   "@gaord",

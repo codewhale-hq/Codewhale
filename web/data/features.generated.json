@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "f50c73309fc88bb663d33f6fe824d628ef4caa3ac451f3d13ba15dd8a36e283d"
+    "sha256": "4a46d07da535bf86d92b5d95635e3d4fe7800f42cf9b5bc9316a05717f01f420"
   },
   "features": [
     {
@@ -445,7 +445,7 @@
     {
       "id": "providers",
       "name": "Providers",
-      "summary": "Provider routes including Tinker, Tencent TokenHub, Cysuo and Nodecode, with scoped facts, limits and prices.",
+      "summary": "Provider routes including Tinker, Tencent TokenHub and Cysuo, with scoped facts, limits and prices.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
