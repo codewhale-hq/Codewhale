@@ -232,6 +232,7 @@
       "relay",
       "rc",
       "remote-env",
+      "role",
       "export",
       "structcopy"
     ],
