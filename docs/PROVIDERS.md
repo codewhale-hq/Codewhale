@@ -70,6 +70,7 @@ against the vendor's own docs before trusting any value here:
 | WorldRouter | `https://inference-api.worldrouter.ai/v1` | `claude-sonnet-5-5`, `deepseek-v4-flash`, `gemini-4-neon` | `WORLDROUTER_API_KEY` |
 | TrustedRouter | `https://api.trustedrouter.com/v1` | `deepseek/deepseek-v4-flash`, `anthropic/claude-sonnet-4.5`; `trustedrouter/auto` (router) | `TRUSTEDROUTER_API_KEY` |
 | Prime Intellect | `https://api.pinference.ai/api/v1` | `thinkingmachines/inkling-2-small`, `z-ai/glm-5.4`, `deepseek/deepseek-v4.1-flash-1017` | `PRIME_API_KEY` |
+| Inference.net | `https://api.inference.net/v1` | `deepseek-v4.1-flash-1017`, `glm-5.3`, `moonshotai/kimi-k3.1-pro` | `INFERENCE_API_KEY` |
 | Nodecode | `https://api.nodecode.ai/v1` | `nodecode-cyber-v1`, `nodecode-decide-v1` | `NODECODE_API_KEY` |
 
 **Bundled provider criteria:** Built-in rows in `provider_descriptors.json` are
@@ -206,6 +207,15 @@ permission scope from
 public listing does not verify the key). For team billing accounts, configure
 `X-Prime-Team-ID` under `[providers.prime.http_headers]`. Docs:
 <https://docs.primeintellect.ai/inference/overview>.
+
+Inference.net (`inference-net`, aliases `inferencenet`, `inference_net`) is an
+OpenAI-compatible endpoint serving hosted open-weight and multi-lab models such
+as `deepseek-v4.1-flash-1017` (default), `glm-5.3`, and
+`moonshotai/kimi-k3.1-pro`. The authority is the public
+`GET https://api.inference.net/v1/models`. Inference requires
+`INFERENCE_API_KEY`; a successful public listing does not verify the key.
+Create the key at [inference.net/dashboard](https://inference.net/dashboard).
+Docs: <https://inference.net/docs>.
 
 Nodecode (`nodecode`, aliases `nodecode-ai`, `nodecode-cyber`) is an
 OpenAI-compatible endpoint. Its default, `nodecode-cyber-v1`, is a DeepSeek V4.1
