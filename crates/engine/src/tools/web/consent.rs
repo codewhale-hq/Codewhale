@@ -1,7 +1,6 @@
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use codewhale_runtime::config::{SearchProvider, SearchProviderOption};
+use codewhale_runtime::config::{SearchProvider, SearchProviderOption, SearchThirdParty};
 use serde_json::{Value, json};
 
 use crate::tools::spec::ToolContext;
@@ -22,22 +21,6 @@ pub enum ThirdPartySearch {
 }
 
 impl ThirdPartySearch {
-    const fn to_u8(self) -> u8 {
-        match self {
-            Self::Allowed => 0,
-            Self::Withheld => 1,
-            Self::Declined => 2,
-        }
-    }
-
-    const fn from_u8(value: u8) -> Self {
-        match value {
-            1 => Self::Withheld,
-            2 => Self::Declined,
-            _ => Self::Allowed,
-        }
-    }
-
     #[must_use]
     pub const fn allows_third_party(self) -> bool {
         matches!(self, Self::Allowed)
@@ -59,14 +42,48 @@ pub struct ChosenSearch {
     pub native_off: bool,
 }
 
-#[derive(Debug, Default)]
-struct PermitState {
-    value: AtomicU8,
-    chosen: Arc<Mutex<Option<ChosenSearch>>>,
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SearchGrant {
+    pub value: ThirdPartySearch,
+    pub saved: Option<ChosenSearch>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PinnedSearch {
+    pub choice: ChosenSearch,
+    pub session_only: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionSearch {
+    pub loaded: Option<SearchThirdParty>,
+    pub unsaved: Option<SearchThirdParty>,
+    pub implied: bool,
+    pub can_ask: bool,
+    pub held: bool,
+    pub pinned: Option<PinnedSearch>,
+}
+
+impl SessionSearch {
+    #[must_use]
+    pub const fn unanswered(&self) -> ThirdPartySearch {
+        if self.can_ask || self.held {
+            ThirdPartySearch::Withheld
+        } else {
+            ThirdPartySearch::Allowed
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct ThirdPartySearchPermit(Arc<PermitState>);
+pub struct ThirdPartySearchPermit {
+    grant: Arc<Mutex<SearchGrant>>,
+    session: Arc<Mutex<SessionSearch>>,
+}
+
+fn locked<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 impl ThirdPartySearchPermit {
     #[must_use]
@@ -78,28 +95,63 @@ impl ThirdPartySearchPermit {
 
     #[must_use]
     pub fn for_child(&self) -> Self {
-        Self(Arc::new(PermitState {
-            value: AtomicU8::new(self.get().to_u8()),
-            chosen: Arc::clone(&self.0.chosen),
-        }))
+        Self {
+            grant: Arc::new(Mutex::new(*locked(&self.grant))),
+            session: Arc::clone(&self.session),
+        }
     }
 
     #[must_use]
     pub fn get(&self) -> ThirdPartySearch {
-        ThirdPartySearch::from_u8(self.0.value.load(Ordering::SeqCst))
+        locked(&self.grant).value
     }
 
     pub fn set(&self, value: ThirdPartySearch) {
-        self.0.value.store(value.to_u8(), Ordering::SeqCst);
+        locked(&self.grant).value = value;
     }
 
-    pub fn choose(&self, chosen: Option<ChosenSearch>) {
-        *self.0.chosen.lock().unwrap_or_else(PoisonError::into_inner) = chosen;
+    pub fn grant(&self, grant: SearchGrant) {
+        *locked(&self.grant) = grant;
+    }
+
+    #[must_use]
+    pub fn session(&self) -> SessionSearch {
+        *locked(&self.session)
+    }
+
+    pub fn update_session(&self, update: impl FnOnce(&mut SessionSearch)) {
+        update(&mut locked(&self.session));
+    }
+
+    pub fn pin(&self, choice: ChosenSearch, session_only: bool) {
+        self.update_session(|session| {
+            session.pinned = Some(PinnedSearch {
+                choice,
+                session_only,
+            });
+        });
     }
 
     #[must_use]
     pub fn chosen(&self) -> Option<ChosenSearch> {
-        *self.0.chosen.lock().unwrap_or_else(PoisonError::into_inner)
+        self.current().1
+    }
+
+    fn current(&self) -> (ThirdPartySearch, Option<ChosenSearch>) {
+        let grant = locked(&self.grant);
+        let pinned = locked(&self.session).pinned;
+        let session_only = pinned.filter(|pinned| pinned.session_only);
+        let chosen = session_only
+            .map(|pinned| pinned.choice)
+            .or(grant.saved)
+            .or(pinned.map(|pinned| pinned.choice));
+        (grant.value, chosen)
+    }
+
+    #[must_use]
+    pub fn admits(&self, provider: SearchProvider) -> bool {
+        let (value, chosen) = self.current();
+        value.allows_third_party() && chosen.is_none_or(|chosen| chosen.provider == provider)
     }
 }
 
@@ -152,11 +204,11 @@ pub fn first_backend_is_third_party(context: &ToolContext) -> bool {
 
 #[must_use]
 pub fn search_refusal(context: &ToolContext) -> Option<&'static str> {
-    let permit = context.third_party_search.get();
-    if permit.allows_third_party() || !first_backend_is_third_party(context) {
+    let permit = &context.third_party_search;
+    if permit.admits(context.search_provider) || !first_backend_is_third_party(context) {
         return None;
     }
-    permit.refusal_message()
+    permit.get().refusal_message().or(Some(WITHHELD_MESSAGE))
 }
 
 #[must_use]
@@ -322,15 +374,41 @@ mod tests {
         let ctx = context(SearchProvider::Firecrawl, None);
         assert!(with_chosen_search(&ctx).is_none());
         let earlier = ctx.clone();
-        ctx.third_party_search.choose(Some(ChosenSearch {
-            provider: SearchProvider::Bing,
-            native_off: true,
-        }));
+        ctx.third_party_search.pin(
+            ChosenSearch {
+                provider: SearchProvider::Bing,
+                native_off: true,
+            },
+            true,
+        );
         let adjusted = with_chosen_search(&earlier).expect("the shared permit carries the choice");
         assert_eq!(adjusted.search_provider, SearchProvider::Bing);
         assert!(with_chosen_search(&adjusted).is_none());
-        ctx.third_party_search.choose(None);
+        ctx.third_party_search
+            .update_session(|session| session.pinned = None);
         assert!(with_chosen_search(&earlier).is_none());
+    }
+
+    #[test]
+    fn a_permit_admits_only_the_provider_it_was_given_with() {
+        let ctx = context(SearchProvider::Firecrawl, None);
+        assert_eq!(search_refusal(&ctx), None);
+        ctx.third_party_search.grant(SearchGrant {
+            value: ThirdPartySearch::Allowed,
+            saved: Some(ChosenSearch {
+                provider: SearchProvider::Bing,
+                native_off: true,
+            }),
+        });
+        assert_eq!(search_refusal(&ctx), Some(WITHHELD_MESSAGE));
+        let adjusted = with_chosen_search(&ctx).expect("the saved provider applies");
+        assert_eq!(search_refusal(&adjusted), None);
+
+        ctx.third_party_search.grant(SearchGrant {
+            value: ThirdPartySearch::Declined,
+            saved: None,
+        });
+        assert_eq!(search_refusal(&adjusted), Some(DECLINED_MESSAGE));
     }
 
     #[test]

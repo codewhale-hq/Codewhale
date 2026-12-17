@@ -1757,7 +1757,10 @@ const SEARCH_CONSENT_ENV: [&str; 14] = [
     "DEEPSEEK_API_KEY",
 ];
 
-fn with_search_consent_env<R>(set: &[(&'static str, &str)], body: impl FnOnce() -> R) -> R {
+pub(super) fn with_search_consent_env<R>(
+    set: &[(&'static str, &str)],
+    body: impl FnOnce() -> R,
+) -> R {
     let _lock = lock_test_env();
     let _cleared: Vec<EnvVarGuard> = SEARCH_CONSENT_ENV
         .iter()

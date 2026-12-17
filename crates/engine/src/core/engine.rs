@@ -1086,8 +1086,6 @@ pub fn project_history_for_restore(
 pub struct Engine {
     rlm_host: Option<rlm_host::RlmHostState>,
     third_party_search: crate::tools::web::consent::ThirdPartySearchPermit,
-    search_third_party_unsaved: Option<codewhale_runtime::config::SearchThirdParty>,
-    search_consent_held: std::sync::atomic::AtomicBool,
     host_profile: EngineHostProfile,
     owner_surface_attached: bool,
     turn_run_origin: RunOrigin,
@@ -2983,8 +2981,6 @@ impl Engine {
         let engine = Engine {
             rlm_host,
             third_party_search: crate::tools::web::consent::ThirdPartySearchPermit::default(),
-            search_third_party_unsaved: None,
-            search_consent_held: std::sync::atomic::AtomicBool::new(false),
             config,
             api_config: api_config.clone(),
             instruction_settings,
@@ -5567,14 +5563,7 @@ impl Engine {
                             tracing::info!(target: "advisor", "advisor watcher {state}");
                         }
                         Op::SetSearchProvider { provider } => {
-                            self.config.pin_search_provider(provider);
-                            self.config.search_consent_implied = true;
-                            self.third_party_search.choose(Some(
-                                crate::tools::web::consent::ChosenSearch {
-                                    provider,
-                                    native_off: self.config.search_native == Some(false),
-                                },
-                            ));
+                            self.set_search_provider(provider);
                         }
                         Op::Shutdown => {
                             break;

@@ -4017,6 +4017,8 @@ answer, or rendering the consent card.
 `ask` removes the key. Any other value is `400`. Running threads read the key
 again before each web search, so the response has `requires_reload: false`.
 Key `search_provider` with value `any` removes the `[search] provider` pin.
+Running threads also use a newly saved provider from their next web search, and
+`GET /v1/config` reports it without a reload.
 
 With `ask`, an interactive turn whose web search would go to a third-party
 service (every backend except the route's provider-native search and a

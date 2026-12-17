@@ -33,11 +33,7 @@ pub fn search_key(context: &ToolContext) -> Option<String> {
 fn authorize(context: &ToolContext, tool: &str) -> Result<(), ToolError> {
     if !network_authorized(context)
         || context.search_provider != SearchProvider::DeepSeek
-        || !context.third_party_search.get().allows_third_party()
-        || context
-            .third_party_search
-            .chosen()
-            .is_some_and(|choice| choice.provider != SearchProvider::DeepSeek)
+        || !context.third_party_search.admits(SearchProvider::DeepSeek)
     {
         return Err(ToolError::permission_denied(
             "DeepSeek web tools require network access, DeepSeek as the selected search provider and permission to use third-party search",
@@ -206,10 +202,13 @@ mod tests {
     #[test]
     fn provider_switch_does_not_forward_a_configured_key() {
         let ctx = context();
-        ctx.third_party_search.choose(Some(ChosenSearch {
-            provider: SearchProvider::Tavily,
-            native_off: true,
-        }));
+        ctx.third_party_search.pin(
+            ChosenSearch {
+                provider: SearchProvider::Tavily,
+                native_off: true,
+            },
+            true,
+        );
         assert!(authorize(&ctx, "fetch_url").is_err());
         let next = with_chosen_search(&ctx).unwrap();
         assert!(next.search_api_key.is_none());

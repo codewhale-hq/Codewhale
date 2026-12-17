@@ -450,6 +450,61 @@ pub struct PersistedSearchChoice {
     pub provider: Option<SearchProvider>,
 }
 
+impl super::Config {
+    #[must_use]
+    pub fn saved_search_provider_is_outranked(&self) -> bool {
+        self.search_layer_outranks_document || search_env_provider().is_some()
+    }
+
+    #[must_use]
+    pub fn applicable_search_choice(&self, saved: PersistedSearchChoice) -> PersistedSearchChoice {
+        PersistedSearchChoice {
+            provider: saved
+                .provider
+                .filter(|_| !self.saved_search_provider_is_outranked()),
+            ..saved
+        }
+    }
+
+    #[must_use]
+    pub fn saved_search_choice(
+        &self,
+        config_path: Option<&std::path::Path>,
+    ) -> Option<PersistedSearchChoice> {
+        let path = crate::config_persistence::config_toml_path(config_path).ok()?;
+        let saved = read_persisted_search_choice(&path).ok()?;
+        Some(self.applicable_search_choice(saved))
+    }
+
+    #[must_use]
+    pub fn live_search_provider_resolution(
+        &self,
+        config_path: Option<&std::path::Path>,
+    ) -> SearchProviderResolution {
+        self.saved_search_choice(config_path)
+            .and_then(|saved| saved.provider)
+            .map_or_else(
+                || self.search_provider_resolution(),
+                |provider| SearchProviderResolution {
+                    provider,
+                    source: SearchProviderSource::Config,
+                },
+            )
+    }
+
+    #[must_use]
+    pub fn live_search_third_party_resolution(
+        &self,
+        config_path: Option<&std::path::Path>,
+    ) -> SearchThirdPartyResolution {
+        SearchThirdPartyResolution::with_persisted(
+            self.saved_search_choice(config_path),
+            self.search.as_ref().and_then(|search| search.third_party),
+            self.search_consent_implied(),
+        )
+    }
+}
+
 pub fn read_persisted_search_choice(
     path: &std::path::Path,
 ) -> std::io::Result<PersistedSearchChoice> {
@@ -472,4 +527,48 @@ pub fn read_persisted_search_choice(
         third_party: string_key("third_party").and_then(SearchThirdParty::parse),
         provider: string_key("provider").and_then(SearchProvider::parse),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Config;
+    use super::super::tests::with_search_consent_env;
+    use super::SearchProvider;
+    use crate::test_support::EnvVarGuard;
+
+    #[test]
+    fn a_saved_search_provider_applies_unless_a_higher_layer_sets_search() {
+        with_search_consent_env(&[], || {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join("config.toml");
+            let managed = dir.path().join("managed.toml");
+            std::fs::write(
+                &path,
+                "[search]\nprovider = \"bing\"\n[profiles.work.search]\nprovider = \"sofya\"\n[profiles.plain]\n",
+            )
+            .expect("write");
+            std::fs::write(&managed, "[search]\nprovider = \"duckduckgo\"\n").expect("write");
+            let resolve = |profile: Option<&str>| {
+                let config = Config::load(Some(path.clone()), profile).expect("load");
+                let live = config.live_search_provider_resolution(Some(&path));
+                assert_eq!(live, config.search_provider_resolution(), "{profile:?}");
+                (
+                    live.provider,
+                    config.saved_search_choice(Some(&path)).unwrap().provider,
+                )
+            };
+            let saved = Some(SearchProvider::Bing);
+            let unmanaged = EnvVarGuard::remove("CODEWHALE_MANAGED_CONFIG_PATH");
+            assert_eq!(resolve(None), (SearchProvider::Bing, saved));
+            assert_eq!(resolve(Some("plain")), (SearchProvider::Bing, saved));
+            assert_eq!(resolve(Some("work")), (SearchProvider::Sofya, None));
+            {
+                let _env = EnvVarGuard::set("CODEWHALE_SEARCH_PROVIDER", "serply");
+                assert_eq!(resolve(None), (SearchProvider::Serply, None));
+            }
+            drop(unmanaged);
+            let _managed = EnvVarGuard::set("CODEWHALE_MANAGED_CONFIG_PATH", &managed);
+            assert_eq!(resolve(None), (SearchProvider::DuckDuckGo, None));
+        });
+    }
 }

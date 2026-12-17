@@ -14507,6 +14507,13 @@ async fn search_third_party_config_round_trips_and_any_removes_the_pin() -> Resu
     let body = get_config_json(&client, &addr).await;
     assert_eq!(body["search_third_party"], "on", "{body}");
     assert_eq!(body["search_third_party_source"], "implied", "{body}");
+    assert_eq!(body["search_provider"], "bing", "{body}");
+    assert_eq!(body["search_provider_source"], "config", "{body}");
+    let (status, body) =
+        post_set_config(&client, &addr, "search_provider", "firecrawl", true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["persisted"], true, "{body}");
+    assert!(fs::read_to_string(&config_file)?.contains("provider = \"firecrawl\""));
 
     let (status, body) = post_set_config(&client, &addr, "search_provider", "any", true).await;
     assert_eq!(status, StatusCode::OK, "{body}");

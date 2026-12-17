@@ -84,6 +84,8 @@ fn admitted_child(workspace: &Path, api: &Config, authority: Arc<ChildAuthority>
         EngineConfig {
             workspace: workspace.into(),
             model: DEFAULT_TEXT_MODEL.into(),
+            search_third_party: api.search.as_ref().and_then(|search| search.third_party),
+            search_consent_implied: api.search_consent_implied(),
             ..Default::default()
         },
         api,
@@ -3086,7 +3088,12 @@ async fn children_of_an_interactive_session_wait_for_the_persons_search_choice()
         (ThirdPartySearch::Declined, None, ThirdPartySearch::Declined),
         (ThirdPartySearch::Allowed, None, ThirdPartySearch::Allowed),
     ] {
-        parent.set(parent_state);
+        parent.update_session(|session| {
+            session.implied = false;
+            session.held = parent_state == ThirdPartySearch::Withheld;
+            session.unsaved =
+                (parent_state == ThirdPartySearch::Declined).then_some(SearchThirdParty::Off);
+        });
         engine.config.search_third_party = saved;
         let mut context = engine.build_tool_context_for_turn(&policy, &route);
         assert_eq!(
@@ -3134,7 +3141,10 @@ async fn a_withheld_child_search_is_refused_before_its_own_card() {
         .runtime
         .context
         .third_party_search
-        .set(ThirdPartySearch::Withheld);
+        .update_session(|session| {
+            session.implied = false;
+            session.held = true;
+        });
     let policy = TurnAuthority::from_effective_fields(
         AppMode::Agent,
         true,
@@ -3228,18 +3238,10 @@ async fn a_background_parent_turn_does_not_lift_the_hold_on_its_children() {
         true,
         ApprovalMode::Suggest,
     );
-    child.child_host.as_mut().unwrap().authority = {
-        let parent_context = parent.build_tool_context_for_turn(&policy, &route);
-        let mut authority = child
-            .child_host
-            .as_ref()
-            .unwrap()
-            .authority
-            .as_ref()
-            .clone();
-        authority.runtime.context.third_party_search = parent_context.third_party_search.clone();
-        Arc::new(authority)
-    };
+    child.third_party_search = parent
+        .build_tool_context_for_turn(&policy, &route)
+        .third_party_search
+        .for_child();
     child.config.search_consent_implied = false;
     child.config.search_native = Some(false);
     let child_permit = |child: &Engine| {
@@ -3316,125 +3318,183 @@ async fn child_engine_inherits_the_native_search_setting() {
     assert!(native_search_available(Some(true)));
     assert!(!native_search_available(Some(false)));
 
-    authority.runtime.context.third_party_search.choose(Some(
+    authority.runtime.context.third_party_search.pin(
         crate::tools::web::consent::ChosenSearch {
             provider: codewhale_runtime::config::SearchProvider::DuckDuckGo,
             native_off: true,
         },
-    ));
+        true,
+    );
     assert!(
         !native_search_available(None),
         "a search choice made in the parent session reaches later children"
     );
 }
 
+pub(super) const SEARCH_ENV: [&str; 5] = [
+    "CODEWHALE_SEARCH_PROVIDER",
+    "DEEPSEEK_SEARCH_PROVIDER",
+    "CODEWHALE_SEARCH_API_KEY",
+    "TAVILY_API_KEY",
+    "FIRECRAWL_API_KEY",
+];
+
+pub(super) struct SearchSession {
+    pub(super) api: Config,
+    pub(super) config_path: PathBuf,
+    pub(super) engine: Engine,
+    route: TurnRouteContext,
+    policy: TurnAuthority,
+    _handle: EngineHandle,
+}
+
+impl SearchSession {
+    pub(super) fn open(dir: &Path, api: Config) -> Self {
+        use codewhale_net::network_policy::{DecisionToml, NetworkPolicy, NetworkPolicyDecider};
+
+        let (mut engine, handle) = Engine::new(
+            EngineConfig {
+                workspace: dir.into(),
+                session_id: Some("origin-session".into()),
+                snapshots_enabled: false,
+                memory_enabled: false,
+                search_provider: api.search_provider(),
+                search_native: api.search_native(),
+                search_third_party: api.search.as_ref().and_then(|search| search.third_party),
+                search_consent_implied: api.search_consent_implied(),
+                network_policy: Some(NetworkPolicyDecider::new(
+                    NetworkPolicy {
+                        default: DecisionToml::Deny,
+                        audit: false,
+                        ..NetworkPolicy::default()
+                    },
+                    None,
+                )),
+                ..Default::default()
+            },
+            &api,
+        );
+        engine.turn_owner_present = true;
+        engine.turn_run_origin = RunOrigin::Interactive;
+        let route = TurnRouteContext {
+            provider: ProviderKind::Deepseek,
+            model: DEFAULT_TEXT_MODEL.into(),
+            capabilities: codewhale_config::route::RouteCapabilities {
+                server_side_web_search: codewhale_config::route::CapabilityState::Supported,
+                ..Default::default()
+            },
+            limits: None,
+            client: engine.codewhale_client.clone(),
+            api_config: Box::new(api.clone()),
+            locale_tag: engine.config.locale_tag.clone(),
+            role_models: HashMap::new(),
+            auto_model: false,
+            reasoning_effort: None,
+            reasoning_effort_auto: false,
+        };
+        let policy = TurnAuthority::from_effective_fields(
+            AppMode::Agent,
+            true,
+            false,
+            false,
+            ApprovalMode::Suggest,
+        );
+        Self {
+            config_path: api.loaded_config_path.clone().unwrap_or_default(),
+            api,
+            engine,
+            route,
+            policy,
+            _handle: handle,
+        }
+    }
+
+    pub(super) fn with_config(dir: &Path, document: &str) -> Self {
+        let config_path = dir.join("config.toml");
+        fs::write(&config_path, document).unwrap();
+        let mut api = toml::from_str::<Config>(document)
+            .unwrap()
+            .with_legacy_root(Some("child-local-fixture".into()), None);
+        api.loaded_config_path = Some(config_path);
+        Self::open(dir, api)
+    }
+
+    pub(super) fn save(&self, key: &str, value: &str) {
+        codewhale_runtime::config_persistence::persist_table_string_key(
+            Some(&self.config_path),
+            "search",
+            key,
+            value,
+        )
+        .unwrap();
+    }
+
+    pub(super) fn context(&self) -> crate::tools::ToolContext {
+        self.context_of(&self.engine)
+    }
+
+    pub(super) fn context_of(&self, engine: &Engine) -> crate::tools::ToolContext {
+        engine.build_tool_context_for_turn(&self.policy, &self.route)
+    }
+
+    pub(super) fn child_and_grandchild(
+        &self,
+        started_with: crate::tools::ToolContext,
+    ) -> (Engine, Engine) {
+        let workspace = self.engine.config.workspace.clone();
+        let capture = |runtime, id: &str| {
+            ChildAuthority::capture(runtime, FleetRole::Worker, id.into(), id.into(), None)
+        };
+        let runtime = SubAgentRuntime::new(
+            self.engine.codewhale_client.clone().unwrap(),
+            DEFAULT_TEXT_MODEL.into(),
+            started_with,
+            true,
+            None,
+            self.engine.subagent_manager.clone(),
+        )
+        .with_api_config(self.api.clone())
+        .with_approval_receipt_store(self.engine.approval_receipt_store.clone());
+        let child = admitted_child(&workspace, &self.api, capture(runtime, "child"));
+        let (completion, _completions) = tokio::sync::mpsc::channel(1);
+        let nested = child.child_host.as_ref().unwrap().authority.nested_runtime(
+            self.context_of(&child),
+            completion,
+            SubAgentForkContext {
+                messages: Vec::new(),
+                structured_state_block: None,
+                work_source: None,
+            },
+        );
+        let grandchild = admitted_child(&workspace, &self.api, capture(nested, "grandchild"));
+        (child, grandchild)
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_search_choice_reaches_children_and_grandchildren() {
     use crate::tools::spec::ToolSpec as _;
     use crate::tools::web::consent::{ChosenSearch, with_chosen_search};
-    use codewhale_net::network_policy::{DecisionToml, NetworkPolicy, NetworkPolicyDecider};
     use codewhale_runtime::config::{SearchProvider, SearchThirdParty};
 
     let dir = tempdir().unwrap();
     let _home = crate::test_support::SealedHome::at(dir.path());
-    let _cleared = [
-        "CODEWHALE_SEARCH_PROVIDER",
-        "CODEWHALE_SEARCH_API_KEY",
-        "TAVILY_API_KEY",
-        "FIRECRAWL_API_KEY",
-    ]
-    .map(EnvVarGuard::remove);
-    let config_path = dir.path().join("config.toml");
-    fs::write(&config_path, "").unwrap();
-    let mut api = Config::default().with_legacy_root(Some("child-local-fixture".into()), None);
-    api.loaded_config_path = Some(config_path.clone());
-    let (mut parent, _parent_handle) = Engine::new(
-        EngineConfig {
-            workspace: dir.path().into(),
-            session_id: Some("origin-session".into()),
-            snapshots_enabled: false,
-            memory_enabled: false,
-            search_provider: SearchProvider::Firecrawl,
-            search_consent_implied: false,
-            network_policy: Some(NetworkPolicyDecider::new(
-                NetworkPolicy {
-                    default: DecisionToml::Deny,
-                    audit: false,
-                    ..NetworkPolicy::default()
-                },
-                None,
-            )),
-            ..Default::default()
-        },
-        &api,
-    );
-    parent.turn_owner_present = true;
-    parent.turn_run_origin = RunOrigin::Interactive;
-    let route = TurnRouteContext {
-        provider: ProviderKind::Deepseek,
-        model: DEFAULT_TEXT_MODEL.into(),
-        capabilities: codewhale_config::route::RouteCapabilities {
-            server_side_web_search: codewhale_config::route::CapabilityState::Supported,
-            ..Default::default()
-        },
-        limits: None,
-        client: parent.codewhale_client.clone(),
-        api_config: Box::new(api.clone()),
-        locale_tag: parent.config.locale_tag.clone(),
-        role_models: HashMap::new(),
-        auto_model: false,
-        reasoning_effort: None,
-        reasoning_effort_auto: false,
-    };
-    let policy = TurnAuthority::from_effective_fields(
-        AppMode::Agent,
-        true,
-        false,
-        false,
-        ApprovalMode::Suggest,
-    );
-    let started_before_the_choice = parent.build_tool_context_for_turn(&policy, &route);
+    let _cleared = SEARCH_ENV.map(EnvVarGuard::remove);
+    let mut parent = SearchSession::with_config(dir.path(), "");
+    let started_before_the_choice = parent.context();
     assert_eq!(
         started_before_the_choice.search_provider,
         SearchProvider::Firecrawl
     );
 
-    codewhale_runtime::config_persistence::persist_table_string_key(
-        Some(&config_path),
-        "search",
-        "provider",
-        SearchProvider::Bing.as_str(),
-    )
-    .unwrap();
-    parent.record_search_consent(SearchThirdParty::On).await;
-
-    let runtime = SubAgentRuntime::new(
-        parent.codewhale_client.clone().unwrap(),
-        DEFAULT_TEXT_MODEL.into(),
-        started_before_the_choice,
-        true,
-        None,
-        parent.subagent_manager.clone(),
-    )
-    .with_api_config(api.clone())
-    .with_approval_receipt_store(parent.approval_receipt_store.clone());
-    let capture = |runtime, id: &str| {
-        ChildAuthority::capture(runtime, FleetRole::Worker, id.into(), id.into(), None)
-    };
-    let child = admitted_child(dir.path(), &api, capture(runtime, "child"));
-    let child_context = child.build_tool_context_for_turn(&policy, &route);
-    let (completion, _completions) = tokio::sync::mpsc::channel(1);
-    let nested = child.child_host.as_ref().unwrap().authority.nested_runtime(
-        child_context.clone(),
-        completion,
-        SubAgentForkContext {
-            messages: Vec::new(),
-            structured_state_block: None,
-            work_source: None,
-        },
-    );
-    let grandchild = admitted_child(dir.path(), &api, capture(nested, "grandchild"));
-    let grandchild_context = grandchild.build_tool_context_for_turn(&policy, &route);
+    parent.save("provider", SearchProvider::Bing.as_str());
+    parent
+        .engine
+        .record_search_consent(SearchThirdParty::On)
+        .await;
+    let (child, grandchild) = parent.child_and_grandchild(started_before_the_choice);
+    let child_context = parent.context_of(&child);
+    let grandchild_context = parent.context_of(&grandchild);
 
     for (who, context) in [
         ("child", &child_context),
@@ -3452,10 +3512,13 @@ async fn a_search_choice_reaches_children_and_grandchildren() {
         assert!(!error.contains("firecrawl"), "{who}: {error}");
     }
 
-    parent.third_party_search.choose(Some(ChosenSearch {
-        provider: SearchProvider::DuckDuckGo,
-        native_off: true,
-    }));
+    parent.engine.third_party_search.pin(
+        ChosenSearch {
+            provider: SearchProvider::DuckDuckGo,
+            native_off: true,
+        },
+        true,
+    );
     for context in [&child_context, &grandchild_context] {
         assert_eq!(
             with_chosen_search(context).unwrap().search_provider,

@@ -3954,7 +3954,11 @@ Sub-agents and Fleet workers never raise it either; a sub-agent of an
 interactive session follows the person's answer and, until there is one, does
 not contact a third-party search service. `"off"` is honored everywhere. Change it with
 `/config search.third_party ask|on|off`; `ask` removes the key. Running
-sessions read it again before each web search.
+sessions read it and the saved `provider` together before each web search, so
+a provider saved in one session applies to the others from their next search.
+`CODEWHALE_SEARCH_PROVIDER`, a profile or managed `[search]` table, and a
+provider set for one session with `/config search.provider` (without `--save`)
+still take precedence over the saved one.
 
 **Provider-native search.** On routes whose provider offers its own web-search
 tool (OpenAI, xAI, Anthropic, DeepSeek, Kimi and others), that search can run

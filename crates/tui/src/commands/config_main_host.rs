@@ -19,8 +19,8 @@ use codewhale_runtime::config::{
     MAX_SUBAGENT_API_TIMEOUT_SECS, MAX_SUBAGENT_HEARTBEAT_TIMEOUT_SECS, MAX_SUBAGENTS,
     MIN_STREAM_CHUNK_TIMEOUT_SECS, MIN_SUBAGENT_API_TIMEOUT_SECS,
     MIN_SUBAGENT_HEARTBEAT_TIMEOUT_SECS, SearchProvider, SearchProviderSource, SearchThirdParty,
-    SearchThirdPartyResolution, SearchThirdPartySource, SubagentsConfig,
-    XIAOMI_MIMO_PAY_AS_YOU_GO_BASE_URL, normalize_custom_model_id, validate_route,
+    SearchThirdPartySource, SubagentsConfig, XIAOMI_MIMO_PAY_AS_YOU_GO_BASE_URL,
+    normalize_custom_model_id, validate_route,
 };
 use codewhale_runtime::config_persistence::{
     persist_root_bool_key, persist_root_string_key, persist_subagents_bool_key,
@@ -1004,15 +1004,7 @@ fn search_provider_display(config: &Config, locale: codewhale_localization::Loca
 }
 
 fn search_third_party_display(app: &App, config: &Config) -> String {
-    let persisted =
-        codewhale_runtime::config_persistence::config_toml_path(app.config_path.as_deref())
-            .ok()
-            .and_then(|path| codewhale_runtime::config::read_persisted_search_choice(&path).ok());
-    let resolved = SearchThirdPartyResolution::with_persisted(
-        persisted,
-        config.search.as_ref().and_then(|search| search.third_party),
-        config.search_consent_implied(),
-    );
+    let resolved = config.live_search_third_party_resolution(app.config_path.as_deref());
     let source = match resolved.source {
         SearchThirdPartySource::Default => tr(app.ui_locale, MessageId::ConfigDefaultValue)
             .trim_matches(&['(', ')'][..])

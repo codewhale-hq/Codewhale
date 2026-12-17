@@ -136,7 +136,7 @@ impl<'a> SearchBackendChain<'a> {
     #[must_use]
     pub fn from_context(context: &'a ToolContext) -> Self {
         let selected = context.search_provider;
-        let third_party_allowed = context.third_party_search.get().allows_third_party();
+        let third_party_allowed = context.third_party_search.admits(selected);
         let admitted = |provider: SearchProvider| {
             third_party_allowed || !super::consent::backend_is_third_party(context, provider)
         };

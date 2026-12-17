@@ -2,12 +2,15 @@ use super::*;
 use crate::approval_log::ApprovalDecider;
 use crate::llm_client::mock::{MockLlmClient, canned};
 use crate::tools::web::consent::{
-    CONSENT_APPROVAL_KEY_PREFIX, CONSENT_MARKER_KEY, DECLINED_MESSAGE,
+    self, CONSENT_APPROVAL_KEY_PREFIX, CONSENT_MARKER_KEY, DECLINED_MESSAGE, ThirdPartySearch,
+    WITHHELD_MESSAGE,
 };
 use codewhale_net::network_policy::{DecisionToml, NetworkPolicy, NetworkPolicyDecider};
 use codewhale_runtime::config::{
     PersistedSearchChoice, SearchProvider, SearchThirdParty, read_persisted_search_choice,
 };
+
+use super::child_host::{SEARCH_ENV, SearchSession};
 
 const SEARCH_CALL: &str = "call-search";
 const SEARCH_INPUT: &str = r#"{"action":"search","query":"rust let chains"}"#;
@@ -21,11 +24,18 @@ enum Answer {
     AllowBy(ApprovalDecider),
 }
 
+#[derive(Clone, Copy)]
+struct ConfigCommand {
+    provider: SearchProvider,
+    saved: bool,
+}
+
 struct Scenario<'a> {
     config_toml: &'a str,
     interactive: bool,
     approval_mode: ApprovalMode,
     pin_before_answer: Option<SearchProvider>,
+    config_command: Option<ConfigCommand>,
     answer: Answer,
     ordinary: Answer,
     calls: &'a [(&'a str, &'a str, &'a str)],
@@ -39,6 +49,7 @@ impl Default for Scenario<'_> {
             interactive: true,
             approval_mode: ApprovalMode::Suggest,
             pin_before_answer: None,
+            config_command: None,
             answer: Answer::Allow,
             ordinary: Answer::Allow,
             calls: &SEARCH,
@@ -179,6 +190,7 @@ async fn run_search(scenario: Scenario<'_>) -> Run {
     let mut cards = Vec::new();
     let mut results = HashMap::new();
     let mut statuses = Vec::new();
+    let mut config_command = scenario.config_command;
     let mut rx = handle.rx_event.write().await;
     loop {
         let event = tokio::time::timeout(model_turn_event_timeout(), rx.recv())
@@ -219,6 +231,21 @@ async fn run_search(scenario: Scenario<'_>) -> Run {
                         provider.as_str(),
                     )
                     .expect("pin provider");
+                }
+                if let Some(ConfigCommand { provider, saved }) = config_command.take() {
+                    if saved {
+                        codewhale_runtime::config_persistence::persist_table_string_key(
+                            Some(&config_path),
+                            "search",
+                            "provider",
+                            provider.as_str(),
+                        )
+                        .expect("save provider");
+                    }
+                    handle
+                        .send(Op::SetSearchProvider { provider })
+                        .await
+                        .expect("queue the provider change");
                 }
                 match answer {
                     Answer::Allow => handle.approve_tool_call(id).await.expect("allow"),
@@ -649,43 +676,291 @@ async fn a_failed_save_overrides_a_hand_written_ask() {
     assert_eq!(run.persisted.third_party, Some(SearchThirdParty::Ask));
 }
 
+const NATIVE_OFF: &str = "[search]\nnative = false\n";
+
+async fn search_with(context: &crate::tools::ToolContext) -> String {
+    use crate::tools::spec::ToolSpec as _;
+
+    match crate::tools::web_search::WebSearchTool
+        .execute(json!({"query": "rust let chains"}), context)
+        .await
+    {
+        Ok(answer) => answer.content,
+        Err(error) => error.to_string(),
+    }
+}
+
+async fn assert_searches(
+    session: &SearchSession,
+    agents: &[(&str, &Engine)],
+    expected: &str,
+    when: &str,
+) {
+    for (who, agent) in agents {
+        let outcome = search_with(&session.context_of(agent)).await;
+        assert!(outcome.contains(expected), "{when}, {who}: {outcome}");
+        if expected != "firecrawl" {
+            assert!(!outcome.contains("firecrawl"), "{when}, {who}: {outcome}");
+        }
+    }
+}
+
 #[tokio::test]
-async fn the_chosen_provider_is_known_before_consent_is_saved() {
-    let _lock = lock_test_env();
+async fn a_provider_saved_from_the_card_applies_with_the_permission_it_gives() {
     let dir = tempdir().expect("tempdir");
-    let _home = EnvVarGuard::set("CODEWHALE_HOME", dir.path());
-    let config_path = dir.path().join("config.toml");
-    fs::write(&config_path, "[search]\nprovider = \"bing\"\n").expect("config.toml");
-    let mut api_config = Config::default();
-    api_config.loaded_config_path = Some(config_path.clone());
-    let (mut engine, _handle) = Engine::new(
-        EngineConfig {
-            workspace: dir.path().to_path_buf(),
-            snapshots_enabled: false,
-            memory_enabled: false,
-            search_provider: SearchProvider::Firecrawl,
-            search_consent_implied: false,
-            ..EngineConfig::default()
-        },
-        &api_config,
-    );
-    let permit = engine.third_party_search.clone();
-    let reader = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            assert!(Instant::now() < deadline, "consent was never saved");
-            if fs::read_to_string(&config_path).is_ok_and(|raw| raw.contains("third_party")) {
-                return permit.chosen();
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let _cleared = SEARCH_ENV.map(EnvVarGuard::remove);
+    let mut session = SearchSession::with_config(dir.path(), NATIVE_OFF);
+    let (child, grandchild) = session.child_and_grandchild(session.context());
+    let agents = [("child", &child), ("grandchild", &grandchild)];
+    assert_searches(&session, &agents, WITHHELD_MESSAGE, "before the answer").await;
+
+    let (_, undo) = codewhale_runtime::config_persistence::persist_table_string_key_undoable(
+        Some(&session.config_path),
+        "search",
+        "provider",
+        SearchProvider::Bing.as_str(),
+    )
+    .expect("the card saves its provider first");
+    assert_searches(&session, &agents, "bing.com", "before the answer arrives").await;
+    undo.undo().expect("the answer was refused");
+    assert_searches(&session, &agents, WITHHELD_MESSAGE, "after the rollback").await;
+
+    let answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watcher = std::thread::spawn({
+        let answered = Arc::clone(&answered);
+        move || {
+            let mut seen = Vec::new();
+            loop {
+                let last = answered.load(std::sync::atomic::Ordering::SeqCst);
+                let permit = grandchild.refreshed_third_party_search();
+                seen.push((permit.get(), permit.chosen().map(|chosen| chosen.provider)));
+                if last {
+                    return seen;
+                }
             }
         }
     });
-    engine.record_search_consent(SearchThirdParty::On).await;
-    let chosen = reader
-        .join()
-        .expect("reader")
-        .expect("the choice is published first");
-    assert_eq!(chosen.provider, SearchProvider::Bing);
-    assert!(chosen.native_off);
+    session.save("provider", SearchProvider::Bing.as_str());
+    session
+        .engine
+        .record_search_consent(SearchThirdParty::On)
+        .await;
+    answered.store(true, std::sync::atomic::Ordering::SeqCst);
+    let seen = watcher.join().expect("watcher");
+    assert_eq!(
+        seen.last(),
+        Some(&(ThirdPartySearch::Allowed, Some(SearchProvider::Bing)))
+    );
+    for (value, provider) in seen {
+        assert!(
+            !value.allows_third_party() || provider == Some(SearchProvider::Bing),
+            "allowed without the chosen provider: {provider:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_provider_changed_during_a_turn_applies_once_it_is_saved() {
+    let calls = [
+        (
+            "call-fetch",
+            "Web",
+            r#"{"action":"fetch","url":"https://example.invalid/page"}"#,
+        ),
+        (SEARCH_CALL, "Web", SEARCH_INPUT),
+    ];
+    let change = |saved| {
+        run_search(Scenario {
+            config_command: Some(ConfigCommand {
+                provider: SearchProvider::Bing,
+                saved,
+            }),
+            calls: &calls,
+            ..Scenario::default()
+        })
+    };
+
+    let saved = change(true).await;
+    assert!(
+        saved.cards[0].input.to_string().contains("example.invalid"),
+        "the change lands while the first call waits"
+    );
+    assert_eq!(saved.consent_cards(), 0, "saving a provider permits search");
+    let host = attempted_host(&saved.results[SEARCH_CALL]);
+    assert!(host.contains("bing.com"), "{host}");
+
+    let session_only = change(false).await;
+    assert_eq!(session_only.consent_cards(), 1);
+    let host = attempted_host(&session_only.results[SEARCH_CALL]);
+    assert!(host.contains("api.firecrawl.dev"), "{host}");
+    assert_eq!(session_only.persisted.provider, None);
+}
+
+#[tokio::test]
+async fn a_session_only_provider_outlasts_a_saved_change() {
+    let dir = tempdir().expect("tempdir");
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let _cleared = SEARCH_ENV.map(EnvVarGuard::remove);
+    let mut session = SearchSession::with_config(dir.path(), "[search]\nthird_party = \"on\"\n");
+    let (child, grandchild) = session.child_and_grandchild(session.context());
+    let providers = |session: &SearchSession| {
+        [&session.engine, &child, &grandchild].map(|agent| {
+            let context = session.context_of(agent);
+            consent::with_chosen_search(&context)
+                .unwrap_or(context)
+                .search_provider
+        })
+    };
+    assert_eq!(providers(&session), [SearchProvider::Firecrawl; 3]);
+
+    session.engine.set_search_provider(SearchProvider::Bing);
+    assert_eq!(providers(&session), [SearchProvider::Bing; 3]);
+    session.save("provider", SearchProvider::Sofya.as_str());
+    assert_eq!(
+        providers(&session),
+        [SearchProvider::Bing; 3],
+        "a choice for this session only still wins"
+    );
+
+    session.save("provider", SearchProvider::Bing.as_str());
+    session.engine.set_search_provider(SearchProvider::Bing);
+    session.save("provider", SearchProvider::DuckDuckGo.as_str());
+    assert_eq!(
+        providers(&session),
+        [SearchProvider::DuckDuckGo; 3],
+        "a saved choice follows the file"
+    );
+}
+
+#[tokio::test]
+async fn every_session_searches_with_the_provider_it_was_permitted() {
+    let dir = tempdir().expect("tempdir");
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let _cleared = SEARCH_ENV.map(EnvVarGuard::remove);
+    let mut answered = SearchSession::with_config(dir.path(), NATIVE_OFF);
+    let startup_config = answered.api.clone();
+    let running = SearchSession::open(dir.path(), startup_config.clone());
+    let (child, grandchild) = running.child_and_grandchild(running.context());
+    let agents = [
+        ("main agent", &running.engine),
+        ("child", &child),
+        ("grandchild", &grandchild),
+    ];
+    assert_searches(&running, &agents, WITHHELD_MESSAGE, "before the answer").await;
+
+    answered.save("provider", SearchProvider::Bing.as_str());
+    answered
+        .engine
+        .record_search_consent(SearchThirdParty::On)
+        .await;
+    let loaded_later = SearchSession::open(dir.path(), startup_config);
+
+    assert_searches(
+        &answered,
+        &[("main agent", &answered.engine)],
+        "bing.com",
+        "the session that answered",
+    )
+    .await;
+    assert_searches(&running, &agents, "bing.com", "a session already running").await;
+    assert_searches(
+        &loaded_later,
+        &[("main agent", &loaded_later.engine)],
+        "bing.com",
+        "a session loaded later",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_hold_or_a_decline_reaches_a_grandchild_past_an_idle_parent() {
+    let dir = tempdir().expect("tempdir");
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let _cleared = SEARCH_ENV.map(EnvVarGuard::remove);
+    let mut session = SearchSession::with_config(
+        dir.path(),
+        "[search]\nnative = false\nthird_party = \"on\"\n",
+    );
+    let (child, grandchild) = session.child_and_grandchild(session.context());
+    let grandchild = [("grandchild", &grandchild)];
+    assert_searches(&session, &grandchild, "firecrawl", "while search is on").await;
+    assert_eq!(child.third_party_search.get(), ThirdPartySearch::Allowed);
+
+    codewhale_runtime::config_persistence::persist_unset_table_key(
+        Some(&session.config_path),
+        "search",
+        "third_party",
+    )
+    .expect("ask again");
+    assert_searches(&session, &grandchild, WITHHELD_MESSAGE, "once search asks").await;
+
+    let lock = dir.path().join("config.toml.lock");
+    fs::remove_file(&lock).expect("the last save left its lock file");
+    fs::create_dir(&lock).expect("block config writes");
+    session
+        .engine
+        .record_search_consent(SearchThirdParty::Off)
+        .await;
+    assert_searches(&session, &grandchild, DECLINED_MESSAGE, "after a decline").await;
+    assert_eq!(
+        child.third_party_search.get(),
+        ThirdPartySearch::Allowed,
+        "the agent in between never looked again"
+    );
+}
+
+#[tokio::test]
+async fn a_saved_provider_neither_replaces_nor_permits_past_a_higher_layer() {
+    let dir = tempdir().expect("tempdir");
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let _cleared = SEARCH_ENV.map(EnvVarGuard::remove);
+    let base = SearchSession::with_config(dir.path(), "[search]\nprovider = \"bing\"\n").api;
+    let layered = |provider| {
+        let mut api = base.clone();
+        api.search = Some(codewhale_runtime::config::SearchConfig {
+            provider,
+            ..Default::default()
+        });
+        api.search_layer_outranks_document = true;
+        SearchSession::open(dir.path(), api)
+    };
+
+    let pinned = layered(Some(SearchProvider::Sofya));
+    let context = pinned.context();
+    assert_eq!(context.third_party_search.get(), ThirdPartySearch::Allowed);
+    assert_eq!(context.search_provider, SearchProvider::Sofya);
+    assert!(consent::with_chosen_search(&context).is_none());
+
+    let unpinned = layered(None);
+    let context = unpinned.context();
+    assert_eq!(context.third_party_search.get(), ThirdPartySearch::Withheld);
+    assert!(context.third_party_search.chosen().is_none());
+
+    let _env = EnvVarGuard::set("CODEWHALE_SEARCH_PROVIDER", "sofya");
+    let environment = SearchSession::open(dir.path(), base);
+    let context = environment.context();
+    assert_eq!(context.third_party_search.get(), ThirdPartySearch::Allowed);
+    assert_eq!(context.search_provider, SearchProvider::Sofya);
+    assert!(consent::with_chosen_search(&context).is_none());
+}
+
+#[tokio::test]
+async fn the_card_names_the_provider_the_search_would_use() {
+    let dir = tempdir().expect("tempdir");
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let _cleared = SEARCH_ENV.map(EnvVarGuard::remove);
+    let session = SearchSession::with_config(dir.path(), "[search]\nthird_party = \"ask\"\n");
+    let input = json!({"action": "search", "query": "rust"});
+    let shown = || {
+        session
+            .engine
+            .search_consent_card("call", &input)
+            .description
+    };
+    assert!(shown().contains("(Firecrawl)"), "{}", shown());
+    session.save("provider", SearchProvider::Bing.as_str());
+    assert!(shown().contains("(Bing)"), "{}", shown());
 }
 
 #[tokio::test]

@@ -1,10 +1,8 @@
 use codewhale_runtime::config::{
     PersistedSearchChoice, SEARCH_PROVIDER_ANY, SearchProvider, SearchThirdParty,
-    SearchThirdPartyResolution, SearchThirdPartySource, read_persisted_search_choice,
-    search_provider_options,
+    SearchThirdPartyResolution, read_persisted_search_choice, search_provider_options,
 };
 use serde_json::{Value, json};
-use std::sync::atomic::Ordering;
 
 use super::approval::ApprovalResult;
 use super::{Engine, Event};
@@ -12,7 +10,9 @@ use crate::approval_log::ApprovalDecider;
 use crate::core::authority::RunOrigin;
 use crate::tools::ToolContext;
 use crate::tools::spec::{ToolError, ToolResult};
-use crate::tools::web::consent::{self, ChosenSearch, ThirdPartySearch, ThirdPartySearchPermit};
+use crate::tools::web::consent::{
+    self, ChosenSearch, SearchGrant, SessionSearch, ThirdPartySearch, ThirdPartySearchPermit,
+};
 
 pub(super) const CONSENT_NEEDS_PERSON: &str = "Third-party web search needs the person's own answer on its card; a remembered grant or an automatic posture cannot give it. The search did not run.";
 
@@ -51,23 +51,41 @@ impl Engine {
         }
     }
 
-    pub(super) fn search_third_party_resolution(&self) -> SearchThirdPartyResolution {
-        let persisted = self.persisted_search_choice();
-        if let Some(value) = self.search_third_party_unsaved
-            && persisted.is_none_or(|choice| {
+    fn applicable_search_choice(&self) -> Option<PersistedSearchChoice> {
+        self.persisted_search_choice()
+            .map(|choice| self.api_config.applicable_search_choice(choice))
+    }
+
+    fn session_search(&self) -> SessionSearch {
+        if self.child_host.is_none() {
+            let can_ask = self.search_consent_can_prompt();
+            self.third_party_search.update_session(|session| {
+                session.loaded = self.config.search_third_party;
+                session.implied = self.config.search_consent_implied;
+                session.can_ask = can_ask;
+            });
+        }
+        self.third_party_search.session()
+    }
+
+    fn search_third_party_choice(
+        &self,
+        session: &SessionSearch,
+        saved: Option<PersistedSearchChoice>,
+    ) -> SearchThirdParty {
+        if let Some(value) = session.unsaved
+            && saved.is_none_or(|choice| {
                 matches!(choice.third_party, None | Some(SearchThirdParty::Ask))
             })
         {
-            return SearchThirdPartyResolution {
-                value,
-                source: SearchThirdPartySource::Config,
-            };
+            return value;
         }
         SearchThirdPartyResolution::with_persisted(
-            persisted,
-            self.config.search_third_party,
-            self.config.search_consent_implied,
+            saved,
+            session.loaded.or(self.config.search_third_party),
+            session.implied || self.config.search_consent_implied,
         )
+        .value
     }
 
     fn search_consent_can_prompt(&self) -> bool {
@@ -77,38 +95,56 @@ impl Engine {
             && !self.is_acp_turn()
     }
 
-    fn parent_third_party_search(&self) -> Option<ThirdPartySearch> {
-        self.child_host
-            .as_ref()
-            .map(|child| child.authority.runtime.context.third_party_search.get())
-    }
-
-    fn third_party_search_now(&self) -> ThirdPartySearch {
-        match self.search_third_party_resolution().value {
+    fn search_grant_now(&self) -> SearchGrant {
+        let session = self.session_search();
+        let saved = self.applicable_search_choice();
+        let value = match self.search_third_party_choice(&session, saved) {
             SearchThirdParty::On => ThirdPartySearch::Allowed,
             SearchThirdParty::Off => ThirdPartySearch::Declined,
-            SearchThirdParty::Ask if self.search_consent_can_prompt() => {
-                self.search_consent_held.store(true, Ordering::SeqCst);
-                ThirdPartySearch::Withheld
+            SearchThirdParty::Ask => {
+                if self.search_consent_can_prompt() {
+                    self.third_party_search
+                        .update_session(|session| session.held = true);
+                }
+                session.unanswered()
             }
-            SearchThirdParty::Ask => self.parent_third_party_search().unwrap_or(
-                if self.search_consent_held.load(Ordering::SeqCst) {
-                    ThirdPartySearch::Withheld
-                } else {
-                    ThirdPartySearch::Allowed
-                },
-            ),
+        };
+        SearchGrant {
+            value,
+            saved: saved
+                .and_then(|choice| choice.provider)
+                .map(|provider| self.chosen_search(provider)),
+        }
+    }
+
+    fn chosen_search(&self, provider: SearchProvider) -> ChosenSearch {
+        ChosenSearch {
+            provider,
+            native_off: self.config.search_native != Some(true),
         }
     }
 
     pub(super) fn refreshed_third_party_search(&self) -> ThirdPartySearchPermit {
-        self.third_party_search.set(self.third_party_search_now());
+        self.third_party_search.grant(self.search_grant_now());
         self.third_party_search.clone()
+    }
+
+    pub(super) fn set_search_provider(&mut self, provider: SearchProvider) {
+        self.config.pin_search_provider(provider);
+        self.config.search_consent_implied = true;
+        let saved = self
+            .applicable_search_choice()
+            .and_then(|choice| choice.provider);
+        self.third_party_search
+            .pin(self.chosen_search(provider), saved != Some(provider));
+        self.session_search();
     }
 
     pub(super) fn search_consent_pending(&self) -> bool {
         self.search_consent_can_prompt()
-            && self.search_third_party_resolution().value == SearchThirdParty::Ask
+            && self
+                .search_third_party_choice(&self.session_search(), self.applicable_search_choice())
+                == SearchThirdParty::Ask
     }
 
     pub(super) fn search_consent_card_needed(
@@ -127,13 +163,23 @@ impl Engine {
         consent::has_image_query(input)
             || self
                 .live_tool_context(tool_registry)
-                .is_some_and(|context| consent::first_backend_is_third_party(&context))
+                .is_some_and(|context| {
+                    let chosen = consent::with_chosen_search(&context);
+                    consent::first_backend_is_third_party(chosen.as_ref().unwrap_or(&context))
+                })
     }
 
     pub(super) fn search_consent_card(&self, tool_id: &str, input: &Value) -> SearchConsentCard {
+        let active = self
+            .refreshed_third_party_search()
+            .chosen()
+            .map_or(self.config.search_provider, |chosen| chosen.provider);
         let options = search_provider_options(
-            self.config.search_provider,
-            self.config.search_api_key.as_deref(),
+            active,
+            self.config
+                .search_api_key
+                .as_deref()
+                .filter(|_| active == self.config.search_provider),
         );
         let selected = self
             .persisted_search_choice()
@@ -144,7 +190,7 @@ impl Engine {
         let provider = if consent::searches_only_images(input) {
             SearchProvider::DuckDuckGo
         } else {
-            self.config.search_provider
+            active
         };
         let id = consent::consent_approval_id(tool_id);
         SearchConsentCard {
@@ -236,6 +282,7 @@ impl Engine {
         let ticket = crate::test_support::env_scope_ticket();
         let permit = self.third_party_search.clone();
         let native_off = self.config.search_native != Some(true);
+        let outranked = self.api_config.saved_search_provider_is_outranked();
         let persisted = match self.api_config.loaded_config_path.clone() {
             Some(path) => tokio::task::spawn_blocking(move || {
                 #[cfg(any(test, feature = "test-support"))]
@@ -244,10 +291,13 @@ impl Engine {
                 if value == SearchThirdParty::On
                     && let Some(provider) = choice.and_then(|choice| choice.provider)
                 {
-                    permit.choose(Some(ChosenSearch {
-                        provider,
-                        native_off,
-                    }));
+                    permit.pin(
+                        ChosenSearch {
+                            provider,
+                            native_off,
+                        },
+                        outranked,
+                    );
                 }
                 let written = codewhale_runtime::config_persistence::persist_table_string_key(
                     Some(&path),
@@ -269,10 +319,11 @@ impl Engine {
             }
             None => (Ok(()), None),
         };
-        self.search_third_party_unsaved = None;
+        let unsaved = saved.is_err().then_some(value);
+        self.third_party_search
+            .update_session(|session| session.unsaved = unsaved);
         if let Err(error) = saved {
             tracing::warn!(target: "search", %error, "could not save [search] third_party");
-            self.search_third_party_unsaved = Some(value);
             let _ = self
                 .send_event(Event::status(format!(
                     "Web search choice applies to this session only; saving it to config.toml failed: {error}"
@@ -284,10 +335,14 @@ impl Engine {
         {
             self.config.pin_search_provider(provider);
         }
-        self.third_party_search.set(match value {
-            SearchThirdParty::On => ThirdPartySearch::Allowed,
-            SearchThirdParty::Off => ThirdPartySearch::Declined,
-            SearchThirdParty::Ask => self.third_party_search_now(),
+        let now = self.search_grant_now();
+        self.third_party_search.grant(SearchGrant {
+            value: match value {
+                SearchThirdParty::On => ThirdPartySearch::Allowed,
+                SearchThirdParty::Off => ThirdPartySearch::Declined,
+                SearchThirdParty::Ask => now.value,
+            },
+            ..now
         });
     }
 

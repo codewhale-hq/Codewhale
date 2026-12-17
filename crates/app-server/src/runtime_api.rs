@@ -16421,7 +16421,9 @@ async fn get_config(
         .map_err(ApiError::bad_request)?;
     let default_model = deepseek_config.default_model();
     let base_url = config.active_route_base_url().to_string();
-    let search_third_party = search_third_party_view(&config, state.config_path.as_deref());
+    let search_third_party =
+        config.live_search_third_party_resolution(state.config_path.as_deref());
+    let search_provider = config.live_search_provider_resolution(state.config_path.as_deref());
 
     Ok(Json(GuiConfigResponse {
         model,
@@ -16465,12 +16467,8 @@ async fn get_config(
             .unwrap_or_else(|| "workspace-write".to_string()),
         strict_tool_mode: config.strict_tool_mode.unwrap_or(false),
         memory_enabled: config.memory_enabled(),
-        search_provider: config.search_provider().as_str().to_string(),
-        search_provider_source: config
-            .search_provider_resolution()
-            .source
-            .as_str()
-            .to_string(),
+        search_provider: search_provider.provider.as_str().to_string(),
+        search_provider_source: search_provider.source.as_str().to_string(),
         search_third_party: search_third_party.value.as_str().to_string(),
         search_third_party_source: search_third_party.source.as_str().to_string(),
         search_providers: config.search_provider_options(),
@@ -16485,20 +16483,6 @@ async fn get_config(
             })
             .collect(),
     }))
-}
-
-fn search_third_party_view(
-    config: &codewhale_runtime::config::Config,
-    config_path: Option<&std::path::Path>,
-) -> codewhale_runtime::config::SearchThirdPartyResolution {
-    let persisted = codewhale_runtime::config_persistence::config_toml_path(config_path)
-        .ok()
-        .and_then(|path| codewhale_runtime::config::read_persisted_search_choice(&path).ok());
-    codewhale_runtime::config::SearchThirdPartyResolution::with_persisted(
-        persisted,
-        config.search.as_ref().and_then(|search| search.third_party),
-        config.search_consent_implied(),
-    )
 }
 
 fn set_search_choice(
@@ -16916,7 +16900,10 @@ async fn set_config(
                 // would flip the source to `config` and permanently block a
                 // later Tavily key. A POST that differs from the resolved
                 // provider is an explicit change and still persists.
-                let resolution = state.config.read().search_provider_resolution();
+                let resolution = state
+                    .config
+                    .read()
+                    .live_search_provider_resolution(config_path);
                 let posted = codewhale_runtime::config::SearchProvider::parse(&normalized);
                 if posted == Some(resolution.provider)
                     && matches!(

@@ -2147,6 +2147,8 @@ pub struct Config {
     /// widen what the higher layer set.
     #[serde(skip)]
     pub network_layer_is_managed: bool,
+    #[serde(skip)]
+    pub search_layer_outranks_document: bool,
 
     /// A resolved startup snapshot never reads remembered route choices again.
     /// False means an explicit config/profile owns the route instead.
@@ -10381,6 +10383,8 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
         network: override_cfg.network.or(base.network),
         network_layer_is_managed: override_cfg.network_layer_is_managed
             || base.network_layer_is_managed,
+        search_layer_outranks_document: override_cfg.search.is_some()
+            || base.search_layer_outranks_document,
         verifier: override_cfg.verifier.or(base.verifier),
         advisor: override_cfg.advisor.or(base.advisor),
         skills: merge_skills_config(base.skills, override_cfg.skills),
