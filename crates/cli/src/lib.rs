@@ -10,7 +10,7 @@ mod passthrough;
 #[cfg(not(target_env = "ohos"))]
 mod update;
 
-use passthrough::root_tui_passthrough;
+use passthrough::{forward_root_exec_flags, refuse_unused_role, root_tui_passthrough};
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -727,7 +727,11 @@ fn prepare_raw_provider_tui_dispatch(
     }
 
     let passthrough = match command {
-        Some(Commands::Exec(args)) => tui_args("exec", args.clone()),
+        Some(Commands::Exec(args)) => {
+            let mut exec_args = tui_args("exec", args.clone());
+            forward_root_exec_flags(cli, &mut exec_args);
+            exec_args
+        }
         Some(Commands::Fleet(args)) => tui_args("fleet", args.clone()),
         Some(Commands::Agents(args)) => tui_args("agents", args.clone()),
         _ => unreachable!("raw provider validation only permits Exec and Fleet"),
@@ -2561,6 +2565,7 @@ fn run() -> Result<()> {
     if let Some(warning) = argv_secret_warning(&cli, command.as_ref()) {
         eprintln!("{warning}");
     }
+    refuse_unused_role(&cli, command.as_ref())?;
     if matches!(command, None | Some(Commands::Exec(_))) {
         codewhale_config::require_explicit_config_exists(cli.config.clone())?;
         if let Some(dir) = cli.workspace.as_ref()
@@ -2765,22 +2770,7 @@ fn run() -> Result<()> {
             if !has_agent_flag && !route_requires_go_inventory(&resolved_runtime) {
                 ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
             }
-            if let Some(agent) = cli.agent.as_deref()
-                && !exec_args
-                    .iter()
-                    .any(|arg| arg == "--agent" || arg.starts_with("--agent="))
-            {
-                exec_args.insert(1, agent.to_string());
-                exec_args.insert(1, "--agent".to_string());
-            }
-            if let Some(transport) = cli.agent_transport.as_deref()
-                && !exec_args
-                    .iter()
-                    .any(|arg| arg == "--agent-transport" || arg.starts_with("--agent-transport="))
-            {
-                exec_args.insert(1, transport.to_string());
-                exec_args.insert(1, "--agent-transport".to_string());
-            }
+            forward_root_exec_flags(&cli, &mut exec_args);
             run_tui_in_process(&cli, &resolved_runtime, exec_args)
         }
         Some(Commands::Agents(args)) => {

@@ -172,3 +172,86 @@ async fn a_retried_create_with_another_role_is_not_answered_by_the_first() -> Re
         .expect_err("the same key cannot name a thread with another role");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_retried_create_returns_its_thread_after_the_role_file_changed() -> Result<()> {
+    let _env = crate::test_support::lock_test_env();
+    let dir = tempfile::tempdir()?;
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", dir.path());
+    let manager = test_manager(dir.path().to_path_buf())?;
+    let file = dir.path().join("roles/reviewer.md");
+    std::fs::create_dir_all(file.parent().expect("roles dir"))?;
+    let create = || {
+        manager.create_thread(CreateThreadRequest {
+            operation_key: Some("create-from-file".to_string()),
+            role: Some("reviewer".to_string()),
+            ..CreateThreadRequest::default()
+        })
+    };
+
+    std::fs::write(&file, "Read diffs only.")?;
+    let first = create().await?;
+    std::fs::write(&file, "Read everything.")?;
+    let retried = create().await?;
+    assert_eq!(retried.id, first.id);
+    assert_eq!(
+        retried.session_role.map(|role| role.text).as_deref(),
+        Some("Read diffs only.")
+    );
+    Ok(())
+}
+
+#[test]
+fn a_role_change_invalidates_an_engine_built_from_the_old_record() {
+    let before = sample_thread("thr_role");
+    let mut after = before.clone();
+    assert!(super::super::manager::thread_execution_state_matches(
+        &before, &after
+    ));
+    after.session_role = Some(crate::session_roles::from_inline("reviewer", "New").expect("role"));
+    assert!(!super::super::manager::thread_execution_state_matches(
+        &before, &after
+    ));
+}
+
+#[tokio::test]
+async fn a_thread_bound_to_a_saved_session_takes_its_role() -> Result<()> {
+    let _env = crate::test_support::lock_test_env();
+    let dir = tempfile::tempdir()?;
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", dir.path());
+    let manager = test_manager(dir.path().to_path_buf())?;
+    let role = crate::session_roles::from_inline("reviewer", "Read diffs only.")?;
+    let mut session = crate::session_manager::create_saved_session(&[], "m", dir.path(), 0, None);
+    session.session_role = Some(role.clone());
+
+    let plain = manager
+        .create_thread(CreateThreadRequest::default())
+        .await?;
+    manager
+        .set_thread_session_checkpoint(&plain.id, &session)
+        .await?;
+    assert_eq!(
+        manager.get_thread(&plain.id).await?.session_role,
+        Some(role)
+    );
+
+    let own = manager
+        .create_thread(CreateThreadRequest {
+            role_text: Some("Own role".to_string()),
+            ..CreateThreadRequest::default()
+        })
+        .await?;
+    manager
+        .set_thread_session_checkpoint(&own.id, &session)
+        .await?;
+    assert_eq!(
+        manager
+            .get_thread(&own.id)
+            .await?
+            .session_role
+            .map(|role| role.text)
+            .as_deref(),
+        Some("Own role")
+    );
+    Ok(())
+}

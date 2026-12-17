@@ -1739,7 +1739,7 @@ fn probe_resume_source(raw: &str, workspace: &Path) -> Result<ResumeProbe, Strin
 
 /// Apply a parsed foreign container: persist, mutate the active session,
 /// select it in a fresh picker, and return the portable receipt.
-fn import_session_container(
+pub(crate) fn import_session_container(
     app: &mut App,
     container: codewhale_runtime::session_tree::SessionImportContainer,
 ) -> Result<ResumeImportReceipt, String> {
@@ -1788,6 +1788,7 @@ fn import_session_container(
     app.window_title.clone_from(&imported.window_title);
     app.composer_color.clone_from(&imported.composer_color);
     app.fleet_coordination_mode = imported.fleet_coordination_mode && app.external_agent.is_none();
+    app.install_session_role(imported.session_role.clone());
     app.restore_api_messages(imported.messages.clone(), &imported);
     let picker = crate::tui::session_picker::SessionPickerView::new_selecting(
         &app.workspace,

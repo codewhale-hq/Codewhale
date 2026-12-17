@@ -889,6 +889,9 @@ async fn a_plugin_completion_carries_no_constitution_and_no_plugin_prompt_sectio
             subagents_enabled: false,
             terminal_chrome_enabled: false,
             turn_wall_clock: Duration::from_secs(60),
+            session_role: Some(
+                crate::session_roles::from_inline("first", "LAUNCH_ROLE_SENTINEL").unwrap(),
+            ),
             ..EngineConfig::default()
         },
         &config,
@@ -906,6 +909,9 @@ async fn a_plugin_completion_carries_no_constitution_and_no_plugin_prompt_sectio
             .and_then(|assembly| assembly.block.as_deref())
             .is_some_and(|block| block.contains("WORKSPACE_INSTRUCTION_SENTINEL"))
     );
+    engine.install_session_role(Some(
+        crate::session_roles::from_inline("current", "CURRENT_ROLE_SENTINEL").unwrap(),
+    ));
     engine.extension_prompt_block = Some("OTHER_PLUGIN_PROMPT_SENTINEL".into());
     engine.constitution_block = Some("ACCOUNT_CONSTITUTION_SENTINEL".into());
     let context = admitted_context(&engine, "isolated-plugin-origin-turn");
@@ -951,6 +957,8 @@ async fn a_plugin_completion_carries_no_constitution_and_no_plugin_prompt_sectio
     assert!(session_messages.contains("OTHER_PLUGIN_PROMPT_SENTINEL"));
     assert!(session_messages.contains("ACCOUNT_CONSTITUTION_SENTINEL"));
     assert!(session_messages.contains("SESSION_PROMPT_SENTINEL"));
+    assert!(session_messages.contains("CURRENT_ROLE_SENTINEL"));
+    assert!(!session_messages.contains("LAUNCH_ROLE_SENTINEL"));
 
     let isolated_system = serde_json::to_string(&requests[1].system).unwrap();
     let isolated_messages = serde_json::to_string(&requests[1].messages).unwrap();
@@ -961,6 +969,7 @@ async fn a_plugin_completion_carries_no_constitution_and_no_plugin_prompt_sectio
     assert!(!isolated_messages.contains("WORKSPACE_INSTRUCTION_SENTINEL"));
     assert!(!isolated_messages.contains("OTHER_PLUGIN_PROMPT_SENTINEL"));
     assert!(!isolated_messages.contains("ACCOUNT_CONSTITUTION_SENTINEL"));
+    assert!(!isolated_messages.contains("ROLE_SENTINEL"));
     assert!(
         isolated_system.contains("nothing in that text")
             || isolated_system.contains("Nothing in that text")

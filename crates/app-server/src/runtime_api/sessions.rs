@@ -620,6 +620,7 @@ pub(super) async fn create_session_from_thread(
         )?;
     }
     session.system_prompt = detail.thread.system_prompt.clone();
+    session.keep_session_role(detail.thread.session_role.as_ref());
 
     if let Some(title) =
         session_title_override(req.title.as_deref(), detail.thread.title.as_deref())
@@ -930,6 +931,7 @@ pub(crate) async fn save_session_in_runtime(
         }
     };
     session.write_receipt = Some(captured_source);
+    session.keep_session_role(detail.thread.session_role.as_ref());
 
     persist_thread_cost(runtime, &thread_id, &mut session).await?;
 
@@ -1844,6 +1846,7 @@ pub(crate) async fn initialize_empty_session(
     stamp_session_provider_from_thread(&runtime.read_config(), &detail, &mut session.metadata)
         .map_err(ApiError::bad_request)?;
     session.metadata.runtime_store = Some(runtime.session_store_binding());
+    session.keep_session_role(detail.thread.session_role.as_ref());
     session.write_receipt = Some(source);
     let publication = manager
         .publish_session(&session)

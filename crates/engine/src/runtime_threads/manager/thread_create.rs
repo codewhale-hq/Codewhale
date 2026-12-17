@@ -8,6 +8,7 @@ pub(super) fn request_fingerprint(
     dynamic_tools: Value,
     environments: Value,
     route_selection: Option<Value>,
+    (role, role_text): (Option<&str>, Option<&str>),
 ) -> Result<String> {
     let mut fingerprint_body = json!({
         "version": 1,
@@ -48,8 +49,8 @@ pub(super) fn request_fingerprint(
     if let Some(selection) = route_selection {
         fingerprint_body["route_selection"] = selection;
     }
-    if let Some(role) = &thread.session_role {
-        fingerprint_body["session_role"] = json!({ "id": role.id, "sha256": role.sha256 });
+    if thread.session_role.is_some() {
+        fingerprint_body["session_role"] = json!({ "role": role, "role_text": role_text });
     }
     Ok(codewhale_runtime::hashing::sha256_hex(serde_json::to_vec(
         &fingerprint_body,

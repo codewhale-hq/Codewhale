@@ -81,7 +81,8 @@ Inside a conversation:
   starts without one.
 
 A saved conversation keeps its role when you resume it, fork it, switch
-workspace or provider, or clear its history. `--role` and
+workspace or provider, clear its history, or open it through the Runtime API.
+An imported conversation starts without one. `--role` and
 `--conversation-mode` are independent: the mode selects tools and skills, and
 the role describes the work.
 

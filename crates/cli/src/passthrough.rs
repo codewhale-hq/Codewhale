@@ -1,6 +1,6 @@
 use anyhow::{Result, bail};
 
-use crate::Cli;
+use crate::{Cli, Commands};
 
 pub(crate) fn root_tui_passthrough(cli: &Cli) -> Result<Vec<String>> {
     let mut forwarded = Vec::new();
@@ -71,4 +71,77 @@ pub(crate) fn root_tui_passthrough(cli: &Cli) -> Result<Vec<String>> {
     }
 
     Ok(forwarded)
+}
+
+pub(crate) fn forward_root_exec_flags(cli: &Cli, exec_args: &mut Vec<String>) {
+    for (flag, value) in [
+        ("--agent", cli.agent.as_deref()),
+        ("--agent-transport", cli.agent_transport.as_deref()),
+        ("--role", cli.role.as_deref()),
+    ] {
+        let assigned = format!("{flag}=");
+        if let Some(value) = value
+            && !exec_args
+                .iter()
+                .any(|arg| arg == flag || arg.starts_with(&assigned))
+        {
+            exec_args.insert(1, value.to_string());
+            exec_args.insert(1, flag.to_string());
+        }
+    }
+}
+
+pub(crate) fn refuse_unused_role(cli: &Cli, command: Option<&Commands>) -> Result<()> {
+    if cli.role.is_some() && command.is_some_and(|command| !matches!(command, Commands::Exec(_))) {
+        bail!(
+            "--role starts a new conversation. Use it with `codewhale` or `codewhale exec`, not with another command."
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser as _;
+
+    fn exec_args(argv: &[&str], own: &[&str]) -> Vec<String> {
+        let cli = Cli::try_parse_from(argv).expect("parse");
+        let mut args: Vec<String> = std::iter::once("exec")
+            .chain(own.iter().copied())
+            .map(str::to_string)
+            .collect();
+        forward_root_exec_flags(&cli, &mut args);
+        args
+    }
+
+    #[test]
+    fn a_role_before_exec_reaches_exec_unless_exec_names_its_own() {
+        let argv = ["codewhale", "--role", "reviewer", "exec", "hi"];
+        assert_eq!(
+            exec_args(&argv, &["hi"]),
+            ["exec", "--role", "reviewer", "hi"]
+        );
+        for own in [&["--role", "builder", "hi"][..], &["--role=builder", "hi"]] {
+            assert_eq!(exec_args(&argv, own)[1..], own.to_vec());
+        }
+    }
+
+    #[test]
+    fn a_role_is_refused_where_nothing_would_use_it() {
+        for (argv, refused) in [
+            (&["codewhale", "--role", "reviewer"][..], false),
+            (&["codewhale", "--role", "reviewer", "exec", "hi"], false),
+            (&["codewhale", "--role", "reviewer", "doctor"], true),
+            (&["codewhale", "doctor"], false),
+        ] {
+            let mut cli = Cli::try_parse_from(argv).expect("parse");
+            let command = cli.command.take();
+            assert_eq!(
+                refuse_unused_role(&cli, command.as_ref()).is_err(),
+                refused,
+                "{argv:?}"
+            );
+        }
+    }
 }

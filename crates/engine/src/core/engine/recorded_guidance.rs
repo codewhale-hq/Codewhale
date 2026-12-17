@@ -24,9 +24,14 @@ impl Engine {
         }
     }
 
+    pub(super) fn install_session_role(&mut self, role: Option<SessionRole>) {
+        self.config.session_role.clone_from(&role);
+        self.session.session_role = role;
+    }
+
     pub(super) async fn set_session_role(&mut self, role: Option<SessionRole>) {
         if self.session.messages.is_empty() {
-            self.session.session_role = role;
+            self.install_session_role(role);
             return;
         }
         let _ = self

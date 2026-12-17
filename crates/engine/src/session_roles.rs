@@ -90,6 +90,14 @@ fn escape_envelope_tags(text: &str) -> String {
     out
 }
 
+impl crate::session_manager::SavedSession {
+    pub fn keep_session_role(&mut self, role: Option<&SessionRole>) {
+        if let Some(role) = role {
+            self.session_role = Some(role.clone());
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RoleRefusal {
     #[error(

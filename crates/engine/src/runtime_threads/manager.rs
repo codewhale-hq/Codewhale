@@ -970,6 +970,7 @@ pub(super) fn thread_execution_state_matches(left: &ThreadRecord, right: &Thread
         && left.latest_response_bookmark == right.latest_response_bookmark
         && left.archived == right.archived
         && left.system_prompt == right.system_prompt
+        && left.session_role == right.session_role
         && left.task_id == right.task_id
         && left.session_id == right.session_id
         && left.saved_session_checkpoint == right.saved_session_checkpoint
@@ -9460,6 +9461,7 @@ impl RuntimeThreadManager {
                 json!(req.dynamic_tools),
                 json!(req.environments),
                 route_selection.as_ref().map(|selection| json!(selection)),
+                (req.role.as_deref(), req.role_text.as_deref()),
             )?;
             let _emit_order = self.event_emit.lock().await;
             let store = self.store.clone();
@@ -11669,27 +11671,24 @@ impl RuntimeThreadManager {
                 thread.workspace = workspace;
             }
 
-            let workspace_changed = changes.contains_key("workspace");
-            let rebuild_engine = workspace_changed
-                || changes.contains_key("system_prompt")
-                || changes.contains_key("agent_preset")
-                || changes.contains_key("child_posture")
-                || changes.contains_key("session_role");
-            if rebuild_engine
+            let rebuild_field = [
+                "workspace",
+                "system_prompt",
+                "agent_preset",
+                "child_posture",
+                "session_role",
+            ]
+            .into_iter()
+            .find(|field| changes.contains_key(*field));
+            let rebuild_engine = rebuild_field.is_some();
+            if let Some(field) = rebuild_field
                 && active
                     .engines
                     .get(id)
                     .and_then(|state| state.active_turn.as_ref())
                     .is_some()
             {
-                bail!(
-                    "{} cannot be changed while the thread has an active turn",
-                    if workspace_changed {
-                        "workspace"
-                    } else {
-                        "system_prompt"
-                    }
-                );
+                bail!("{field} cannot be changed while the thread has an active turn");
             }
 
             // A posture/mode edit must reach the live engine even while a
@@ -12590,6 +12589,9 @@ impl RuntimeThreadManager {
     ) -> Result<()> {
         let messages_sha256 = session_messages_sha256(&session.messages)?;
         thread.session_id = Some(session.metadata.id.clone());
+        if thread.session_role.is_none() {
+            thread.session_role.clone_from(&session.session_role);
+        }
         thread.saved_session_checkpoint = Some(SavedSessionCheckpoint {
             publication_observation: session
                 .write_receipt
@@ -13050,6 +13052,7 @@ impl RuntimeThreadManager {
                     Some(&forked.mode),
                 ),
             };
+            session.keep_session_role(forked.session_role.as_ref());
             let journal = session
                 .journal
                 .as_mut()

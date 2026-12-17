@@ -113,6 +113,31 @@ async fn role_command_sets_before_the_first_message_and_refuses_after() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_imported_conversation_does_not_take_the_open_conversations_role() {
+    let _home = crate::test_support::SealedHome::new();
+    let mut app = create_test_app();
+    app.install_session_role(Some(reviewer()));
+    first_message(&mut app);
+    let journal = codewhale_runtime::session_tree::SessionJournal::from_messages(
+        vec![text_message("user", "from another agent")],
+        0,
+    );
+    let container = codewhale_runtime::session_tree::SessionImportContainer::new(
+        "other-agent".to_string(),
+        &journal,
+        None,
+    );
+
+    let receipt =
+        crate::commands::contract::import_session_container(&mut app, container).expect("import");
+    assert_eq!(app.current_session_id, receipt.sync.session_id);
+    assert_eq!(app.session_role, None);
+    let manager = SessionManager::default_location().unwrap();
+    let saved = build_session_snapshot(&mut app, &manager).expect("snapshot");
+    assert_eq!(saved.session_role, None);
+}
+
 fn first_message(app: &mut App) {
     app.push_api_message(text_message("user", "first message"));
 }

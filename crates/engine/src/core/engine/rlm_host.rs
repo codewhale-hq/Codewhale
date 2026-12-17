@@ -446,6 +446,7 @@ impl Engine {
                 "isolated plugin RLM policy is valid only in completion mode"
             );
             config.hook_executor = None;
+            config.session_role = None;
         }
         config.runtime_services.accounting_origin = caller.context.accounting_origin.clone();
         let system_prompt = if isolated {

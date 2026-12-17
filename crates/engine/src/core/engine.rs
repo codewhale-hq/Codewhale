@@ -5219,7 +5219,7 @@ impl Engine {
                                 self.session.agent_preset = agent_preset;
                             }
                             if !keep_identity {
-                                self.session.session_role = session_role;
+                                self.install_session_role(session_role);
                             }
                             self.config.model.clone_from(&self.session.model);
                             self.config.workspace = workspace.clone();

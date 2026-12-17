@@ -16606,7 +16606,7 @@ async fn run_exec_command(
         if args.resume.is_some() || args.session_id.is_some() || args.continue_session {
             bail!("--agent cannot be combined with --resume, --session-id, or --continue.");
         }
-        if args.role.is_some() {
+        if args.role.is_some() || cli.role.is_some() {
             bail!(
                 "{}",
                 codewhale_engine::session_roles::RoleRefusal::WithExecutor
@@ -16821,7 +16821,7 @@ async fn run_exec_command(
         }
         let exec_session_role = tui::session_role::launch_session_role(
             "codewhale exec",
-            args.role.as_deref(),
+            args.role.as_deref().or(cli.role.as_deref()),
             resume_session.is_some(),
             false,
             &workspace,
