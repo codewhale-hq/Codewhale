@@ -962,3 +962,59 @@ async fn malformed_mcp_config_is_reported_instead_of_silently_empty() {
     });
     assert!(reported, "a malformed MCP config must not fail silently");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn approved_project_mcp_servers_load_without_a_home_directory() {
+    use crate::mcp::project_authority::{approve_project_mcp, review_project_mcp};
+    let dir = tempdir().unwrap();
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let workspace = dir.path().canonicalize().unwrap().join("workspace");
+    fs::create_dir_all(workspace.join(".codewhale")).unwrap();
+    fs::write(
+        workspace.join(".codewhale/mcp.json"),
+        json!({"servers": {"project": {"command": "project-fixture"}}}).to_string(),
+    )
+    .unwrap();
+    let settings = dir.path().join("settings.toml");
+    let key = toml::Value::from(workspace.to_string_lossy().into_owned());
+    fs::write(
+        &settings,
+        format!("[projects.{key}]\ntrust_level = \"trusted\"\n"),
+    )
+    .unwrap();
+    let _settings = EnvVarGuard::set("CODEWHALE_CONFIG_PATH", &settings);
+    let reviewed = review_project_mcp(&workspace).unwrap();
+    approve_project_mcp(&workspace, &reviewed.digest).unwrap();
+
+    let _unresolved = EnvVarGuard::set("CODEWHALE_HOME", "relative-home");
+    let mcp_config_path = Config::default().mcp_config_path();
+    assert!(mcp_config_path.as_os_str().is_empty());
+    let (mut engine, handle) = Engine::new(
+        EngineConfig {
+            workspace: workspace.clone(),
+            mcp_config_path,
+            snapshots_enabled: false,
+            memory_enabled: false,
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    let pool = engine.ensure_mcp_pool().await.unwrap();
+    let mut pool = pool.lock().await;
+    assert_eq!(pool.server_names(), ["project"]);
+    pool.force_reload_config_sources().unwrap();
+    assert_eq!(pool.server_names(), ["project"]);
+
+    let mut statuses = Vec::new();
+    while let Ok(event) = handle.rx_event.write().await.try_recv() {
+        if let Event::Status { message } = event {
+            statuses.push(message);
+        }
+    }
+    assert!(
+        statuses.iter().any(|message| {
+            message.contains("CODEWHALE_HOME") && message.contains("absolute mcp_config_path")
+        }),
+        "{statuses:?}"
+    );
+}

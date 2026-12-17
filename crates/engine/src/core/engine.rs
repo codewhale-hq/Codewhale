@@ -610,7 +610,7 @@ impl Default for EngineConfig {
             child_posture: None,
             allow_shell: true,
             trust_mode: false,
-            mcp_config_path: PathBuf::from("mcp.json"),
+            mcp_config_path: PathBuf::new(),
             mcp_auth_context: Default::default(),
             mcp_oauth_callback_port: None,
             mcp_oauth_callback_url: None,
@@ -6973,7 +6973,7 @@ impl Engine {
         }
         let builder = if let Some(child) = self.child_host.as_ref() {
             let mut runtime = child.authority.nested_runtime(
-                tool_context.clone(),
+                self.child_tool_context(tool_context.clone()),
                 self.tx_subagent_completion.clone(),
                 SubAgentForkContext {
                     messages: self.messages_with_turn_metadata(),
@@ -9177,6 +9177,7 @@ impl Engine {
             context.refresh_live_posture();
         }
         context.features = self.config.features.clone();
+        self.share_mcp_configuration(&mut context);
         if !self.shell_tool_enabled() {
             context.shell_policy = codewhale_agent_contract::worker_profile::ShellPolicy::None;
         }
@@ -9759,6 +9760,7 @@ impl Engine {
                 )))
                 .await;
         }
+        self.report_missing_mcp_config_path().await;
         pool.bind_caller_plugins(Arc::clone(&self.plugin_registry))
             .map_err(|error| ToolError::not_available(error.to_string()))?;
         if let Some((workspace, servers)) =
@@ -9769,7 +9771,7 @@ impl Engine {
         }
         self.config.runtime_services.runtime_mcp_servers = pool.runtime_server_scope();
         pool = pool.with_backend(self.api_config.mcp_backend());
-        pool = pool.with_disallowed_tools(self.config.disallowed_tools.clone().unwrap_or_default());
+        pool = self.limit_mcp_pool(pool);
         if let Some(decider) = self.current_network_decider() {
             pool = pool.with_network_policy(decider);
         }
@@ -11954,11 +11956,10 @@ impl Engine {
 
 fn default_plugin_tools_dir() -> PathBuf {
     codewhale_config::codewhale_home()
-        .unwrap_or_else(|_| {
-            codewhale_paths::user_home()
-                .map_or_else(|| PathBuf::from(".codewhale"), |h| h.join(".codewhale"))
-        })
-        .join("tools")
+        .ok()
+        .or_else(|| codewhale_paths::user_home().map(|home| home.join(".codewhale")))
+        .map(|home| home.join("tools"))
+        .unwrap_or_default()
 }
 
 fn plugin_tools_dir(tools_config: Option<&codewhale_runtime::config::ToolsConfig>) -> PathBuf {

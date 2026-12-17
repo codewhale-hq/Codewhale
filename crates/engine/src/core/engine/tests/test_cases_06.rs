@@ -518,6 +518,25 @@ fn plugin_tools_dir_honors_missing_custom_directory_without_fallback() {
 }
 
 #[test]
+fn script_tools_need_a_resolvable_home_directory() {
+    let _lock = lock_test_env();
+    let _codewhale_home = EnvVarGuard::set("CODEWHALE_HOME", "relative-home");
+    let _home = EnvVarGuard::set("HOME", "relative-home");
+    let plugin_dir = plugin_tools_dir(None);
+    assert!(plugin_dir.as_os_str().is_empty());
+    let existing_relative_file = "Cargo.toml";
+    assert!(Path::new(existing_relative_file).is_file());
+    let script = codewhale_runtime::config::ToolOverride::Script {
+        path: existing_relative_file.into(),
+        args: None,
+    };
+    assert!(
+        crate::tools::plugin::tool_from_override("fixture", &script, &plugin_dir).is_none(),
+        "a relative script path needs a base directory"
+    );
+}
+
+#[test]
 fn configure_plugin_tools_applies_overrides_after_discovered_plugins() {
     let tmp = tempdir().expect("tempdir");
     let plugin_dir = tmp.path().join("tools");

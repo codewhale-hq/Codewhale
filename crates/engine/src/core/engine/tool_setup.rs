@@ -12,6 +12,20 @@ fn should_register_remember_tool(memory_enabled: bool) -> bool {
 }
 
 impl Engine {
+    pub(super) async fn report_missing_mcp_config_path(&self) {
+        if self.child_host.is_none()
+            && self.session.mcp_config_path.as_os_str().is_empty()
+            && codewhale_config::codewhale_home().is_err()
+        {
+            let _ = self
+                .send_event(Event::status(format!(
+                    "{}. Approved project servers still load.",
+                    crate::mcp::MISSING_MCP_CONFIG_PATH
+                )))
+                .await;
+        }
+    }
+
     pub(super) fn agent_tool_surface_options(
         &self,
         shell_policy: ShellPolicy,

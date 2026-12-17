@@ -2533,7 +2533,8 @@ async fn prepare_child_membership(
                 let mut pool = parent_pool
                     .lock()
                     .await
-                    .fork_for_plugins(attachment.plugin_view())?;
+                    .fork_for_plugins(attachment.plugin_view())?
+                    .with_disallowed_tools(runtime.worker_profile.denied_tools.clone());
                 // Discover this caller's selected catalog through the existing
                 // Core connection factory before the child registry snapshots it.
                 // Optional connection failures retain Core's lazy retry behavior.
@@ -2774,6 +2775,35 @@ pub fn approved_first_request_replacement(
 #[cfg(test)]
 mod owner_origin_tests {
     use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn extension_child_mcp_fork_keeps_parent_and_worker_denials() {
+        use crate::mcp::McpPool;
+        let dir = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::SealedHome::at(dir.path());
+        let _policy = codewhale_plugins::activation::PolicyScope::propagate(true);
+        let workspace = dir.path().canonicalize().unwrap();
+        let mut runtime = super::super::tests::stub_runtime();
+        runtime.context = ToolContext::new(workspace.clone()).with_plugin_registry(Arc::new(
+            codewhale_plugins::PluginRegistry::empty(&workspace),
+        ));
+        runtime.worker_profile.denied_tools = vec!["mcp_worker_*".into()];
+        let parent =
+            McpPool::new(Default::default()).with_disallowed_tools(vec!["mcp_root_*".into()]);
+        runtime.mcp_pool = Some(Arc::new(tokio::sync::Mutex::new(parent)));
+        let assignment = SubAgentAssignment::new("fixture".into(), None);
+        let (child, _attachment) = prepare_child_membership(&runtime, &assignment, "fixture", true)
+            .await
+            .unwrap();
+        let child = child.mcp_pool.unwrap();
+        let parent = runtime.mcp_pool.unwrap();
+        assert!(!Arc::ptr_eq(&parent, &child));
+        assert!(parent.lock().await.tool_allowed("mcp_worker_read"));
+        let pool = child.lock().await;
+        assert!(!pool.tool_allowed("mcp_root_read"));
+        assert!(!pool.tool_allowed("mcp_worker_read"));
+        assert!(pool.tool_allowed("mcp_other_read"));
+    }
 
     #[tokio::test]
     async fn canonical_child_bounded_write_checks_exact_held_origin_before_scope_validation() {

@@ -611,6 +611,11 @@ pub fn tool_from_override_with_executor(
         ToolOverride::Script { path, args } => {
             let script_path = if Path::new(path).is_absolute() {
                 PathBuf::from(path)
+            } else if plugin_dir.as_os_str().is_empty() {
+                tracing::warn!(
+                    "Override script for '{tool_name}' has a relative path and no home directory could be found"
+                );
+                return None;
             } else {
                 // Relative paths resolve relative to the plugin directory.
                 plugin_dir.join(path)

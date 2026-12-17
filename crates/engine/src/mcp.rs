@@ -35,6 +35,7 @@ pub mod http_client;
 pub mod oauth;
 pub mod plugin_bearer;
 mod pool_refresh;
+pub use pool_refresh::McpReadScope;
 pub mod process_broker;
 pub mod project_authority;
 pub mod sse;
@@ -96,9 +97,11 @@ pub const MCP_CLIENT_ACCEPTED_PROTOCOL_VERSIONS: &[&str] = &[
     "2024-11-05",
 ];
 
+pub const MISSING_MCP_CONFIG_PATH: &str = "No home directory could be found for the MCP configuration. Set CODEWHALE_HOME or an absolute mcp_config_path, then restart Codewhale";
+
 fn validate_mcp_config_path(path: &Path) -> Result<()> {
     if path.as_os_str().is_empty() {
-        anyhow::bail!("MCP config path cannot be empty");
+        anyhow::bail!(MISSING_MCP_CONFIG_PATH);
     }
     if path
         .components()
@@ -107,6 +110,14 @@ fn validate_mcp_config_path(path: &Path) -> Result<()> {
         anyhow::bail!("MCP config path cannot contain '..' components");
     }
     Ok(())
+}
+
+pub fn validate_session_mcp_config_path(path: &Path) -> Result<()> {
+    if path.as_os_str().is_empty() {
+        return Ok(());
+    }
+    anyhow::ensure!(path.is_absolute(), "mcp_config_path must be absolute");
+    validate_mcp_config_path(path)
 }
 
 /// Refuse to write a workspace's `.codewhale/mcp.json` through a link: when
@@ -4510,6 +4521,7 @@ pub struct McpPool {
     backend: McpBackend,
     /// Immutable operator ceiling; source reloads and shared child pools cannot relax it.
     disallowed_tools: Vec<String>,
+    read_scope: McpReadScope,
     connections: HashMap<String, McpConnection>,
     config: McpConfig,
     network_policy: Option<NetworkPolicyDecider>,
@@ -4753,6 +4765,7 @@ impl McpPool {
             backend: McpBackend::default(),
             connections: HashMap::new(),
             disallowed_tools: Vec::new(),
+            read_scope: McpReadScope::default(),
             config,
             network_policy: None,
             oauth_callback_port: None,
@@ -4857,7 +4870,7 @@ impl McpPool {
         plugins: Arc<codewhale_plugins::PluginRegistry>,
         auth_context: Arc<dyn AuthContext>,
     ) -> Result<Self> {
-        validate_mcp_config_path(path)?;
+        validate_session_mcp_config_path(path)?;
         if plugins.workspace() != workspace {
             anyhow::bail!("plugin registry workspace does not match MCP pool workspace");
         }
@@ -5095,6 +5108,7 @@ impl McpPool {
         } else {
             load_config(primary)?
         };
+        let new_config = self.read_scope.limit(primary, new_config);
         let new_hash = hash_mcp_config(&new_config);
         // Always advance mtimes so a touched-but-unchanged file doesn't
         // make us re-read on every subsequent call.
@@ -5174,7 +5188,7 @@ impl McpPool {
         workspace: &Path,
         plugins: Arc<codewhale_plugins::PluginRegistry>,
     ) -> Result<()> {
-        validate_mcp_config_path(path)?;
+        validate_session_mcp_config_path(path)?;
         if plugins.workspace() != workspace {
             anyhow::bail!("plugin registry workspace does not match MCP pool workspace");
         }
@@ -5194,6 +5208,7 @@ impl McpPool {
         if self.workspace.as_deref() != Some(workspace.as_path()) {
             self.dynamic_servers = Arc::new(RwLock::new(HashMap::new()));
         }
+        let new_config = self.read_scope.limit(path, new_config);
         self.drop_all_connections("config source switch");
         self.config_hash = hash_mcp_config(&new_config);
         self.config = new_config;
@@ -5298,6 +5313,10 @@ impl McpPool {
         let mut pool = Self::new_with_auth_context(config, Arc::clone(&self.auth_context))
             .with_backend(self.backend)
             .with_disallowed_tools(self.disallowed_tools.clone());
+        let mut scope = self.read_scope.clone();
+        if let Some((path, owner)) = self.config_sources.first().zip(self.workspace.as_deref()) {
+            scope.include(path, owner);
+        }
         pool.network_policy = network_policy_override.or_else(|| self.network_policy.clone());
         pool.oauth_callback_port = self.oauth_callback_port;
         pool.oauth_callback_url = self.oauth_callback_url.clone();
@@ -5315,7 +5334,7 @@ impl McpPool {
             .collect();
         pool.workspace = Some(workspace);
         pool.plugin_registry = Some(plugins);
-        Ok(pool)
+        Ok(pool.with_read_scope(scope))
     }
 
     #[must_use]
@@ -9819,22 +9838,33 @@ pub fn load_config_with_workspace(global_path: &Path, workspace: &Path) -> Resul
     load_config_with_workspace_and_plugins(global_path, workspace, &plugins)
 }
 
+fn config_is_inside_workspace(path: &Path, workspace: &Path) -> bool {
+    if path.as_os_str().is_empty() {
+        return false;
+    }
+    let workspace = normalize_workspace_path(workspace);
+    path.starts_with(&workspace)
+        || normalize_workspace_path(path).starts_with(&workspace)
+        || paths_refer_to_same_config(path, &workspace.join(".codewhale").join("mcp.json"))
+}
+
 pub fn load_config_with_workspace_and_plugins(
     global_path: &Path,
     workspace: &Path,
     plugins: &codewhale_plugins::PluginRegistry,
 ) -> Result<McpConfig> {
-    let mut merged = load_config(global_path)?;
+    validate_session_mcp_config_path(global_path)?;
+    let mut merged = if global_path.as_os_str().is_empty() {
+        McpConfig::default()
+    } else {
+        load_config(global_path)?
+    };
     merged
         .servers
         .retain(|name, server| !is_desktop_browser_server(name, server));
     let workspace = checked_workspace_path(workspace)?;
     let project_path = checked_workspace_mcp_config_path(&workspace)?;
-    if global_path
-        .canonicalize()
-        .is_ok_and(|path| path.starts_with(&workspace))
-        || paths_refer_to_same_config(global_path, &project_path)
-    {
+    if config_is_inside_workspace(global_path, &workspace) {
         merged.delegated_operations.clear();
     }
     if !project_path.exists() || paths_refer_to_same_config(global_path, &project_path) {
