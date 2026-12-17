@@ -2,10 +2,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::{
-    QueryFilters, WebSearchEntry, first_non_empty_string, host_provider, host_request,
-    truncate_error_body,
-};
+use super::{QueryFilters, WebSearchEntry, first_non_empty_string, host_provider, host_request};
 use crate::tools::spec::{ToolContext, ToolError};
 use crate::tools::web::adapter::{AdapterResult, read_bounded_response};
 
@@ -72,15 +69,14 @@ pub(super) async fn search(
             ToolError::execution_failed(format!("SpecStream search request failed: {error}"))
         })?;
     let status = response.status();
-    let body = read_bounded_response(response, context, MAX_RESPONSE).await?;
     if !status.is_success() {
         return Err(ToolError::execution_failed(format!(
-            "SpecStream search failed: HTTP {}: {}",
-            status.as_u16(),
-            error_message(&body.replace(&key, "[redacted]"))
+            "SpecStream search failed: HTTP {}",
+            status.as_u16()
         ))
         .into());
     }
+    let body = read_bounded_response(response, context, MAX_RESPONSE).await?;
     let parsed: Value = serde_json::from_str(&body).map_err(|error| {
         ToolError::execution_failed(format!("Failed to parse SpecStream response: {error}"))
     })?;
@@ -147,20 +143,6 @@ pub(super) fn parse_results(parsed: &Value, max_results: usize) -> Vec<WebSearch
         .collect()
 }
 
-fn error_message(body: &str) -> String {
-    serde_json::from_str::<Value>(body)
-        .ok()
-        .and_then(|parsed| {
-            parsed
-                .pointer("/error/message")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|message| !message.is_empty())
-                .map(truncate_error_body)
-        })
-        .unwrap_or_else(|| truncate_error_body(body))
-}
-
 #[cfg(test)]
 pub(crate) mod test_endpoint {
     use std::sync::{Mutex, PoisonError};
@@ -198,6 +180,7 @@ mod tests {
     use crate::tools::web::consent::{DECLINED_MESSAGE, ThirdPartySearch, WITHHELD_MESSAGE};
     use crate::tools::web::contract::{Recency, SearchQuery};
     use crate::tools::web_search::WebSearchTool;
+    use codewhale_net::network_policy::{DecisionToml, NetworkPolicy, NetworkPolicyDecider};
     use codewhale_runtime::config::SearchProvider;
     use serde_json::json;
     use wiremock::matchers::{header, method, path, query_param};
@@ -305,22 +288,6 @@ mod tests {
         assert!(parse_results(&json!({"data": null}), 5).is_empty());
     }
 
-    #[test]
-    fn error_message_prefers_api_message_over_raw_body() {
-        assert_eq!(
-            error_message(
-                r#"{"error":{"code":"invalid_api_key","message":"API key is invalid."}}"#
-            ),
-            "API key is invalid."
-        );
-        assert_eq!(
-            error_message(r#"{"error":{"code":"rate_limited"}}"#),
-            r#"{"error":{"code":"rate_limited"}}"#
-        );
-        assert_eq!(error_message("Bad Gateway"), "Bad Gateway");
-        assert_eq!(error_message(""), "");
-    }
-
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
     async fn missing_key_fails_closed_with_a_named_error() {
@@ -404,46 +371,63 @@ mod tests {
 
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
-    async fn transport_refuses_redirects_and_never_repeats_the_key() {
+    async fn http_errors_fall_back_whatever_the_body_holds() {
         let _lock = lock_test_env();
         let server = MockServer::start().await;
-        let dir = tempfile::tempdir().expect("tempdir");
-        let context = context(dir.path());
-        Mock::given(path("/redirect"))
-            .respond_with(
+        for (route, response) in [
+            (
+                "redirect",
                 ResponseTemplate::new(307)
                     .insert_header("location", format!("{}/elsewhere", server.uri()).as_str()),
-            )
-            .mount(&server)
-            .await;
-        Mock::given(path("/echo"))
-            .respond_with(
-                ResponseTemplate::new(401).set_body_json(
-                    json!({"error": {"message": format!("API key {KEY} is invalid.")}}),
-                ),
-            )
-            .mount(&server)
-            .await;
+            ),
+            (
+                "oversized",
+                ResponseTemplate::new(502).set_body_string("x".repeat(MAX_RESPONSE + 1)),
+            ),
+            (
+                "binary",
+                ResponseTemplate::new(502).set_body_bytes(vec![0_u8; 16]),
+            ),
+            ("echo", ResponseTemplate::new(401).set_body_string(KEY)),
+        ] {
+            Mock::given(path(format!("/{route}")))
+                .respond_with(response)
+                .mount(&server)
+                .await;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let context = context(dir.path()).with_network_policy(NetworkPolicyDecider::new(
+            NetworkPolicy {
+                default: DecisionToml::Deny,
+                allow: vec!["api.specstream.ai".to_string()],
+                audit: false,
+                ..NetworkPolicy::default()
+            },
+            None,
+        ));
 
-        for (route, expected) in [
+        for (route, status) in [
             ("redirect", "HTTP 307"),
-            ("echo", "HTTP 401: API key [redacted] is invalid."),
+            ("oversized", "HTTP 502"),
+            ("binary", "HTTP 502"),
+            ("echo", "HTTP 401"),
         ] {
             let _endpoint = test_endpoint::Override::set(format!("{}/{route}", server.uri()));
             let error = search("anything", QueryFilters::default(), 5, 5_000, &context)
                 .await
                 .expect_err("the response is not a result list");
+            assert!(error.content(), "{route} must allow a fallback");
             let message = error.error.to_string();
-            assert!(message.contains(expected), "{message}");
-            assert!(!message.contains(KEY), "{message}");
-        }
-        assert_eq!(
-            server
-                .received_requests()
+            assert!(message.ends_with(status), "{message}");
+
+            let next = WebSearchTool
+                .execute(json!({"query": route}), &context)
                 .await
-                .expect("recorded requests")
-                .len(),
-            2
-        );
+                .expect_err("the policy stops the fallback provider")
+                .to_string();
+            assert!(next.contains("duckduckgo"), "{route}: {next}");
+        }
+        let requests = server.received_requests().await.expect("recorded requests");
+        assert_eq!(requests.len(), 8, "no redirect was followed");
     }
 }
