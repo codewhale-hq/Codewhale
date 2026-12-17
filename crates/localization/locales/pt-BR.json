@@ -661,6 +661,7 @@
   "CmdTreeDescription": "Mostrar o histórico da sessão em árvore (a folha é o ramo ativo)",
   "CmdBranchDescription": "Apontar o ramo para uma entrada sem reescrever o histórico",
   "CmdResumeDescription": "Retomar uma sessão, com opção de importar um arquivo JSON de sessão exportado",
+  "CmdRoleDescription": "Definir ou exibir o papel da sessão",
   "CmdNewDescription": "Iniciar uma nova sessão salva",
   "CmdSessionsDescription": "Abrir o histórico; archive e prune gerenciam sessões antigas",
   "CmdSettingsDescription": "Abrir o editor de configurações tipadas",

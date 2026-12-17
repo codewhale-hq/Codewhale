@@ -660,6 +660,7 @@
   "CmdTreeDescription": "Показати історію сеансу як дерево (листок — активна гілка)",
   "CmdBranchDescription": "Перевести гілку на запис, не переписуючи історію",
   "CmdResumeDescription": "Відновити сеанс із можливістю імпортувати експортований JSON-файл сеансу",
+  "CmdRoleDescription": "Задати або показати роль сесії",
   "CmdNewDescription": "Почати новий збережений сеанс",
   "CmdSessionsDescription": "Відкрити історію сеансів; archive і prune керують старими",
   "CmdSettingsDescription": "Відкрити типізований редактор налаштувань",

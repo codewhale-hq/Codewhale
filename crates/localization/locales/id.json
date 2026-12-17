@@ -660,6 +660,7 @@
   "CmdTreeDescription": "Tampilkan riwayat sesi sebagai pohon (daun adalah cabang aktif)",
   "CmdBranchDescription": "Arahkan cabang ke sebuah entri tanpa menulis ulang riwayat",
   "CmdResumeDescription": "Lanjutkan sesi, dengan opsi mengimpor file JSON sesi yang diekspor",
+  "CmdRoleDescription": "Set atau tampilkan peran sesi",
   "CmdNewDescription": "Mulai sesi tersimpan baru",
   "CmdSessionsDescription": "Buka riwayat sesi; archive dan prune mengelola sesi lama",
   "CmdSettingsDescription": "Buka editor pengaturan bertipe",

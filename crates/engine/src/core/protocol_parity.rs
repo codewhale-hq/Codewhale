@@ -1324,6 +1324,10 @@ pub fn op_to_protocol(op: &Op) -> wire_op::Op {
             exact_selection: roster.is_exact_selection(),
             load_error: roster.load_error().map(str::to_string),
         },
+        Op::SetSessionRole { role } => wire_op::Op::SetSessionRole {
+            role: role.as_ref().map(|role| role.id.clone()),
+            role_text: role.as_ref().map(|role| role.text.clone()),
+        },
         Op::SyncSession {
             expected,
             session_id,

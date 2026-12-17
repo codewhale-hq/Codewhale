@@ -58,6 +58,10 @@ pub struct PromptSessionContext<'a> {
     /// bundled prompt text deliberately ignores it because policy and the live
     /// tool catalog already express the mode.
     pub mode: AppMode,
+    /// Conversation-scoped identity ("who am I in this session"), injected
+    /// into the cache-stable constitution prefix. `None` renders nothing and
+    /// keeps the prompt bytes identical to a role-less session.
+    pub session_role: Option<&'a crate::session_roles::SessionRole>,
 }
 
 impl Default for PromptSessionContext<'_> {
@@ -75,6 +79,7 @@ impl Default for PromptSessionContext<'_> {
             skills_config: Default::default(),
             plugin_registry: None,
             mode: AppMode::Agent,
+            session_role: None,
         }
     }
 }
@@ -1201,6 +1206,7 @@ pub fn system_prompt_for_mode_with_context_and_skills(
         skills_dir,
         instructions,
         PromptSessionContext {
+            session_role: None,
             user_memory_block,
             goal_objective: None,
             project_context_pack_enabled: false,
@@ -1351,6 +1357,14 @@ pub fn system_prompt_with_instruction_assembly_for_host(
         tracing::warn!("No project context available and auto-generation failed");
     }
     let mut full_prompt = composed.trim().to_string();
+
+    // Session role: a conversation-scoped identity that belongs to the
+    // cache-stable constitution prefix, next to the base prompt it refines.
+    // A role-less session appends nothing, so its prompt bytes are unchanged.
+    if let Some(role) = session_context.session_role {
+        full_prompt.push_str("\n\n");
+        full_prompt.push_str(&crate::session_roles::render_block(role));
+    }
 
     if let Some(preamble) = preamble {
         full_prompt = format!("{preamble}\n\n{full_prompt}");
@@ -1742,6 +1756,43 @@ mod tests {
     use crate::tools::spec::ToolSpec;
     use tempfile::tempdir;
 
+    #[test]
+    fn session_role_renders_only_when_set() {
+        let dir = tempdir().expect("tempdir");
+        let role =
+            crate::session_roles::from_inline("reviewer", "# Code Reviewer\nRead diffs only.")
+                .expect("role");
+        let with_role = system_prompt_flat_text(
+            &system_prompt_for_mode_with_context_skills_session_and_approval_for_host(
+                dir.path(),
+                None,
+                None,
+                None,
+                PromptSessionContext {
+                    session_role: Some(&role),
+                    ..PromptSessionContext::default()
+                },
+                PromptHost::Interactive,
+            ),
+        );
+        assert!(with_role.contains("## Session role"));
+        assert!(with_role.contains("<session_role id=\"reviewer\""));
+        assert!(with_role.contains("cannot widen permissions"));
+
+        let without_role = system_prompt_flat_text(
+            &system_prompt_for_mode_with_context_skills_session_and_approval_for_host(
+                dir.path(),
+                None,
+                None,
+                None,
+                PromptSessionContext::default(),
+                PromptHost::Interactive,
+            ),
+        );
+        assert!(!without_role.contains("## Session role"));
+        assert!(!without_role.contains("<session_role"));
+    }
+
     /// Discriminator unique to the injected relay block (not present in the
     /// agent prompt's own discussion of the convention). It stops before the
     /// path because the block names whichever file was read; the tests that
@@ -1908,6 +1959,7 @@ mod tests {
                         None,
                         None,
                         PromptSessionContext {
+                            session_role: None,
                             mode,
                             ..PromptSessionContext::default()
                         },
@@ -2033,6 +2085,7 @@ mod tests {
                 None,
                 None,
                 PromptSessionContext {
+                    session_role: None,
                     user_memory_block: None,
                     goal_objective: None,
                     project_context_pack_enabled: false,
@@ -2607,6 +2660,7 @@ mod tests {
                 None,
                 None,
                 PromptSessionContext {
+                    session_role: None,
                     user_memory_block: None,
                     goal_objective: None,
                     project_context_pack_enabled: false,
@@ -2733,6 +2787,7 @@ mod tests {
                 None,
                 None,
                 PromptSessionContext {
+                    session_role: None,
                     user_memory_block: None,
                     goal_objective: None,
                     project_context_pack_enabled: false,
@@ -2781,6 +2836,7 @@ mod tests {
                 None,
                 None,
                 PromptSessionContext {
+                    session_role: None,
                     user_memory_block: None,
                     goal_objective: None,
                     project_context_pack_enabled: false,
@@ -2875,6 +2931,7 @@ mod tests {
                 None,
                 None,
                 PromptSessionContext {
+                    session_role: None,
                     user_memory_block: None,
                     goal_objective: None,
                     project_context_pack_enabled: false,
@@ -2928,6 +2985,7 @@ mod tests {
                 None,
                 None,
                 PromptSessionContext {
+                    session_role: None,
                     project_context_pack_enabled: false,
                     ..PromptSessionContext::default()
                 },
@@ -2978,6 +3036,7 @@ mod tests {
                 None,
                 None,
                 PromptSessionContext {
+                    session_role: None,
                     project_context_pack_enabled: false,
                     ..PromptSessionContext::default()
                 },
@@ -3010,6 +3069,7 @@ mod tests {
                 None,
                 None,
                 PromptSessionContext {
+                    session_role: None,
                     project_context_pack_enabled: false,
                     ..PromptSessionContext::default()
                 },
@@ -3046,6 +3106,7 @@ mod tests {
                 None,
                 None,
                 PromptSessionContext {
+                    session_role: None,
                     user_memory_block: None,
                     goal_objective: None,
                     project_context_pack_enabled: false,
@@ -3077,6 +3138,7 @@ mod tests {
                 None,
                 None,
                 PromptSessionContext {
+                    session_role: None,
                     user_memory_block: Some(block),
                     goal_objective: None,
                     project_context_pack_enabled: false,
@@ -3182,6 +3244,7 @@ mod tests {
                 None,
                 None,
                 PromptSessionContext {
+                    session_role: None,
                     user_memory_block: None,
                     goal_objective: None,
                     project_context_pack_enabled: false,
@@ -3213,6 +3276,7 @@ mod tests {
                 None,
                 None,
                 PromptSessionContext {
+                    session_role: None,
                     user_memory_block: None,
                     goal_objective: None,
                     // Explicit opt-in — pack is off by default (#4781).
@@ -3451,6 +3515,7 @@ mod tests {
                 None,
                 None,
                 PromptSessionContext {
+                    session_role: None,
                     user_memory_block: None,
                     goal_objective: Some("Fix transcript corruption"),
                     project_context_pack_enabled: false,
@@ -3486,6 +3551,7 @@ mod tests {
                 None,
                 None,
                 PromptSessionContext {
+                    session_role: None,
                     user_memory_block: None,
                     goal_objective: Some("   "),
                     project_context_pack_enabled: false,
@@ -3519,6 +3585,7 @@ mod tests {
                 None,
                 None,
                 PromptSessionContext {
+                    session_role: None,
                     user_memory_block: None,
                     goal_objective: None,
                     project_context_pack_enabled: false,
@@ -3630,6 +3697,7 @@ mod tests {
                 None,
                 None,
                 PromptSessionContext {
+                    session_role: None,
                     user_memory_block: None,
                     goal_objective: None,
                     project_context_pack_enabled: false,
@@ -4140,6 +4208,7 @@ mod tests {
                 None,
                 None,
                 PromptSessionContext {
+                    session_role: None,
                     user_memory_block: None,
                     goal_objective: None,
                     project_context_pack_enabled: false,
@@ -4172,6 +4241,7 @@ mod tests {
             None,
             None,
             PromptSessionContext {
+                session_role: None,
                 user_memory_block: Some("## Memory\n- remember the cutover"),
                 goal_objective: Some("ship WorldState Blocks"),
                 project_context_pack_enabled: false,
@@ -4226,6 +4296,7 @@ mod tests {
     fn live_prompt_world_state_diff_retains_unchanged_fragments() {
         let tmp = tempdir().expect("tempdir");
         let session = PromptSessionContext {
+            session_role: None,
             user_memory_block: None,
             goal_objective: None,
             project_context_pack_enabled: false,
@@ -4252,6 +4323,7 @@ mod tests {
             None,
             None,
             PromptSessionContext {
+                session_role: None,
                 goal_objective: Some("only goal changed"),
                 ..session
             },

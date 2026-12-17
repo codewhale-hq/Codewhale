@@ -660,6 +660,7 @@
   "CmdTreeDescription": "Mostra l'historial de la sessió com un arbre (la fulla és la branca activa)",
   "CmdBranchDescription": "Apunta la branca a una entrada sense reescriure l'historial",
   "CmdResumeDescription": "Reprèn una sessió, amb l'opció d'importar un fitxer JSON de sessió exportat",
+  "CmdRoleDescription": "Defineix o mostra el rol de la sessió",
   "CmdNewDescription": "Inicia una sessió desada nova",
   "CmdSessionsDescription": "Obre l'historial; archive i prune gestionen sessions velles",
   "CmdSettingsDescription": "Obre l'editor de configuració amb tipus",

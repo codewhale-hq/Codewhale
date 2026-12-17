@@ -1682,6 +1682,13 @@ pub struct CreateThreadRequest {
     pub environment: Option<ThreadEnvironment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_preset: Option<String>,
+    /// Workspace or personal role id resolved at creation
+    /// (`.codewhale/roles/<id>.md` or `$CODEWHALE_HOME/roles/<id>.md`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// Inline role text. When present it wins over `role` and needs no file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_text: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -1747,6 +1754,13 @@ pub struct UpdateThreadRequest {
     pub agent_preset: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub whale_id: Option<String>,
+    /// Change the conversation-scoped role. Refused once the thread has a
+    /// turn: the role belongs to the cache-stable constitution prefix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// Inline role text; wins over `role` and needs no file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_text: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -9385,6 +9399,27 @@ impl RuntimeThreadManager {
             None => None,
         };
         let disallowed_tools = crate::task_manager::normalize_deny_rules(req.disallowed_tools);
+        let session_role = match (
+            req.role_text
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty()),
+            req.role
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty()),
+        ) {
+            (Some(text), id) => Some(
+                crate::session_roles::from_inline(id.unwrap_or("session-role"), text)
+                    .map_err(|refusal| anyhow::anyhow!("{refusal}"))?,
+            ),
+            (None, Some(id)) => Some(
+                crate::session_roles::resolve_async(id, &workspace)
+                    .await
+                    .map_err(|refusal| anyhow::anyhow!("{refusal}"))?,
+            ),
+            (None, None) => None,
+        };
         let mut thread = ThreadRecord {
             origin: origin.or(req.origin),
             schema_version: super::required_thread_schema_version(
@@ -9428,6 +9463,7 @@ impl RuntimeThreadManager {
             environment: None,
             agent_preset,
             pull_request: None,
+            session_role,
         };
         let route_selection = req.route_selection;
         if let Some(operation_key) = req.operation_key {
@@ -10890,6 +10926,8 @@ impl RuntimeThreadManager {
             && req.route_selection.is_none()
             && req.agent_preset.is_none()
             && req.whale_id.is_none()
+            && req.role.is_none()
+            && req.role_text.is_none()
         {
             bail!("At least one thread field is required");
         }
@@ -10966,6 +11004,8 @@ impl RuntimeThreadManager {
             || req.model_provider_id.is_some()
             || req.route_selection.is_some()
             || req.system_prompt.is_some()
+            || req.role.is_some()
+            || req.role_text.is_some()
             || req.workspace.is_some())
             && has_executor
         {
@@ -11324,6 +11364,41 @@ impl RuntimeThreadManager {
             } else {
                 None
             };
+            // A requested role is resolved before the mutation lock: the read is
+            // blocking work and this guard is not `Send`, so it must not be held
+            // across an await.
+            let requested_role = if req.role.is_some() || req.role_text.is_some() {
+                let role_workspace = self
+                    .store
+                    .load_thread(id)
+                    .with_context(|| format!("Thread not found: {id}"))?
+                    .workspace;
+                let resolved: Result<
+                    Option<crate::session_roles::SessionRole>,
+                    crate::session_roles::RoleRefusal,
+                > = match (
+                    req.role_text
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty()),
+                    req.role
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty()),
+                ) {
+                    (Some(text), id) => {
+                        crate::session_roles::from_inline(id.unwrap_or("session-role"), text)
+                            .map(Some)
+                    }
+                    (None, Some(id)) => crate::session_roles::resolve_async(id, &role_workspace)
+                        .await
+                        .map(Some),
+                    (None, None) => Ok(None),
+                };
+                Some(resolved.map_err(|refusal| anyhow::anyhow!("{refusal}"))?)
+            } else {
+                None
+            };
             let _thread_mutation = self.store.thread_mutation.lock();
             let mut thread = self
                 .store
@@ -11650,6 +11725,18 @@ impl RuntimeThreadManager {
                     changes.insert("system_prompt".to_string(), json!(new_sys));
                 }
             }
+            if let Some(requested) = requested_role {
+                if thread.latest_turn_id.is_some() {
+                    bail!(
+                        "The session role is fixed once the thread has its first turn; start a new thread to choose a different role"
+                    );
+                }
+                if thread.session_role != requested {
+                    let id = requested.as_ref().map(|role| role.id.clone());
+                    thread.session_role = requested;
+                    changes.insert("session_role".to_string(), json!(id));
+                }
+            }
             if let Some(workspace) = req.workspace
                 && thread.workspace != workspace
             {
@@ -11661,7 +11748,8 @@ impl RuntimeThreadManager {
             let rebuild_engine = workspace_changed
                 || changes.contains_key("system_prompt")
                 || changes.contains_key("agent_preset")
-                || changes.contains_key("child_posture");
+                || changes.contains_key("child_posture")
+                || changes.contains_key("session_role");
             if rebuild_engine
                 && active
                     .engines
@@ -18417,6 +18505,7 @@ source_usage_records: Default::default(),
             let assignment = self.native_assignment(&thread).await?;
             let engine_cfg = EngineConfig {
                 user_input_responder: true,
+                session_role: thread.session_role.clone(),
                 session_checkpoint_backend: Some(
                     crate::core::events::SessionCheckpointProjection::RuntimeReceiptRedacted,
                 ),

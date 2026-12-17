@@ -659,6 +659,7 @@
   "CmdTreeDescription": "以樹狀結構顯示工作階段歷史（葉節點為目前分支）",
   "CmdBranchDescription": "將分支指向某個項目，不重寫歷史記錄",
   "CmdResumeDescription": "恢復工作階段，也可匯入已匯出的工作階段 JSON 檔案",
+  "CmdRoleDescription": "設定或檢視工作階段角色",
   "CmdNewDescription": "開始一個新的已儲存工作階段",
   "CmdSessionsDescription": "開啟工作階段歷史；archive 與 prune 用於管理舊工作階段",
   "CmdSettingsDescription": "開啟類型化設定編輯器",

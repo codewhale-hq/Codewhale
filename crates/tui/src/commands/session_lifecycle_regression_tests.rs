@@ -41,7 +41,7 @@ fn new_session(app: &mut App, arg: Option<&str>) -> CommandResult {
 pub(crate) async fn acknowledge_new_session(app: &mut App, result: &CommandResult) {
     use codewhale_engine::core::engine::{Engine, EngineConfig};
     use codewhale_engine::core::ops::Op;
-    let Some(AppAction::NewSession { sync, force, draft }) = result.action.as_ref() else {
+    let Some(AppAction::NewSession { sync, force, draft, .. }) = result.action.as_ref() else {
         panic!("expected new-session request");
     };
     let config = Config::default();
@@ -407,6 +407,7 @@ async fn new_session_from_resumed_state_creates_distinct_empty_session() {
                 },
             force: false,
             draft: None,
+            ..
         }) => {
             assert_eq!(session_id.as_deref(), Some(new_id.as_str()));
             assert!(messages.is_empty());

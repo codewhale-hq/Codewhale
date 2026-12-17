@@ -459,6 +459,11 @@ pub struct ThreadRecord {
     pub agent_preset: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pull_request: Option<ThreadPullRequestRef>,
+    /// Conversation-scoped identity chosen at thread creation. Persisted so a
+    /// resumed thread keeps the same self-description without re-reading a
+    /// role file that may have changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_role: Option<crate::session_roles::SessionRole>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

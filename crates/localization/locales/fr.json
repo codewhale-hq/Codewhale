@@ -660,6 +660,7 @@
   "CmdTreeDescription": "Afficher l’historique de la session sous forme d’arbre (la feuille est la branche active)",
   "CmdBranchDescription": "Pointer la branche sur une entrée sans réécrire l’historique",
   "CmdResumeDescription": "Reprendre une session, avec la possibilité d’importer un fichier JSON de session exporté",
+  "CmdRoleDescription": "Définir ou afficher le rôle de session",
   "CmdNewDescription": "Démarrer une nouvelle session enregistrée",
   "CmdSessionsDescription": "Historique des sessions ; archiver ou purger",
   "CmdSettingsDescription": "Ouvrir l'éditeur de paramètres typés",
