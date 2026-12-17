@@ -22,6 +22,7 @@
 export const RELEASE_CONTRIBUTORS: string[] = [
   "@NginxL",
   "@SparkofSpike",
+  "@Specstreamai",
   "@asto18089",
   "@gaord",
   "@laozidabo",

@@ -358,6 +358,7 @@ impl SearchProvider {
             Self::Serply => "Serply",
             Self::DeepSeek => "DeepSeek",
             Self::SearchApi => "SearchApi",
+            Self::SpecStream => "SpecStream",
         }
     }
 
@@ -379,6 +380,7 @@ impl SearchProvider {
             Self::Sofya => &["SOFYA_API_KEY"],
             Self::Serply => &["SERPLY_API_KEY"],
             Self::SearchApi => &["SEARCHAPI_API_KEY"],
+            Self::SpecStream => &["SPECSTREAM_API_KEY"],
             Self::DeepSeek => &["DEEPSEEK_API_KEY"],
             _ => &[],
         }
@@ -394,7 +396,7 @@ pub struct SearchProviderOption {
     pub keyless: bool,
 }
 
-const KEYED_PROVIDER_ORDER: [SearchProvider; 9] = [
+const KEYED_PROVIDER_ORDER: [SearchProvider; 10] = [
     SearchProvider::Tavily,
     SearchProvider::Bocha,
     SearchProvider::Metaso,
@@ -404,7 +406,15 @@ const KEYED_PROVIDER_ORDER: [SearchProvider; 9] = [
     SearchProvider::Serply,
     SearchProvider::DeepSeek,
     SearchProvider::SearchApi,
+    SearchProvider::SpecStream,
 ];
+
+#[must_use]
+pub fn is_dedicated_search_key_env(name: &str) -> bool {
+    KEYED_PROVIDER_ORDER
+        .iter()
+        .any(|provider| provider.dedicated_key_envs().contains(&name))
+}
 
 #[must_use]
 pub fn search_provider_options(
@@ -480,4 +490,63 @@ pub fn read_persisted_search_choice(
         third_party: string_key("third_party").and_then(SearchThirdParty::parse),
         provider: string_key("provider").and_then(SearchProvider::parse),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    #[test]
+    fn explicit_specstream_search_provider_is_preserved() {
+        let config: Config = toml::from_str(
+            r#"
+            [search]
+            provider = "specstream"
+            "#,
+        )
+        .expect("specstream search config");
+
+        assert_eq!(
+            config.search.and_then(|search| search.provider),
+            Some(SearchProvider::SpecStream)
+        );
+    }
+
+    #[test]
+    fn specstream_search_provider_parses_aliases_and_round_trips() {
+        for value in ["specstream", "SpecStream", "spec-stream", "spec_stream"] {
+            assert_eq!(
+                SearchProvider::parse(value),
+                Some(SearchProvider::SpecStream),
+                "{value}"
+            );
+        }
+        assert_eq!(SearchProvider::SpecStream.as_str(), "specstream");
+        let json = serde_json::to_string(&SearchProvider::SpecStream).expect("serialize");
+        assert_eq!(json, "\"specstream\"");
+        assert_eq!(
+            serde_json::from_str::<SearchProvider>(&json).expect("deserialize"),
+            SearchProvider::SpecStream
+        );
+    }
+
+    #[test]
+    fn specstream_is_the_last_keyed_choice_and_never_the_default() {
+        assert_eq!(SearchProvider::default(), SearchProvider::Firecrawl);
+        assert_eq!(
+            KEYED_PROVIDER_ORDER.last(),
+            Some(&SearchProvider::SpecStream)
+        );
+        assert!(!SearchProvider::SpecStream.is_keyless());
+        assert!(is_dedicated_search_key_env("SPECSTREAM_API_KEY"));
+        assert!(!is_dedicated_search_key_env("AWS_SECRET_ACCESS_KEY"));
+        let options = search_provider_options(SearchProvider::SpecStream, Some("ss-1"));
+        let last = options.last().expect("the configured provider is offered");
+        assert_eq!(
+            (last.id.as_str(), last.label.as_str(), last.keyless),
+            ("specstream", "SpecStream", false)
+        );
+        assert!(!options[0].keyless);
+    }
 }

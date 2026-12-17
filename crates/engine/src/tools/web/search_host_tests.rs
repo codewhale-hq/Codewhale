@@ -112,7 +112,7 @@ async fn real_host_all_nine_provider_decoders_match_current_rust_semantics() {
         (
             "specstream",
             json!({"data":{"request_id":"req_test","sources":[{"title":" A ","url":" https://example.com/a ","snippet":" body ","site":"example.com"},{"title":"B","url":"https://example.com/b","snippet":"","highlights":[" one ","two"]},{"title":"","url":"https://example.com/empty"}]}}),
-            parse_specstream_results,
+            specstream::parse_results,
         ),
     ];
     for (name, raw, parse) in cases {
