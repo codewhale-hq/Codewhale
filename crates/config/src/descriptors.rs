@@ -544,6 +544,17 @@ mod tests {
     }
 
     #[test]
+    fn genmagic_is_a_descriptor_row() {
+        let row = provider_descriptor("genmagic").expect("genmagic");
+        assert_eq!(row.id, "genmagic");
+        assert_eq!(row.label, "GenMagic");
+        assert_eq!(row.wire, DescriptorWire::OpenaiCompatible);
+        assert_eq!(row.base_url, "https://genmagic.co/api/v1");
+        assert_eq!(row.api_key_env, "GENMAGIC_API_KEY");
+        assert_eq!(row.default_model, "deepseek/deepseek-v3.2");
+    }
+
+    #[test]
     fn nodecode_is_a_descriptor_row() {
         let row = provider_descriptor("nodecode").expect("nodecode");
         assert_eq!(row.id, "nodecode");
@@ -662,7 +673,7 @@ mod tests {
         // reusing its name; compatible-host lookup remains separately scoped.
         assert!(provider_descriptor("openai").is_none());
         assert!(provider_descriptor("deepseek").is_none());
-        assert_eq!(bundled_provider_descriptors().len(), 23);
+        assert_eq!(bundled_provider_descriptors().len(), 24);
         let wafer = provider_descriptor("wafer").expect("wafer");
         assert_eq!(wafer.base_url, "https://pass.wafer.ai/v1");
         assert_eq!(wafer.default_model, "GLM-5.3");

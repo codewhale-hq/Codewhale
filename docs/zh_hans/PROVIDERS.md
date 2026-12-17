@@ -36,6 +36,7 @@ DeepSeek 仍是默认提供商，但 `ProviderKind::ALL` 中的每个条目都�
 | TrustedRouter | `https://api.trustedrouter.com/v1` | `deepseek/deepseek-v4-flash`、`anthropic/claude-sonnet-4.5`；`trustedrouter/auto`（路由） | `TRUSTEDROUTER_API_KEY` |
 | Prime Intellect | `https://api.pinference.ai/api/v1` | `thinkingmachines/inkling-2-small`、`z-ai/glm-5.4`、`deepseek/deepseek-v4.1-flash-1017` | `PRIME_API_KEY` |
 | Inference.net | `https://api.inference.net/v1` | `deepseek-v4.1-flash-1017`、`glm-5.3`、`moonshotai/kimi-k3.1-pro` | `INFERENCE_API_KEY` |
+| GenMagic | `https://genmagic.co/api/v1` | `deepseek/deepseek-v3.2`、`anthropic/claude-sonnet-5`、`openai/gpt-5-mini` | `GENMAGIC_API_KEY` |
 | Nodecode | `https://api.nodecode.ai/v1` | `nodecode-cyber-v1`、`nodecode-decide-v1` | `NODECODE_API_KEY` |
 
 **内置提供商收录标准：** `provider_descriptors.json` 中的内置条目仅保留给 API 稳定、文档完善且有明确社区需求的成熟提供商。任何 OpenAI 兼容或 Anthropic 兼容端点都无需内置条目，可直接在 `config.toml` 中配置 `[providers.<name>]` 或在 `/provider` 中选择自定义立即使用。
@@ -57,6 +58,8 @@ TrustedRouter 是 OpenAI 兼容网关，一个密钥即可使用来自多家实�
 Prime Intellect（`prime`，别名 `prime-intellect`、`pinference`）是 OpenAI 兼容的无服务器推理与网关端点，提供 Prime 托管模型（如默认模型 `thinkingmachines/inkling-2-small`、`z-ai/glm-5.4`、`deepseek/deepseek-v4.1-flash-1017`）及多厂商网关模型。模型列表以公开的 `GET https://api.pinference.ai/api/v1/models` 为准，Codewhale 会自动过滤向量、重排、语音转写与决策类非对话条目，并解析目录中的百万 token 价格、上下文上限、模态与推理能力。推理需要带 Inference 权限范围的 `PRIME_API_KEY`（公开列表不能验证密钥）；团队计费账号可在 `[providers.prime.http_headers]` 中配置 `X-Prime-Team-ID`。文档见 <https://docs.primeintellect.ai/inference/overview>。
 
 Inference.net（`inference-net`，别名 `inferencenet`、`inference_net`）是 OpenAI 兼容端点，提供 `deepseek-v4.1-flash-1017`（默认）、`glm-5.3` 与 `moonshotai/kimi-k3.1-pro` 等模型。模型列表以公开的 `GET https://api.inference.net/v1/models` 为准。推理需要 `INFERENCE_API_KEY`；公开列表请求成功并不代表密钥有效。在 <https://inference.net/dashboard> 创建密钥，文档见 <https://inference.net/docs>。
+
+GenMagic 是 OpenAI 兼容的 Chat Completions 网关（`https://genmagic.co/api/v1`），模型 ID 采用 `vendor/model` 格式，例如 `deepseek/deepseek-v3.2`、`anthropic/claude-sonnet-5`、`openai/gpt-5-mini`。可用模型通过 `GET https://genmagic.co/api/v1/models` 发现（非对话条目会按 `category` 与 `output_modalities` 自动过滤）。在 <https://genmagic.co/get-api-key> 创建密钥并设置 `GENMAGIC_API_KEY`，文档见 <https://genmagic.co/developers>。
 
 Nodecode（`nodecode`，别名 `nodecode-ai`、`nodecode-cyber`）是 OpenAI 兼容端点，提供默认对话模型 `nodecode-cyber-v1`（适用于编程与授权安全测试的 DeepSeek V4.1 Flash 1017 去拒绝版本）与分类模型 `nodecode-decide-v1`。模型列表以公开的 `GET https://api.nodecode.ai/v1/models` 为准（列表同时包含非对话图像模型 `nodecode-image-v1`）。推理需要来自 [nodecode.ai/account/keys](https://nodecode.ai/account/keys) 的 `NODECODE_API_KEY`；公开列表请求成功并不代表密钥有效。文档见 <https://nodecode.ai/docs/cyber>。
 

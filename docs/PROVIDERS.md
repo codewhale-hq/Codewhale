@@ -71,6 +71,7 @@ against the vendor's own docs before trusting any value here:
 | TrustedRouter | `https://api.trustedrouter.com/v1` | `deepseek/deepseek-v4-flash`, `anthropic/claude-sonnet-4.5`; `trustedrouter/auto` (router) | `TRUSTEDROUTER_API_KEY` |
 | Prime Intellect | `https://api.pinference.ai/api/v1` | `thinkingmachines/inkling-2-small`, `z-ai/glm-5.4`, `deepseek/deepseek-v4.1-flash-1017` | `PRIME_API_KEY` |
 | Inference.net | `https://api.inference.net/v1` | `deepseek-v4.1-flash-1017`, `glm-5.3`, `moonshotai/kimi-k3.1-pro` | `INFERENCE_API_KEY` |
+| GenMagic | `https://genmagic.co/api/v1` | `deepseek/deepseek-v3.2`; namespaced `vendor/model` ids (`anthropic/claude-sonnet-5`, `openai/gpt-5-mini`), from the live catalog | `GENMAGIC_API_KEY` |
 | Nodecode | `https://api.nodecode.ai/v1` | `nodecode-cyber-v1`, `nodecode-decide-v1` | `NODECODE_API_KEY` |
 
 **Bundled provider criteria:** Built-in rows in `provider_descriptors.json` are
@@ -216,6 +217,13 @@ as `deepseek-v4.1-flash-1017` (default), `glm-5.3`, and
 `INFERENCE_API_KEY`; a successful public listing does not verify the key.
 Create the key at [inference.net/dashboard](https://inference.net/dashboard).
 Docs: <https://inference.net/docs>.
+
+GenMagic is an OpenAI-compatible Chat Completions gateway at
+`https://genmagic.co/api/v1`. Model ids are namespaced `vendor/model`, such as
+`deepseek/deepseek-v3.2`, `anthropic/claude-sonnet-5`, or `openai/gpt-5-mini`.
+Model discovery reads `GET https://genmagic.co/api/v1/models` (non-chat entries
+are filtered out by `category` and `output_modalities`). Set `GENMAGIC_API_KEY`
+from <https://genmagic.co/get-api-key>. Docs: <https://genmagic.co/developers>.
 
 Nodecode (`nodecode`, aliases `nodecode-ai`, `nodecode-cyber`) is an
 OpenAI-compatible endpoint. Its default, `nodecode-cyber-v1`, is a DeepSeek V4.1
