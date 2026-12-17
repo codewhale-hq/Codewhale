@@ -14,6 +14,10 @@ const { run } = require("./verify-release-inventory");
 const REPO = "codewhale-hq/CodeWhale";
 const TAG = "v0.10.1";
 
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function localAssets(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cw-release-inventory-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -203,7 +207,7 @@ test("missing remote signature fails verification when staged locally", (t) => {
   const { gh, calls } = fakeGh(releases);
   assert.throws(
     () => run(["--draft", "--asset-dir", dir, "--publish", REPO, TAG], gh, () => {}),
-    new RegExp(`missing: .*${CHECKSUM_SIGNATURE.replace(/\./g, "\\.")}`),
+    new RegExp(`missing: .*${escapeRegExp(CHECKSUM_SIGNATURE)}`),
   );
   assert.equal(releases[0].draft, true);
   assert.equal(calls.some((call) => call.includes("PATCH")), false);
@@ -225,7 +229,7 @@ test("missing remote compiled-host catalog fails verification when staged locall
   const { gh, calls } = fakeGh(releases);
   assert.throws(
     () => run(["--draft", "--asset-dir", dir, "--publish", REPO, TAG], gh, () => {}),
-    new RegExp(`missing: .*${compiledHosts.HOST_CATALOG.replace(/\./g, "\\.")}`),
+    new RegExp(`missing: .*${escapeRegExp(compiledHosts.HOST_CATALOG)}`),
   );
   assert.equal(releases[0].draft, true);
   assert.equal(calls.some((call) => call.includes("PATCH")), false);
@@ -255,7 +259,7 @@ test("unexpected remote signature fails verification when absent locally", (t) =
   const { gh, calls } = fakeGh(releases);
   assert.throws(
     () => run(["--draft", "--asset-dir", dir, "--publish", REPO, TAG], gh, () => {}),
-    new RegExp(`unexpected: .*${CHECKSUM_SIGNATURE.replace(/\./g, "\\.")}`),
+    new RegExp(`unexpected: .*${escapeRegExp(CHECKSUM_SIGNATURE)}`),
   );
   assert.equal(releases[0].draft, true);
   assert.equal(calls.some((call) => call.includes("PATCH")), false);
@@ -336,7 +340,7 @@ test("verify-signature-bin refuses unsigned drafts and missing asset-dir", (t) =
         gh,
         () => {},
       ),
-    new RegExp(`Missing release signature ${CHECKSUM_SIGNATURE.replace(/\./g, "\\.")}`),
+    new RegExp(`Missing release signature ${escapeRegExp(CHECKSUM_SIGNATURE)}`),
   );
   assert.equal(releases[0].draft, true);
   assert.equal(calls.some((call) => call.includes("PATCH")), false);
