@@ -16558,7 +16558,7 @@ fn set_search_choice(
     let message = match (persist, key) {
         (false, _) => "Config not persisted (add persist: true to save)",
         (true, "search_third_party") => {
-            "Config persisted. Running sessions apply it to their next web search."
+            "Search preference saved. Profile and managed restrictions still apply."
         }
         (true, _) => "Config persisted. Call /v1/config/reload to apply.",
     };

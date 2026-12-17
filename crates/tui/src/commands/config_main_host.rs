@@ -852,7 +852,7 @@ pub(crate) fn config_editability_audit(
             "persisted live",
             "/config search.third_party <ask|on|off>",
             codewhale_command_contract::config::ConfigMessage::literal(
-                "Writes [search] third_party; the next web search applies it.",
+                "Saves your search preference. Profile and managed restrictions still apply.",
             ),
         ),
         (
@@ -1045,7 +1045,7 @@ pub(crate) fn set_search_third_party(app: &mut App, value: &str) -> ConfigReply 
     };
     match written {
         Ok(path) => ConfigReply::message(format!(
-            "search.third_party = {} (saved to {}; the next web search applies it)",
+            "search.third_party = {} (saved to {}). Profile and managed restrictions still apply.",
             choice.as_str(),
             path.display()
         )),
