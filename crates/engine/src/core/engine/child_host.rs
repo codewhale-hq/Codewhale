@@ -52,6 +52,17 @@ impl ChildHostState {
     }
 }
 impl Engine {
+    pub(super) fn share_mcp_configuration(&self, context: &mut crate::tools::ToolContext) {
+        context.runtime.session_mcp_config_path = Some(self.session.mcp_config_path.clone());
+    }
+
+    pub(super) fn limit_mcp_pool(&self, pool: McpPool) -> McpPool {
+        pool.with_disallowed_tools(self.child_host.as_ref().map_or_else(
+            || self.config.disallowed_tools.clone().unwrap_or_default(),
+            |child| child.authority.runtime.worker_profile.denied_tools.clone(),
+        ))
+    }
+
     pub(super) fn new_tool_execution_id(&self) -> String {
         self.child_host.as_ref().map_or_else(
             || uuid::Uuid::new_v4().to_string(),
@@ -96,6 +107,11 @@ impl Engine {
         config.goal_objective = None;
         config.goal_status = GoalStatus::Paused;
         config.tools = api_config.tools.clone();
+        config.mcp_config_path = config
+            .runtime_services
+            .session_mcp_config_path
+            .clone()
+            .unwrap_or_default();
         config.search_native = api_config.search_native().or_else(|| {
             let chosen = authority.runtime.context.third_party_search.chosen()?;
             chosen.native_off.then_some(false)

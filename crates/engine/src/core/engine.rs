@@ -9188,6 +9188,7 @@ impl Engine {
             context.refresh_live_posture();
         }
         context.features = self.config.features.clone();
+        self.share_mcp_configuration(&mut context);
         if !self.shell_tool_enabled() {
             context.shell_policy = codewhale_agent_contract::worker_profile::ShellPolicy::None;
         }
@@ -9781,7 +9782,7 @@ impl Engine {
         }
         self.config.runtime_services.runtime_mcp_servers = pool.runtime_server_scope();
         pool = pool.with_backend(self.api_config.mcp_backend());
-        pool = pool.with_disallowed_tools(self.config.disallowed_tools.clone().unwrap_or_default());
+        pool = self.limit_mcp_pool(pool);
         if let Some(decider) = self.current_network_decider() {
             pool = pool.with_network_policy(decider);
         }
