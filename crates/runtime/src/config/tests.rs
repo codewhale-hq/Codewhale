@@ -13667,28 +13667,9 @@ fn bundled_descriptor_resolves_in_runtime_config_without_provider_table() -> Res
     let _prime_key = EnvVarGuard::set("PRIME_API_KEY", "prime-runtime-test-key");
     let config_path = temp_root.path().join("config.toml");
 
-    for (id, expected_url, expected_model) in [
-        (
-            "cysuo",
-            "https://api.cysuo.com/v1",
-            "deepseek-v4.1-flash-1017",
-        ),
-        (
-            "prime",
-            "https://api.pinference.ai/api/v1",
-            "thinkingmachines/inkling-2-small",
-        ),
-        (
-            "tinker",
-            "https://tinker.thinkingmachines.dev/services/tinker-prod/oai/api/v1",
-            "thinkingmachines/Inkling-2-Small:peft:262144:sampling-nvfp4",
-        ),
-        (
-            "trustedrouter",
-            "https://api.trustedrouter.com/v1",
-            "deepseek/deepseek-v4-flash",
-        ),
-    ] {
+    for id in ["cysuo", "prime", "tinker", "trustedrouter"] {
+        let descriptor = codewhale_config::descriptors::bundled_provider_descriptor(id)
+            .expect("bundled descriptor");
         fs::write(&config_path, format!("provider = \"{id}\"\n"))?;
         let mut config = Config::load(Some(config_path.clone()), None)?;
         let identity = config
@@ -13697,8 +13678,12 @@ fn bundled_descriptor_resolves_in_runtime_config_without_provider_table() -> Res
         assert_eq!(identity.provider, ProviderKind::Custom, "{id}");
         assert_eq!(identity.key.as_str(), id);
         assert_eq!(identity.persisted_id(), Some(id));
-        assert_eq!(config.base_url_for_route(&identity), expected_url, "{id}");
-        assert_eq!(config.default_model(), expected_model, "{id}");
+        assert_eq!(
+            config.base_url_for_route(&identity),
+            descriptor.base_url,
+            "{id}"
+        );
+        assert_eq!(config.default_model(), descriptor.default_model, "{id}");
         assert!(config.configured_model_error().is_none(), "{id}");
 
         if id == "prime" {
@@ -13713,7 +13698,7 @@ fn bundled_descriptor_resolves_in_runtime_config_without_provider_table() -> Res
 
             config.set_provider_model_override(&identity, Some("prime-override".to_string()))?;
             assert_eq!(config.default_model(), "prime-override");
-            assert_eq!(config.base_url_for_route(&identity), expected_url);
+            assert_eq!(config.base_url_for_route(&identity), descriptor.base_url);
             assert_eq!(config.active_route_api_key()?, "prime-runtime-test-key");
 
             config.set_provider_base_url_override(
