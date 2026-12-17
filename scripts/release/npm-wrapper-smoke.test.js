@@ -15,8 +15,9 @@ const {
   removeSmokeWorkspace,
   resolveWindowsNpmCli,
   verifyPackedTarball,
+  installedBinCommand,
+  installedBinTargetPath,
   verifyTarballArchive,
-  windowsBinShimLine,
 } = require("./npm-wrapper-smoke");
 
 test("Windows npm smoke runs npm's own scripts from beside Node, then from PATH", () => {
@@ -35,12 +36,46 @@ test("Windows npm smoke runs npm's own scripts from beside Node, then from PATH"
   }
 });
 
-test("the Windows bin shim line carries only plain words into cmd.exe", () => {
-  assert.equal(windowsBinShimLine("codewhale", ["--version"]), ".\\codewhale.cmd --version");
-  for (const word of ["a&b", "a b", "%PATH%", "a\"b", "..\\x", "a^b", "a\nb", ""]) {
-    assert.throws(() => windowsBinShimLine(word, ["--version"]), /unsafe Windows bin shim word/);
-    assert.throws(() => windowsBinShimLine("codewhale", [word]), /unsafe Windows bin shim word/);
-  }
+test("Windows installed bins run their target through Node without a shell", () => {
+  const installDir = path.join("C:", "Temp", "codewhale install");
+  const targetPath = path.join(
+    installDir,
+    "node_modules",
+    "codewhale",
+    "bin",
+    "codewhale.js",
+  );
+  assert.equal(installedBinTargetPath(installDir, "codewhale", "bin/codewhale.js"), targetPath);
+  const spec = installedBinCommand(
+    installDir,
+    "codewhale",
+    "codewhale",
+    "bin/codewhale.js",
+    ["--version"],
+    { platform: "win32", nodePath: String.raw`C:\Program Files\nodejs\node.exe` },
+  );
+  assert.equal(spec.file, String.raw`C:\Program Files\nodejs\node.exe`);
+  assert.deepEqual(spec.args, [targetPath, "--version"]);
+  assert.doesNotMatch(spec.file, /cmd(?:\.exe)?$/i);
+  assert.ok(!spec.args.some((arg) => /ComSpec|cmd\.exe/i.test(arg)));
+});
+
+test("POSIX installed bins run the package bin shim directly", () => {
+  const installDir = path.join("/tmp", "codewhale install");
+  const spec = installedBinCommand(
+    installDir,
+    "@scope/codewhale",
+    "codewhale",
+    "bin/codewhale.js",
+    ["--version"],
+    { platform: "linux", nodePath: "/usr/bin/node" },
+  );
+  assert.equal(spec.file, path.join(installDir, "node_modules", ".bin", "codewhale"));
+  assert.deepEqual(spec.args, ["--version"]);
+  assert.equal(
+    installedBinTargetPath(installDir, "@scope/codewhale", "bin/codewhale.js"),
+    path.join(installDir, "node_modules", "@scope", "codewhale", "bin", "codewhale.js"),
+  );
 });
 
 test("npm wrapper cleanup bounds retries for transient Windows removal races", async () => {

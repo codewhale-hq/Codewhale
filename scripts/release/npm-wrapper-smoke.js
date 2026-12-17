@@ -42,25 +42,30 @@ function resolveWindowsNpmCli(
   throw new Error(`Could not find ${NPM_CLI_SCRIPTS[command]} beside Node or on PATH`);
 }
 
-function windowsBinShimLine(command, args) {
-  for (const word of [command, ...args]) {
-    if (!/^[A-Za-z0-9._-]+$/.test(word)) {
-      throw new Error(`Refusing unsafe Windows bin shim word: ${JSON.stringify(word)}`);
-    }
-  }
-  return `.\\${[`${command}.cmd`, ...args].join(" ")}`;
+function installedBinTargetPath(installDir, packageName, target) {
+  return path.join(
+    installDir,
+    "node_modules",
+    ...packageName.split("/"),
+    ...target.split("/"),
+  );
 }
 
-function runInstalledBin(installDir, command, args, options = {}) {
-  const binDir = path.join(installDir, "node_modules", ".bin");
-  if (process.platform !== "win32") {
-    return runCommand(path.join(binDir, command), args, options);
+function installedBinCommand(installDir, packageName, command, target, args, options = {}) {
+  const platform = options.platform || process.platform;
+  if (platform === "win32") {
+    return {
+      file: options.nodePath || process.execPath,
+      args: [installedBinTargetPath(installDir, packageName, target), ...args],
+    };
   }
-  const shell = process.env.ComSpec || "cmd.exe";
-  return runCommand(shell, ["/d", "/s", "/c", windowsBinShimLine(command, args)], {
-    ...options,
-    cwd: binDir,
-  });
+  const binDir = path.join(installDir, "node_modules", ".bin");
+  return { file: path.join(binDir, command), args };
+}
+
+function runInstalledBin(installDir, packageName, command, target, args, options = {}) {
+  const spec = installedBinCommand(installDir, packageName, command, target, args, options);
+  return runCommand(spec.file, spec.args, options);
 }
 
 function runCommand(command, args, options = {}) {
@@ -581,12 +586,7 @@ async function verifyPackedTarball(tarballPath, options = {}) {
 
     const versions = {};
     for (const [command, target] of archive.binMap.entries()) {
-      const installedTarget = path.join(
-        installDir,
-        "node_modules",
-        ...archive.packageName.split("/"),
-        ...target.split("/"),
-      );
+      const installedTarget = installedBinTargetPath(installDir, archive.packageName, target);
       const targetStat = await fsp.stat(installedTarget);
       if (!targetStat.isFile()) {
         throw new Error(`Installed bin target for '${command}' is not a file: ${installedTarget}`);
@@ -602,11 +602,18 @@ async function verifyPackedTarball(tarballPath, options = {}) {
         binShim,
         process.platform === "win32" ? fs.constants.F_OK : fs.constants.X_OK,
       );
-      const result = await runInstalledBin(installDir, command, ["--version"], {
-        capture: true,
-        cwd: installDir,
-        env: runEnv,
-      });
+      const result = await runInstalledBin(
+        installDir,
+        archive.packageName,
+        command,
+        target,
+        ["--version"],
+        {
+          capture: true,
+          cwd: installDir,
+          env: runEnv,
+        },
+      );
       const combined = `${result.stdout}\n${result.stderr}`;
       if (!result.stdout.trim()) {
         throw new Error(`Installed bin '${command} --version' produced empty stdout`);
@@ -848,6 +855,8 @@ if (require.main === module) {
 module.exports = {
   CLEANUP_MAX_RETRIES,
   CLEANUP_RETRY_DELAY_MS,
+  installedBinCommand,
+  installedBinTargetPath,
   normalizeBinMap,
   packPackage,
   parsePackJson,
@@ -858,5 +867,4 @@ module.exports = {
   serveDirectory,
   verifyPackedTarball,
   verifyTarballArchive,
-  windowsBinShimLine,
 };
