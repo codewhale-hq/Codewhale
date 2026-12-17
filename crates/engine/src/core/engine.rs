@@ -7436,7 +7436,7 @@ impl Engine {
             &always_load,
             self.config.strict_tool_mode,
             allowed_tools,
-            self.config.disallowed_tools.clone(),
+            self.surface_denied_tools(),
             self.config.max_tool_calls,
             // Model metadata wins once wired; today the hint is always None
             // and the [features] flags decide.

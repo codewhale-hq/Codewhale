@@ -423,7 +423,6 @@ impl Engine {
             invoked: true,
             turn_id: turn.id.clone(),
             request_index: turn.stop_diagnostics.model_requests_started,
-            harness_meter: None,
             prefix_check: serde_json::json!({
                 "review_request_fingerprint": fingerprint(request)?, "model": self.session.model,
                 "max_tokens": cap, "reasoning_effort": core.reasoning_effort,

@@ -479,6 +479,10 @@ pub struct Session {
     /// boundaries so the next send can compact on last-turn pressure
     /// (#5577). Cleared when history is rewritten (compaction, restore).
     pub latest_parent_input_tokens: Option<u32>,
+    pub rate_limit_bursts_noticed: Option<(
+        String,
+        std::collections::HashMap<String, std::time::Instant>,
+    )>,
 
     pub last_request_tools: Option<Vec<codewhale_models::Tool>>,
 
@@ -556,6 +560,7 @@ impl Session {
             tool_activation_cache: ToolActivationCache::default(),
             messages_revision: 0,
             latest_parent_input_tokens: None,
+            rate_limit_bursts_noticed: None,
             last_request_tools: None,
             agent_preset: None,
         }

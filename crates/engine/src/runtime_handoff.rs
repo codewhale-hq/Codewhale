@@ -205,6 +205,40 @@ pub fn deferred_toolbox_tools(message: &Message) -> Option<Vec<String>> {
         .collect()
 }
 
+const HARNESS_NOTICE_EVENT_PREFIX: &str = concat!(
+    "<codewhale:runtime_event kind=\"harness_notice\" visibility=\"internal\">\n",
+    "This is an internal runtime event, not user input. Continue the current task.\n",
+    "[harness] ",
+);
+pub const HIGH_CONTEXT_NOTICE_PREFIX: &str = "Context is ";
+
+pub fn rate_limit_notice_prefix(provider: &str) -> String {
+    format!("Rate limits on {}: ", sanitize_mcp_server_name(provider))
+}
+
+pub fn harness_notice_runtime_message(notice: &str) -> Message {
+    runtime_handoff_message_with_meta(
+        format!("{HARNESS_NOTICE_EVENT_PREFIX}{notice}\n</codewhale:runtime_event>"),
+        RUNTIME_TURN_META,
+    )
+}
+
+pub fn is_high_context_notice(message: &Message) -> bool {
+    is_harness_notice(message, HIGH_CONTEXT_NOTICE_PREFIX)
+}
+
+pub fn is_harness_notice(message: &Message, prefix: &str) -> bool {
+    message.role == Role::User
+        && matches!(
+            message.content.first(),
+            Some(ContentBlock::Text { text, .. })
+                if text
+                    .strip_prefix(HARNESS_NOTICE_EVENT_PREFIX)
+                    .is_some_and(|notice| notice.starts_with(prefix))
+        )
+        && codewhale_models::turn_classify::is_runtime_owned_user_message(message)
+}
+
 pub fn instruction_notice_runtime_message(body: String) -> Message {
     runtime_handoff_message_with_meta(body, RUNTIME_TURN_META)
 }
@@ -298,7 +332,7 @@ fn fleet_coordination_event_body(enabled: bool) -> &'static str {
             "`action=\"status\"`/`action=\"peek\"`/`action=\"message\"`/`action=\"followup\"`/`action=\"claim\"`/`action=\"release\"`/`action=\"interrupt\"`/`action=\"cancel\"`). ",
             "Check `action=\"read_board\"` (`include_status: true`) or `action=\"status\"` before starting more workers and never spawn duplicate or overlapping ",
             "workers for the same scope; steer or wait on existing workers instead. ",
-            "When `[harness]` reports provider rate limits (`429`), throttle new parallel spawns, wait for in-flight workers to settle, or use `switch_model`. ",
+            "While a `[harness]` notice of provider rate limits (`429`) is current, hold new parallel spawns on that provider, wait for in-flight workers to settle, or use `switch_model`; once the time it states has passed, ignore it. ",
             "Include relevant context in worker briefs, collect real verification evidence before posting a final `[done]` summary on the board and synthesizing one clear answer here. ",
             "Joining Fleet mode grants no new filesystem, provider, or tool permissions; report unavailable capabilities or missing evidence plainly.",
         )

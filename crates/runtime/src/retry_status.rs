@@ -40,7 +40,8 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 struct RateLimitState {
     pauses: HashMap<String, (Instant, Duration)>,
-    recent_hits: Vec<Instant>,
+    recent_hits: Vec<(String, Instant)>,
+    pressure_since: HashMap<String, Instant>,
 }
 
 const RATE_LIMIT_PRESSURE_WINDOW: Duration = Duration::from_secs(60);
@@ -187,6 +188,10 @@ pub fn note_rate_limit(scope: &str, delay: Duration) {
     let delay = delay.min(MAX_PROVIDER_PAUSE);
     with_rate_limit(|state| {
         let now = Instant::now();
+        let mut since = std::mem::take(&mut state.pressure_since);
+        since.retain(|scope, _| state.pressure(scope, now).is_some());
+        since.entry(scope.to_string()).or_insert(now);
+        state.pressure_since = since;
         state.pauses.retain(|_, (observed, delay)| {
             !delay
                 .saturating_sub(now.saturating_duration_since(*observed))
@@ -205,8 +210,8 @@ pub fn note_rate_limit(scope: &str, delay: Duration) {
         }
         state
             .recent_hits
-            .retain(|ts| now.saturating_duration_since(*ts) <= RATE_LIMIT_PRESSURE_WINDOW);
-        state.recent_hits.push(now);
+            .retain(|(_, at)| now.saturating_duration_since(*at) < RATE_LIMIT_PRESSURE_WINDOW);
+        state.recent_hits.push((scope.to_string(), now));
         if state.recent_hits.len() > MAX_RECENT_RATE_LIMIT_HITS {
             let excess = state.recent_hits.len() - MAX_RECENT_RATE_LIMIT_HITS;
             state.recent_hits.drain(0..excess);
@@ -230,30 +235,42 @@ pub fn rate_limit_remaining(scope: &str) -> Option<Duration> {
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RateLimitPressure {
+    pub hits: u32,
+    pub since: Instant,
+    pub expires_in: Duration,
+}
+
+impl RateLimitState {
+    fn pressure(&self, scope: &str, now: Instant) -> Option<RateLimitPressure> {
+        let ages = || {
+            self.recent_hits
+                .iter()
+                .filter(|(hit_scope, _)| hit_scope == scope)
+                .map(|(_, at)| now.saturating_duration_since(*at))
+                .filter(|age| *age < RATE_LIMIT_PRESSURE_WINDOW)
+        };
+        let window_left = ages()
+            .min()
+            .map(|age| RATE_LIMIT_PRESSURE_WINDOW.saturating_sub(age));
+        let pause_left = self
+            .pauses
+            .get(scope)
+            .map(|(observed, delay)| delay.saturating_sub(now.saturating_duration_since(*observed)))
+            .filter(|left| !left.is_zero());
+        Some(RateLimitPressure {
+            hits: u32::try_from(ages().count()).unwrap_or(u32::MAX).max(1),
+            since: self.pressure_since.get(scope).copied().unwrap_or(now),
+            expires_in: window_left.max(pause_left)?,
+        })
+    }
+}
+
 #[must_use]
-pub fn recent_rate_limit_pressure() -> Option<(u32, Option<Duration>)> {
+pub fn rate_limit_pressure(scope: &str) -> Option<RateLimitPressure> {
     let now = Instant::now();
-    with_rate_limit(|state| {
-        state
-            .recent_hits
-            .retain(|ts| now.saturating_duration_since(*ts) <= RATE_LIMIT_PRESSURE_WINDOW);
-        let mut max_remaining: Option<Duration> = None;
-        state.pauses.retain(|_, (observed, delay)| {
-            let remaining = delay.saturating_sub(now.saturating_duration_since(*observed));
-            if remaining.is_zero() {
-                false
-            } else {
-                max_remaining = Some(max_remaining.map_or(remaining, |cur| cur.max(remaining)));
-                true
-            }
-        });
-        let count = u32::try_from(state.recent_hits.len()).unwrap_or(u32::MAX);
-        if count == 0 && max_remaining.is_none() {
-            None
-        } else {
-            Some((count.max(1), max_remaining))
-        }
-    })
+    with_rate_limit(|state| state.pressure(scope, now))
 }
 
 /// Mark an in-flight retry. `attempt` is the number of the *upcoming*
@@ -297,6 +314,7 @@ pub fn clear_rate_limit() {
     with_rate_limit(|state| {
         state.pauses.clear();
         state.recent_hits.clear();
+        state.pressure_since.clear();
     });
 }
 
@@ -413,16 +431,40 @@ mod tests {
     }
 
     #[test]
-    fn recent_rate_limit_pressure_tracks_hits_and_clears() {
+    fn rate_limit_pressure_is_per_provider_and_keeps_one_start_per_burst() {
         let _g = setup();
-        assert_eq!(recent_rate_limit_pressure(), None);
-        note_rate_limit("provider-a", Duration::from_secs(4));
-        note_rate_limit("provider-a", Duration::from_secs(9));
-        let (hits, remaining) = recent_rate_limit_pressure().expect("pressure");
-        assert_eq!(hits, 2);
-        let remaining = remaining.expect("active backoff");
-        assert!(remaining > Duration::from_secs(5) && remaining <= Duration::from_secs(9));
         clear_rate_limit();
-        assert_eq!(recent_rate_limit_pressure(), None);
+        assert_eq!(rate_limit_pressure("provider-a"), None);
+        note_rate_limit("provider-a", Duration::from_secs(4));
+        let first = rate_limit_pressure("provider-a").expect("pressure");
+        assert_eq!(first.hits, 1);
+        assert!(first.expires_in > Duration::from_secs(50));
+        assert!(first.expires_in <= RATE_LIMIT_PRESSURE_WINDOW);
+        assert_eq!(
+            rate_limit_pressure("provider-b"),
+            None,
+            "another provider's 429 is not pressure here"
+        );
+
+        note_rate_limit("provider-b", Duration::from_secs(4));
+        note_rate_limit("provider-a", Duration::from_secs(3600));
+        let second = rate_limit_pressure("provider-a").expect("pressure");
+        assert_eq!(second.hits, 2);
+        assert_eq!(
+            second.since, first.since,
+            "a longer pause extends one burst"
+        );
+        assert!(second.expires_in > Duration::from_secs(3500));
+        assert_eq!(rate_limit_pressure("provider-b").unwrap().hits, 1);
+
+        clear_rate_limit();
+        assert_eq!(rate_limit_pressure("provider-a"), None);
+        std::thread::sleep(Duration::from_millis(5));
+        note_rate_limit("provider-a", Duration::from_secs(4));
+        assert!(
+            rate_limit_pressure("provider-a").unwrap().since > first.since,
+            "pressure that ended starts a new burst"
+        );
+        clear_rate_limit();
     }
 }

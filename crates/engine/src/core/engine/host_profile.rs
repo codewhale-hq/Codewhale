@@ -263,7 +263,7 @@ impl Engine {
                 &always_load,
                 false,
                 allowed,
-                self.config.disallowed_tools.clone(),
+                self.surface_denied_tools(),
                 self.config.max_tool_calls,
                 tool_catalog::ToolMode::Direct,
             )
@@ -275,6 +275,29 @@ impl Engine {
             mailbox: None,
             plugin_tool_names,
         }
+    }
+
+    pub(super) fn prune_context_turned_off(&self) -> bool {
+        self.api_config
+            .tools
+            .as_ref()
+            .and_then(|tools| tools.overrides.as_ref())
+            .is_some_and(|overrides| {
+                overrides.iter().any(|(name, value)| {
+                    name.eq_ignore_ascii_case(codewhale_tools::names::PRUNE_CONTEXT_NAME)
+                        && matches!(value, codewhale_runtime::config::ToolOverride::Disabled)
+                })
+            })
+    }
+
+    pub(super) fn surface_denied_tools(&self) -> Option<Vec<String>> {
+        let mut denied = self.config.disallowed_tools.clone();
+        if self.prune_context_turned_off() {
+            denied
+                .get_or_insert_default()
+                .push(codewhale_tools::names::PRUNE_CONTEXT_NAME.to_string());
+        }
+        denied
     }
 }
 fn remove_acp_overridden_builtin(registry: &mut crate::tools::ToolRegistry, tool_name: &str) {
