@@ -8,7 +8,7 @@ import { getReleaseUpdates } from "@/lib/release-updates";
 import { CHANGELOG, type ChangelogRelease } from "@/lib/changelog.generated";
 import { changelogAnchor } from "@/scripts/changelog-lib.mjs";
 import { getFacts } from "@/lib/facts";
-import { compareVersions } from "@/lib/features";
+import { changelogStatus } from "@/lib/changelog-status";
 import { fill, getChangelog, getChrome } from "@/lib/i18n/dictionaries";
 import { REPO_RELEASES_URL, REPO_URL } from "@/lib/i18n/links";
 import { buildPageMetadata } from "@/lib/page-meta";
@@ -103,10 +103,7 @@ export default async function ChangelogPage({ params }: { params: Promise<{ loca
                 key={release.version}
                 release={release}
                 locale={locale}
-                candidate={!release.unreleased && published !== null && (compareVersions(release.version, published.version) ?? 0) > 0}
-                publishedUrl={
-                  published && published.version === release.version ? published.url : null
-                }
+                {...changelogStatus(release, published, candidate)}
               />
             ))
           )}
@@ -128,11 +125,13 @@ function Release({
   release,
   locale,
   candidate,
+  date,
   publishedUrl,
 }: {
   release: ChangelogRelease;
   locale: string;
   candidate: boolean;
+  date: string | null;
   publishedUrl: string | null;
 }) {
   const t = getChangelog(locale);
@@ -150,16 +149,16 @@ function Release({
         {/* Each release is a receipt: the shell marks it. */}
         <h2>
           <Icon name="shell" />
-          {heading}
+          {candidate ? fill(t.candidateValue, { version: heading }) : heading}
         </h2>
         <div className="changelog-links">
-          {release.date && <span className="tabular">{formatDate(release.date, bodyDateLocale("/changelog", locale))}</span>}
+          {date && <span className="tabular">{formatDate(date, bodyDateLocale("/changelog", locale))}</span>}
           {publishedUrl && (
             <a href={publishedUrl} target="_blank" rel="noreferrer">
               {ext(t.releasePageLink)}
             </a>
           )}
-          {release.compareUrl && !release.unreleased && !candidate && (
+          {release.compareUrl && !release.unreleased && !release.sourceCandidate && !candidate && (
             <a href={release.compareUrl} target="_blank" rel="noreferrer">
               {ext(t.compareLink)}
             </a>

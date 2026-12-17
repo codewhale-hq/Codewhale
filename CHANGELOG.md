@@ -7,9 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.10.6] - 2026-12-13
+## [0.10.6] - Unreleased candidate
 
-Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You can return to an unanswered question from Home, see what a worker finished before reaching its budget, and confirm which worker to stop on the Fleet board. Terminal and Desktop sign-in share the same local profile.
+The Codewhale v0.10.6 source candidate restores tool cards and answers when you reopen a session. You can return to an unanswered question from Home, see what a worker finished before reaching its budget, and confirm which worker to stop on the Fleet board. Terminal and Desktop sign-in share the same local profile.
 
 ### Added
 
@@ -185,9 +185,9 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 
 ### Contributors
 
-Thanks to [@NginxL](https://github.com/NginxL), [Sh1Zuku @SparkofSpike](https://github.com/SparkofSpike), [@asto18089](https://github.com/asto18089), [Ben Gao @gaord](https://github.com/gaord), [suki @laozidabo](https://github.com/laozidabo), and [Nurlan Mammadli @nurlanmnn](https://github.com/nurlanmnn) for patches and reviews.
+Thanks to [@BaoBaoGitHub](https://github.com/BaoBaoGitHub), [@ThomShark](https://github.com/ThomShark), [@founden-bot](https://github.com/founden-bot), [@NginxL](https://github.com/NginxL), [Sh1Zuku @SparkofSpike](https://github.com/SparkofSpike), [@asto18089](https://github.com/asto18089), [Ben Gao @gaord](https://github.com/gaord), [suki @laozidabo](https://github.com/laozidabo), and [Nurlan Mammadli @nurlanmnn](https://github.com/nurlanmnn) for patches, suggestions and reviews.
 
-Thanks to [@7jrxt42BxFZo4iAnN4CX](https://github.com/7jrxt42BxFZo4iAnN4CX), [@Android-Login-Analysis](https://github.com/Android-Login-Analysis), [@SergiuSSoluS](https://github.com/SergiuSSoluS), [bevis huang @bevis-wong](https://github.com/bevis-wong), [JD Stark @jdstark4](https://github.com/jdstark4), [落尘 @luochen211](https://github.com/luochen211), [@thejayjetson](https://github.com/thejayjetson), [@wjq2026](https://github.com/wjq2026), and [Stephen Xu @wlon](https://github.com/wlon) for reports, reproductions and verification. Earlier DeepSeek endpoint reports in #1079 and #5564 informed #7776.
+Thanks to [@7jrxt42BxFZo4iAnN4CX](https://github.com/7jrxt42BxFZo4iAnN4CX), [@Android-Login-Analysis](https://github.com/Android-Login-Analysis), [@LmeSzinc](https://github.com/LmeSzinc), [@SergiuSSoluS](https://github.com/SergiuSSoluS), [bevis huang @bevis-wong](https://github.com/bevis-wong), [JD Stark @jdstark4](https://github.com/jdstark4), [落尘 @luochen211](https://github.com/luochen211), [@thejayjetson](https://github.com/thejayjetson), [@wjq2026](https://github.com/wjq2026), and [Stephen Xu @wlon](https://github.com/wlon) for reports, reproductions and verification. Earlier DeepSeek endpoint reports in #1079 and #5564 informed #7776.
 
 ## [0.10.5] - 2026-12-05
 
@@ -14886,8 +14886,8 @@ overflow report and `/theme` picker edge-wrapping patch in #1814.
 
 Older releases (v0.8.39 and earlier) are archived in [docs/CHANGELOG_ARCHIVE.md](docs/CHANGELOG_ARCHIVE.md).
 
-[Unreleased]: https://github.com/codewhale-hq/CodeWhale/compare/v0.10.6...HEAD
-[0.10.6]: https://github.com/codewhale-hq/CodeWhale/compare/v0.10.5...v0.10.6
+[Unreleased]: https://github.com/codewhale-hq/CodeWhale/compare/v0.10.5...HEAD
+[0.10.6]: https://github.com/codewhale-hq/CodeWhale/compare/v0.10.5...HEAD
 [0.10.5]: https://github.com/codewhale-hq/CodeWhale/compare/v0.10.4...v0.10.5
 [0.10.4]: https://github.com/codewhale-hq/CodeWhale/compare/v0.10.3...v0.10.4
 [0.10.3]: https://github.com/codewhale-hq/CodeWhale/compare/v0.10.2...v0.10.3

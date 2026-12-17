@@ -37,7 +37,7 @@ export function clip(text, max = DEFAULT_ITEM_CHARS) {
 /**
  * Parse a CHANGELOG.md string.
  *
- * @returns {{ releases: Array<{version: string, date: string | null, unreleased: boolean, compareUrl: string | null, sections: Array<{heading: string, items: string[], itemCount: number}>}> }}
+ * @returns {{ releases: Array<{version: string, date: string | null, unreleased: boolean, sourceCandidate: boolean, compareUrl: string | null, sections: Array<{heading: string, items: string[], itemCount: number}>}> }}
  */
 export function parseChangelog(markdown, options = {}) {
   const limit = options.limit ?? DEFAULT_LIMIT;
@@ -75,6 +75,7 @@ export function parseChangelog(markdown, options = {}) {
         version: label,
         date: dateText && /^\d{4}-\d{2}-\d{2}$/.test(dateText) ? dateText : null,
         unreleased,
+        sourceCandidate: dateText === "Unreleased candidate",
         compareUrl: links.get(label) ?? null,
         sections: [],
       };
@@ -117,6 +118,7 @@ export function parseChangelog(markdown, options = {}) {
       version: r.version,
       date: r.date,
       unreleased: r.unreleased,
+      sourceCandidate: r.sourceCandidate,
       compareUrl: r.compareUrl,
       sections: r.sections
         .filter((s) => s.raw.length > 0)
@@ -138,9 +140,11 @@ export function parseChangelog(markdown, options = {}) {
 export function changelogAnchor(release) {
   const heading = release.unreleased
     ? "Unreleased"
-    : release.date
-      ? `[${release.version}] - ${release.date}`
-      : `[${release.version}]`;
+    : release.sourceCandidate
+      ? `[${release.version}] - Unreleased candidate`
+      : release.date
+        ? `[${release.version}] - ${release.date}`
+        : `[${release.version}]`;
   return heading
     .toLowerCase()
     .replace(/[^\p{L}\p{N} _-]/gu, "")
@@ -185,6 +189,7 @@ export interface ChangelogRelease {
   /** ISO date from the heading, or null for the unreleased lane. */
   date: string | null;
   unreleased: boolean;
+  sourceCandidate: boolean;
   /** The changelog's own compare link for this version, when it has one. */
   compareUrl: string | null;
   sections: ChangelogSection[];
