@@ -13,21 +13,34 @@ const {
   packPackage,
   parsePackJson,
   removeSmokeWorkspace,
-  resolveWindowsNpmCommand,
+  resolveWindowsNpmCli,
   verifyPackedTarball,
   verifyTarballArchive,
+  windowsBinShimLine,
 } = require("./npm-wrapper-smoke");
 
-test("Windows npm smoke prefers the shims installed beside Node", () => {
+test("Windows npm smoke runs npm's own scripts from beside Node, then from PATH", () => {
   const nodePath = String.raw`C:\Program Files\nodejs\node.exe`;
-  for (const command of ["npm", "npx"]) {
-    const shim = path.win32.join(path.win32.dirname(nodePath), `${command}.cmd`);
-    assert.equal(resolveWindowsNpmCommand(command, nodePath, (file) => file === shim), shim);
-    assert.equal(resolveWindowsNpmCommand(command, nodePath, () => false), command);
+  const userNpm = String.raw`C:\Users\A & B\AppData\Roaming\npm`;
+  const searchPath = ["C:\\Windows", userNpm].join(";");
+  for (const [command, script] of [["npm", "npm-cli.js"], ["npx", "npx-cli.js"]]) {
+    const beside = String.raw`C:\Program Files\nodejs\node_modules\npm\bin` + `\\${script}`;
+    const onPath = `${userNpm}\\node_modules\\npm\\bin\\${script}`;
+    assert.equal(resolveWindowsNpmCli(command, nodePath, searchPath, () => true), beside);
+    assert.equal(resolveWindowsNpmCli(command, nodePath, searchPath, (file) => file === onPath), onPath);
+    assert.throws(
+      () => resolveWindowsNpmCli(command, nodePath, searchPath, () => false),
+      /beside Node or on PATH/,
+    );
   }
+});
 
-  const installedBin = String.raw`D:\fixture\node_modules\.bin\codewhale.cmd`;
-  assert.equal(resolveWindowsNpmCommand(installedBin, nodePath, () => true), installedBin);
+test("the Windows bin shim line carries only plain words into cmd.exe", () => {
+  assert.equal(windowsBinShimLine("codewhale", ["--version"]), ".\\codewhale.cmd --version");
+  for (const word of ["a&b", "a b", "%PATH%", "a\"b", "..\\x", "a^b", "a\nb", ""]) {
+    assert.throws(() => windowsBinShimLine(word, ["--version"]), /unsafe Windows bin shim word/);
+    assert.throws(() => windowsBinShimLine("codewhale", [word]), /unsafe Windows bin shim word/);
+  }
 });
 
 test("npm wrapper cleanup bounds retries for transient Windows removal races", async () => {
