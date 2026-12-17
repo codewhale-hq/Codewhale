@@ -244,6 +244,7 @@ struct NoticeTurns {
     isolated: bool,
     toolless: bool,
     first_call: &'static str,
+    fork_after_first_turn: bool,
     prompts: &'static [&'static str],
     history: Vec<Message>,
 }
@@ -257,6 +258,7 @@ impl Default for NoticeTurns {
             isolated: false,
             toolless: false,
             first_call: "read",
+            fork_after_first_turn: false,
             prompts: &["Read both notes."],
             history: Vec::new(),
         }
@@ -267,6 +269,7 @@ struct NoticeRun {
     requests: Vec<MessageRequest>,
     history: Vec<Message>,
     catalog: Vec<String>,
+    session_id: String,
 }
 
 fn notice_config(options: &NoticeTurns) -> Config {
@@ -342,7 +345,26 @@ async fn notice_turns(options: NoticeTurns) -> NoticeRun {
     engine.session.replace_messages(history);
     let task = tokio::spawn(engine.run());
     let mut catalog = Vec::new();
-    for prompt in options.prompts {
+    for (turn, prompt) in options.prompts.iter().enumerate() {
+        if options.fork_after_first_turn && turn == 1 {
+            let parent = handle.get_session_snapshot().await.unwrap();
+            assert_ne!(parent.session_id, "forked-session");
+            handle
+                .send(Op::SyncSession {
+                    expected: None,
+                    control: crate::core::ops::SessionControlId::new(),
+                    session_id: Some("forked-session".to_string()),
+                    messages: parent.messages,
+                    system_prompt: None,
+                    system_prompt_override: false,
+                    model: codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL.to_string(),
+                    workspace: workspace.path().to_path_buf(),
+                    mode: options.mode,
+                    agent_preset: None,
+                })
+                .await
+                .unwrap();
+        }
         let mut op = external_user_message_op(prompt, options.mode, &config);
         if options.toolless
             && let Op::SendMessage(TurnSpec { allowed_tools, .. }) = &mut op
@@ -369,29 +391,47 @@ async fn notice_turns(options: NoticeTurns) -> NoticeRun {
             }
         }
     }
-    let history = handle.get_session_snapshot().await.unwrap().messages;
+    let snapshot = handle.get_session_snapshot().await.unwrap();
     handle.send(Op::Shutdown).await.unwrap();
     task.await.unwrap();
     NoticeRun {
         requests: mock.captured_requests(),
-        history: history.to_vec(),
+        history: snapshot.messages,
         catalog,
+        session_id: snapshot.session_id,
     }
 }
 
 fn rate_limit_notices(messages: &[Message]) -> Vec<String> {
-    let prefix = crate::runtime_handoff::rate_limit_notice_prefix("deepseek");
     messages
         .iter()
-        .filter(|message| crate::runtime_handoff::is_harness_notice(message, &prefix))
+        .filter(|message| {
+            crate::runtime_handoff::rate_limit_notice_expiry(message, "deepseek").is_some()
+        })
         .map(message_text_of)
         .collect()
+}
+
+fn after_rate_limit_notices_expire(mut history: Vec<Message>) -> Vec<Message> {
+    for message in &mut history {
+        if crate::runtime_handoff::rate_limit_notice_expiry(message, "deepseek").is_some() {
+            *message = crate::runtime_handoff::harness_notice_runtime_message(
+                &crate::runtime_handoff::rate_limit_notice(
+                    "deepseek",
+                    1,
+                    Duration::from_secs(60),
+                    chrono::Utc::now() - Duration::from_secs(120),
+                ),
+            );
+        }
+    }
+    history
 }
 
 fn harness_notices(messages: &[Message]) -> usize {
     messages
         .iter()
-        .filter(|message| crate::runtime_handoff::is_harness_notice(message, ""))
+        .filter(|message| crate::runtime_handoff::harness_notice_text(message).is_some())
         .count()
 }
 
@@ -508,11 +548,72 @@ async fn rate_limit_notice_is_for_the_active_provider_and_sent_once_per_burst() 
     let notices = rate_limit_notices(&own.history);
     assert_eq!(notices.len(), 1, "{notices:?}");
     assert!(notices[0].contains("1 recent 429."), "{notices:?}");
-    assert!(
-        notices[0].contains("For about the next 60 minutes"),
-        "{notices:?}"
-    );
+    assert!(notices[0].contains("(about 60 minutes)"), "{notices:?}");
     assert!(notices[0].contains("has expired; ignore it"), "{notices:?}");
+}
+
+#[tokio::test]
+async fn a_burst_that_outlives_its_notice_is_announced_once_more() {
+    const TURNS: &[&str] = &["First.", "Second.", "Third."];
+    codewhale_runtime::retry_status::clear_rate_limit();
+    codewhale_runtime::retry_status::note_rate_limit(&active_scope(), Duration::from_secs(4));
+    let first = notice_turns(NoticeTurns::default()).await;
+    let announced = rate_limit_notices(&first.history);
+    assert_eq!(announced.len(), 1, "{announced:?}");
+    assert!(announced[0].contains("seconds)"), "{announced:?}");
+
+    codewhale_runtime::retry_status::note_rate_limit(&active_scope(), Duration::from_secs(3_600));
+    let valid = notice_turns(NoticeTurns {
+        history: first.history.clone(),
+        prompts: TURNS,
+        ..Default::default()
+    })
+    .await;
+    assert_eq!(
+        rate_limit_notices(&valid.history),
+        announced,
+        "a notice that is still valid is not repeated"
+    );
+
+    let outlived = notice_turns(NoticeTurns {
+        history: after_rate_limit_notices_expire(first.history),
+        prompts: TURNS,
+        ..Default::default()
+    })
+    .await;
+    codewhale_runtime::retry_status::clear_rate_limit();
+    let notices = rate_limit_notices(&outlived.history);
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    assert!(notices[1].contains("(about 60 minutes)"), "{notices:?}");
+}
+
+#[tokio::test]
+async fn a_new_burst_after_a_natural_expiry_gets_its_own_notice() {
+    codewhale_runtime::retry_status::clear_rate_limit();
+    codewhale_runtime::retry_status::note_rate_limit(&active_scope(), Duration::from_secs(4));
+    let first = notice_turns(NoticeTurns::default()).await;
+    assert_eq!(rate_limit_notices(&first.history).len(), 1);
+
+    codewhale_runtime::retry_status::age_rate_limits(Duration::from_secs(61));
+    let quiet = notice_turns(NoticeTurns {
+        history: after_rate_limit_notices_expire(first.history),
+        ..Default::default()
+    })
+    .await;
+    assert_eq!(
+        rate_limit_notices(&quiet.history).len(),
+        1,
+        "no limit, no notice"
+    );
+
+    codewhale_runtime::retry_status::note_rate_limit(&active_scope(), Duration::from_secs(4));
+    let second = notice_turns(NoticeTurns {
+        history: quiet.history,
+        ..Default::default()
+    })
+    .await;
+    codewhale_runtime::retry_status::clear_rate_limit();
+    assert_eq!(rate_limit_notices(&second.history).len(), 2);
 }
 
 #[tokio::test]
@@ -560,7 +661,7 @@ async fn resumed_and_forked_sessions_replay_notices_without_repeating_them() {
         ..Default::default()
     })
     .await;
-    codewhale_runtime::retry_status::clear_rate_limit();
+    assert_ne!(resumed.session_id, first.session_id);
     assert_eq!(&resumed.history[..restored.len()], restored.as_slice());
     assert!(
         resumed
@@ -571,6 +672,22 @@ async fn resumed_and_forked_sessions_replay_notices_without_repeating_them() {
     );
     assert_eq!(context_notices(&resumed.history), 1);
     assert_eq!(rate_limit_notices(&resumed.history).len(), 1);
+
+    let forked = notice_turns(NoticeTurns {
+        half_full: true,
+        fork_after_first_turn: true,
+        prompts: &["Read both notes.", "Continue in the fork."],
+        ..Default::default()
+    })
+    .await;
+    codewhale_runtime::retry_status::clear_rate_limit();
+    assert_eq!(forked.session_id, "forked-session");
+    assert_eq!(forked.requests.len(), 6);
+    assert_eq!(context_notices(&forked.history), 1);
+    assert_eq!(rate_limit_notices(&forked.history).len(), 1);
+    for request in &forked.requests[3..] {
+        assert_eq!(harness_notices(&request.messages), 2);
+    }
 }
 
 #[test]

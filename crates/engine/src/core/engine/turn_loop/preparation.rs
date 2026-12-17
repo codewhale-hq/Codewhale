@@ -1000,7 +1000,7 @@ impl Engine {
             return;
         }
         let mut notices = Vec::new();
-        notices.extend(self.take_rate_limit_notice());
+        notices.extend(self.due_rate_limit_notice());
         if can_prune
             && let Some(notice) = high_context_notice(estimated_input as u64, window_tokens)
             && !self
@@ -1019,36 +1019,27 @@ impl Engine {
         }
     }
 
-    fn take_rate_limit_notice(&mut self) -> Option<String> {
+    fn due_rate_limit_notice(&self) -> Option<String> {
         let scope = self.codewhale_client.as_ref()?.rate_limit_scope();
-        let pressure = codewhale_runtime::retry_status::rate_limit_pressure(&scope);
-        let prefix = crate::runtime_handoff::rate_limit_notice_prefix(
-            scope
-                .rsplit_once('@')
-                .map_or(scope.as_str(), |(route, _)| route),
-        );
-        let same_session = self
-            .session
-            .rate_limit_bursts_noticed
-            .as_ref()
-            .is_some_and(|(session, _)| *session == self.session.id);
-        if !same_session {
-            let mut bursts = std::collections::HashMap::new();
-            if let Some(pressure) = pressure
-                && self
-                    .session
-                    .messages
-                    .iter()
-                    .any(|message| crate::runtime_handoff::is_harness_notice(message, &prefix))
-            {
-                bursts.insert(scope.clone(), pressure.since);
-            }
-            self.session.rate_limit_bursts_noticed = Some((self.session.id.clone(), bursts));
-        }
-        let pressure = pressure?;
-        let (_, bursts) = self.session.rate_limit_bursts_noticed.as_mut()?;
-        (bursts.insert(scope, pressure.since) != Some(pressure.since))
-            .then(|| rate_limit_notice(&prefix, pressure.hits, pressure.expires_in))
+        let pressure = codewhale_runtime::retry_status::rate_limit_pressure(&scope)?;
+        let provider = scope
+            .rsplit_once('@')
+            .map_or(scope.as_str(), |(route, _)| route);
+        let now = chrono::Utc::now();
+        self.session
+            .messages
+            .iter()
+            .rev()
+            .find_map(|message| crate::runtime_handoff::rate_limit_notice_expiry(message, provider))
+            .is_none_or(|announced| now >= announced)
+            .then(|| {
+                crate::runtime_handoff::rate_limit_notice(
+                    provider,
+                    pressure.hits,
+                    pressure.expires_in,
+                    now,
+                )
+            })
     }
 }
 
@@ -1065,19 +1056,6 @@ fn harness_notices_disabled() -> bool {
     std::env::var("CODEWHALE_HARNESS_METER").is_ok_and(|raw| is_disabled_env_value(&raw))
 }
 
-fn rate_limit_notice(prefix: &str, hits: u32, expires_in: Duration) -> String {
-    let hit_label = if hits == 1 { "429" } else { "429s" };
-    let seconds = expires_in.as_secs().max(1);
-    let lifetime = if seconds < 120 {
-        format!("{seconds} seconds")
-    } else {
-        format!("{} minutes", seconds.div_ceil(60))
-    };
-    format!(
-        "{prefix}{hits} recent {hit_label}. For about the next {lifetime}, hold new parallel spawns on this provider. After that this notice has expired; ignore it."
-    )
-}
-
 fn high_context_notice(estimated_input: u64, window_tokens: Option<u64>) -> Option<String> {
     let window = window_tokens.filter(|&window| window > 0)?;
     let percent = (estimated_input.saturating_mul(100) / window).min(100);
@@ -1092,19 +1070,6 @@ fn high_context_notice(estimated_input: u64, window_tokens: Option<u64>) -> Opti
 #[cfg(test)]
 mod harness_notice_tests {
     use super::*;
-
-    #[test]
-    fn rate_limit_notice_names_its_provider_and_expiry() {
-        let prefix = crate::runtime_handoff::rate_limit_notice_prefix("deepseek");
-        assert_eq!(
-            rate_limit_notice(&prefix, 3, Duration::from_secs(58)),
-            "Rate limits on deepseek: 3 recent 429s. For about the next 58 seconds, hold new parallel spawns on this provider. After that this notice has expired; ignore it."
-        );
-        assert!(
-            rate_limit_notice(&prefix, 1, Duration::from_secs(3_590))
-                .contains("1 recent 429. For about the next 60 minutes,")
-        );
-    }
 
     #[test]
     fn high_context_notice_starts_at_half_the_window() {

@@ -33,14 +33,15 @@ Concretely:
   `Context updates: N`).
 - **Tool steps end on the tool result.** The Engine adds no status text between a
   tool result and the next model step. The context figure arrives once per user
-  turn in `<turn_meta>`. A `[harness]` notice is an ordinary history append. It
-  is sent once per session when the active provider starts rate limiting, with
-  the time it stays valid, and once when context first passes half the window.
-  Chats without tools get neither. One exception is not saved: after a reply
-  that holds only reasoning, a retry can carry a short nudge. It rides that
-  request alone and is logged as a request receipt. Version 0.10.5 instead added a `[harness]` line to every request and
-  left it out of history, so the model saw new user text at every step and each
-  request stopped matching the previous one at that line (#7812).
+  turn in `<turn_meta>`. A `[harness]` notice is an ordinary history append. One
+  is sent when the active provider starts rate limiting. It states when it
+  expires, and another follows only if the limits outlast that time. One is sent
+  when context first passes half the window. Chats without tools get neither.
+  One exception is not saved: after a reply that holds only reasoning, a retry
+  can carry a short nudge. It rides that request alone and is logged as a
+  request receipt. Version 0.10.5 instead added a `[harness]` line to every
+  request and left it out of history, so the model saw new user text at every
+  step and each request stopped matching the previous one at that line (#7812).
 - Every miss is **attributable**. `PrefixStabilityManager` (`prefix_cache.rs`)
   records each change with a reason and reports it through `/cache stats`.
 

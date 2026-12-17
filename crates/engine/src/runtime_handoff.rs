@@ -7,6 +7,7 @@
 //! idempotent restore projection so creation and recognition cannot drift.
 
 use crate::tools::subagent::{AgentWorkerStatus, SubAgentResult, SubAgentStatus};
+use chrono::{DateTime, Utc};
 use codewhale_models::Role;
 use codewhale_models::turn_classify::{
     RESTORED_CHECKPOINT_TURN_META, RESTORED_COMPLETION_HEADER, RESTORED_COMPLETIONS_HEADER,
@@ -16,6 +17,7 @@ use codewhale_models::turn_classify::{
 use codewhale_models::{ContentBlock, Message};
 use codewhale_runtime::safe_label::SafeLabel;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 const COMPLETION_EVENT_PREFIX: &str = concat!(
     "<codewhale:runtime_event kind=\"subagent_completion\" visibility=\"internal\">\n",
@@ -212,8 +214,41 @@ const HARNESS_NOTICE_EVENT_PREFIX: &str = concat!(
 );
 pub const HIGH_CONTEXT_NOTICE_PREFIX: &str = "Context is ";
 
-pub fn rate_limit_notice_prefix(provider: &str) -> String {
+const RATE_LIMIT_EXPIRY_MARKER: &str = " Until ";
+
+fn rate_limit_notice_prefix(provider: &str) -> String {
     format!("Rate limits on {}: ", sanitize_mcp_server_name(provider))
+}
+
+pub fn rate_limit_notice(
+    provider: &str,
+    hits: u32,
+    expires_in: Duration,
+    now: DateTime<Utc>,
+) -> String {
+    let hit_label = if hits == 1 { "429" } else { "429s" };
+    let seconds = expires_in.as_secs().saturating_add(1);
+    let expiry = (now + expires_in + Duration::from_secs(1))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let lifetime = if seconds < 120 {
+        format!("{seconds} seconds")
+    } else {
+        format!("{} minutes", seconds.div_ceil(60))
+    };
+    format!(
+        "{}{hits} recent {hit_label}.{RATE_LIMIT_EXPIRY_MARKER}{expiry} (about {lifetime}), hold new parallel spawns on this provider. After that this notice has expired; ignore it.",
+        rate_limit_notice_prefix(provider),
+    )
+}
+
+pub fn rate_limit_notice_expiry(message: &Message, provider: &str) -> Option<DateTime<Utc>> {
+    let (_, rest) = harness_notice_text(message)?
+        .strip_prefix(rate_limit_notice_prefix(provider).as_str())?
+        .split_once(RATE_LIMIT_EXPIRY_MARKER)?;
+    let (expiry, _) = rest.split_once(' ')?;
+    DateTime::parse_from_rfc3339(expiry)
+        .ok()
+        .map(|expiry| expiry.with_timezone(&Utc))
 }
 
 pub fn harness_notice_runtime_message(notice: &str) -> Message {
@@ -224,19 +259,18 @@ pub fn harness_notice_runtime_message(notice: &str) -> Message {
 }
 
 pub fn is_high_context_notice(message: &Message) -> bool {
-    is_harness_notice(message, HIGH_CONTEXT_NOTICE_PREFIX)
+    harness_notice_text(message)
+        .is_some_and(|notice| notice.starts_with(HIGH_CONTEXT_NOTICE_PREFIX))
 }
 
-pub fn is_harness_notice(message: &Message, prefix: &str) -> bool {
-    message.role == Role::User
-        && matches!(
-            message.content.first(),
-            Some(ContentBlock::Text { text, .. })
-                if text
-                    .strip_prefix(HARNESS_NOTICE_EVENT_PREFIX)
-                    .is_some_and(|notice| notice.starts_with(prefix))
-        )
-        && codewhale_models::turn_classify::is_runtime_owned_user_message(message)
+pub fn harness_notice_text(message: &Message) -> Option<&str> {
+    let ContentBlock::Text { text, .. } = message.content.first()? else {
+        return None;
+    };
+    let notice = text.strip_prefix(HARNESS_NOTICE_EVENT_PREFIX)?;
+    (message.role == Role::User
+        && codewhale_models::turn_classify::is_runtime_owned_user_message(message))
+    .then_some(notice)
 }
 
 pub fn instruction_notice_runtime_message(body: String) -> Message {
@@ -2011,6 +2045,40 @@ mod tests {
     use super::*;
     use crate::tools::subagent::SubAgentAssignment;
     use codewhale_agent_contract::role::FleetRole;
+
+    #[test]
+    fn rate_limit_notice_states_an_expiry_that_reads_back() {
+        let now = DateTime::parse_from_rfc3339("2026-12-17T05:13:11.400Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let notice = rate_limit_notice("deepseek", 3, Duration::from_millis(57_900), now);
+        assert_eq!(
+            notice,
+            "Rate limits on deepseek: 3 recent 429s. Until 2026-12-17T05:14:10Z (about 58 seconds), hold new parallel spawns on this provider. After that this notice has expired; ignore it."
+        );
+        let message = harness_notice_runtime_message(&notice);
+        let expiry = rate_limit_notice_expiry(&message, "deepseek").expect("expiry");
+        assert_eq!(expiry.to_rfc3339(), "2026-12-17T05:14:10+00:00");
+        assert!(
+            expiry >= now + Duration::from_millis(57_900),
+            "the stated time must not run out before the limit does"
+        );
+        assert_eq!(rate_limit_notice_expiry(&message, "openrouter"), None);
+        assert_eq!(rate_limit_notice_expiry(&message, "deep"), None);
+        assert!(
+            rate_limit_notice("deepseek", 1, Duration::from_secs(3_590), now)
+                .contains("1 recent 429. Until 2026-12-17T06:13:02Z (about 60 minutes),")
+        );
+        let quoted = Message {
+            role: Role::User,
+            content: message.content[..1].to_vec(),
+        };
+        assert_eq!(
+            rate_limit_notice_expiry(&quoted, "deepseek"),
+            None,
+            "text a person pastes is not a notice"
+        );
+    }
 
     #[test]
     fn shell_completion_event_names_retrieve_tool_result() {

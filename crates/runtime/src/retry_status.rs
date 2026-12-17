@@ -41,7 +41,6 @@ use std::time::{Duration, Instant};
 struct RateLimitState {
     pauses: HashMap<String, (Instant, Duration)>,
     recent_hits: Vec<(String, Instant)>,
-    pressure_since: HashMap<String, Instant>,
 }
 
 const RATE_LIMIT_PRESSURE_WINDOW: Duration = Duration::from_secs(60);
@@ -188,10 +187,6 @@ pub fn note_rate_limit(scope: &str, delay: Duration) {
     let delay = delay.min(MAX_PROVIDER_PAUSE);
     with_rate_limit(|state| {
         let now = Instant::now();
-        let mut since = std::mem::take(&mut state.pressure_since);
-        since.retain(|scope, _| state.pressure(scope, now).is_some());
-        since.entry(scope.to_string()).or_insert(now);
-        state.pressure_since = since;
         state.pauses.retain(|_, (observed, delay)| {
             !delay
                 .saturating_sub(now.saturating_duration_since(*observed))
@@ -238,7 +233,6 @@ pub fn rate_limit_remaining(scope: &str) -> Option<Duration> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RateLimitPressure {
     pub hits: u32,
-    pub since: Instant,
     pub expires_in: Duration,
 }
 
@@ -261,7 +255,6 @@ impl RateLimitState {
             .filter(|left| !left.is_zero());
         Some(RateLimitPressure {
             hits: u32::try_from(ages().count()).unwrap_or(u32::MAX).max(1),
-            since: self.pressure_since.get(scope).copied().unwrap_or(now),
             expires_in: window_left.max(pause_left)?,
         })
     }
@@ -271,6 +264,22 @@ impl RateLimitState {
 pub fn rate_limit_pressure(scope: &str) -> Option<RateLimitPressure> {
     let now = Instant::now();
     with_rate_limit(|state| state.pressure(scope, now))
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn age_rate_limits(by: Duration) {
+    let earlier = |at: Instant| {
+        at.checked_sub(by)
+            .expect("host uptime covers the simulated age")
+    };
+    with_rate_limit(|state| {
+        for (_, at) in &mut state.recent_hits {
+            *at = earlier(*at);
+        }
+        for (observed, _) in state.pauses.values_mut() {
+            *observed = earlier(*observed);
+        }
+    });
 }
 
 /// Mark an in-flight retry. `attempt` is the number of the *upcoming*
@@ -314,7 +323,6 @@ pub fn clear_rate_limit() {
     with_rate_limit(|state| {
         state.pauses.clear();
         state.recent_hits.clear();
-        state.pressure_since.clear();
     });
 }
 
@@ -431,9 +439,8 @@ mod tests {
     }
 
     #[test]
-    fn rate_limit_pressure_is_per_provider_and_keeps_one_start_per_burst() {
+    fn rate_limit_pressure_is_per_provider_and_ends_on_its_own() {
         let _g = setup();
-        clear_rate_limit();
         assert_eq!(rate_limit_pressure("provider-a"), None);
         note_rate_limit("provider-a", Duration::from_secs(4));
         let first = rate_limit_pressure("provider-a").expect("pressure");
@@ -446,25 +453,24 @@ mod tests {
             "another provider's 429 is not pressure here"
         );
 
-        note_rate_limit("provider-b", Duration::from_secs(4));
-        note_rate_limit("provider-a", Duration::from_secs(3600));
-        let second = rate_limit_pressure("provider-a").expect("pressure");
-        assert_eq!(second.hits, 2);
-        assert_eq!(
-            second.since, first.since,
-            "a longer pause extends one burst"
-        );
-        assert!(second.expires_in > Duration::from_secs(3500));
-        assert_eq!(rate_limit_pressure("provider-b").unwrap().hits, 1);
-
-        clear_rate_limit();
-        assert_eq!(rate_limit_pressure("provider-a"), None);
-        std::thread::sleep(Duration::from_millis(5));
+        age_rate_limits(Duration::from_secs(50));
         note_rate_limit("provider-a", Duration::from_secs(4));
-        assert!(
-            rate_limit_pressure("provider-a").unwrap().since > first.since,
-            "pressure that ended starts a new burst"
-        );
+        age_rate_limits(Duration::from_secs(20));
+        let continued = rate_limit_pressure("provider-a").expect("the burst goes on");
+        assert_eq!(continued.hits, 1, "the first hit has left the window");
+        assert!(continued.expires_in <= Duration::from_secs(40));
+
+        age_rate_limits(Duration::from_secs(41));
+        assert_eq!(rate_limit_pressure("provider-a"), None, "natural expiry");
+
+        note_rate_limit("provider-a", Duration::from_secs(3600));
+        let next = rate_limit_pressure("provider-a").expect("a new burst");
+        assert_eq!(next.hits, 1);
+        assert!(next.expires_in > Duration::from_secs(3500));
+        age_rate_limits(Duration::from_secs(120));
+        let paused = rate_limit_pressure("provider-a").expect("the pause outlives the window");
+        assert_eq!(paused.hits, 1);
+        assert!(paused.expires_in <= Duration::from_secs(3480));
         clear_rate_limit();
     }
 }
