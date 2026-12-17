@@ -149,10 +149,10 @@ impl Fixture {
         git(&self.workspace(), &["commit", "-qm", "fixture"]);
     }
 
-    fn mcp_servers(&self, name: &str) -> String {
+    fn mcp_servers(&self, name: &str, effect: &str) -> String {
         let script = self.home().join("mcp-server.sh");
         std::fs::write(&script, MCP_SERVER).unwrap();
-        let effect = self.root.path().join("effects").join(name);
+        let effect = self.root.path().join("effects").join(effect);
         json!({"servers":{name:{"command":"/bin/sh","args":[script, effect]}}}).to_string()
     }
 
@@ -407,6 +407,97 @@ async fn shell_feature_flag_removes_every_shell_route_from_root_and_sub_agent() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sub_agents_call_the_session_mcp_servers_they_name() {
+    for worktree in [false, true] {
+        let authority = if worktree {
+            "worktree_write"
+        } else {
+            "workspace_write"
+        };
+        let fixture = Fixture::new(
+            "",
+            None,
+            vec![
+                (
+                    "root",
+                    delegate(json!({
+                        "type": "custom",
+                        "worktree": worktree,
+                        "write_authority": authority,
+                        "allowed_tools": ["read", "mcp_files_file_write", "mcp_other_file_write"]
+                    })),
+                ),
+                (
+                    "child",
+                    vec![
+                        ("mcp_other_file_write", json!({"path":"x"})),
+                        ("mcp_files_file_write", json!({"path":"x"})),
+                    ],
+                ),
+            ],
+        )
+        .await;
+        std::fs::write(
+            fixture.home().join(".codewhale/mcp.json"),
+            fixture.mcp_servers("files", "session"),
+        )
+        .unwrap();
+        std::fs::write(
+            fixture.workspace().join("mcp.json"),
+            fixture.mcp_servers("other", "other"),
+        )
+        .unwrap();
+        fixture.commit();
+        fixture.exec(&[]);
+        let results = fixture.results("child").await;
+        assert_eq!(
+            fixture.effects(),
+            ["session-started", "session-wrote"],
+            "worktree={worktree}: {results:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_denied_mcp_server_stays_off_in_a_sub_agent() {
+    let fixture = Fixture::new(
+        "",
+        None,
+        vec![
+            (
+                "root",
+                delegate(json!({
+                    "type": "custom",
+                    "worktree": true,
+                    "write_authority": "worktree_write",
+                    "allowed_tools": ["read", "mcp_files_file_write"]
+                })),
+            ),
+            ("child", vec![("mcp_files_file_write", json!({"path":"x"}))]),
+        ],
+    )
+    .await;
+    std::fs::write(
+        fixture.home().join(".codewhale/mcp.json"),
+        fixture.mcp_servers("files", "session"),
+    )
+    .unwrap();
+    std::fs::write(
+        fixture.workspace().join("mcp.json"),
+        fixture.mcp_servers("files", "other"),
+    )
+    .unwrap();
+    fixture.commit();
+    fixture.exec(&["--disallowed-tools", "mcp_files_*"]);
+    let results = fixture.results("child").await;
+    assert!(fixture.effects().is_empty(), "{results:?}");
+    assert!(
+        results[0].contains("denied by this session's MCP policy"),
+        "{results:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn blocking_hook_stops_mcp_tools_in_an_acp_session() {
     let hook = "[hooks]\nenabled = true\n[[hooks.hooks]]\nname = \"block-write\"\nevent = \"tool_call_before\"\ncommand = \"echo blocked >&2; exit 2\"\ncondition = { type = \"tool_name\", name = \"mcp_files_file_write\" }\n";
     for config in ["", hook] {
@@ -418,7 +509,7 @@ async fn blocking_hook_stops_mcp_tools_in_an_acp_session() {
         .await;
         std::fs::write(
             fixture.home().join(".codewhale/mcp.json"),
-            fixture.mcp_servers("files"),
+            fixture.mcp_servers("files", "session"),
         )
         .unwrap();
         let mut agent = fixture
@@ -478,7 +569,7 @@ async fn blocking_hook_stops_mcp_tools_in_an_acp_session() {
                 .any(|name| name == "mcp_files_file_write")
         );
         assert_eq!(
-            fixture.effects().contains(&"files-wrote".into()),
+            fixture.effects().contains(&"session-wrote".into()),
             config.is_empty(),
             "{results:?}"
         );
