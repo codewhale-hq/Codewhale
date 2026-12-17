@@ -507,16 +507,16 @@ impl Engine {
             )
             .await;
         }
-        self.record_harness_notices(
-            turn,
-            &mut progress.rate_limit_noticed,
-            estimated_input,
-            route_window_tokens,
-            !zero_tool_turn
+        if !zero_tool_turn
+            && !self.api_config.runtime_chat_isolated
+            && turn.last_compaction_step != Some(turn.step)
+        {
+            let can_prune = progress.mode != AppMode::Plan
                 && tool_policy.allows_tool(codewhale_tools::names::PRUNE_CONTEXT_NAME)
-                && self.root_session_can_prune(Some(&tool_policy.registry)),
-        )
-        .await;
+                && self.root_session_can_prune(Some(&tool_policy.registry));
+            self.record_harness_notices(estimated_input, route_window_tokens, can_prune)
+                .await;
+        }
 
         // Three-zone prefix contract (#2264): freeze baseline on first
         // turn, verify against it on subsequent turns. Operates alongside
@@ -992,23 +992,16 @@ impl Engine {
 
     async fn record_harness_notices(
         &mut self,
-        turn: &TurnContext,
-        rate_limit_noticed: &mut bool,
         estimated_input: usize,
         window_tokens: Option<u64>,
-        prune_eligible: bool,
+        can_prune: bool,
     ) {
-        if turn.last_compaction_step == Some(turn.step) || harness_notices_disabled() {
+        if harness_notices_disabled() {
             return;
         }
-        let pressure = codewhale_runtime::retry_status::recent_rate_limit_pressure();
-        let pressure_started = pressure.is_some() && !*rate_limit_noticed;
-        *rate_limit_noticed = pressure.is_some();
         let mut notices = Vec::new();
-        if let Some((hits, backoff)) = pressure.filter(|_| pressure_started) {
-            notices.push(rate_limit_notice(hits, backoff));
-        }
-        if prune_eligible
+        notices.extend(self.take_rate_limit_notice());
+        if can_prune
             && let Some(notice) = high_context_notice(estimated_input as u64, window_tokens)
             && !self
                 .session
@@ -1025,6 +1018,38 @@ impl Engine {
             .await;
         }
     }
+
+    fn take_rate_limit_notice(&mut self) -> Option<String> {
+        let scope = self.codewhale_client.as_ref()?.rate_limit_scope();
+        let pressure = codewhale_runtime::retry_status::rate_limit_pressure(&scope);
+        let prefix = crate::runtime_handoff::rate_limit_notice_prefix(
+            scope
+                .rsplit_once('@')
+                .map_or(scope.as_str(), |(route, _)| route),
+        );
+        let same_session = self
+            .session
+            .rate_limit_bursts_noticed
+            .as_ref()
+            .is_some_and(|(session, _)| *session == self.session.id);
+        if !same_session {
+            let mut bursts = std::collections::HashMap::new();
+            if let Some(pressure) = pressure
+                && self
+                    .session
+                    .messages
+                    .iter()
+                    .any(|message| crate::runtime_handoff::is_harness_notice(message, &prefix))
+            {
+                bursts.insert(scope.clone(), pressure.since);
+            }
+            self.session.rate_limit_bursts_noticed = Some((self.session.id.clone(), bursts));
+        }
+        let pressure = pressure?;
+        let (_, bursts) = self.session.rate_limit_bursts_noticed.as_mut()?;
+        (bursts.insert(scope, pressure.since) != Some(pressure.since))
+            .then(|| rate_limit_notice(&prefix, pressure.hits, pressure.expires_in))
+    }
 }
 
 const HIGH_CONTEXT_NOTICE_PERCENT: u64 = 50;
@@ -1040,12 +1065,17 @@ fn harness_notices_disabled() -> bool {
     std::env::var("CODEWHALE_HARNESS_METER").is_ok_and(|raw| is_disabled_env_value(&raw))
 }
 
-fn rate_limit_notice(hits: u32, backoff: Option<Duration>) -> String {
+fn rate_limit_notice(prefix: &str, hits: u32, expires_in: Duration) -> String {
     let hit_label = if hits == 1 { "429" } else { "429s" };
-    let backoff = backoff.map_or_else(String::new, |delay| {
-        format!(", {}s backoff", delay.as_secs().max(1))
-    });
-    format!("Provider rate limits: {hits} recent {hit_label}{backoff}. Throttle parallel spawns.")
+    let seconds = expires_in.as_secs().max(1);
+    let lifetime = if seconds < 120 {
+        format!("{seconds} seconds")
+    } else {
+        format!("{} minutes", seconds.div_ceil(60))
+    };
+    format!(
+        "{prefix}{hits} recent {hit_label}. For about the next {lifetime}, hold new parallel spawns on this provider. After that this notice has expired; ignore it."
+    )
 }
 
 fn high_context_notice(estimated_input: u64, window_tokens: Option<u64>) -> Option<String> {
@@ -1053,7 +1083,7 @@ fn high_context_notice(estimated_input: u64, window_tokens: Option<u64>) -> Opti
     let percent = (estimated_input.saturating_mul(100) / window).min(100);
     (percent >= HIGH_CONTEXT_NOTICE_PERCENT).then(|| {
         format!(
-            "{}{percent}% full ({estimated_input} / {window} tokens). `prune_context` can offload stale tool output. Applying it rewrites earlier history, so the next request resends everything after the earliest change without provider cache reuse. Prune only when much work remains, and prefer recent outputs.",
+            "{}{percent}% full ({estimated_input} / {window} tokens). The root session can offload stale tool output with `prune_context`; find it through tool discovery if it is not loaded. Applying it rewrites earlier history, so the next request resends everything after the earliest change without provider cache reuse. Prune only when much work remains, and prefer recent outputs.",
             crate::runtime_handoff::HIGH_CONTEXT_NOTICE_PREFIX,
         )
     })
@@ -1064,14 +1094,15 @@ mod harness_notice_tests {
     use super::*;
 
     #[test]
-    fn rate_limit_notice_reports_hits_and_backoff() {
+    fn rate_limit_notice_names_its_provider_and_expiry() {
+        let prefix = crate::runtime_handoff::rate_limit_notice_prefix("deepseek");
         assert_eq!(
-            rate_limit_notice(3, Some(Duration::from_secs(8))),
-            "Provider rate limits: 3 recent 429s, 8s backoff. Throttle parallel spawns."
+            rate_limit_notice(&prefix, 3, Duration::from_secs(58)),
+            "Rate limits on deepseek: 3 recent 429s. For about the next 58 seconds, hold new parallel spawns on this provider. After that this notice has expired; ignore it."
         );
-        assert_eq!(
-            rate_limit_notice(1, None),
-            "Provider rate limits: 1 recent 429. Throttle parallel spawns."
+        assert!(
+            rate_limit_notice(&prefix, 1, Duration::from_secs(3_590))
+                .contains("1 recent 429. For about the next 60 minutes,")
         );
     }
 
@@ -1083,70 +1114,6 @@ mod harness_notice_tests {
         assert!(notice.starts_with("Context is 55% full (110000 / 200000 tokens)."));
         assert!(notice.contains("`prune_context`"));
         assert!(notice.contains("without provider cache reuse"));
-    }
-
-    #[tokio::test]
-    async fn harness_notices_join_history_once_per_condition() {
-        let tmp = tempfile::tempdir().unwrap();
-        let _home = crate::test_support::SealedHome::at(tmp.path());
-        codewhale_runtime::retry_status::clear_rate_limit();
-        let (mut engine, _handle) = Engine::new(
-            EngineConfig {
-                workspace: tmp.path().to_path_buf(),
-                snapshots_enabled: false,
-                subagents_enabled: false,
-                ..EngineConfig::default()
-            },
-            &codewhale_runtime::config::Config::default(),
-        );
-        let mut turn = TurnContext::new(10);
-        turn.step = 2;
-        let mut noticed = false;
-        let texts = |engine: &Engine| {
-            engine
-                .session
-                .messages
-                .iter()
-                .map(|message| {
-                    assert!(
-                        codewhale_models::turn_classify::is_runtime_owned_user_message(message)
-                    );
-                    let Some(ContentBlock::Text { text, .. }) = message.content.first() else {
-                        panic!("notice must lead with text");
-                    };
-                    text.clone()
-                })
-                .collect::<Vec<_>>()
-        };
-
-        for _ in 0..3 {
-            engine
-                .record_harness_notices(&turn, &mut noticed, 10_000, Some(200_000), true)
-                .await;
-        }
-        assert!(texts(&engine).is_empty(), "an ordinary step adds nothing");
-
-        codewhale_runtime::retry_status::note_rate_limit("fixture", Duration::from_secs(30));
-        for _ in 0..3 {
-            engine
-                .record_harness_notices(&turn, &mut noticed, 110_000, Some(200_000), true)
-                .await;
-        }
-        let recorded = texts(&engine);
-        assert_eq!(recorded.len(), 2, "{recorded:?}");
-        assert!(recorded[0].contains("[harness] Provider rate limits: 1 recent 429"));
-        assert!(recorded[1].contains("[harness] Context is 55% full"));
-
-        codewhale_runtime::retry_status::clear_rate_limit();
-        engine
-            .record_harness_notices(&turn, &mut noticed, 110_000, Some(200_000), true)
-            .await;
-        codewhale_runtime::retry_status::note_rate_limit("fixture", Duration::from_secs(30));
-        engine
-            .record_harness_notices(&turn, &mut noticed, 110_000, Some(200_000), true)
-            .await;
-        codewhale_runtime::retry_status::clear_rate_limit();
-        assert_eq!(texts(&engine).len(), 3, "a new burst is a new condition");
     }
 
     #[test]

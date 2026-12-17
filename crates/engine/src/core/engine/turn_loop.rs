@@ -65,7 +65,6 @@ struct TurnLoopProgress {
     stream_open_timeout_retry_budget: StreamRetryBudget,
     stream_unknown_outcome_retry_budget: StreamRetryBudget,
     image_omission_notified: bool,
-    rate_limit_noticed: bool,
     child_request_retries: crate::tools::subagent::engine::ChildRequestRetries,
 }
 
@@ -2039,7 +2038,6 @@ impl Engine {
         // The user hears about images the route cannot see once per turn,
         // not once per step and not for images replayed from history.
         let image_omission_notified = false;
-        let rate_limit_noticed = false;
 
         let mut progress = TurnLoopProgress {
             prune_anchor: turn.unanswered_user_message.clone(),
@@ -2066,7 +2064,6 @@ impl Engine {
             stream_open_timeout_retry_budget,
             stream_unknown_outcome_retry_budget,
             image_omission_notified,
-            rate_limit_noticed,
             child_request_retries: Default::default(),
         };
 
@@ -2420,6 +2417,10 @@ impl Engine {
             if blocked_error.is_none() && tool_policy.denies_call(&tool_name, &tool_input) {
                 blocked_error = Some(if McpPool::is_mcp_tool(&tool_name) {
                     ToolError::not_available(format!("Unknown MCP tool name: {tool_name}"))
+                } else if tool_name == PRUNE_CONTEXT_NAME && self.prune_context_turned_off() {
+                    ToolError::permission_denied(
+                        "Tool 'prune_context' is turned off in [tools.overrides]",
+                    )
                 } else {
                     ToolError::permission_denied(format!(
                         "Tool '{tool_name}' is in the disallowed-tools list"

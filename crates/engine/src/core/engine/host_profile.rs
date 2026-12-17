@@ -277,10 +277,8 @@ impl Engine {
         }
     }
 
-    pub(super) fn surface_denied_tools(&self) -> Option<Vec<String>> {
-        let mut denied = self.config.disallowed_tools.clone();
-        let prune_disabled = self
-            .api_config
+    pub(super) fn prune_context_turned_off(&self) -> bool {
+        self.api_config
             .tools
             .as_ref()
             .and_then(|tools| tools.overrides.as_ref())
@@ -289,8 +287,12 @@ impl Engine {
                     name.eq_ignore_ascii_case(codewhale_tools::names::PRUNE_CONTEXT_NAME)
                         && matches!(value, codewhale_runtime::config::ToolOverride::Disabled)
                 })
-            });
-        if prune_disabled {
+            })
+    }
+
+    pub(super) fn surface_denied_tools(&self) -> Option<Vec<String>> {
+        let mut denied = self.config.disallowed_tools.clone();
+        if self.prune_context_turned_off() {
             denied
                 .get_or_insert_default()
                 .push(codewhale_tools::names::PRUNE_CONTEXT_NAME.to_string());
