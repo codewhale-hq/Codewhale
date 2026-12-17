@@ -351,16 +351,12 @@ pub(super) fn collect_workspace_git_metadata(workspace: &FsPath) -> WorkspaceGit
 }
 
 fn branch_and_head(head: &GitHead) -> (Option<String>, Option<String>) {
-    match head.id {
-        Some(_) => (
-            head.branch.clone().or_else(|| {
-                head.short_id()
-                    .map(|short_id| format!("detached@{short_id}"))
-            }),
-            head.short_id().map(str::to_string),
-        ),
-        None => (None, None),
-    }
+    let short_id = head.short_id().map(str::to_string);
+    let branch = head
+        .branch
+        .clone()
+        .or_else(|| short_id.as_ref().map(|id| format!("detached@{id}")));
+    (branch, short_id)
 }
 
 fn workspace_git_metadata(workspace: &FsPath, head: &GitHead) -> WorkspaceGitMetadata {
@@ -1144,7 +1140,6 @@ pub(super) async fn workspace_instructions(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
     use codewhale_dependencies::ExternalTool as _;
 
     #[cfg(unix)]
@@ -1215,6 +1210,20 @@ mod tests {
             .map(|entry| entry.name.as_str())
             .collect();
         assert_eq!(names, ["kept.txt"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_repository_without_commits_reports_its_branch() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let repo = tmp.path();
+        assert!(Git::status(&["init", "--quiet"], repo)?.success());
+        assert!(Git::status(&["symbolic-ref", "HEAD", "refs/heads/first"], repo)?.success());
+
+        let status = collect_workspace_status(repo);
+        assert!(status.git_repo);
+        assert_eq!(status.branch.as_deref(), Some("first"));
+        assert_eq!(status.head, None);
         Ok(())
     }
 

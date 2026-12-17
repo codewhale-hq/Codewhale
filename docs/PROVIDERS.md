@@ -50,6 +50,7 @@ against the vendor's own docs before trusting any value here:
 | Host | Base URL | Example models | API key env |
 | --- | --- | --- | --- |
 | Thinking Machines Tinker (beta) | `https://tinker.thinkingmachines.dev/services/tinker-prod/oai/api/v1` | `thinkingmachines/Inkling-2-Small:peft:262144:sampling-nvfp4` | `TINKER_API_KEY` |
+| Cysuo | `https://api.cysuo.com/v1` | `deepseek-v4.1-flash-1017` | `CYSUO_API_KEY` |
 | SenseNova | `https://token.sensenova.cn/v1` | `deepseek-v4-flash` | `SENSENOVA_API_KEY` |
 | Baseten | `https://inference.baseten.co/v1` | `deepseek-ai/DeepSeek-V4-Pro` | `BASETEN_API_KEY` |
 | Groq | `https://api.groq.com/openai/v1` | `llama-3.3-70b-versatile` | `GROQ_API_KEY` |
@@ -69,6 +70,7 @@ against the vendor's own docs before trusting any value here:
 | WorldRouter | `https://inference-api.worldrouter.ai/v1` | `claude-sonnet-5-5`, `deepseek-v4-flash`, `gemini-4-neon` | `WORLDROUTER_API_KEY` |
 | TrustedRouter | `https://api.trustedrouter.com/v1` | `deepseek/deepseek-v4-flash`, `anthropic/claude-sonnet-4.5`; `trustedrouter/auto` (router) | `TRUSTEDROUTER_API_KEY` |
 | Prime Intellect | `https://api.pinference.ai/api/v1` | `thinkingmachines/inkling-2-small`, `z-ai/glm-5.4`, `deepseek/deepseek-v4.1-flash-1017` | `PRIME_API_KEY` |
+| Nodecode | `https://api.nodecode.ai/v1` | `nodecode-cyber-v1`, `nodecode-decide-v1` | `NODECODE_API_KEY` |
 
 **Bundled provider criteria:** Built-in rows in `provider_descriptors.json` are
 reserved for established operators with reliable APIs, public documentation,
@@ -164,6 +166,15 @@ providers' rates with no markup. The authority is
 `GET https://api.opper.ai/v3/compat/models` with your key.
 Docs: <https://docs.opper.ai/build/gateway/drop-in-sdks>.
 
+Set `CYSUO_API_KEY` to a Guangzhou API key, then select Cysuo in
+`/provider` and save the prefilled settings. Codewhale loads models with
+`GET /v1/models` using that key. Open `/model` to pick a text model that
+supports Chat Completions. If the list is unavailable, use the default
+`deepseek-v4.1-flash-1017`, set `model` in `[providers.cysuo]`, or pass
+the exact ID with `--model`. Codewhale sends the model ID unchanged to
+`POST /v1/chat/completions`. Cost is unknown because rates depend on the
+supplier resource selected for the request. See the [Cysuo API guide](https://cysuo.com/docs/api-reference/guide).
+
 LLMTR publishes model IDs at <https://llmtr.com/v1/models>. Pick a model that lists `/v1/chat/completions` under `supported_endpoints`. Create a key at <https://llmtr.com/dashboard/keys> and set `LLMTR_API_KEY` for requests. For data residency, check the hosting location stated for that model in the [provider’s data handling guidance](https://llmtr.com/docs/security/).
 
 WorldRouter is an OpenAI-compatible gateway with Claude, GPT, Gemini, DeepSeek,
@@ -195,6 +206,16 @@ permission scope from
 public listing does not verify the key). For team billing accounts, configure
 `X-Prime-Team-ID` under `[providers.prime.http_headers]`. Docs:
 <https://docs.primeintellect.ai/inference/overview>.
+
+Nodecode (`nodecode`, aliases `nodecode-ai`, `nodecode-cyber`) is an
+OpenAI-compatible endpoint. Its default, `nodecode-cyber-v1`, is a DeepSeek V4.1
+Flash 1017 variant with refusals removed, offered for coding and authorized
+security testing. `nodecode-decide-v1` is a classifier. The authority for models
+and limits is the public `GET https://api.nodecode.ai/v1/models`; Codewhale
+leaves its image model out of the chat picker. Inference requires
+`NODECODE_API_KEY` from
+[nodecode.ai/account/keys](https://nodecode.ai/account/keys); a public listing
+does not verify the key. Docs: <https://nodecode.ai/docs/cyber>.
 
 Tencent TokenHub is available as `/provider tencent` (aliases `tokenhub`,
 `tencent-tokenhub`, and `hunyuan`) on the existing Chat Completions transport.

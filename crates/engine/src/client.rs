@@ -6120,11 +6120,6 @@ impl LlmClient for CodewhaleClient {
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct ModelsListResponse {
-    data: Vec<ModelListItem>,
-}
-
 /// The list envelope is validated as a whole; each row is decoded on its own
 /// so one malformed row cannot fail the entire roster (#6690). Rows stay raw
 /// text rather than `serde_json::Value`: a `Value` map keeps the last of a
@@ -6133,15 +6128,6 @@ struct ModelsListResponse {
 #[derive(Debug, Deserialize)]
 struct OpenRouterModelsResponse {
     data: Vec<Box<serde_json::value::RawValue>>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ModelListItem {
-    id: String,
-    #[serde(default)]
-    owned_by: Option<String>,
-    #[serde(default)]
-    created: Option<u64>,
 }
 
 /// Token limits a provider's own `/models` listing states for one row.
@@ -7087,12 +7073,14 @@ pub fn parse_models_response_for_provider(
 }
 
 pub fn parse_models_response(payload: &str) -> Result<Vec<AvailableModel>> {
-    let parsed: ModelsListResponse =
+    let parsed: model_list::ModelsListResponse =
         serde_json::from_str(payload).context("Failed to parse model list JSON")?;
 
+    let listed = parsed.data.len();
     let mut models = parsed
         .data
         .into_iter()
+        .filter(model_list::ModelListItem::is_chat_capable)
         .map(|item| AvailableModel {
             id: item.id,
             owned_by: item.owned_by,
@@ -7105,6 +7093,10 @@ pub fn parse_models_response(payload: &str) -> Result<Vec<AvailableModel>> {
             efforts: Vec::new(),
         })
         .collect::<Vec<_>>();
+    anyhow::ensure!(
+        listed == 0 || !models.is_empty(),
+        "The provider listed no chat models"
+    );
     models.sort_by(|a, b| a.id.cmp(&b.id));
     models.dedup_by(|a, b| a.id == b.id);
     Ok(models)
@@ -8640,6 +8632,7 @@ mod deepseek_tools;
 mod device_models;
 pub mod gemini;
 pub(crate) mod minimax_speech;
+mod model_list;
 pub(crate) mod opencode_catalog;
 pub use deepseek_tools::{
     DEEPSEEK_READ_URL_TOOL, DEEPSEEK_WEB_SEARCH_TOOL, DeepseekFilesPurpose, DeepseekUploadedFile,
