@@ -196,7 +196,7 @@ impl Engine {
                     .await;
         }
 
-        let mut active_tools = active_tools_for_request(
+        let active_tools = active_tools_for_request(
             &super::super::tool_catalog::mode_visible_catalog(
                 &progress.tool_catalog,
                 progress.mode,
@@ -347,32 +347,6 @@ impl Engine {
                     )
                     .await;
             }
-        }
-
-        if !zero_tool_turn
-            && route_window_tokens.is_some_and(|window| {
-                window > 0 && (estimated_input as u64).saturating_mul(100) / window >= 50
-            })
-            && tool_policy.allows_tool(codewhale_tools::names::PRUNE_CONTEXT_NAME)
-            && progress
-                .tool_catalog
-                .iter()
-                .any(|tool| tool.name == codewhale_tools::names::PRUNE_CONTEXT_NAME)
-            && progress
-                .active_tool_names
-                .insert(codewhale_tools::names::PRUNE_CONTEXT_NAME.to_string())
-        {
-            self.session
-                .pending_prefix_change_reason
-                .get_or_insert_with(|| "tool_surface".to_string());
-            active_tools = active_tools_for_request(
-                &super::super::tool_catalog::mode_visible_catalog(
-                    &progress.tool_catalog,
-                    progress.mode,
-                ),
-                &progress.active_tool_names,
-                strict_tool_mode,
-            );
         }
 
         // #136: drain any LSP diagnostics collected since the last
@@ -533,6 +507,16 @@ impl Engine {
             )
             .await;
         }
+        self.record_harness_notices(
+            turn,
+            &mut progress.rate_limit_noticed,
+            estimated_input,
+            route_window_tokens,
+            !zero_tool_turn
+                && tool_policy.allows_tool(codewhale_tools::names::PRUNE_CONTEXT_NAME)
+                && self.root_session_can_prune(Some(&tool_policy.registry)),
+        )
+        .await;
 
         // Three-zone prefix contract (#2264): freeze baseline on first
         // turn, verify against it on subsequent turns. Operates alongside
@@ -592,12 +576,6 @@ impl Engine {
         // helper that seeded this turn and that `/preview-request`
         // reports, so a deferred tool activated mid-turn is reflected
         // identically in both places.
-        let harness_meter = self.render_turn_harness_meter(
-            turn,
-            estimated_input,
-            route_window_tokens,
-            !zero_tool_turn && tool_policy.allows_tool(codewhale_tools::names::PRUNE_CONTEXT_NAME),
-        );
         let mut request = prepare_primary_turn_request(PrimaryTurnRequest {
             model: self.session.model.clone(),
             messages: {
@@ -607,9 +585,6 @@ impl Engine {
                         nudge.clone(),
                         UserInputProvenance::Runtime,
                     ));
-                }
-                if let Some(meter) = &harness_meter {
-                    append_harness_meter_to_messages(&mut messages, meter.clone());
                 }
                 messages
             },
@@ -781,7 +756,6 @@ impl Engine {
 
         PhaseResult::Ready(PreparedModelStep {
             request_nudge,
-            harness_meter,
             prefix_check,
             request: stream_request,
             zero_tool_turn,
@@ -1009,7 +983,6 @@ impl Engine {
             .await;
         PhaseResult::Ready(PreparedModelStep {
             request_nudge: None,
-            harness_meter: None,
             prefix_check: json!({"outcome": "unavailable", "surface": "rlm"}),
             request,
             zero_tool_turn: true,
@@ -1017,407 +990,172 @@ impl Engine {
         })
     }
 
-    fn render_turn_harness_meter(
-        &self,
+    async fn record_harness_notices(
+        &mut self,
         turn: &TurnContext,
+        rate_limit_noticed: &mut bool,
         estimated_input: usize,
         window_tokens: Option<u64>,
         prune_eligible: bool,
-    ) -> Option<String> {
-        if harness_meter_disabled() {
-            return None;
+    ) {
+        if turn.last_compaction_step == Some(turn.step) || harness_notices_disabled() {
+            return;
         }
-        if turn.last_compaction_step == Some(turn.step) {
-            return None;
+        let pressure = codewhale_runtime::retry_status::recent_rate_limit_pressure();
+        let pressure_started = pressure.is_some() && !*rate_limit_noticed;
+        *rate_limit_noticed = pressure.is_some();
+        let mut notices = Vec::new();
+        if let Some((hits, backoff)) = pressure.filter(|_| pressure_started) {
+            notices.push(rate_limit_notice(hits, backoff));
         }
-        let rate_limit_pressure = codewhale_runtime::retry_status::recent_rate_limit_pressure();
-        if turn.step == 0
-            && self.session.total_usage.input_tokens == 0
-            && self.session.total_usage.output_tokens == 0
-            && rate_limit_pressure.is_none()
+        if prune_eligible
+            && let Some(notice) = high_context_notice(estimated_input as u64, window_tokens)
+            && !self
+                .session
+                .messages
+                .iter()
+                .any(crate::runtime_handoff::is_high_context_notice)
         {
-            return None;
+            notices.push(notice);
         }
-
-        let cumulative_input = self
-            .session
-            .total_usage
-            .input_tokens
-            .saturating_add(u64::from(turn.usage.input_tokens));
-        let cumulative_output = self
-            .session
-            .total_usage
-            .output_tokens
-            .saturating_add(u64::from(turn.usage.output_tokens));
-        let cumulative_cached = match (
-            self.session.total_usage.cache_read_input_tokens,
-            turn.usage.prompt_cache_hit_tokens,
-        ) {
-            (Some(a), Some(b)) => Some(a.saturating_add(u64::from(b))),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(u64::from(b)),
-            (None, None) => None,
-        };
-        let cumulative_cache_write = match (
-            self.session.total_usage.cache_creation_input_tokens,
-            turn.usage.prompt_cache_write_tokens,
-        ) {
-            (Some(a), Some(b)) => Some(a.saturating_add(u64::from(b))),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(u64::from(b)),
-            (None, None) => None,
-        };
-
-        let pricing_usage = codewhale_models::Usage {
-            input_tokens: u32::try_from(cumulative_input).unwrap_or(u32::MAX),
-            output_tokens: u32::try_from(cumulative_output).unwrap_or(u32::MAX),
-            prompt_cache_hit_tokens: cumulative_cached
-                .map(|v| u32::try_from(v).unwrap_or(u32::MAX)),
-            prompt_cache_write_tokens: cumulative_cache_write
-                .map(|v| u32::try_from(v).unwrap_or(u32::MAX)),
-            ..Default::default()
-        };
-        let cost_usd = crate::pricing::calculate_turn_cost_estimate_for_provider(
-            self.api_provider,
-            &self.session.model,
-            &pricing_usage,
-        )
-        .map(|estimate| estimate.usd);
-        let pct = window_tokens
-            .filter(|&w| w > 0)
-            .map(|w| ((estimated_input as u64).saturating_mul(100) / w).min(100));
-        let include_prune_tip = prune_eligible && pct.is_some_and(|p| p >= 50);
-
-        Some(format_harness_meter_line(&HarnessMeterInput {
-            step: turn.step,
-            max_steps: turn.max_steps,
-            estimated_input,
-            window_tokens,
-            cumulative_input,
-            cumulative_cached,
-            cumulative_output,
-            cost_usd,
-            elapsed_secs: turn.started_at.elapsed().as_secs(),
-            include_prune_tip,
-            rate_limit_pressure,
-        }))
+        for notice in notices {
+            self.add_session_message(crate::runtime_handoff::harness_notice_runtime_message(
+                &notice,
+            ))
+            .await;
+        }
     }
 }
 
-struct HarnessMeterInput {
-    step: u32,
-    max_steps: u32,
-    estimated_input: usize,
-    window_tokens: Option<u64>,
-    cumulative_input: u64,
-    cumulative_cached: Option<u64>,
-    cumulative_output: u64,
-    cost_usd: Option<f64>,
-    elapsed_secs: u64,
-    include_prune_tip: bool,
-    rate_limit_pressure: Option<(u32, Option<Duration>)>,
-}
+const HIGH_CONTEXT_NOTICE_PERCENT: u64 = 50;
 
-fn is_harness_meter_disabled_value(raw: &str) -> bool {
+fn is_disabled_env_value(raw: &str) -> bool {
     matches!(
         raw.trim().to_ascii_lowercase().as_str(),
         "0" | "false" | "off" | "no"
     )
 }
 
-fn harness_meter_disabled() -> bool {
-    std::env::var("CODEWHALE_HARNESS_METER")
-        .ok()
-        .is_some_and(|raw| is_harness_meter_disabled_value(&raw))
+fn harness_notices_disabled() -> bool {
+    std::env::var("CODEWHALE_HARNESS_METER").is_ok_and(|raw| is_disabled_env_value(&raw))
 }
 
-fn format_compact_tokens(tokens: u64) -> String {
-    if tokens >= 1_000_000 {
-        format!("{:.1}M", tokens as f64 / 1_000_000.0)
-    } else if tokens >= 1_000 {
-        format!("{:.1}k", tokens as f64 / 1_000.0)
-    } else {
-        tokens.to_string()
-    }
-}
-
-fn format_harness_meter_line(input: &HarnessMeterInput) -> String {
-    let mut parts = Vec::with_capacity(6);
-    if input.max_steps == u32::MAX {
-        parts.push(format!("step {}", input.step.saturating_add(1)));
-    } else {
-        parts.push(format!(
-            "step {}/{}",
-            input.step.saturating_add(1),
-            input.max_steps
-        ));
-    }
-    if let Some(window) = input.window_tokens.filter(|&w| w > 0) {
-        let pct = ((input.estimated_input as u64).saturating_mul(100) / window).min(100);
-        parts.push(format!(
-            "ctx {}/{} ({pct}%)",
-            format_compact_tokens(input.estimated_input as u64),
-            format_compact_tokens(window),
-        ));
-    } else if input.estimated_input > 0 {
-        parts.push(format!(
-            "ctx {}",
-            format_compact_tokens(input.estimated_input as u64)
-        ));
-    }
-    if let Some(cached) = input.cumulative_cached.filter(|&c| c > 0) {
-        parts.push(format!(
-            "in {} ({} cached) out {}",
-            format_compact_tokens(input.cumulative_input),
-            format_compact_tokens(cached),
-            format_compact_tokens(input.cumulative_output),
-        ));
-    } else {
-        parts.push(format!(
-            "in {} out {}",
-            format_compact_tokens(input.cumulative_input),
-            format_compact_tokens(input.cumulative_output),
-        ));
-    }
-    if let Some(cost) = input.cost_usd.filter(|c| c.is_finite() && *c > 0.0) {
-        if cost >= 1.0 {
-            parts.push(format!("${cost:.2}"));
-        } else {
-            parts.push(format!("${cost:.3}"));
-        }
-    }
-    if input.elapsed_secs >= 60 {
-        parts.push(format!(
-            "{}m{:02}s",
-            input.elapsed_secs / 60,
-            input.elapsed_secs % 60
-        ));
-    } else {
-        parts.push(format!("{}s", input.elapsed_secs));
-    }
-    if input.include_prune_tip {
-        parts.push(
-            "tip: load prune_context if deferred, then call it to drop stale outputs".to_string(),
-        );
-    }
-    if let Some((hits, active_backoff)) = input.rate_limit_pressure {
-        let hit_label = if hits == 1 { "429" } else { "429s" };
-        match active_backoff.map(|d| d.as_secs().max(1)) {
-            Some(secs) => parts.push(format!(
-                "rate-limited ({hits} recent {hit_label}, {secs}s backoff; throttle parallel spawns)"
-            )),
-            None => parts.push(format!(
-                "rate-limited ({hits} recent {hit_label}; throttle parallel spawns)"
-            )),
-        }
-    }
-    format!("[harness] {}", parts.join(" | "))
-}
-
-fn append_harness_meter_to_messages(messages: &mut Vec<Message>, meter: String) {
-    if let Some(last) = messages.last_mut()
-        && last.role == codewhale_models::Role::User
-        && !last
-            .content
-            .iter()
-            .any(|block| matches!(block, ContentBlock::ToolResult { .. }))
-    {
-        last.content.push(ContentBlock::Text {
-            text: format!("\n{meter}"),
-            cache_control: None,
-        });
-        return;
-    }
-    messages.push(Message {
-        role: codewhale_models::Role::User,
-        content: vec![ContentBlock::Text {
-            text: meter,
-            cache_control: None,
-        }],
+fn rate_limit_notice(hits: u32, backoff: Option<Duration>) -> String {
+    let hit_label = if hits == 1 { "429" } else { "429s" };
+    let backoff = backoff.map_or_else(String::new, |delay| {
+        format!(", {}s backoff", delay.as_secs().max(1))
     });
+    format!("Provider rate limits: {hits} recent {hit_label}{backoff}. Throttle parallel spawns.")
+}
+
+fn high_context_notice(estimated_input: u64, window_tokens: Option<u64>) -> Option<String> {
+    let window = window_tokens.filter(|&window| window > 0)?;
+    let percent = (estimated_input.saturating_mul(100) / window).min(100);
+    (percent >= HIGH_CONTEXT_NOTICE_PERCENT).then(|| {
+        format!(
+            "{}{percent}% full ({estimated_input} / {window} tokens). `prune_context` can offload stale tool output. Applying it rewrites earlier history, so the next request resends everything after the earliest change without provider cache reuse. Prune only when much work remains, and prefer recent outputs.",
+            crate::runtime_handoff::HIGH_CONTEXT_NOTICE_PREFIX,
+        )
+    })
 }
 
 #[cfg(test)]
-mod harness_meter_tests {
+mod harness_notice_tests {
     use super::*;
 
     #[test]
-    fn harness_meter_formats_step_context_usage_cost_and_elapsed() {
-        let line = format_harness_meter_line(&HarnessMeterInput {
-            step: 3,
-            max_steps: 25,
-            estimated_input: 64_000,
-            window_tokens: Some(200_000),
-            cumulative_input: 120_000,
-            cumulative_cached: Some(90_000),
-            cumulative_output: 4_500,
-            cost_usd: Some(0.142),
-            elapsed_secs: 125,
-            include_prune_tip: false,
-            rate_limit_pressure: None,
-        });
+    fn rate_limit_notice_reports_hits_and_backoff() {
         assert_eq!(
-            line,
-            "[harness] step 4/25 | ctx 64.0k/200.0k (32%) | in 120.0k (90.0k cached) out 4.5k | $0.142 | 2m05s"
+            rate_limit_notice(3, Some(Duration::from_secs(8))),
+            "Provider rate limits: 3 recent 429s, 8s backoff. Throttle parallel spawns."
+        );
+        assert_eq!(
+            rate_limit_notice(1, None),
+            "Provider rate limits: 1 recent 429. Throttle parallel spawns."
         );
     }
 
     #[test]
-    fn harness_meter_includes_prune_tip_when_enabled() {
-        let line = format_harness_meter_line(&HarnessMeterInput {
-            step: 5,
-            max_steps: u32::MAX,
-            estimated_input: 110_000,
-            window_tokens: Some(200_000),
-            cumulative_input: 220_000,
-            cumulative_cached: None,
-            cumulative_output: 8_000,
-            cost_usd: Some(1.25),
-            elapsed_secs: 42,
-            include_prune_tip: true,
-            rate_limit_pressure: None,
-        });
-        assert!(line.starts_with("[harness] step 6 | ctx 110.0k/200.0k (55%)"));
-        assert!(line.contains("$1.25 | 42s"));
-        assert!(
-            line.ends_with(
-                "tip: load prune_context if deferred, then call it to drop stale outputs"
-            )
+    fn high_context_notice_starts_at_half_the_window() {
+        assert_eq!(high_context_notice(99_999, Some(200_000)), None);
+        assert_eq!(high_context_notice(99_999, None), None);
+        let notice = high_context_notice(110_000, Some(200_000)).unwrap();
+        assert!(notice.starts_with("Context is 55% full (110000 / 200000 tokens)."));
+        assert!(notice.contains("`prune_context`"));
+        assert!(notice.contains("without provider cache reuse"));
+    }
+
+    #[tokio::test]
+    async fn harness_notices_join_history_once_per_condition() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::SealedHome::at(tmp.path());
+        codewhale_runtime::retry_status::clear_rate_limit();
+        let (mut engine, _handle) = Engine::new(
+            EngineConfig {
+                workspace: tmp.path().to_path_buf(),
+                snapshots_enabled: false,
+                subagents_enabled: false,
+                ..EngineConfig::default()
+            },
+            &codewhale_runtime::config::Config::default(),
         );
+        let mut turn = TurnContext::new(10);
+        turn.step = 2;
+        let mut noticed = false;
+        let texts = |engine: &Engine| {
+            engine
+                .session
+                .messages
+                .iter()
+                .map(|message| {
+                    assert!(
+                        codewhale_models::turn_classify::is_runtime_owned_user_message(message)
+                    );
+                    let Some(ContentBlock::Text { text, .. }) = message.content.first() else {
+                        panic!("notice must lead with text");
+                    };
+                    text.clone()
+                })
+                .collect::<Vec<_>>()
+        };
+
+        for _ in 0..3 {
+            engine
+                .record_harness_notices(&turn, &mut noticed, 10_000, Some(200_000), true)
+                .await;
+        }
+        assert!(texts(&engine).is_empty(), "an ordinary step adds nothing");
+
+        codewhale_runtime::retry_status::note_rate_limit("fixture", Duration::from_secs(30));
+        for _ in 0..3 {
+            engine
+                .record_harness_notices(&turn, &mut noticed, 110_000, Some(200_000), true)
+                .await;
+        }
+        let recorded = texts(&engine);
+        assert_eq!(recorded.len(), 2, "{recorded:?}");
+        assert!(recorded[0].contains("[harness] Provider rate limits: 1 recent 429"));
+        assert!(recorded[1].contains("[harness] Context is 55% full"));
+
+        codewhale_runtime::retry_status::clear_rate_limit();
+        engine
+            .record_harness_notices(&turn, &mut noticed, 110_000, Some(200_000), true)
+            .await;
+        codewhale_runtime::retry_status::note_rate_limit("fixture", Duration::from_secs(30));
+        engine
+            .record_harness_notices(&turn, &mut noticed, 110_000, Some(200_000), true)
+            .await;
+        codewhale_runtime::retry_status::clear_rate_limit();
+        assert_eq!(texts(&engine).len(), 3, "a new burst is a new condition");
     }
 
     #[test]
-    fn harness_meter_appends_to_trailing_user_message_without_breaking_alternation() {
-        let mut messages = vec![
-            Message {
-                role: codewhale_models::Role::Assistant,
-                content: vec![ContentBlock::Text {
-                    text: "previous reply".to_string(),
-                    cache_control: None,
-                }],
-            },
-            Message {
-                role: codewhale_models::Role::User,
-                content: vec![ContentBlock::Text {
-                    text: "follow up".to_string(),
-                    cache_control: None,
-                }],
-            },
-        ];
-
-        append_harness_meter_to_messages(&mut messages, "[harness] step 2/10".to_string());
-
-        assert_eq!(messages.len(), 2);
-        assert_eq!(messages[1].role, codewhale_models::Role::User);
-        assert_eq!(messages[1].content.len(), 2);
-        assert!(matches!(
-            &messages[1].content[1],
-            ContentBlock::Text { text, .. } if text == "\n[harness] step 2/10"
-        ));
-    }
-
-    #[test]
-    fn harness_meter_pushes_separate_user_message_after_tool_result() {
-        let mut messages = vec![
-            Message {
-                role: codewhale_models::Role::Assistant,
-                content: vec![ContentBlock::Text {
-                    text: "running tool".to_string(),
-                    cache_control: None,
-                }],
-            },
-            Message {
-                role: codewhale_models::Role::User,
-                content: vec![ContentBlock::ToolResult {
-                    execution: None,
-                    tool_use_id: "call_1".to_string(),
-                    content: "ok".to_string(),
-                    execution_id: None,
-                    is_error: None,
-                    content_blocks: None,
-                }],
-            },
-        ];
-
-        append_harness_meter_to_messages(&mut messages, "[harness] step 2/10".to_string());
-
-        assert_eq!(messages.len(), 3);
-        assert_eq!(messages[1].role, codewhale_models::Role::User);
-        assert_eq!(messages[1].content.len(), 1);
-        assert_eq!(messages[2].role, codewhale_models::Role::User);
-        assert!(matches!(
-            &messages[2].content[0],
-            ContentBlock::Text { text, .. } if text == "[harness] step 2/10"
-        ));
-    }
-
-    #[test]
-    fn harness_meter_pushes_user_message_when_last_role_is_assistant() {
-        let mut messages = vec![Message {
-            role: codewhale_models::Role::Assistant,
-            content: vec![ContentBlock::Text {
-                text: "done".to_string(),
-                cache_control: None,
-            }],
-        }];
-
-        append_harness_meter_to_messages(&mut messages, "[harness] step 2/10".to_string());
-
-        assert_eq!(messages.len(), 2);
-        assert_eq!(messages[1].role, codewhale_models::Role::User);
-        assert!(matches!(
-            &messages[1].content[0],
-            ContentBlock::Text { text, .. } if text == "[harness] step 2/10"
-        ));
-    }
-
-    #[test]
-    fn harness_meter_opt_out_values_are_case_insensitive() {
+    fn harness_opt_out_values_are_case_insensitive() {
         for raw in ["0", "false", "OFF", " No ", "False"] {
-            assert!(is_harness_meter_disabled_value(raw));
+            assert!(is_disabled_env_value(raw));
         }
         for raw in ["", "1", "true", "on", "yes"] {
-            assert!(!is_harness_meter_disabled_value(raw));
+            assert!(!is_disabled_env_value(raw));
         }
-    }
-
-    #[test]
-    fn harness_meter_reports_rate_limit_pressure() {
-        let with_backoff = format_harness_meter_line(&HarnessMeterInput {
-            step: 1,
-            max_steps: 20,
-            estimated_input: 12_000,
-            window_tokens: Some(200_000),
-            cumulative_input: 20_000,
-            cumulative_cached: None,
-            cumulative_output: 1_000,
-            cost_usd: None,
-            elapsed_secs: 14,
-            include_prune_tip: false,
-            rate_limit_pressure: Some((3, Some(Duration::from_secs(8)))),
-        });
-        assert!(
-            with_backoff
-                .ends_with("| rate-limited (3 recent 429s, 8s backoff; throttle parallel spawns)"),
-            "{with_backoff}"
-        );
-
-        let recent_only = format_harness_meter_line(&HarnessMeterInput {
-            step: 2,
-            max_steps: 20,
-            estimated_input: 12_000,
-            window_tokens: Some(200_000),
-            cumulative_input: 20_000,
-            cumulative_cached: None,
-            cumulative_output: 1_000,
-            cost_usd: None,
-            elapsed_secs: 24,
-            include_prune_tip: false,
-            rate_limit_pressure: Some((1, None)),
-        });
-        assert!(
-            recent_only.ends_with("| rate-limited (1 recent 429; throttle parallel spawns)"),
-            "{recent_only}"
-        );
     }
 }

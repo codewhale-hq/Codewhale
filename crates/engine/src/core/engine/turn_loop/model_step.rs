@@ -14,7 +14,6 @@ impl Engine {
         let _timing = codewhale_runtime::logging::PhaseTimer::start("model_step");
         let PreparedModelStep {
             request_nudge,
-            harness_meter,
             prefix_check,
             request: stream_request,
             zero_tool_turn,
@@ -142,7 +141,6 @@ impl Engine {
                 .stop_diagnostics
                 .model_requests_started
                 .saturating_add(1),
-            harness_meter,
             prefix_check,
             reused_preparation: false,
             wire: retry_observation.wire_observations.clone(),

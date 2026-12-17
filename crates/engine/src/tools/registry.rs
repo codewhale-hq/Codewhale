@@ -548,7 +548,10 @@ impl ToolRegistry {
                     for alias in names {
                         removed |= self.remove_tool(alias);
                     }
-                    if removed {
+                    if removed
+                        || tool_name
+                            .eq_ignore_ascii_case(codewhale_tools::names::PRUNE_CONTEXT_NAME)
+                    {
                         tracing::info!("Tool '{}' disabled via config override", tool_name);
                     } else {
                         tracing::warn!("Cannot disable tool '{}': not registered", tool_name);

@@ -204,13 +204,23 @@ owner = "crates/engine/src/vision"
 [[feature]]
 id = "code-mode"
 name = "Code mode"
-summary = "Python programs discover and call tools under normal permissions. Root sessions can inspect and prune older context."
+summary = "Python programs discover and call tools under normal permissions."
 status = "experimental"
 surfaces = { tui = "stable" }
 since = "0.10.0"
 flag = "code_mode"
 docs = "docs/TOOL_SURFACE.md#code-mode-execute_tools"
 owner = "crates/engine/src/tools/codemode.rs"
+
+[[feature]]
+id = "context-pruning"
+name = "Context pruning"
+summary = "prune_context offloads older messages in the root session and states the cache cost; [tools.overrides] turns it off."
+status = "stable"
+surfaces = { tui = "stable" }
+since = "0.10.5"
+docs = "docs/CONFIGURATION.md#turn-off-prune_context"
+owner = "crates/engine/src/purge.rs"
 
 [[feature]]
 id = "extension-host"

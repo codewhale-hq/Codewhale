@@ -284,7 +284,9 @@ In the root session, direct calls and Python programs can use
 In a mode that allows changes, combine all edits in one `apply` call per
 tool batch. Message numbers can change after an edit, so inspect again
 before the next batch of edits. The current turn stays protected, including
-any follow-up instructions sent while it runs.
+any follow-up instructions sent while it runs. Applying an edit loses provider
+cache reuse from the earliest changed message on, and `[tools.overrides]` can
+[turn the tool off](CONFIGURATION.md#turn-off-prune_context).
 
 Sub-agents get `execute_tools` on the same terms, unless their role is limited
 to the read-only evidence tools or an explicit tool list leaves it out. A
