@@ -101,6 +101,7 @@ impl Engine {
             chosen.native_off.then_some(false)
         });
         config.exec_policy_engine = api_config.exec_policy_engine.clone();
+        let third_party_search = authority.runtime.context.third_party_search.for_child();
         let (mut engine, handle) = Self::new_admitted(
             config,
             api_config,
@@ -110,6 +111,7 @@ impl Engine {
                 attachment,
             })),
         );
+        engine.third_party_search = third_party_search;
         engine
             .child_host
             .as_mut()

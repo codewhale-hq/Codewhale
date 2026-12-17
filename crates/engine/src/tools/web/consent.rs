@@ -62,7 +62,7 @@ pub struct ChosenSearch {
 #[derive(Debug, Default)]
 struct PermitState {
     value: AtomicU8,
-    chosen: Mutex<Option<ChosenSearch>>,
+    chosen: Arc<Mutex<Option<ChosenSearch>>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -74,6 +74,14 @@ impl ThirdPartySearchPermit {
         let permit = Self::default();
         permit.set(value);
         permit
+    }
+
+    #[must_use]
+    pub fn for_child(&self) -> Self {
+        Self(Arc::new(PermitState {
+            value: AtomicU8::new(self.get().to_u8()),
+            chosen: Arc::clone(&self.0.chosen),
+        }))
     }
 
     #[must_use]

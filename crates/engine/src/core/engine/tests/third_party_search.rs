@@ -648,3 +648,72 @@ async fn a_failed_save_overrides_a_hand_written_ask() {
     declined(&run.results["call-search-2"]);
     assert_eq!(run.persisted.third_party, Some(SearchThirdParty::Ask));
 }
+
+#[tokio::test]
+async fn the_chosen_provider_is_known_before_consent_is_saved() {
+    let _lock = lock_test_env();
+    let dir = tempdir().expect("tempdir");
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", dir.path());
+    let config_path = dir.path().join("config.toml");
+    fs::write(&config_path, "[search]\nprovider = \"bing\"\n").expect("config.toml");
+    let mut api_config = Config::default();
+    api_config.loaded_config_path = Some(config_path.clone());
+    let (mut engine, _handle) = Engine::new(
+        EngineConfig {
+            workspace: dir.path().to_path_buf(),
+            snapshots_enabled: false,
+            memory_enabled: false,
+            search_provider: SearchProvider::Firecrawl,
+            search_consent_implied: false,
+            ..EngineConfig::default()
+        },
+        &api_config,
+    );
+    let permit = engine.third_party_search.clone();
+    let reader = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            assert!(Instant::now() < deadline, "consent was never saved");
+            if fs::read_to_string(&config_path).is_ok_and(|raw| raw.contains("third_party")) {
+                return permit.chosen();
+            }
+        }
+    });
+    engine.record_search_consent(SearchThirdParty::On).await;
+    let chosen = reader
+        .join()
+        .expect("reader")
+        .expect("the choice is published first");
+    assert_eq!(chosen.provider, SearchProvider::Bing);
+    assert!(chosen.native_off);
+}
+
+#[tokio::test]
+async fn a_provider_change_outside_the_card_reaches_running_agents() {
+    let _lock = lock_test_env();
+    let dir = tempdir().expect("tempdir");
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", dir.path());
+    let (engine, handle) = Engine::new(
+        EngineConfig {
+            workspace: dir.path().to_path_buf(),
+            snapshots_enabled: false,
+            memory_enabled: false,
+            ..EngineConfig::default()
+        },
+        &Config::default(),
+    );
+    let running = engine.third_party_search.for_child();
+    assert!(running.chosen().is_none());
+    let task = tokio::spawn(engine.run());
+    handle
+        .send(Op::SetSearchProvider {
+            provider: SearchProvider::Bing,
+        })
+        .await
+        .expect("change provider");
+    handle.send(Op::Shutdown).await.expect("shutdown");
+    task.await.expect("engine task");
+    let chosen = running.chosen().expect("the change reaches running agents");
+    assert_eq!(chosen.provider, SearchProvider::Bing);
+    assert!(chosen.native_off);
+}
