@@ -73,6 +73,9 @@ impl Engine {
         session: &SessionSearch,
         saved: Option<PersistedSearchChoice>,
     ) -> SearchThirdParty {
+        if self.api_config.third_party_search_disabled_by_layer() {
+            return SearchThirdParty::Off;
+        }
         if let Some(value) = session.unsaved
             && saved.is_none_or(|choice| {
                 matches!(choice.third_party, None | Some(SearchThirdParty::Ask))
@@ -289,6 +292,10 @@ impl Engine {
     }
 
     pub(super) async fn record_search_consent(&mut self, value: SearchThirdParty) {
+        if self.api_config.third_party_search_disabled_by_layer() {
+            self.third_party_search.grant(self.search_grant_now());
+            return;
+        }
         self.config.search_third_party = Some(value);
         #[cfg(any(test, feature = "test-support"))]
         let ticket = crate::test_support::env_scope_ticket();

@@ -452,6 +452,13 @@ pub struct PersistedSearchChoice {
 
 impl super::Config {
     #[must_use]
+    pub fn third_party_search_disabled_by_layer(&self) -> bool {
+        self.search_layer_outranks_document
+            && self.search.as_ref().and_then(|search| search.third_party)
+                == Some(SearchThirdParty::Off)
+    }
+
+    #[must_use]
     pub fn saved_search_provider_is_outranked(&self) -> bool {
         self.search_layer_outranks_document || search_env_provider().is_some()
     }
@@ -462,7 +469,11 @@ impl super::Config {
             provider: saved
                 .provider
                 .filter(|_| !self.saved_search_provider_is_outranked()),
-            ..saved
+            third_party: if self.third_party_search_disabled_by_layer() {
+                Some(SearchThirdParty::Off)
+            } else {
+                saved.third_party
+            },
         }
     }
 

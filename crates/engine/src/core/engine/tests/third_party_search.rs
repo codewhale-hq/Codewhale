@@ -911,6 +911,59 @@ async fn a_hold_or_a_decline_reaches_a_grandchild_past_an_idle_parent() {
 }
 
 #[tokio::test]
+async fn a_higher_layer_decline_holds_for_the_session_and_descendants() {
+    let dir = tempdir().expect("tempdir");
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let _cleared = SEARCH_ENV.map(EnvVarGuard::remove);
+    let path = dir.path().join("config.toml");
+    let managed = dir.path().join("managed.toml");
+    fs::write(&managed, "[search]\nthird_party = \"off\"\n").unwrap();
+    for profile in [None, Some("work")] {
+        let _managed = if profile.is_some() {
+            EnvVarGuard::remove("CODEWHALE_MANAGED_CONFIG_PATH")
+        } else {
+            EnvVarGuard::set("CODEWHALE_MANAGED_CONFIG_PATH", &managed)
+        };
+        let document =
+            "[search]\nprovider = \"bing\"\n[profiles.work.search]\nthird_party = \"off\"\n";
+        fs::write(&path, document).unwrap();
+        let api = Config::load(Some(path.clone()), profile)
+            .unwrap()
+            .with_legacy_root(Some("child-local-fixture".into()), None);
+        let mut session = SearchSession::open(dir.path(), api);
+        let (child, grandchild) = session.child_and_grandchild(session.context());
+        for state in ["", "on", "ask", "off"] {
+            if !state.is_empty() {
+                session.save("third_party", state);
+            }
+            let original = fs::read(&path).unwrap();
+            session
+                .engine
+                .set_search_provider(SearchProvider::Firecrawl);
+            session
+                .engine
+                .record_search_consent(SearchThirdParty::On)
+                .await;
+            assert_eq!(fs::read(&path).unwrap(), original);
+            assert_eq!(
+                session
+                    .api
+                    .live_search_third_party_resolution(Some(&path))
+                    .value,
+                SearchThirdParty::Off
+            );
+            assert!(!session.engine.search_consent_pending());
+            for agent in [&session.engine, &child, &grandchild] {
+                assert_eq!(
+                    session.context_of(agent).third_party_search.get(),
+                    ThirdPartySearch::Declined
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_saved_provider_neither_replaces_nor_permits_past_a_higher_layer() {
     let dir = tempdir().expect("tempdir");
     let _home = crate::test_support::SealedHome::at(dir.path());
