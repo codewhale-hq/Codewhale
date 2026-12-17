@@ -32,6 +32,7 @@ mod message;
 mod plan;
 pub(crate) mod text;
 mod thinking;
+mod tool_failure;
 mod tool_output;
 mod tool_run;
 mod turn_fold;
@@ -67,6 +68,7 @@ use message::{
 #[cfg(test)]
 pub(super) use thinking::render_thinking_with_analysis;
 use thinking::{render_hidden_thinking_activity, render_thinking};
+use tool_failure::{render_error_output, render_missing_tool, render_status_output};
 use tool_output::{
     for_each_wrapped_text, render_exec_output_mode, render_tool_output_mode, wrap_plain_line,
     wrap_text,
@@ -1454,12 +1456,18 @@ impl ExecCell {
         // two closing rows) so they take less space in the live transcript.
         // Failures and expanded display keep a larger bounded preview.
         if mode == RenderMode::Live
-            && self
-                .output
-                .as_deref()
-                .is_some_and(is_truncated_output_preview)
+            && let Some(output) = self.output.as_deref()
+            && is_truncated_output_preview(output)
         {
-            lines.push(render_spillover_annotation(width, locale));
+            lines.extend(render_status_output(
+                output,
+                self.status,
+                width,
+                TOOL_OUTPUT_LINE_LIMIT,
+                mode,
+                Some("output"),
+                locale,
+            ));
             return wrap_card_rail(lines, self.status);
         }
         if mode == RenderMode::Live && self.status == ToolStatus::Success {
@@ -1537,13 +1545,14 @@ impl ExecCell {
 
         if self.interaction.is_none() || mode == RenderMode::Source {
             if let Some(output) = self.output.as_ref().or(self.live_output.as_ref()) {
-                lines.extend(render_exec_output_mode(
+                lines.extend(render_status_output(
                     output,
+                    self.status,
                     width,
                     TOOL_OUTPUT_LINE_LIMIT,
                     mode,
+                    Some("output"),
                     locale,
-                    true,
                 ));
             } else if !self.status.is_active() && mode != RenderMode::Live {
                 // #3031: Suppress "(no output)" in compact/Live mode;
@@ -1616,12 +1625,18 @@ impl ExecCell {
         if self.is_foreground_shell_wait() {
             return lines;
         }
-        if self
-            .output
-            .as_deref()
-            .is_some_and(is_truncated_output_preview)
+        if let Some(output) = self.output.as_deref()
+            && is_truncated_output_preview(output)
         {
-            lines.push(render_spillover_annotation(width, locale));
+            lines.extend(render_status_output(
+                output,
+                self.status,
+                width,
+                TOOL_OUTPUT_LINE_LIMIT,
+                RenderMode::Live,
+                None,
+                locale,
+            ));
             return lines;
         }
         let output = self
@@ -1665,13 +1680,14 @@ impl ExecCell {
             ));
         }
         if let Some(output) = output {
-            lines.extend(render_exec_output_mode(
+            lines.extend(render_status_output(
                 output,
+                self.status,
                 width,
                 TOOL_OUTPUT_LINE_LIMIT,
                 RenderMode::Live,
+                None,
                 locale,
-                false,
             ));
         }
         lines
@@ -2007,13 +2023,7 @@ impl ExploringCell {
                         ));
                     }
                 } else {
-                    lines.extend(render_tool_output_mode(
-                        error,
-                        width,
-                        TOOL_FAILURE_PREVIEW_LINES,
-                        mode,
-                        locale,
-                    ));
+                    lines.extend(render_error_output(error, width, mode, locale));
                 }
             }
         }
@@ -2094,13 +2104,7 @@ impl PatchSummaryCell {
             ));
         }
         if let Some(error) = self.error.as_ref() {
-            lines.extend(render_tool_output_mode(
-                error,
-                width,
-                TOOL_COMMAND_LINE_LIMIT,
-                mode,
-                locale,
-            ));
+            lines.extend(render_error_output(error, width, mode, locale));
         }
         lines
     }
@@ -2147,13 +2151,7 @@ impl ReviewCell {
         }
 
         if let Some(error) = self.error.as_ref() {
-            lines.extend(render_tool_output_mode(
-                error,
-                width,
-                TOOL_COMMAND_LINE_LIMIT,
-                mode,
-                locale,
-            ));
+            lines.extend(render_error_output(error, width, mode, locale));
             return lines;
         }
 
@@ -2283,12 +2281,9 @@ impl McpToolCell {
         }
 
         if let Some(content) = self.content.as_ref() {
-            if mode == RenderMode::Live && is_truncated_output_preview(content) {
-                lines.push(render_spillover_annotation(width, locale));
-                return lines;
-            }
-            lines.extend(render_tool_output_mode(
+            lines.extend(render_status_output(
                 content,
+                self.status,
                 width,
                 if self.status == ToolStatus::Failed {
                     TOOL_FAILURE_PREVIEW_LINES
@@ -2296,6 +2291,7 @@ impl McpToolCell {
                     TOOL_COMMAND_LINE_LIMIT
                 },
                 mode,
+                Some("result"),
                 locale,
             ));
         }
@@ -2611,38 +2607,20 @@ impl GenericToolCell {
         // that owns the live action tree, status, and final summary (#4133).
         // Spawns therefore render nothing here in either mode — one visible
         // artifact per delegated unit. Inspection/join calls (peek/status/
-        // wait) stay as a single compact line (#4112 dogfood A5).
+        // wait) stay as a single compact line (#4112 dogfood A5). A call that
+        // failed before an agent existed has no card, so it says why here.
         if mode != RenderMode::Source && self.name == "agent" {
-            if agent_activity::is_agent_inspection(self) {
-                return agent_activity::render_agent_compact(self, low_motion, locale);
+            if agent_activity::is_agent_inspection(self)
+                || agent_activity::agent_never_started(self)
+            {
+                return agent_activity::render_agent_compact(self, width, low_motion, mode, locale);
             }
             // Spawn / start / run: suppress the generic tool card entirely.
             return Vec::new();
         }
 
-        // A call to a tool that doesn't exist carries exactly one useful
-        // fact: the catalog error. The full name:/args:/result: block turns
-        // each model slip into a four-line card (dogfood A5) — collapse it
-        // to a single header line in both render modes.
-        if mode != RenderMode::Source
-            && self.status == ToolStatus::Failed
-            && let Some(output) = self.output.as_deref()
-            && output.contains("is not available in the current tool catalog")
-        {
-            let family = crate::tui::widgets::tool_card::tool_family_for_name(&self.name);
-            let summary = truncate_text(output.trim(), 200);
-            return wrap_card_rail(
-                vec![render_tool_header_with_family_and_summary(
-                    family,
-                    Some(summary.as_str()),
-                    None,
-                    self.status,
-                    None,
-                    low_motion,
-                    locale,
-                )],
-                self.status,
-            );
+        if let Some(lines) = render_missing_tool(self, width, low_motion, mode, locale) {
+            return lines;
         }
 
         // Live mode stays calm: successful tool calls collapse to one header
@@ -2657,7 +2635,9 @@ impl GenericToolCell {
             );
             let should_collapse = self.status == ToolStatus::Success
                 || (self.status != ToolStatus::Failed && !is_read_family);
-            if should_collapse || self.spillover_path.is_some() {
+            if should_collapse
+                || (self.spillover_path.is_some() && self.status != ToolStatus::Failed)
+            {
                 let header_summary = self.header_summary();
                 let mut collapsed = vec![render_tool_header_with_family_and_summary(
                     family,
@@ -2806,15 +2786,32 @@ impl GenericToolCell {
                     && mode != RenderMode::Source
                     && let Some(formatted) = format_execute_tools_failure(output)
                 {
-                    lines.extend(render_tool_output_mode(
-                        &formatted, width, limit, mode, locale,
+                    lines.extend(render_status_output(
+                        &formatted,
+                        self.status,
+                        width,
+                        limit,
+                        mode,
+                        Some("result"),
+                        locale,
                     ));
                 } else {
-                    lines.extend(render_tool_output_mode(output, width, limit, mode, locale));
+                    lines.extend(render_status_output(
+                        output,
+                        self.status,
+                        width,
+                        limit,
+                        mode,
+                        Some("result"),
+                        locale,
+                    ));
                 }
             }
 
-            if matches!(mode, RenderMode::Live) && self.spillover_path.is_some() {
+            if matches!(mode, RenderMode::Live)
+                && self.spillover_path.is_some()
+                && !is_truncated_output_preview(output)
+            {
                 lines.push(render_spillover_annotation(width, locale));
             }
         }
