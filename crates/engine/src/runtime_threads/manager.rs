@@ -18560,6 +18560,7 @@ source_usage_records: Default::default(),
                 lsp_config,
                 runtime_services: crate::tools::spec::RuntimeToolServices {
                     fleet_authority: assignment.as_ref().map(|binding| binding.authority.clone()),
+                    session_mcp_config_path: None,
                     runtime_mcp_servers: (!isolated_chat && !self.host_profile.is_acp()).then(
                         || {
                             (

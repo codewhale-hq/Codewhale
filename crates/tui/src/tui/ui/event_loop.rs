@@ -1461,9 +1461,6 @@ pub async fn run_tui(
         app.runtime_services.hook_executor = Some(std::sync::Arc::new(app.hooks.clone()));
     }
     app.runtime_services = RuntimeToolServices {
-        fleet_authority: None,
-        accounting_origin: None,
-        owner_accounting_origin: None,
         runtime_mcp_servers: app.runtime_services.runtime_mcp_servers.clone(),
 
         shell_manager: Some(shell_manager),
@@ -1471,9 +1468,6 @@ pub async fn run_tui(
         task_manager: Some(task_manager.clone()),
         automations: Some(automations),
         task_data_dir: Some(task_manager.data_dir()),
-        active_task_id: None,
-        active_thread_id: None,
-        dynamic_tool_executor: None,
         work: app.runtime_services.work.clone(),
         // #456: plumb the App's HookExecutor so `exec_shell` can surface
         // the configured `shell_env` hooks. Clone the shared Arc.
@@ -1481,6 +1475,7 @@ pub async fn run_tui(
         handle_store: app.runtime_services.handle_store.clone(),
         rlm_sessions: app.runtime_services.rlm_sessions.clone(),
         media_originals_dir: codewhale_runtime::media_originals::default_store_dir(),
+        ..RuntimeToolServices::default()
     };
     codewhale_runtime::startup_trace::mark("task_manager_ready");
     refresh_active_task_panel(&mut app).await;

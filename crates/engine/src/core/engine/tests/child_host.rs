@@ -3602,3 +3602,58 @@ async fn a_search_choice_reaches_children_and_grandchildren() {
         );
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn sub_agents_use_the_session_mcp_configuration() {
+    let dir = tempdir().unwrap();
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let saved = dir.path().join("saved-mcp.json");
+    let live = dir.path().join("live-mcp.json");
+    for (path, server) in [(&saved, "saved"), (&live, "live")] {
+        fs::write(
+            path,
+            json!({"servers": {server: {"command": "fixture"}}}).to_string(),
+        )
+        .unwrap();
+    }
+    let mut api = Config::default().with_legacy_root(Some("child-local-fixture".into()), None);
+    api.mcp_config_path = Some(saved.to_string_lossy().into_owned());
+    let (mut parent, _parent_handle) = Engine::new(
+        EngineConfig {
+            workspace: dir.path().into(),
+            session_id: Some("origin-session".into()),
+            mcp_config_path: saved,
+            disallowed_tools: Some(vec!["mcp_denied_*".into()]),
+            snapshots_enabled: false,
+            memory_enabled: false,
+            ..Default::default()
+        },
+        &api,
+    );
+    parent.session.mcp_config_path = live.clone();
+    let mut runtime = parent
+        .off_turn_subagent_runtime()
+        .await
+        .unwrap()
+        .with_api_config(api.clone());
+    let child_workspace = dir.path().join("child-workspace");
+    fs::create_dir(&child_workspace).unwrap();
+    runtime.context.workspace.clone_from(&child_workspace);
+    runtime.context.plugin_registry = Some(Arc::new(codewhale_plugins::PluginRegistry::empty(
+        &child_workspace,
+    )));
+    let authority = ChildAuthority::capture(
+        runtime,
+        FleetRole::Worker,
+        "child".into(),
+        "child".into(),
+        None,
+    );
+    let mut child = admitted_child(&child_workspace, &api, authority);
+    assert_eq!(child.session.mcp_config_path, live);
+    let pool = child.ensure_mcp_pool().await.unwrap();
+    let pool = pool.lock().await;
+    assert_eq!(pool.server_names(), ["live"]);
+    let nested = child.child_tool_context(child.build_tool_context(AppMode::Agent, false));
+    assert_eq!(nested.runtime.session_mcp_config_path, Some(live));
+}
