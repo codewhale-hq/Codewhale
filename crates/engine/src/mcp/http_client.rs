@@ -676,16 +676,6 @@ impl McpHttpClient {
             // DNS/guarded-client selection yielded. Owner generation, exact
             // operation expiry and reviewed source must still authorize the
             // write that follows, including every guarded redirect hop.
-            validate()?;
-            if self.mcp_auth.workspace_bearer_url.is_some() {
-                let expected = self.mcp_auth.workspace_bearer(&url)?;
-                if let Some(value) = request.headers().get(header::AUTHORIZATION)
-                    && value.is_sensitive()
-                    && expected.as_ref() != Some(value)
-                {
-                    bail!("Workspace MCP authorization changed before dispatch");
-                }
-            }
             if let Some(source) = self.mcp_auth.reviewed_plugin.as_ref() {
                 source.validate_before_use(
                     &self.mcp_auth.server_name,
@@ -697,6 +687,20 @@ impl McpHttpClient {
             let next_request = request
                 .try_clone()
                 .context("MCP request body cannot be replayed")?;
+            validate()?;
+            if let Some(source) = self.mcp_auth.reviewed_plugin.as_ref() {
+                codewhale_plugins::registry::verify_plugin_state_authority(&source.authority)
+                    .map_err(anyhow::Error::msg)?;
+            }
+            if self.mcp_auth.workspace_bearer_url.is_some() {
+                let expected = self.mcp_auth.workspace_bearer(&url)?;
+                if let Some(value) = request.headers().get(header::AUTHORIZATION)
+                    && value.is_sensitive()
+                    && expected.as_ref() != Some(value)
+                {
+                    bail!("Workspace MCP authorization changed before dispatch");
+                }
+            }
             let response = client.execute(request).await?;
             validate()?;
             if response.status() == reqwest::StatusCode::UNAUTHORIZED {
@@ -996,9 +1000,21 @@ mod tests {
                 .to_string()
                 .contains("configured URL")
         );
-        context
-            .active
-            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let mut checks = 0;
+        let error = http
+            .execute_with_guard(request.try_clone().unwrap(), false, &mut || {
+                checks += 1;
+                if checks == 2 {
+                    context
+                        .active
+                        .store(false, std::sync::atomic::Ordering::SeqCst);
+                }
+                Ok(())
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(checks, 2);
+        assert!(error.to_string().contains("authorization changed"));
         assert!(
             http.execute(request, false)
                 .await

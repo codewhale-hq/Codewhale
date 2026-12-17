@@ -173,7 +173,7 @@ owner = "crates/engine/src/core/engine/tool_preparation.rs"
 [[feature]]
 id = "mcp-apps"
 name = "MCP Apps"
-summary = "Sandboxed SEP-1865 ui:// views in chat and the side panel. App-only tools stay hidden from model discovery after authorization."
+summary = "Sandboxed SEP-1865 ui:// views in chat and the side panel. App-only tools stay hidden from the model."
 status = "experimental"
 surfaces = { desktop = "preview", web = "preview", api = "preview" }
 docs = "docs/MCP.md#mcp-apps"

@@ -24,6 +24,14 @@ pub(super) fn binding(
     identity(context, server, entry).map(|(binding, _)| binding)
 }
 
+fn desktop_target(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|target| match target.scheme() {
+        "https" => true,
+        "http" => matches!(target.host_str(), Some("127.0.0.1" | "[::1]")),
+        _ => false,
+    })
+}
+
 fn identity(
     context: &dyn AuthContext,
     server: &str,
@@ -56,6 +64,9 @@ fn identity(
         return None;
     }
     source.validate_remote_endpoint(server, url).ok()?;
+    if !desktop_target(url) {
+        return None;
+    }
     let owner = context.plugin_mcp_owner(&authority.workspace)?;
     let bytes = serde_json::to_vec(&(
         "codewhale-plugin-bearer-v1",
@@ -90,4 +101,19 @@ pub fn review(
         lease,
         owner,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::desktop_target;
+
+    #[test]
+    fn temporary_bearer_matches_desktop_http_targets() {
+        assert!(desktop_target("https://example.invalid/mcp"));
+        assert!(desktop_target("http://127.0.0.1:8000/mcp"));
+        assert!(desktop_target("http://[::1]:8000/mcp"));
+        assert!(!desktop_target("http://localhost/mcp"));
+        assert!(!desktop_target("http://127.0.0.2/mcp"));
+        assert!(!desktop_target("http://example.invalid/mcp"));
+    }
 }

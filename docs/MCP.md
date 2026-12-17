@@ -117,11 +117,11 @@ scopes or an OAuth resource in a plugin MCP manifest fails validation. To use
 OAuth, configure the remote server directly in your own `mcp.json` instead.
 
 Desktop can request temporary workspace access for an enabled, reviewed
-user plugin. The server must declare a fixed HTTPS endpoint and a single
-bearer variable without extra headers. HTTP is allowed only on loopback.
-A value already supplied by the host takes precedence. Check the plugin
-and destination before entering
-a token in the private field. Each tool call still follows its approval policy.
+user plugin. The server must declare a fixed endpoint and a single bearer
+variable without extra headers. Desktop requires HTTPS except for HTTP on
+`127.0.0.1` or `[::1]`. A value already supplied by the host takes precedence.
+Check the plugin and destination before entering a token in the private
+field. Each tool call still follows its approval policy.
 
 The Engine keeps this token in memory. Disconnecting the plugin, changing
 accounts or ending the Engine session invalidates its access. If a tool

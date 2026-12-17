@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "3b088866c339df87afeccf0e56eaeb0586d36bb91f5366b25ec468b09c82db02"
+    "sha256": "b0cf129589109c8a05c67b18e7849ffcc5fee68a510afd269e5eb452aa89ebbe"
   },
   "features": [
     {
@@ -181,7 +181,7 @@
     {
       "id": "mcp-apps",
       "name": "MCP Apps",
-      "summary": "Sandboxed SEP-1865 ui:// views in chat and the side panel. App-only tools stay hidden from model discovery after authorization.",
+      "summary": "Sandboxed SEP-1865 ui:// views in chat and the side panel. App-only tools stay hidden from the model.",
       "status": "experimental",
       "surfaces": {
         "desktop": "preview",

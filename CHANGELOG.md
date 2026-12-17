@@ -39,6 +39,7 @@ Codewhale v0.10.6 restores tool cards and answers when you reopen a session. You
 - Lowercase `read` accepts `max_bytes` for a smaller numbered text window and provides the next line offset when more lines remain.
 - Added automated Simplified Chinese documentation and locale review routing (`zh-hans-review` check, PR/issue auto-labeling with `lang:zh` and `area:localization`, automatic `@SparkofSpike` review requests, and `zh-review:bypass` maintainer escape hatch).
 - With device enrollment enabled, use `codewhale login` or `/login` to approve short-lived access to your account models. You can approve account connectors separately for a trusted project. Remote control requires separate approval for each folder. Provider keys stay in your account vault.
+- In Desktop, you can give a reviewed plugin access for the current workspace session and disconnect it from Connectors. Codewhale checks that access is still active before sending each request. The token stays in memory, separate from terminal credentials.
 
 ### Changed
 
