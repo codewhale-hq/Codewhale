@@ -1535,6 +1535,27 @@
       },
       "wire_policy": "chat_completions"
     },
+    "nodecode": {
+      "aliases": [
+        "nodecode-ai",
+        "nodecode_ai",
+        "nodecode-cyber"
+      ],
+      "api_key_env": "NODECODE_API_KEY",
+      "auth": {
+        "env_vars": [
+          "NODECODE_API_KEY"
+        ],
+        "secret_slot": "nodecode"
+      },
+      "base_url": "https://api.nodecode.ai/v1",
+      "credential_url": "https://nodecode.ai/account/keys",
+      "discovery": "public_models_endpoint",
+      "docs_url": "https://nodecode.ai/docs/cyber",
+      "origin": "descriptor",
+      "wire": "openai-compatible",
+      "wire_policy": "openai-compatible"
+    },
     "novita": {
       "aliases": [
         "novita-ai",
