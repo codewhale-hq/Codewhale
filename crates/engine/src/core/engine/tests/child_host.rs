@@ -79,6 +79,22 @@ fn fixture(
     (engine, handle, authority, route)
 }
 
+fn admitted_child(workspace: &Path, api: &Config, authority: Arc<ChildAuthority>) -> Engine {
+    Engine::new_child_admitted(
+        EngineConfig {
+            workspace: workspace.into(),
+            model: DEFAULT_TEXT_MODEL.into(),
+            ..Default::default()
+        },
+        api,
+        authority,
+        SystemPrompt::Text("captured child role".into()),
+        None,
+    )
+    .unwrap()
+    .0
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn child_constructor_reuses_captured_manager_services_namespace_and_live_authority() {
     let dir = tempdir().unwrap();
@@ -3270,5 +3286,44 @@ async fn a_background_parent_turn_does_not_lift_the_hold_on_its_children() {
             .get(),
         ThirdPartySearch::Allowed,
         "a session unattended from the start still searches"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn child_engine_inherits_the_native_search_setting() {
+    let dir = tempdir().unwrap();
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let (_engine, _handle, authority, mut route) = fixture(dir.path(), None);
+    route.capabilities.server_side_web_search = codewhale_config::route::CapabilityState::Supported;
+    let policy = TurnAuthority::from_effective_fields(
+        AppMode::Agent,
+        true,
+        false,
+        false,
+        ApprovalMode::Suggest,
+    );
+    let native_search_available = |native: Option<bool>| {
+        let mut api = route.api_config.as_ref().clone();
+        api.search = Some(codewhale_runtime::config::SearchConfig {
+            native,
+            ..Default::default()
+        });
+        admitted_child(dir.path(), &api, authority.clone())
+            .build_tool_context_for_turn(&policy, &route)
+            .provider_native_search
+            .is_some()
+    };
+    assert!(native_search_available(Some(true)));
+    assert!(!native_search_available(Some(false)));
+
+    authority.runtime.context.third_party_search.choose(Some(
+        crate::tools::web::consent::ChosenSearch {
+            provider: codewhale_runtime::config::SearchProvider::DuckDuckGo,
+            native_off: true,
+        },
+    ));
+    assert!(
+        !native_search_available(None),
+        "a search choice made in the parent session reaches later children"
     );
 }
