@@ -860,6 +860,22 @@
       "tui_wire_tag": "custom",
       "wire_policy": "chat_completions"
     },
+    "cysuo": {
+      "api_key_env": "CYSUO_API_KEY",
+      "auth": {
+        "env_vars": [
+          "CYSUO_API_KEY"
+        ],
+        "secret_slot": "cysuo"
+      },
+      "base_url": "https://api.cysuo.com/v1",
+      "credential_url": "https://cysuo.com/docs/userguide/apikey",
+      "discovery": "models_endpoint",
+      "docs_url": "https://cysuo.com/docs/api-reference/guide",
+      "origin": "descriptor",
+      "wire": "openai-compatible",
+      "wire_policy": "openai-compatible"
+    },
     "dashscope": {
       "aliases": [
         "dashscope-intl",

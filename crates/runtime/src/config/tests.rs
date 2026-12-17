@@ -13669,6 +13669,11 @@ fn bundled_descriptor_resolves_in_runtime_config_without_provider_table() -> Res
 
     for (id, expected_url, expected_model) in [
         (
+            "cysuo",
+            "https://api.cysuo.com/v1",
+            "deepseek-v4.1-flash-1017",
+        ),
+        (
             "prime",
             "https://api.pinference.ai/api/v1",
             "thinkingmachines/inkling-2-small",
