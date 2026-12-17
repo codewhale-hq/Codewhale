@@ -4519,6 +4519,7 @@ pub struct McpPool {
     backend: McpBackend,
     /// Immutable operator ceiling; source reloads and shared child pools cannot relax it.
     disallowed_tools: Vec<String>,
+    read_grants_withheld: bool,
     connections: HashMap<String, McpConnection>,
     config: McpConfig,
     network_policy: Option<NetworkPolicyDecider>,
@@ -4762,6 +4763,7 @@ impl McpPool {
             backend: McpBackend::default(),
             connections: HashMap::new(),
             disallowed_tools: Vec::new(),
+            read_grants_withheld: false,
             config,
             network_policy: None,
             oauth_callback_port: None,
@@ -5104,6 +5106,7 @@ impl McpPool {
         } else {
             load_config(primary)?
         };
+        let new_config = self.with_inherited_limits(new_config);
         let new_hash = hash_mcp_config(&new_config);
         // Always advance mtimes so a touched-but-unchanged file doesn't
         // make us re-read on every subsequent call.
@@ -5203,6 +5206,7 @@ impl McpPool {
         if self.workspace.as_deref() != Some(workspace.as_path()) {
             self.dynamic_servers = Arc::new(RwLock::new(HashMap::new()));
         }
+        let new_config = self.with_inherited_limits(new_config);
         self.drop_all_connections("config source switch");
         self.config_hash = hash_mcp_config(&new_config);
         self.config = new_config;
@@ -5307,6 +5311,9 @@ impl McpPool {
         let mut pool = Self::new_with_auth_context(config, Arc::clone(&self.auth_context))
             .with_backend(self.backend)
             .with_disallowed_tools(self.disallowed_tools.clone());
+        if self.withholds_read_grants() {
+            pool = pool.without_read_grants();
+        }
         pool.network_policy = network_policy_override.or_else(|| self.network_policy.clone());
         pool.oauth_callback_port = self.oauth_callback_port;
         pool.oauth_callback_url = self.oauth_callback_url.clone();
@@ -9828,6 +9835,13 @@ pub fn load_config_with_workspace(global_path: &Path, workspace: &Path) -> Resul
     load_config_with_workspace_and_plugins(global_path, workspace, &plugins)
 }
 
+pub fn config_is_inside_workspace(path: &Path, workspace: &Path) -> bool {
+    let workspace = normalize_workspace_path(workspace);
+    path.canonicalize()
+        .is_ok_and(|path| path.starts_with(&workspace))
+        || paths_refer_to_same_config(path, &workspace.join(".codewhale").join("mcp.json"))
+}
+
 pub fn load_config_with_workspace_and_plugins(
     global_path: &Path,
     workspace: &Path,
@@ -9843,11 +9857,7 @@ pub fn load_config_with_workspace_and_plugins(
         .retain(|name, server| !is_desktop_browser_server(name, server));
     let workspace = checked_workspace_path(workspace)?;
     let project_path = checked_workspace_mcp_config_path(&workspace)?;
-    if global_path
-        .canonicalize()
-        .is_ok_and(|path| path.starts_with(&workspace))
-        || paths_refer_to_same_config(global_path, &project_path)
-    {
+    if config_is_inside_workspace(global_path, &workspace) {
         merged.delegated_operations.clear();
     }
     if !project_path.exists() || paths_refer_to_same_config(global_path, &project_path) {
