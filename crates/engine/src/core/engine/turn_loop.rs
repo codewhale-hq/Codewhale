@@ -65,6 +65,7 @@ struct TurnLoopProgress {
     stream_open_timeout_retry_budget: StreamRetryBudget,
     stream_unknown_outcome_retry_budget: StreamRetryBudget,
     image_omission_notified: bool,
+    rate_limit_noticed: bool,
     child_request_retries: crate::tools::subagent::engine::ChildRequestRetries,
 }
 
@@ -77,7 +78,6 @@ enum PhaseResult<T> {
 
 struct PreparedModelStep {
     request_nudge: Option<String>,
-    harness_meter: Option<String>,
     prefix_check: serde_json::Value,
     request: codewhale_models::MessageRequest,
     zero_tool_turn: bool,
@@ -95,7 +95,6 @@ pub(super) struct PendingProviderRequestReceipt {
     pub(super) invoked: bool,
     pub(super) turn_id: String,
     pub(super) request_index: u32,
-    pub(super) harness_meter: Option<String>,
     pub(super) prefix_check: serde_json::Value,
     pub(super) reused_preparation: bool,
     pub(super) wire: crate::llm_client::OutboundWireObservations,
@@ -2040,6 +2039,7 @@ impl Engine {
         // The user hears about images the route cannot see once per turn,
         // not once per step and not for images replayed from history.
         let image_omission_notified = false;
+        let rate_limit_noticed = false;
 
         let mut progress = TurnLoopProgress {
             prune_anchor: turn.unanswered_user_message.clone(),
@@ -2066,6 +2066,7 @@ impl Engine {
             stream_open_timeout_retry_budget,
             stream_unknown_outcome_retry_budget,
             image_omission_notified,
+            rate_limit_noticed,
             child_request_retries: Default::default(),
         };
 
@@ -6625,9 +6626,6 @@ impl Engine {
             "elapsed_ms": u64::try_from(pending.started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
             "cache_attribution": "Local prefix changes and wire schema measurements are context for reported usage, not proof that eviction caused a miss or that unreported retries were free.",
         });
-        if let Some(meter) = pending.harness_meter {
-            receipt["harness_meter"] = json!(meter);
-        }
         if let Some(cause) = cause {
             receipt["cause"] = json!(cause);
         }
@@ -10368,7 +10366,6 @@ mod tests {
             invoked: true,
             turn_id: "turn-accounting-err".to_string(),
             request_index: 1,
-            harness_meter: Some("[harness] step 3".into()),
             prefix_check: json!({ "outcome": "stable" }),
             reused_preparation: false,
             wire: retry_observation.wire_observations.clone(),
@@ -10398,7 +10395,6 @@ mod tests {
         let Event::ProviderRequestReceipt { receipt } = event else {
             panic!("expected ProviderRequestReceipt, got {event:?}");
         };
-        assert_eq!(receipt["harness_meter"], "[harness] step 3");
         assert_eq!(receipt["accounting_error"].as_str(), Some(err.as_str()));
         assert!(
             receipt.get("cause").is_none(),
@@ -10433,7 +10429,6 @@ mod tests {
             invoked: true,
             turn_id: "turn-open-failed".to_string(),
             request_index: 1,
-            harness_meter: None,
             prefix_check: json!({ "outcome": "stable" }),
             reused_preparation: false,
             wire: retry_observation.wire_observations.clone(),
@@ -10463,7 +10458,6 @@ mod tests {
         let Event::ProviderRequestReceipt { receipt } = event else {
             panic!("expected ProviderRequestReceipt, got {event:?}");
         };
-        assert!(receipt.get("harness_meter").is_none());
         assert_eq!(receipt["outcome"], "open_failed");
         assert_eq!(receipt["cause"]["code"], "llm_network_error");
         assert_eq!(receipt["cause"]["category"], "network");

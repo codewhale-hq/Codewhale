@@ -100,9 +100,8 @@ has not been granted yet, do not retry it: present the change in your plan and
 wait for approval before calling the write tool again.
 
 This system context is pinned for the session. Mid-session deltas arrive as
-`<context_update>` messages, and later steps include a request-scoped `[harness]`
-meter. When context grows large, discover and load `prune_context` if deferred,
-then use it to offload or drop stale outputs before compaction.
+`<context_update>` messages. A `[harness]` notice reports provider rate limits or
+high context use once, when it starts.
 
 <!-- cw:ctx:workspace -->
 ## Environment

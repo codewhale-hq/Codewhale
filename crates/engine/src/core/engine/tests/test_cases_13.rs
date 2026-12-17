@@ -1717,15 +1717,9 @@ async fn todo_reminder_reaches_the_model_once_as_persisted_runtime_history() {
         assert_eq!(visible.len(), usize::from(index >= 9), "request {index}");
         if let Some(message) = visible.first() {
             assert_eq!(message.role, reminders[0].role);
-            let suffix = message
-                .content
-                .strip_prefix(reminders[0].content.as_slice())
-                .expect("the entire persisted reminder must reach the model");
-            assert!(
-                suffix.is_empty()
-                    || (index == 9
-                        && matches!(suffix, [ContentBlock::Text { text, .. }] if text.starts_with("\n[harness] "))),
-                "unexpected reminder suffix on request {index}"
+            assert_eq!(
+                message.content, reminders[0].content,
+                "request {index} must carry the persisted reminder unchanged"
             );
         }
     }
