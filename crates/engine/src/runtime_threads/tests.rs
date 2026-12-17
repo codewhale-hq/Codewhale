@@ -3014,117 +3014,6 @@ fn test_manager(data_dir: PathBuf) -> Result<RuntimeThreadManager> {
     )
 }
 
-#[tokio::test]
-async fn thread_role_is_snapshotted_and_unknown_ids_refuse_creation() -> Result<()> {
-    let _env = crate::test_support::lock_test_env();
-    let dir = tempfile::tempdir()?;
-    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", dir.path());
-    let manager = test_manager(dir.path().to_path_buf())?;
-
-    let thread = manager
-        .create_thread(CreateThreadRequest {
-            role_text: Some("# Reviewer\nRead diffs only.".to_string()),
-            ..CreateThreadRequest::default()
-        })
-        .await?;
-    let role = thread.session_role.expect("role snapshot");
-    assert_eq!(role.id, "session-role");
-    assert!(role.text.contains("Read diffs only."));
-    assert_eq!(role.display_name.as_deref(), Some("Reviewer"));
-    assert_eq!(
-        role.sha256,
-        codewhale_runtime::hashing::sha256_hex(role.text.as_bytes())
-    );
-
-    let refusal = manager
-        .create_thread(CreateThreadRequest {
-            role: Some("definitely-missing".to_string()),
-            ..CreateThreadRequest::default()
-        })
-        .await
-        .expect_err("an unknown role must refuse creation");
-    assert!(refusal.to_string().contains("unknown role"), "{refusal}");
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn thread_role_change_is_refused_after_the_first_turn() -> Result<()> {
-    let _env = crate::test_support::lock_test_env();
-    let dir = tempfile::tempdir()?;
-    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", dir.path());
-    let manager = test_manager(dir.path().to_path_buf())?;
-
-    let mut thread = manager
-        .create_thread(CreateThreadRequest {
-            role_text: Some("First role".to_string()),
-            ..CreateThreadRequest::default()
-        })
-        .await?;
-    thread.latest_turn_id = Some("turn_in_progress".to_string());
-    manager.store.save_thread(&thread)?;
-
-    let refusal = manager
-        .update_thread_with_shell_policy(
-            &thread.id,
-            UpdateThreadRequest {
-                role_text: Some("Second role".to_string()),
-                ..UpdateThreadRequest::default()
-            },
-            None,
-            None,
-        )
-        .await
-        .expect_err("a started thread must refuse a role change");
-    assert!(
-        refusal.to_string().contains("session role is fixed"),
-        "{refusal}"
-    );
-
-    let stored = manager.get_thread(&thread.id).await?;
-    let retained = stored.session_role.expect("the original role is retained");
-    assert_eq!(retained.id, "session-role");
-    assert_eq!(retained.text, "First role");
-    Ok(())
-}
-
-#[tokio::test]
-async fn oversized_role_update_is_refused_and_leaves_the_role_intact() -> Result<()> {
-    let _env = crate::test_support::lock_test_env();
-    let dir = tempfile::tempdir()?;
-    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", dir.path());
-    let manager = test_manager(dir.path().to_path_buf())?;
-
-    let thread = manager
-        .create_thread(CreateThreadRequest {
-            role_text: Some("Keep me".to_string()),
-            ..CreateThreadRequest::default()
-        })
-        .await?;
-
-    let refusal = manager
-        .update_thread_with_shell_policy(
-            &thread.id,
-            UpdateThreadRequest {
-                role_text: Some("x".repeat(crate::session_roles::MAX_ROLE_BYTES + 1)),
-                ..UpdateThreadRequest::default()
-            },
-            None,
-            None,
-        )
-        .await
-        .expect_err("an oversized role must be refused");
-    assert!(refusal.to_string().contains("4096-byte limit"), "{refusal}");
-
-    let stored = manager.get_thread(&thread.id).await?;
-    assert_eq!(
-        stored.session_role.map(|role| role.text),
-        Some("Keep me".to_string()),
-        "a refused update leaves the previous role intact"
-    );
-    Ok(())
-}
-
 struct EventAppendFaultGuard {
     restore: Option<EventAppendTestFaultRestore>,
 }
@@ -21015,43 +20904,11 @@ fn opening_manager_recovers_stale_queued_and_in_progress_work() -> Result<()> {
     let created_at = started_at - chrono::Duration::seconds(1);
 
     let thread = ThreadRecord {
-        origin: None,
-        schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
-        id: "thr_restart".to_string(),
         created_at,
         updated_at: created_at,
-        model: DEFAULT_TEXT_MODEL.to_string(),
-        model_provider: None,
-        model_provider_id: None,
-        reasoning_effort: None,
-        allowed_tools: None,
-        add_dirs: Vec::new(),
-        workspace: PathBuf::from("."),
-        mode: "agent".to_string(),
-        whale_id: None,
-        child_posture: None,
         permission_posture: None,
-        allow_shell: false,
-        trust_mode: false,
-        auto_approve: false,
         latest_turn_id: Some("turn_in_progress".to_string()),
-        latest_response_bookmark: None,
-        archived: false,
-        system_prompt: None,
-        task_id: None,
-        parent_thread_id: None,
-        parent_edge_kind: None,
-        run_id: None,
-        title: None,
-        session_id: None,
-        saved_session_checkpoint: None,
-        last_read: None,
-        executor: None,
-        environment: None,
-        agent_preset: None,
-        pull_request: None,
-        session_role: None,
-        disallowed_tools: Vec::new(),
+        ..sample_thread("thr_restart")
     };
     manager.store.save_thread(&thread)?;
 
@@ -23187,6 +23044,7 @@ mod child_outcomes;
 mod conversation_modes;
 mod external_agent;
 mod literal_auto;
+mod session_role;
 mod setup_offers;
 mod task_ownership;
 mod workspace_mcp;
@@ -23464,6 +23322,7 @@ mod runtime_image_inputs {
                 workspace: stored_thread.workspace.clone(),
                 mode: AppMode::Agent,
                 agent_preset: None,
+                session_role: None,
             })
             .await?;
         let followup = reopened

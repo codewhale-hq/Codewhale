@@ -1300,20 +1300,7 @@ pub(crate) async fn switch_workspace(
 
     replace_tui_engine(app, config, engine_handle).await;
     if !app.api_messages.is_empty() {
-        let _ = engine_handle
-            .send(Op::SyncSession {
-                expected: None,
-                control: app.session_sync_control(),
-                session_id: app.current_session_id.clone(),
-                messages: app.api_messages.as_ref().clone(),
-                system_prompt: app.system_prompt.clone(),
-                system_prompt_override: false,
-                model: app.model.clone(),
-                workspace: workspace.clone(),
-                mode: app.mode,
-                agent_preset: app.agent_preset(),
-            })
-            .await;
+        let _ = engine_handle.send(app.session_sync_op()).await;
     }
 
     let switched = app
@@ -2087,6 +2074,7 @@ pub(crate) struct PendingFreshSession {
     workspace: PathBuf,
     mode: AppMode,
     agent_preset: Option<String>,
+    session_role: Option<codewhale_engine::session_roles::SessionRole>,
     queue_transition: Option<OfflineQueueTransition>,
     write_receipt: codewhale_engine::session_manager::SessionWriteReceipt,
     input: String,
@@ -2109,6 +2097,7 @@ pub(crate) fn begin_fresh_session(
     sync: codewhale_command_contract::facets::SessionSyncPayload,
     force: bool,
     draft: Option<String>,
+    session_role: Option<codewhale_engine::session_roles::SessionRole>,
 ) -> Result<(), String> {
     if app.session_transition_blocked() || app.remote_control.runtime_chat_blocks_local_dispatch() {
         return Err("Cannot start a new session while the current session is busy.".to_string());
@@ -2156,6 +2145,7 @@ pub(crate) fn begin_fresh_session(
         workspace: app.workspace.clone(),
         mode: app.mode,
         agent_preset,
+        session_role,
         queue_transition,
         write_receipt,
         input: app.input.clone(),
@@ -2227,8 +2217,7 @@ pub(crate) fn poll_fresh_session(app: &mut App, engine: &EngineHandle) -> bool {
             pending.previous_source = snapshot.source.clone();
             let first = engine.tx_op.clone().try_reserve_owned();
             let second = engine.tx_op.clone().try_reserve_owned();
-            let third = engine.tx_op.clone().try_reserve_owned();
-            let (Ok(first), Ok(second), Ok(third)) = (first, second, third) else {
+            let (Ok(first), Ok(second)) = (first, second) else {
                 surface_session_load_failure(app, "New session was not requested: the Engine mailbox is unavailable; retry when it is ready.".to_string());
                 return false;
             };
@@ -2246,33 +2235,9 @@ pub(crate) fn poll_fresh_session(app: &mut App, engine: &EngineHandle) -> bool {
                     workspace: pending.workspace.clone(),
                     mode: pending.mode,
                     agent_preset: pending.agent_preset.clone(),
+                    session_role: pending.session_role.clone(),
                 },
             );
-            // A fresh conversation installs its role here: the SyncSession
-            // above emptied the Engine's messages, so `SetSessionRole` is
-            // accepted, and this runs before the first user turn. A `/new`
-            // without `--role` clears whatever role the previous conversation
-            // held instead of silently inheriting it.
-            let fresh_role_id = app.pending_fresh_role.take();
-            let fresh_role = match fresh_role_id.as_deref() {
-                // Synchronous by design: this runs on the TUI's own loop, not on
-                // an async worker, and the read is byte-bounded.
-                Some(id) => match codewhale_engine::session_roles::resolve(id, &app.workspace) {
-                    Ok(role) => Some(role),
-                    Err(refusal) => {
-                        app.show_command_result(refusal.to_string(), StatusToastLevel::Error);
-                        None
-                    }
-                },
-                None => None,
-            };
-            engine.send_reserved_op(
-                third,
-                Op::SetSessionRole {
-                    role: fresh_role.clone(),
-                },
-            );
-            app.install_session_role(fresh_role);
             engine.send_reserved_op(
                 second,
                 Op::GetSessionSnapshot {
@@ -2442,6 +2407,7 @@ fn commit_fresh_session(app: &mut App, mut pending: PendingFreshSession) -> bool
     app.tool_evidence.clear();
     app.set_current_session_id(Some(pending.id.clone()));
     app.install_conversation_mode(pending.agent_preset.clone(), None);
+    app.install_session_role(pending.session_role.clone());
     if let Some(draft) = pending.draft.take().filter(|_| !preserve_input) {
         app.input = draft;
         app.cursor_position = app.input.chars().count();

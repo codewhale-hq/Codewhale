@@ -1338,6 +1338,7 @@ pub fn op_to_protocol(op: &Op) -> wire_op::Op {
             workspace,
             mode,
             agent_preset,
+            session_role,
             ..
         } => wire_op::Op::SyncSession {
             expected: expected.as_ref().map(to_value),
@@ -1349,6 +1350,7 @@ pub fn op_to_protocol(op: &Op) -> wire_op::Op {
             workspace: workspace.clone(),
             mode: app_mode_str(*mode).to_string(),
             agent_preset: agent_preset.clone(),
+            session_role: session_role.as_ref().map(to_value),
         },
         Op::RewindConversation {
             expected, messages, ..

@@ -700,7 +700,6 @@ fn print_mode_runtime_contract_metrics() {
             None,
             None,
             PromptSessionContext {
-                session_role: None,
                 mode,
                 ..PromptSessionContext::default()
             },
@@ -743,7 +742,6 @@ fn representative_prompt(
         Some(skills_dir),
         instructions,
         PromptSessionContext {
-            session_role: None,
             user_memory_block,
             goal_objective,
             skills_config: std::sync::Arc::new(codewhale_runtime::config::SkillsConfig {

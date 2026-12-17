@@ -327,9 +327,6 @@ pub struct EngineConfig {
     /// Session-pinned skill discovery, bundle policy and ambient index limits.
     pub skills_config: std::sync::Arc<codewhale_runtime::config::SkillsConfig>,
     pub agent_preset: Option<String>,
-    /// Conversation-scoped identity chosen when the session is created (TUI
-    /// `--role`, Runtime API `thread/create` role). Frozen for the session so
-    /// the cache-stable constitution prefix does not move mid-conversation.
     pub session_role: Option<crate::session_roles::SessionRole>,
     /// Immutable plugin authority snapshot scoped to `workspace`. Normal App
     /// hosts provide this explicitly; headless/embed callers that leave it
@@ -2778,7 +2775,6 @@ impl Engine {
                 Some(&config.skills_dir),
                 Some(&config.instructions),
                 prompts::PromptSessionContext {
-                    session_role: config.session_role.as_ref(),
                     user_memory_block: user_memory_block.as_deref(),
                     goal_objective: prompt_goal_objective.as_deref(),
                     project_context_pack_enabled: config.project_context_pack_enabled,
@@ -5111,26 +5107,7 @@ impl Engine {
                         Op::SetFleetRoster { roster } => {
                             self.config.fleet_roster = roster;
                         }
-                        Op::SetSessionRole { role } => {
-                            if !self.session.messages.is_empty() {
-                                let _ = self
-                                    .send_event(Event::error(ErrorEnvelope::transient(
-                                        "The session role is fixed once the conversation has its first turn; start a new conversation to choose a different role.".to_string(),
-                                    )))
-                                    .await;
-                                continue;
-                            }
-                            if self.session.session_role != role {
-                                self.session.session_role = role;
-                                // The role belongs to the cache-stable
-                                // constitution prefix: drop the pin so the next
-                                // turn recomposes it under a declared reason.
-                                self.session.pinned_prompt_context = None;
-                                self.session.last_system_prompt_hash = None;
-                                self.session.pending_prefix_change_reason =
-                                    Some("session-role".to_string());
-                            }
-                        }
+                        Op::SetSessionRole { role } => self.set_session_role(role).await,
                         Op::SyncSession {
                             expected,
                             control,
@@ -5142,6 +5119,7 @@ impl Engine {
                             workspace,
                             mode,
                             agent_preset,
+                            session_role,
                         } => {
                             if expected
                                 .as_deref()
@@ -5162,9 +5140,10 @@ impl Engine {
                             } else {
                                 previous_session_id.clone()
                             };
-                            let keep_conversation_mode = next_session_id == previous_session_id
-                                && !self.session.messages.is_empty()
-                                && self.session.agent_preset != agent_preset;
+                            let keep_identity = next_session_id == previous_session_id
+                                && !self.session.messages.is_empty();
+                            let keep_conversation_mode =
+                                keep_identity && self.session.agent_preset != agent_preset;
                             let closed_session_id = (next_session_id != previous_session_id)
                                 .then_some(previous_session_id);
                             // SyncSession installs a conversation's identity; an id
@@ -5238,6 +5217,9 @@ impl Engine {
                                 );
                             } else {
                                 self.session.agent_preset = agent_preset;
+                            }
+                            if !keep_identity {
+                                self.session.session_role = session_role;
                             }
                             self.config.model.clone_from(&self.session.model);
                             self.config.workspace = workspace.clone();
@@ -11307,42 +11289,6 @@ impl Engine {
             .await;
     }
 
-    fn planned_project_instructions_message(
-        assembly: Option<&crate::project_context::InstructionAssembly>,
-        messages: &[Message],
-    ) -> Option<Message> {
-        let previous = messages.iter().rev().find(|message| {
-            crate::runtime_handoff::project_instructions_display(message).is_some()
-        });
-        let block = assembly
-            .and_then(|assembly| assembly.block.as_deref())
-            .filter(|block| !block.trim().is_empty());
-        if block.is_none() && previous.is_none() {
-            return None;
-        }
-        let label = assembly
-            .and_then(|assembly| {
-                assembly
-                    .source_path
-                    .as_deref()
-                    .or(assembly.constitution_source_path.as_deref())
-            })
-            .and_then(|path| path.file_name())
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "AGENTS.md".to_string());
-        let message = crate::runtime_handoff::project_instructions_runtime_message(block, &label);
-        (previous != Some(&message)).then_some(message)
-    }
-
-    async fn record_current_project_instructions(&mut self) {
-        let assembly = self.session.instruction_assembly.clone();
-        if let Some(message) =
-            Self::planned_project_instructions_message(assembly.as_deref(), &self.session.messages)
-        {
-            self.add_session_message(message).await;
-        }
-    }
-
     async fn discover_skills_context(
         &mut self,
         context_window_tokens: Option<u32>,
@@ -11761,7 +11707,6 @@ impl Engine {
             Some(&self.config.skills_dir),
             Some(&self.config.instructions),
             prompts::PromptSessionContext {
-                session_role: self.session.session_role.as_ref(),
                 user_memory_block,
                 goal_objective: context.goal_objective.as_deref(),
                 project_context_pack_enabled: self.config.project_context_pack_enabled,
@@ -13407,6 +13352,7 @@ mod approval;
 mod approval_publication;
 mod compaction;
 mod context;
+mod recorded_guidance;
 mod search_consent;
 pub(crate) use context::offers_retrieval;
 pub mod handle;

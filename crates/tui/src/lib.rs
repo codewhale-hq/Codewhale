@@ -40,6 +40,8 @@ mod doctor_fix;
 mod fleet_results;
 use codewhale_engine::fleet::executor::exec_stream_final_answer_excerpt;
 mod integrations;
+mod launch_resume;
+use launch_resume::{refuse_resume_mode_mismatch, resolve_auto_resume};
 mod mcp_cli;
 #[cfg(test)]
 mod plugins_dsh_tests;
@@ -3582,7 +3584,10 @@ async fn run_async_main_dispatch(
         // user asked for something else. The decision never resumes an
         // archived, unreadable, or foreign-workspace session; every fallback
         // carries a receipt rather than silently starting blank.
-        let (session_id, notice) = resolve_auto_resume(&workspace, settings.session_auto_resume);
+        let (session_id, notice) = resolve_auto_resume(
+            &workspace,
+            settings.session_auto_resume && cli.role.is_none(),
+        );
         startup_notice = notice.or(checkpoint_notice);
         session_id
     } else {
@@ -3608,28 +3613,6 @@ async fn run_async_main_dispatch(
         plugin_registry,
     ))
     .await
-}
-
-/// Resolve the opt-in auto-resume setting into a session id plus a receipt.
-///
-/// Deliberately scoped to the plain interactive launch. `codewhale "do X"`
-/// (top-level prompt) and `codewhale exec` are not covered: silently prefixing
-/// a one-shot task with a prior conversation would change what is sent to the
-/// model, which is not a layout preference the user opted into.
-fn resolve_auto_resume(workspace: &Path, enabled: bool) -> (Option<String>, Option<String>) {
-    use codewhale_engine::session_resume::{ResumeRequest, decide_auto_resume};
-
-    if !enabled {
-        return (None, None);
-    }
-    let Ok(manager) = SessionManager::default_location() else {
-        return (None, None);
-    };
-    let decision = decide_auto_resume(true, &ResumeRequest::default(), workspace, &manager);
-    (
-        decision.session_id().map(str::to_string),
-        decision.status_message(),
-    )
 }
 
 fn prepare_cli_startup(
@@ -16175,28 +16158,6 @@ fn exit_refused(program: &str, message: &str) -> ! {
     std::process::exit(2)
 }
 
-async fn refuse_resume_mode_mismatch(cli: &Cli, config: &Config, selector: &str, workspace: &Path) {
-    if cli.conversation_mode.is_none() {
-        return;
-    }
-    let locale = codewhale_localization::resolve_locale("auto");
-    let outcome = match tui::conversation_mode::load_saved_for_resume(locale, selector, workspace) {
-        Ok(saved) => {
-            tui::conversation_mode::launch_conversation_mode(
-                config,
-                locale,
-                cli.conversation_mode.as_deref(),
-                Some(&saved),
-            )
-            .await
-        }
-        Err(message) => Err(message),
-    };
-    if let Err(message) = outcome {
-        exit_refused("codewhale", &message);
-    }
-}
-
 struct PreparedInteractiveConfig {
     config: Config,
     workspace: PathBuf,
@@ -16281,26 +16242,15 @@ async fn run_interactive_prepared(
             Err(message) => exit_refused("codewhale", &message),
         }
     };
-    let launch_session_role = match cli
-        .role
-        .as_deref()
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-    {
-        None => None,
-        Some(id) => {
-            if resume_session_id.is_some() || cli.continue_session {
-                exit_refused(
-                    "codewhale",
-                    "--role chooses the identity of a new session; it cannot be combined with --resume or --continue.",
-                );
-            }
-            match codewhale_engine::session_roles::resolve_async(id, &workspace).await {
-                Ok(role) => Some(role),
-                Err(refusal) => exit_refused("codewhale", &refusal.to_string()),
-            }
-        }
-    };
+    let launch_session_role = tui::session_role::launch_session_role(
+        "codewhale",
+        cli.role.as_deref(),
+        resume_session_id.is_some() || cli.continue_session,
+        cli.agent.is_some(),
+        &workspace,
+    )
+    .await
+    .unwrap_or_else(|message| exit_refused("codewhale", &message));
     let initial_input = if cli.remote_control {
         Some(tui::InitialInput::RemoteControl)
     } else {
@@ -16656,6 +16606,12 @@ async fn run_exec_command(
         if args.resume.is_some() || args.session_id.is_some() || args.continue_session {
             bail!("--agent cannot be combined with --resume, --session-id, or --continue.");
         }
+        if args.role.is_some() {
+            bail!(
+                "{}",
+                codewhale_engine::session_roles::RoleRefusal::WithExecutor
+            );
+        }
         if args.parent_death_watch {
             spawn_parent_death_watch();
         }
@@ -16863,26 +16819,15 @@ async fn run_exec_command(
                 logging::warn(format!("System skills install task failed: {error}"));
             }
         }
-        let exec_session_role = match args
-            .role
-            .as_deref()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-        {
-            None => None,
-            Some(id) => {
-                if resume_session.is_some() {
-                    exit_refused(
-                        "codewhale exec",
-                        "--role chooses the identity of a new session; it cannot be combined with --resume.",
-                    );
-                }
-                match codewhale_engine::session_roles::resolve_async(id, &workspace).await {
-                    Ok(role) => Some(role),
-                    Err(refusal) => exit_refused("codewhale exec", &refusal.to_string()),
-                }
-            }
-        };
+        let exec_session_role = tui::session_role::launch_session_role(
+            "codewhale exec",
+            args.role.as_deref(),
+            resume_session.is_some(),
+            false,
+            &workspace,
+        )
+        .await
+        .unwrap_or_else(|message| exit_refused("codewhale exec", &message));
         run_exec_agent(
             &config,
             &model,

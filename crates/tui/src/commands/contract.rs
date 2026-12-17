@@ -771,19 +771,10 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
         let parent_label =
             codewhale_engine::session_manager::truncate_id(&parent.metadata.id).to_string();
         let fork_label = codewhale_engine::session_manager::truncate_id(&fork_id).to_string();
-        let mode = to_command_mode(app.mode);
         Ok(SessionForkReceipt {
             parent_label,
             fork_label,
-            sync: SessionSyncPayload {
-                session_id: Some(fork_id),
-                messages: app.api_messages.as_ref().clone(),
-                system_prompt: app.system_prompt.clone(),
-                model: app.model.clone(),
-                workspace: app.workspace.clone(),
-                mode,
-                agent_preset: app.agent_preset(),
-            },
+            sync: app.session_sync_payload(),
         })
     }
 
@@ -846,6 +837,7 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
         forked.leaf_id = forked.journal.as_ref().and_then(|j| j.leaf_id.clone());
         forked.messages = messages;
         forked.agent_preset = source_session.agent_preset.clone();
+        forked.session_role = source_session.session_role.clone();
         forked.metadata.spawn_depth = forked.journal.as_ref().map(|j| j.spawn_depth).unwrap_or(0);
         forked.metadata.parent_session_id = Some(source_session.metadata.id.clone());
         forked.metadata.forked_from_message_count = Some(source_session.metadata.message_count);
@@ -873,20 +865,11 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
             codewhale_engine::session_manager::truncate_id(&forked.metadata.id).to_string();
         let spawn_depth = forked.metadata.spawn_depth;
         crate::tui::ui::apply_loaded_session_with_goal(&mut app, &mut config, forked, None)?;
-        let mode = to_command_mode(app.mode);
         Ok(SessionForkFromReceipt {
             parent_label,
             fork_label,
             spawn_depth: spawn_depth.into(),
-            sync: SessionSyncPayload {
-                session_id: app.current_session_id.clone(),
-                messages: app.api_messages.as_ref().clone(),
-                system_prompt: app.system_prompt.clone(),
-                model: app.model.clone(),
-                workspace: app.workspace.clone(),
-                mode,
-                agent_preset: app.agent_preset(),
-            },
+            sync: app.session_sync_payload(),
         })
     }
 
@@ -894,16 +877,8 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
         &mut self,
         force: bool,
         conversation_mode: Option<&str>,
-        role: Option<&str>,
     ) -> Result<SessionNewReceipt, String> {
         let app = self.host.app.borrow();
-        // Synchronous by design: the command layer runs on the TUI's own loop,
-        // not on an async worker, and the read is byte-bounded.
-        if let Some(role_id) = role.map(str::trim).filter(|id| !id.is_empty())
-            && let Err(refusal) = codewhale_engine::session_roles::resolve(role_id, &app.workspace)
-        {
-            return Err(refusal.to_string());
-        }
         let agent_preset = match conversation_mode {
             None => None,
             Some(id) => {
@@ -1829,15 +1804,7 @@ fn import_session_container(
             .map(|journal| journal.entries.len())
             .unwrap_or(0),
         leaf_display: imported.leaf_id.as_deref().unwrap_or("(none)").to_string(),
-        sync: SessionSyncPayload {
-            session_id: Some(new_id.clone()),
-            messages: app.api_messages.as_ref().clone(),
-            system_prompt: app.system_prompt.clone(),
-            model: app.model.clone(),
-            workspace: app.workspace.clone(),
-            mode: to_command_mode(app.mode),
-            agent_preset: app.agent_preset(),
-        },
+        sync: app.session_sync_payload(),
     })
 }
 
@@ -8107,7 +8074,7 @@ mod tests {
             let mut parts = bundle.parts();
             let facet = parts.lifecycle.as_deref_mut().expect("lifecycle slot");
             let err = facet
-                .fresh_session(true, None, None)
+                .fresh_session(true, None)
                 .expect_err("busy work state");
             assert!(err.contains("Work state is busy"), "{err}");
         }
@@ -8127,7 +8094,7 @@ mod tests {
             let mut bundle = app.command_contexts();
             let mut parts = bundle.parts();
             let facet = parts.lifecycle.as_deref_mut().expect("lifecycle slot");
-            let err = facet.fresh_session(false, None, None).expect_err("blocker text");
+            let err = facet.fresh_session(false, None).expect_err("blocker text");
             assert!(err.contains("/new --force"), "{err}");
         }
         assert_eq!(app.input, "draft text");
@@ -8138,7 +8105,7 @@ mod tests {
             let mut parts = bundle.parts();
             let facet = parts.lifecycle.as_deref_mut().expect("lifecycle slot");
             let ok = facet
-                .fresh_session(true, None, None)
+                .fresh_session(true, None)
                 .expect("force prepares a new session");
             assert_eq!(app.current_session_id.as_deref(), Some("old-session"));
             assert_eq!(app.input, "draft text");

@@ -6,6 +6,7 @@ pub(super) mod external_agent;
 pub mod history;
 mod native_fleet;
 mod permission_rules;
+mod thread_create;
 mod tool_receipts;
 mod workspace_mcp;
 pub use permission_rules::{
@@ -1682,11 +1683,8 @@ pub struct CreateThreadRequest {
     pub environment: Option<ThreadEnvironment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_preset: Option<String>,
-    /// Workspace or personal role id resolved at creation
-    /// (`.codewhale/roles/<id>.md` or `$CODEWHALE_HOME/roles/<id>.md`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
-    /// Inline role text. When present it wins over `role` and needs no file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role_text: Option<String>,
 }
@@ -1754,11 +1752,8 @@ pub struct UpdateThreadRequest {
     pub agent_preset: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub whale_id: Option<String>,
-    /// Change the conversation-scoped role. Refused once the thread has a
-    /// turn: the role belongs to the cache-stable constitution prefix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
-    /// Inline role text; wins over `role` and needs no file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role_text: Option<String>,
 }
@@ -9235,6 +9230,9 @@ impl RuntimeThreadManager {
         if req.executor.is_some() && req.agent_preset.is_some() {
             return Err(crate::conversation_modes::ModeRefusal::with_executor().into());
         }
+        if req.executor.is_some() && (req.role.is_some() || req.role_text.is_some()) {
+            return Err(crate::session_roles::RoleRefusal::WithExecutor.into());
+        }
         let agent_preset = match req.agent_preset.as_deref() {
             Some(id) => {
                 let plugin_creator_enabled = self
@@ -9399,27 +9397,12 @@ impl RuntimeThreadManager {
             None => None,
         };
         let disallowed_tools = crate::task_manager::normalize_deny_rules(req.disallowed_tools);
-        let session_role = match (
-            req.role_text
-                .as_deref()
-                .map(str::trim)
-                .filter(|text| !text.is_empty()),
-            req.role
-                .as_deref()
-                .map(str::trim)
-                .filter(|id| !id.is_empty()),
-        ) {
-            (Some(text), id) => Some(
-                crate::session_roles::from_inline(id.unwrap_or("session-role"), text)
-                    .map_err(|refusal| anyhow::anyhow!("{refusal}"))?,
-            ),
-            (None, Some(id)) => Some(
-                crate::session_roles::resolve_async(id, &workspace)
-                    .await
-                    .map_err(|refusal| anyhow::anyhow!("{refusal}"))?,
-            ),
-            (None, None) => None,
-        };
+        let session_role = crate::session_roles::resolve_request(
+            req.role.as_deref(),
+            req.role_text.as_deref(),
+            &workspace,
+        )
+        .await?;
         let mut thread = ThreadRecord {
             origin: origin.or(req.origin),
             schema_version: super::required_thread_schema_version(
@@ -9472,47 +9455,12 @@ impl RuntimeThreadManager {
                 ":thread-create:",
                 &operation_key,
             )?;
-            let mut fingerprint_body = json!({
-                "version": 1,
-                "model": thread.model,
-                "model_provider": thread.model_provider,
-                "model_provider_id": thread.model_provider_id,
-                "reasoning_effort": thread.reasoning_effort,
-                "allowed_tools": thread.allowed_tools,
-                "add_dirs": thread.add_dirs,
-                "workspace": thread.workspace,
-                "mode": thread.mode,
-                "permission_posture": thread.permission_posture,
-                "allow_shell": thread.allow_shell,
-                "trust_mode": thread.trust_mode,
-                "auto_approve": thread.auto_approve,
-                "archived": thread.archived,
-                "system_prompt": thread.system_prompt,
-                "task_id": thread.task_id,
-                "dynamic_tools": req.dynamic_tools,
-                "environments": req.environments,
-                "executor": thread.executor,
-            });
-            if let Some(preset) = thread.agent_preset.as_ref() {
-                fingerprint_body["agent_preset"] = json!(preset);
-            }
-            if let Some(id) = &thread.whale_id {
-                fingerprint_body["whale_id"] = json!(id);
-            }
-            if let Some(posture) = &thread.child_posture {
-                fingerprint_body["child_posture"] = json!(posture);
-            }
-            if let Some(origin) = thread.origin {
-                fingerprint_body["origin"] = json!(origin);
-            }
-            if !thread.disallowed_tools.is_empty() {
-                fingerprint_body["disallowed_tools"] = json!(thread.disallowed_tools);
-            }
-            if let Some(selection) = route_selection.as_ref() {
-                fingerprint_body["route_selection"] = json!(selection);
-            }
-            let request_fingerprint =
-                codewhale_runtime::hashing::sha256_hex(serde_json::to_vec(&fingerprint_body)?);
+            let request_fingerprint = thread_create::request_fingerprint(
+                &thread,
+                json!(req.dynamic_tools),
+                json!(req.environments),
+                route_selection.as_ref().map(|selection| json!(selection)),
+            )?;
             let _emit_order = self.event_emit.lock().await;
             let store = self.store.clone();
             let route_config = Arc::clone(&self.config);
@@ -11014,6 +10962,15 @@ impl RuntimeThreadManager {
                 "A session with another agent keeps its agent, provider and folder for its whole life; start a new session instead.",
             ));
         }
+        let requested_role = if req.role.is_some() || req.role_text.is_some() {
+            let saved = initial_thread.as_ref().map(|thread| &thread.workspace);
+            let workspace = req.workspace.as_ref().or(saved);
+            let workspace = workspace.with_context(|| format!("Thread not found: {id}"))?;
+            let (role, text) = (req.role.as_deref(), req.role_text.as_deref());
+            Some(crate::session_roles::resolve_request(role, text, workspace).await?)
+        } else {
+            None
+        };
         if req.thought_level.is_some()
             && let Some(ref thread) = initial_thread
             && thread.executor.is_none()
@@ -11247,6 +11204,7 @@ impl RuntimeThreadManager {
                         bare_model_validated,
                         shell_policy_workspace,
                         whale_child_posture,
+                        requested_role,
                     )
                     .await
             })
@@ -11263,6 +11221,7 @@ impl RuntimeThreadManager {
             bare_model_validated,
             shell_policy_workspace,
             whale_child_posture,
+            requested_role,
         )
         .await
     }
@@ -11279,6 +11238,7 @@ impl RuntimeThreadManager {
         bare_model_validated: Option<String>,
         shell_policy_workspace: Option<PathBuf>,
         whale_child_posture: Option<String>,
+        requested_role: Option<Option<crate::session_roles::SessionRole>>,
     ) -> Result<ThreadRecord> {
         let configured_sandbox_mode = self.read_config().sandbox_mode.clone();
         let mut executor_choices = Vec::new();
@@ -11361,41 +11321,6 @@ impl RuntimeThreadManager {
                 }
                 guard.disarm();
                 Some(Arc::clone(&guard.session))
-            } else {
-                None
-            };
-            // A requested role is resolved before the mutation lock: the read is
-            // blocking work and this guard is not `Send`, so it must not be held
-            // across an await.
-            let requested_role = if req.role.is_some() || req.role_text.is_some() {
-                let role_workspace = self
-                    .store
-                    .load_thread(id)
-                    .with_context(|| format!("Thread not found: {id}"))?
-                    .workspace;
-                let resolved: Result<
-                    Option<crate::session_roles::SessionRole>,
-                    crate::session_roles::RoleRefusal,
-                > = match (
-                    req.role_text
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|text| !text.is_empty()),
-                    req.role
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|id| !id.is_empty()),
-                ) {
-                    (Some(text), id) => {
-                        crate::session_roles::from_inline(id.unwrap_or("session-role"), text)
-                            .map(Some)
-                    }
-                    (None, Some(id)) => crate::session_roles::resolve_async(id, &role_workspace)
-                        .await
-                        .map(Some),
-                    (None, None) => Ok(None),
-                };
-                Some(resolved.map_err(|refusal| anyhow::anyhow!("{refusal}"))?)
             } else {
                 None
             };
@@ -12269,6 +12194,7 @@ impl RuntimeThreadManager {
                 )
                 .mode,
                 agent_preset: thread.agent_preset.clone(),
+                session_role: thread.session_role.clone(),
             })
             .await?;
         let observed = engine.get_session_snapshot().await?;
@@ -18505,7 +18431,6 @@ source_usage_records: Default::default(),
             let assignment = self.native_assignment(&thread).await?;
             let engine_cfg = EngineConfig {
                 user_input_responder: true,
-                session_role: thread.session_role.clone(),
                 session_checkpoint_backend: Some(
                     crate::core::events::SessionCheckpointProjection::RuntimeReceiptRedacted,
                 ),
@@ -18544,6 +18469,7 @@ source_usage_records: Default::default(),
                 skills_dir: cfg.skills_dir(),
                 skills_config: std::sync::Arc::new(cfg.skills_config()),
                 agent_preset: thread.agent_preset.clone(),
+                session_role: thread.session_role.clone(),
                 instructions: if isolated_chat {
                     Vec::new()
                 } else {
@@ -18814,6 +18740,7 @@ source_usage_records: Default::default(),
                         )
                         .mode,
                         agent_preset: thread.agent_preset.clone(),
+                        session_role: thread.session_role.clone(),
                     })
                     .await
                     .map_err(|e| anyhow!("Failed to sync thread session: {e}"))?;

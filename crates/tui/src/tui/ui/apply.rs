@@ -1832,14 +1832,6 @@ async fn apply_command_result_inner(
                 sync_runtime_workspace_state(app, app.workspace.clone()).await;
                 if respawn {
                     replace_tui_engine(app, config, engine_handle).await;
-                    // A respawned engine starts with no messages, so the
-                    // conversation's saved role can be installed before its
-                    // history is restored below.
-                    let _ = engine_handle
-                        .send(Op::SetSessionRole {
-                            role: app.session_role.clone(),
-                        })
-                        .await;
                 } else {
                     let _ = engine_handle
                         .send(Op::SetModel {
@@ -1849,20 +1841,7 @@ async fn apply_command_result_inner(
                         })
                         .await;
                 }
-                let _ = engine_handle
-                    .send(Op::SyncSession {
-                        expected: None,
-                        control: app.session_sync_control(),
-                        session_id: app.current_session_id.clone(),
-                        messages: app.api_messages.as_ref().clone(),
-                        system_prompt: app.system_prompt.clone(),
-                        system_prompt_override: false,
-                        model: app.model.clone(),
-                        workspace: app.workspace.clone(),
-                        mode: app.mode,
-                        agent_preset: app.agent_preset(),
-                    })
-                    .await;
+                let _ = engine_handle.send(app.session_sync_op()).await;
                 let _ = engine_handle
                     .send(Op::SetCompaction {
                         config: app.compaction_config(),
@@ -1891,8 +1870,16 @@ async fn apply_command_result_inner(
                 draft,
                 role_id,
             } => {
-                app.pending_fresh_role = role_id;
-                if let Err(error) = begin_fresh_session(app, engine_handle, sync, force, draft) {
+                let role = crate::tui::session_role::requested(
+                    role_id.as_deref(),
+                    app.external_agent.is_some(),
+                    &app.workspace,
+                )
+                .await;
+                let started = role.and_then(|role| {
+                    begin_fresh_session(app, engine_handle, sync, force, draft, role)
+                });
+                if let Err(error) = started {
                     surface_session_load_failure(app, error);
                 }
             }
@@ -1989,6 +1976,7 @@ async fn apply_command_result_inner(
                         workspace,
                         mode,
                         agent_preset,
+                        session_role: app.session_role.clone(),
                     })
                     .await;
                 let _ = engine_handle
@@ -2001,54 +1989,9 @@ async fn apply_command_result_inner(
                     persist_full_reset_snapshot(app);
                 }
             }
-            AppAction::SetSessionRole { role_id } => match role_id {
-                None => {
-                    let text = format!("Session role: {}", app.session_role_summary());
-                    app.add_message(HistoryCell::System {
-                        content: text.clone(),
-                    });
-                    app.show_command_result(text, StatusToastLevel::Info);
-                }
-                Some(role_id) => {
-                    if app.session_role_locked() {
-                        app.show_command_result(
-                                "The session role is fixed once the conversation has its first turn; use /new --role <id> to start a new conversation.".to_string(),
-                                StatusToastLevel::Error,
-                            );
-                    } else {
-                        match codewhale_engine::session_roles::resolve_async(
-                            &role_id,
-                            &app.workspace,
-                        )
-                        .await
-                        {
-                            Ok(role) => {
-                                let _ = engine_handle
-                                    .send(Op::SetSessionRole {
-                                        role: Some(role.clone()),
-                                    })
-                                    .await;
-                                let text = format!(
-                                    "Session role: {} ({})",
-                                    role.display_name.as_deref().unwrap_or(role.id.as_str()),
-                                    role.id
-                                );
-                                app.install_session_role(Some(role));
-                                app.add_message(HistoryCell::System {
-                                    content: text.clone(),
-                                });
-                                app.show_command_result(text, StatusToastLevel::Success);
-                            }
-                            Err(refusal) => {
-                                app.show_command_result(
-                                    refusal.to_string(),
-                                    StatusToastLevel::Error,
-                                );
-                            }
-                        }
-                    }
-                }
-            },
+            AppAction::SetSessionRole { role_id } => {
+                crate::tui::session_role::show_or_set(app, engine_handle, role_id).await;
+            }
             AppAction::SetWorkspaceTrust { trusted, save } => {
                 let result = crate::commands::set_workspace_trust(app, trusted, save).await;
                 sync_mode_update(app, engine_handle).await;
@@ -2150,20 +2093,7 @@ async fn apply_command_result_inner(
                 }
                 replace_tui_engine(app, config, engine_handle).await;
                 if !app.api_messages.is_empty() {
-                    let _ = engine_handle
-                        .send(Op::SyncSession {
-                            expected: None,
-                            control: app.session_sync_control(),
-                            session_id: app.current_session_id.clone(),
-                            messages: app.api_messages.as_ref().clone(),
-                            system_prompt: app.system_prompt.clone(),
-                            system_prompt_override: false,
-                            model: app.model.clone(),
-                            workspace: app.workspace.clone(),
-                            mode: app.mode,
-                            agent_preset: app.agent_preset(),
-                        })
-                        .await;
+                    let _ = engine_handle.send(app.session_sync_op()).await;
                 }
             }
             AppAction::ConversationUndo {
@@ -3581,20 +3511,7 @@ async fn apply_command_result_inner(
                         // Rebuild the engine with the new config so API key/model/base URL take effect.
                         replace_tui_engine(app, config, engine_handle).await;
                         if !app.api_messages.is_empty() {
-                            let _ = engine_handle
-                                .send(Op::SyncSession {
-                                    expected: None,
-                                    control: app.session_sync_control(),
-                                    session_id: app.current_session_id.clone(),
-                                    messages: app.api_messages.as_ref().clone(),
-                                    system_prompt: app.system_prompt.clone(),
-                                    system_prompt_override: false,
-                                    model: app.model.clone(),
-                                    workspace: app.workspace.clone(),
-                                    mode: app.mode,
-                                    agent_preset: app.agent_preset(),
-                                })
-                                .await;
+                            let _ = engine_handle.send(app.session_sync_op()).await;
                         }
                         let provider = app.provider_identity_for_persistence();
                         let content = app
@@ -5666,8 +5583,6 @@ pub(crate) fn apply_loaded_session_with_goal(
             None
         }
     };
-    // Restore the conversation's identity alongside its mode; the engine
-    // re-installs it below when the load respawns the engine.
     app.install_session_role(session.session_role.clone());
     app.session.total_tokens = u32::try_from(session.metadata.total_tokens).unwrap_or(u32::MAX);
     app.session.total_conversation_tokens = app.session.total_tokens;

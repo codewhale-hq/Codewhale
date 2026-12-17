@@ -1570,7 +1570,6 @@ fn mode_invariant_matrix_covers_context_catalog_subagents_and_prompt_metadata() 
                 None,
                 None,
                 crate::prompts::PromptSessionContext {
-                    session_role: None,
                     mode: case.mode,
                     ..Default::default()
                 },

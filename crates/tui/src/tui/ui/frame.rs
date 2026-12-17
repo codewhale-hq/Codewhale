@@ -3,6 +3,7 @@
 //!
 //! Moved verbatim out of `ui.rs`.
 
+use super::window_reroot::{consume_window_reroot_event, record_window_reroot};
 use super::*;
 use crate::tui::infoline::{InfoLine, InfoSegment, InfoSegmentId, infoline_hitboxes};
 use codewhale_tui_kit::osc8;
@@ -1167,9 +1168,7 @@ pub(crate) fn build_engine_config(app: &App, config: &Config) -> EngineConfig {
         skills_dir: app.skills_dir.clone(),
         skills_config: app.skills_config.clone(),
         agent_preset: app.agent_preset(),
-        // The TUI installs a role with `Op::SetSessionRole` before the first
-        // turn; it is not part of engine construction.
-        session_role: None,
+        session_role: app.session_role.clone(),
         plugin_registry: Some(std::sync::Arc::clone(&app.plugin_registry)),
         instructions: configured_instruction_sources(config),
         project_context_pack_enabled: config.project_context_pack_enabled(),
@@ -1365,7 +1364,6 @@ pub(crate) fn build_app_system_prompt_with_goal(
         Some(&app.skills_dir),
         Some(&instructions),
         prompts::PromptSessionContext {
-            session_role: None,
             user_memory_block: user_memory_block.as_deref(),
             goal_objective,
             project_context_pack_enabled: config.project_context_pack_enabled(),
@@ -1383,48 +1381,6 @@ pub(crate) fn build_app_system_prompt_with_goal(
         Some((&raw, &settings, budgets)),
     )
     .0
-}
-
-fn consume_window_reroot_event(
-    app: &mut App,
-    journal_entries_before: usize,
-    rebranch: codewhale_runtime::session_tree::Rebranch,
-) -> Option<(&'static str, &'static str)> {
-    if app.api_messages.is_empty() {
-        return None;
-    }
-    let cause = app.window_reroot_cause.take();
-    let reason = if rebranch.replaced_from_root() {
-        Some("first_message_changed")
-    } else if rebranch.previous_active == 0 && journal_entries_before > 0 {
-        Some("active_path_empty")
-    } else {
-        None
-    };
-    reason.map(|reason| (reason, cause.unwrap_or("unattributed")))
-}
-
-fn record_window_reroot(
-    session_id: Option<&str>,
-    reason: &str,
-    cause: &str,
-    previous_window: usize,
-    window: usize,
-    journal_entries: usize,
-) {
-    let details = serde_json::json!({
-        "session_id": session_id,
-        "reason": reason,
-        "cause": cause,
-        "previous_window": previous_window,
-        "window": window,
-        "journal_entries": journal_entries,
-    });
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        handle.spawn_blocking(move || {
-            codewhale_runtime::audit::log_sensitive_event("session.window.rerooted", details);
-        });
-    }
 }
 
 /// Build the session snapshot every product caller queues into the

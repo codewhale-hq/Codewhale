@@ -1275,6 +1275,7 @@ pub async fn run_tui(
     let config = &mut config;
     let mut app = App::new_with_plugin_registry(options.clone(), config, plugin_registry);
     app.install_conversation_mode(launch_conversation_mode, None);
+    app.install_session_role(launch_session_role);
     if let Some(session) = launch_external_agent {
         let notice = app
             .tr(MessageId::ExternalAgentSessionStarted)
@@ -1519,12 +1520,6 @@ pub async fn run_tui(
 
     // Restore before admitting initial input, including resumed conversations.
     let engine_handle = spawn_tui_engine_with_session(&mut app, config, None).await?;
-    if let Some(role) = launch_session_role {
-        // The role belongs to the cache-stable constitution prefix. It is
-        // installed after the startup SyncSession and before the first user
-        // turn, so the conversation's first request already carries it.
-        let _ = engine_handle.try_send(Op::SetSessionRole { role: Some(role) });
-    }
     let _ = engine_handle.try_send(Op::ListSubAgents);
     codewhale_runtime::startup_trace::mark("engine_spawned");
     // The translation client is optional: it never crashes the TUI on
@@ -5575,20 +5570,7 @@ pub(crate) async fn run_event_loop(
         if let Some(rollback_warning) = respawn_after_provider_rollback {
             replace_tui_engine(app, config, &mut engine_handle).await;
             if !app.api_messages.is_empty() {
-                let _ = engine_handle
-                    .send(Op::SyncSession {
-                        expected: None,
-                        control: app.session_sync_control(),
-                        session_id: app.current_session_id.clone(),
-                        messages: app.api_messages.as_ref().clone(),
-                        system_prompt: app.system_prompt.clone(),
-                        system_prompt_override: false,
-                        model: app.model.clone(),
-                        workspace: app.workspace.clone(),
-                        mode: app.mode,
-                        agent_preset: app.agent_preset(),
-                    })
-                    .await;
+                let _ = engine_handle.send(app.session_sync_op()).await;
             }
             let _ = engine_handle
                 .send(Op::SetCompaction {
@@ -9357,6 +9339,7 @@ mod launch_session_sync_tests {
                 workspace: workspace.path().to_path_buf(),
                 mode: AppMode::Agent,
                 agent_preset: None,
+                session_role: None,
             })
             .await
             .expect("sync session");

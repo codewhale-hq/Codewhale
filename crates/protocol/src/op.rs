@@ -461,6 +461,8 @@ pub enum Op {
         mode: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent_preset: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_role: Option<Value>,
     },
 
     /// Rewind an unchanged conversation. `expected` is the complete observed
@@ -811,6 +813,7 @@ mod tests {
                 workspace: PathBuf::from("/ws"),
                 mode: "agent".into(),
                 agent_preset: Some("creator".into()),
+                session_role: None,
             },
             Op::RewindConversation {
                 expected: json!({"session_id": "s", "messages": []}),

@@ -545,9 +545,8 @@ pub enum AppAction {
     SetConversationMode {
         id: String,
     },
-    /// Install or report the conversation-scoped role. `None` asks the host to
-    /// report the current role; `Some(id)` installs a role resolved from this
-    /// workspace (refused once the conversation has its first turn).
+    /// `None` reports the current role; `Some(id)` installs one, and is refused
+    /// once the conversation has its first turn.
     SetSessionRole {
         role_id: Option<String>,
     },

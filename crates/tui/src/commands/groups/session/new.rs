@@ -86,7 +86,7 @@ pub(in crate::commands) fn new_portable(
         message.push_str("\n\n`/new --force` only discards draft or queued input.");
         return CommandResult::error(message);
     }
-    match lifecycle.fresh_session(force, conversation_mode, role) {
+    match lifecycle.fresh_session(force, conversation_mode) {
         Ok(receipt) => CommandResult::action(
             codewhale_command_contract::outcome::SessionAction::NewSession {
                 sync: receipt.sync,

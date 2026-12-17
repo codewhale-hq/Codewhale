@@ -1158,6 +1158,7 @@ async fn session_restore_clears_stale_last_request_tools_and_manual_compact_reco
             workspace: workspace.path().to_path_buf(),
             mode: AppMode::Plan,
             agent_preset: None,
+            session_role: None,
         })
         .await
         .expect("sync resumed plan session");

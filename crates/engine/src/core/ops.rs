@@ -499,12 +499,11 @@ pub enum Op {
         workspace: PathBuf,
         mode: AppMode,
         agent_preset: Option<String>,
+        session_role: Option<crate::session_roles::SessionRole>,
     },
 
-    /// Install or replace the conversation-scoped role. Accepted only before
-    /// the conversation's first message: the role block lives in the
-    /// cache-stable constitution prefix, so a later change is refused rather
-    /// than silently migrating the prefix mid-session.
+    /// Install, replace or clear the conversation's role. Refused once the
+    /// conversation has messages.
     SetSessionRole {
         role: Option<crate::session_roles::SessionRole>,
     },

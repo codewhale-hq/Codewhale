@@ -2382,11 +2382,7 @@ pub struct App {
     pub current_session_id: Option<String>,
     pub(crate) conversation_mode: Option<String>,
     pub(crate) conversation_mode_unavailable: Option<String>,
-    /// Conversation-scoped identity installed through `Op::SetSessionRole`.
     pub(crate) session_role: Option<codewhale_engine::session_roles::SessionRole>,
-    /// Role id requested by `/new --role`, installed once the fresh session has
-    /// synced and before the first user turn.
-    pub(crate) pending_fresh_role: Option<String>,
     pub(crate) session_write_receipt:
         Option<codewhale_engine::session_manager::SessionWriteReceipt>,
     pub(crate) session_write_owner: Option<codewhale_engine::session_manager::SessionWriteOwner>,
@@ -5964,55 +5960,6 @@ impl App {
             || !self.queued_messages.is_empty()
             || self.queued_draft.is_some()
             || self.pending_fresh_session.is_some()
-    }
-
-    pub(crate) fn install_conversation_mode(
-        &mut self,
-        stored: Option<String>,
-        unavailable: Option<String>,
-    ) {
-        self.conversation_mode = stored;
-        self.conversation_mode_unavailable = unavailable;
-        self.needs_redraw = true;
-    }
-
-    pub(crate) fn conversation_mode_label(&self) -> Option<String> {
-        crate::tui::conversation_mode::label(
-            self.ui_locale,
-            self.conversation_mode.as_deref(),
-            self.conversation_mode_unavailable.as_deref(),
-            None,
-        )
-    }
-
-    pub(crate) fn install_session_role(
-        &mut self,
-        role: Option<codewhale_engine::session_roles::SessionRole>,
-    ) {
-        self.session_role = role;
-        self.needs_redraw = true;
-    }
-
-    /// A role is fixed once the conversation has its first message, the same
-    /// boundary conversation modes use.
-    pub(crate) fn session_role_locked(&self) -> bool {
-        self.conversation_mode_locked()
-    }
-
-    /// One line describing the installed role for `/role`.
-    pub(crate) fn session_role_summary(&self) -> String {
-        match self.session_role.as_ref() {
-            Some(role) => format!(
-                "{} ({}){}",
-                role.display_name.as_deref().unwrap_or(role.id.as_str()),
-                role.id,
-                role.source_path
-                    .as_ref()
-                    .map(|path| format!(" · {}", path.display()))
-                    .unwrap_or_else(|| " · inline".to_string()),
-            ),
-            None => "(none)".to_string(),
-        }
     }
 
     pub(crate) fn set_current_session_id(&mut self, session_id: Option<String>) {

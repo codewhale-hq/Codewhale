@@ -2041,7 +2041,8 @@ fn plugin_create_starts_a_creator_conversation_with_the_idea_as_a_draft() {
         Some(AppAction::NewSession {
             sync,
             force: false,
-            draft: Some(draft), ..
+            draft: Some(draft),
+            ..
         }) => {
             assert_eq!(sync.agent_preset.as_deref(), Some("creator"));
             assert_eq!(draft, idea);
@@ -2097,7 +2098,8 @@ fn plugin_create_starts_a_creator_conversation_with_the_idea_as_a_draft() {
     let Some(AppAction::NewSession {
         sync,
         force,
-        draft: Some(special_draft), ..
+        draft: Some(special_draft),
+        ..
     }) = special_result.action
     else {
         panic!("expected NewSession with special draft");
@@ -2112,6 +2114,7 @@ fn plugin_create_starts_a_creator_conversation_with_the_idea_as_a_draft() {
         sync.clone(),
         force,
         Some(special_draft),
+        None,
     )
     .unwrap();
     assert!(!crate::tui::ui::poll_fresh_session(
@@ -2205,7 +2208,8 @@ fn plugin_create_without_an_idea_starts_creator_with_an_empty_composer() {
             Some(AppAction::NewSession {
                 sync,
                 force: false,
-                draft: None, ..
+                draft: None,
+                ..
             }) => assert_eq!(sync.agent_preset.as_deref(), Some("creator")),
             other => panic!("expected empty-draft NewSession for {cmd:?}, got {other:?}"),
         }
@@ -2440,7 +2444,8 @@ fn a_failed_fresh_session_drops_the_draft_and_restores_the_earlier_input() {
     let Some(AppAction::NewSession {
         sync,
         force,
-        draft: Some(draft), ..
+        draft: Some(draft),
+        ..
     }) = queued.action
     else {
         panic!("expected NewSession with candidate draft");
@@ -2448,7 +2453,7 @@ fn a_failed_fresh_session_drops_the_draft_and_restores_the_earlier_input() {
 
     let initial_source = SessionSnapshotSource::control(app.session_sync_control());
     let mut engine = codewhale_engine::core::engine::mock_engine_handle();
-    crate::tui::ui::begin_fresh_session(&mut app, &engine.handle, sync, force, Some(draft))
+    crate::tui::ui::begin_fresh_session(&mut app, &engine.handle, sync, force, Some(draft), None)
         .unwrap();
     app.input = "earlier composer draft".to_string();
     app.cursor_position = app.input.chars().count();

@@ -1817,16 +1817,13 @@ accept an empty string to clear a previously-set value (#562):
 }
 ```
 
-`role` sets the thread's **session role** — the conversation's identity,
-injected into the cache-stable constitution prefix and fixed for the thread's
-life. It resolves a role id from `<workspace>/.codewhale/roles/<id>.md`,
-`<workspace>/.codewhale/agents/<id>.toml`, `$CODEWHALE_HOME/roles/<id>.md` or
-`$CODEWHALE_HOME/agents/<id>.toml`, most-specific first; `role_text` supplies
-the text inline and wins when both are present. `POST /v1/threads` accepts the same two fields at
-creation. A role is additive (it does not replace the system prompt), is
-accepted only before the thread's first turn, and cannot widen permissions,
-tools, paths, network, or approval policy. See
-[SESSION_ROLES.md](SESSION_ROLES.md).
+`role` sets the thread's [session role](SESSION_ROLES.md): guidance about the
+work this conversation owns, recorded as one user-role message and fixed once
+the thread has a turn. The id resolves from the workspace or
+`$CODEWHALE_HOME`; `role_text` supplies the text instead and wins when both are
+present, and an empty `role` clears it. `POST /v1/threads` accepts the same two
+fields. A role does not replace the system prompt and cannot widen permissions,
+tools, paths, network access or approval policy.
 
 A `system_prompt` change applies from the next turn: a loaded engine is
 unloaded and rebuilt from the thread's history with the new prompt. Like a
