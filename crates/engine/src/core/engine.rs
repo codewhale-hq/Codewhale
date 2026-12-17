@@ -11978,11 +11978,10 @@ impl Engine {
 
 fn default_plugin_tools_dir() -> PathBuf {
     codewhale_config::codewhale_home()
-        .unwrap_or_else(|_| {
-            codewhale_paths::user_home()
-                .map_or_else(|| PathBuf::from(".codewhale"), |h| h.join(".codewhale"))
-        })
-        .join("tools")
+        .ok()
+        .or_else(|| codewhale_paths::user_home().map(|home| home.join(".codewhale")))
+        .map(|home| home.join("tools"))
+        .unwrap_or_default()
 }
 
 fn plugin_tools_dir(tools_config: Option<&codewhale_runtime::config::ToolsConfig>) -> PathBuf {
