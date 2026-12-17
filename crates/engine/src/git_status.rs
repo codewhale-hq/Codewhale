@@ -31,7 +31,7 @@
 use codewhale_dependencies::{ExternalTool, Git, run_bounded_git_with_timeout};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -276,8 +276,7 @@ pub(crate) fn parse_porcelain_v1(raw: &str) -> (ChangeCounts, Vec<ChangedPath>, 
 /// Branch, upstream and changes for `workspace` from one git call (two on a
 /// git without porcelain v2). Errors outside a repository or when status fails.
 /// Concurrent calls for the same repository and working directory share the
-/// single in-flight probe. This is the whole cost of the engine's per-turn git
-/// line.
+/// single in-flight probe.
 ///
 /// # Errors
 /// Returns the Git diagnostic if status cannot be read.
@@ -287,8 +286,10 @@ pub fn probe_workspace_status(workspace: &Path) -> Result<PorcelainStatus, Strin
     single_flight_status(key, || probe_workspace_status_inner(workspace))
 }
 
-/// Like [`probe_workspace_status`], but waits for any in-flight probe to finish
-/// and then runs a fresh `git status` of its own instead of joining it.
+/// Like [`probe_workspace_status`], but never returns a `git status` that
+/// started before this call. Callers waiting on the same running probe share
+/// the one that follows it. This is the whole cost of the engine's per-turn git
+/// line.
 fn probe_workspace_status_fresh(workspace: &Path) -> Result<PorcelainStatus, String> {
     let root = crate::project_context::find_git_root(workspace).ok_or("not a git repository")?;
     let key = status_flight_key(&root, workspace);
@@ -491,21 +492,23 @@ fn cache() -> &'static Mutex<GitStatusSnapshot> {
 
 /// Per-repository gates for full probes: one slow probe must not block
 /// probes of unrelated worktrees (#7809).
-static PROBE_GATES: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+static PROBE_GATES: OnceLock<Mutex<HashMap<PathBuf, Arc<ProbeGate>>>> = OnceLock::new();
 
-fn probe_gates() -> &'static Mutex<HashMap<PathBuf, Arc<Mutex<()>>>> {
+#[derive(Default)]
+struct ProbeGate {
+    fresh_started: AtomicU64,
+    last_fresh: Mutex<Option<(u64, GitStatusSnapshot)>>,
+}
+
+fn probe_gates() -> &'static Mutex<HashMap<PathBuf, Arc<ProbeGate>>> {
     PROBE_GATES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn probe_gate_for(key: &Path) -> Arc<Mutex<()>> {
+fn probe_gate_for(key: &Path) -> Arc<ProbeGate> {
     let mut gates = probe_gates()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    Arc::clone(
-        gates
-            .entry(key.to_path_buf())
-            .or_insert_with(|| Arc::new(Mutex::new(()))),
-    )
+    Arc::clone(gates.entry(key.to_path_buf()).or_default())
 }
 
 /// One in-flight `git status` and the result every concurrent caller shares.
@@ -517,7 +520,9 @@ struct StatusFlightKey {
     workspace: PathBuf,
 }
 
+#[derive(Default)]
 struct StatusFlight {
+    started: AtomicBool,
     result: Mutex<Option<StatusResult>>,
     ready: Condvar,
 }
@@ -596,10 +601,7 @@ fn join_or_create_flight(key: &StatusFlightKey) -> (Arc<StatusFlight>, bool) {
     if let Some(existing) = flights.get(key) {
         (Arc::clone(existing), false)
     } else {
-        let flight = Arc::new(StatusFlight {
-            result: Mutex::new(None),
-            ready: Condvar::new(),
-        });
+        let flight = Arc::new(StatusFlight::default());
         flights.insert(key.clone(), Arc::clone(&flight));
         (flight, true)
     }
@@ -631,6 +633,12 @@ fn run_flight_leader(
         flight,
         finished: false,
     };
+    {
+        let _flights = status_flights()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        leader.flight.started.store(true, Ordering::SeqCst);
+    }
     let result = run();
     leader.publish(result.clone());
     result
@@ -653,10 +661,15 @@ fn single_flight_status_fresh(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let previous = flights.get(&key).map(Arc::clone);
-        let flight = Arc::new(StatusFlight {
-            result: Mutex::new(None),
-            ready: Condvar::new(),
-        });
+        if let Some(pending) = previous
+            .as_ref()
+            .filter(|flight| !flight.started.load(Ordering::SeqCst))
+        {
+            let pending = Arc::clone(pending);
+            drop(flights);
+            return wait_for_flight(&pending);
+        }
+        let flight = Arc::new(StatusFlight::default());
         flights.insert(key.clone(), Arc::clone(&flight));
         (previous, flight)
     };
@@ -696,10 +709,18 @@ pub fn refresh_if_stale(workspace: &Path) -> GitStatusSnapshot {
         return snap.clone();
     }
     let gate = probe_gate_for(&probe_gate_key(workspace));
-    let _guard = match gate.try_lock() {
+    let _guard = match gate.last_fresh.try_lock() {
         Ok(guard) => guard,
-        Err(std::sync::TryLockError::WouldBlock) => return cached.unwrap_or_default(),
         Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            if let Some(snap) = cached.filter(|g| g.probed_workspace.as_deref() == Some(workspace))
+            {
+                return snap;
+            }
+            gate.last_fresh
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        }
     };
     let cached = cache().lock().ok().map(|g| g.clone());
     if let Some(snap) = cached.as_ref().filter(|g| !snapshot_is_stale(g, workspace)) {
@@ -721,11 +742,33 @@ pub fn refresh_if_stale(workspace: &Path) -> GitStatusSnapshot {
 
 /// Force a refresh (e.g. after checkout / worktree create).
 pub fn force_refresh(workspace: &Path) -> GitStatusSnapshot {
-    let gate = probe_gate_for(&probe_gate_key(workspace));
-    let _guard = gate
+    coalesced_refresh(
+        &probe_gate_for(&probe_gate_key(workspace)),
+        workspace,
+        || probe_and_store_locked(workspace, true),
+    )
+}
+
+fn coalesced_refresh(
+    gate: &ProbeGate,
+    workspace: &Path,
+    probe: impl FnOnce() -> GitStatusSnapshot,
+) -> GitStatusSnapshot {
+    let requested = gate.fresh_started.load(Ordering::SeqCst);
+    let mut last_fresh = gate
+        .last_fresh
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    probe_and_store_locked(workspace, true)
+    if let Some((started, snap)) = last_fresh.as_ref()
+        && *started > requested
+        && snap.probed_workspace.as_deref() == Some(workspace)
+    {
+        return snap.clone();
+    }
+    let started = gate.fresh_started.fetch_add(1, Ordering::SeqCst) + 1;
+    let snap = probe();
+    *last_fresh = Some((started, snap.clone()));
+    snap
 }
 
 fn probe_and_store_locked(workspace: &Path, fresh_status: bool) -> GitStatusSnapshot {
@@ -739,6 +782,7 @@ fn probe_and_store_locked(workspace: &Path, fresh_status: bool) -> GitStatusSnap
 pub fn probe_status(workspace: &Path) -> GitStatusSnapshot {
     let gate = probe_gate_for(&probe_gate_key(workspace));
     let _guard = gate
+        .last_fresh
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     probe_status_locked(workspace, false)
@@ -1049,7 +1093,7 @@ pub fn create_worktree(
 /// not a git repository or git itself is unavailable. The engine's per-turn
 /// git line reads this.
 pub fn collect(workspace: &Path) -> Option<String> {
-    probe_workspace_status(workspace)
+    probe_workspace_status_fresh(workspace)
         .ok()
         .as_ref()
         .and_then(status_line)
@@ -1286,15 +1330,141 @@ mod tests {
     #[test]
     fn a_stale_refresh_does_not_start_a_second_probe_while_one_is_in_flight() {
         let dir = tempfile::tempdir().expect("tempdir");
+        let cached = GitStatusSnapshot {
+            probed_workspace: Some(dir.path().to_path_buf()),
+            branch: Some("cached".to_string()),
+            ..GitStatusSnapshot::default()
+        };
+        let workspace = dir.path().to_path_buf();
         let gate = probe_gate_for(&probe_gate_key(dir.path()));
-        let in_flight = gate.lock().expect("gate");
-        let snap = refresh_if_stale(dir.path());
+        let in_flight = gate.last_fresh.lock().expect("gate");
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            *cache().lock().expect("cache") = cached;
+            done_tx
+                .send(refresh_if_stale(&workspace))
+                .expect("send snapshot");
+        });
+        let snap = done_rx.recv_timeout(Duration::from_secs(5));
         drop(in_flight);
-        assert_ne!(
-            snap.probed_workspace.as_deref(),
-            Some(dir.path()),
-            "the busy slot must return the cache instead of probing"
+        reader.join().expect("reader");
+        assert_eq!(
+            snap.expect("the busy slot returns the cache").branch,
+            Some("cached".to_string())
         );
+    }
+
+    /// #7809: while a probe runs, a snapshot of some other workspace is not an
+    /// answer for this one.
+    #[test]
+    fn a_busy_refresh_never_returns_another_workspace() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let workspace = dir.path().to_path_buf();
+        let gate = probe_gate_for(&probe_gate_key(dir.path()));
+        let in_flight = gate.last_fresh.lock().expect("gate");
+        let reader = std::thread::spawn(move || {
+            *cache().lock().expect("cache") = GitStatusSnapshot {
+                probed_workspace: Some(PathBuf::from("/test-other-workspace")),
+                ..GitStatusSnapshot::default()
+            };
+            refresh_if_stale(&workspace)
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!reader.is_finished(), "the reader waits for the probe");
+        drop(in_flight);
+        assert_eq!(
+            reader.join().expect("reader").probed_workspace.as_deref(),
+            Some(dir.path())
+        );
+    }
+
+    /// #7809: every finished tool call forces a refresh, so a burst must share
+    /// one follow-up probe instead of queueing one each.
+    #[test]
+    fn a_burst_of_forced_refreshes_shares_one_follow_up() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::mpsc;
+        let gate = Arc::new(ProbeGate::default());
+        let workspace = PathBuf::from("/test-burst-workspace");
+        let probes = Arc::new(AtomicUsize::new(0));
+        let refresh = |entered: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>| {
+            let (gate, workspace, probes) =
+                (Arc::clone(&gate), workspace.clone(), Arc::clone(&probes));
+            std::thread::spawn(move || {
+                coalesced_refresh(&gate, &workspace, || {
+                    let run = probes.fetch_add(1, Ordering::SeqCst) + 1;
+                    if let Some((started, release)) = entered {
+                        started.send(()).expect("signal start");
+                        release.recv().expect("release");
+                    }
+                    GitStatusSnapshot {
+                        probed_workspace: Some(workspace.clone()),
+                        branch: Some(format!("run-{run}")),
+                        ..GitStatusSnapshot::default()
+                    }
+                })
+            })
+        };
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let first = refresh(Some((started_tx, release_rx)));
+        started_rx.recv().expect("first probe started");
+        let burst: Vec<_> = (0..30).map(|_| refresh(None)).collect();
+        std::thread::sleep(Duration::from_millis(200));
+        release_tx.send(()).expect("release first probe");
+        assert_eq!(
+            first.join().expect("first").branch.as_deref(),
+            Some("run-1")
+        );
+        for waiter in burst {
+            assert_eq!(
+                waiter.join().expect("waiter").branch.as_deref(),
+                Some("run-2"),
+                "a waiter gets the probe that began after it asked"
+            );
+        }
+        assert_eq!(probes.load(Ordering::SeqCst), 2);
+    }
+
+    /// #7809: the per-turn git lines of many agents share one fresh status.
+    #[test]
+    fn waiting_fresh_callers_share_the_pending_status() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::mpsc;
+        let key = StatusFlightKey {
+            root: PathBuf::from("/test-shared-fresh-root"),
+            workspace: PathBuf::from("/test-shared-fresh-root"),
+        };
+        let runs = Arc::new(AtomicUsize::new(0));
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let leader_key = key.clone();
+        let leader = std::thread::spawn(move || {
+            single_flight_status(leader_key, move || {
+                started_tx.send(()).expect("signal start");
+                release_rx.recv().expect("release");
+                Err("old".to_string())
+            })
+        });
+        started_rx.recv().expect("leader started");
+        let fresh: Vec<_> = (0..12)
+            .map(|_| {
+                let (key, runs) = (key.clone(), Arc::clone(&runs));
+                std::thread::spawn(move || {
+                    single_flight_status_fresh(key, move || {
+                        runs.fetch_add(1, Ordering::SeqCst);
+                        Err("new".to_string())
+                    })
+                })
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(200));
+        release_tx.send(()).expect("release leader");
+        assert_eq!(leader.join().expect("leader"), Err("old".to_string()));
+        for caller in fresh {
+            assert_eq!(caller.join().expect("caller"), Err("new".to_string()));
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
     }
 
     /// #7809: full-probe gates are per repository, so one slow repository
@@ -1309,12 +1479,15 @@ mod tests {
             &a,
             &probe_gate_for(Path::new("/test-gate-repository-a"))
         ));
-        let held = a.lock().expect("gate a");
+        let held = a.last_fresh.lock().expect("gate a");
         assert!(
-            b.try_lock().is_ok(),
+            b.last_fresh.try_lock().is_ok(),
             "holding one repository's gate must not block another repository"
         );
-        assert!(a.try_lock().is_err(), "the same repository shares its gate");
+        assert!(
+            a.last_fresh.try_lock().is_err(),
+            "the same repository shares its gate"
+        );
         drop(held);
     }
 

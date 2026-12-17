@@ -7076,6 +7076,7 @@ pub fn parse_models_response(payload: &str) -> Result<Vec<AvailableModel>> {
     let parsed: model_list::ModelsListResponse =
         serde_json::from_str(payload).context("Failed to parse model list JSON")?;
 
+    let listed = parsed.data.len();
     let mut models = parsed
         .data
         .into_iter()
@@ -7092,6 +7093,10 @@ pub fn parse_models_response(payload: &str) -> Result<Vec<AvailableModel>> {
             efforts: Vec::new(),
         })
         .collect::<Vec<_>>();
+    anyhow::ensure!(
+        listed == 0 || !models.is_empty(),
+        "The provider listed no chat models"
+    );
     models.sort_by(|a, b| a.id.cmp(&b.id));
     models.dedup_by(|a, b| a.id == b.id);
     Ok(models)

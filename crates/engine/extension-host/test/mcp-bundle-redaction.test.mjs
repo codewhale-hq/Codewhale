@@ -31,3 +31,9 @@ test('credential retry logging never reads provider-controlled OAuth error field
     assert.match(warnings[0], /details omitted/)
   }
 })
+
+test('bundled MCP schema validation never compiles generated source text', () => {
+  assert.doesNotMatch(bundle, /new F\(/)
+  assert.match(bundle, /var allowsEval = \/\* @__PURE__ \*\/ cached\(\(\) => false\);/)
+  assert.ok(bundle.includes('zod code generation is disabled in this bundle'))
+})
