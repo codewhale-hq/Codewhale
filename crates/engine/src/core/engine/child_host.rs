@@ -53,14 +53,24 @@ impl ChildHostState {
 }
 impl Engine {
     pub(super) fn share_mcp_configuration(&self, context: &mut crate::tools::ToolContext) {
-        context.runtime.session_mcp_config_path = Some(self.session.mcp_config_path.clone());
+        let path = self.session.mcp_config_path.clone();
+        context.runtime.mcp_read_grants_withheld |=
+            crate::mcp::config_is_inside_workspace(&path, &self.session.workspace);
+        context.runtime.session_mcp_config_path = Some(path);
     }
 
     pub(super) fn limit_mcp_pool(&self, pool: McpPool) -> McpPool {
-        pool.with_disallowed_tools(self.child_host.as_ref().map_or_else(
-            || self.config.disallowed_tools.clone().unwrap_or_default(),
-            |child| child.authority.runtime.worker_profile.denied_tools.clone(),
-        ))
+        let Some(child) = self.child_host.as_ref() else {
+            return pool
+                .with_disallowed_tools(self.config.disallowed_tools.clone().unwrap_or_default());
+        };
+        let runtime = &child.authority.runtime;
+        let pool = pool.with_disallowed_tools(runtime.worker_profile.denied_tools.clone());
+        if runtime.context.runtime.mcp_read_grants_withheld {
+            pool.without_read_grants()
+        } else {
+            pool
+        }
     }
 
     pub(super) fn new_tool_execution_id(&self) -> String {

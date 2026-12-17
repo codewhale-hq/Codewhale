@@ -105,6 +105,7 @@ pub struct RuntimeToolServices {
     pub owner_accounting_origin: Option<OwnerAccountingOriginLookup>,
     pub runtime_mcp_servers: Option<(PathBuf, crate::mcp::SharedRuntimeMcpServers)>,
     pub session_mcp_config_path: Option<PathBuf>,
+    pub mcp_read_grants_withheld: bool,
     pub shell_manager: Option<SharedShellManager>,
     /// True only for the real headless exec host after it has established the
     /// explicit authority required to transfer `persist:true` services.
@@ -141,6 +142,7 @@ impl Default for RuntimeToolServices {
             owner_accounting_origin: None,
             runtime_mcp_servers: None,
             session_mcp_config_path: None,
+            mcp_read_grants_withheld: false,
             shell_manager: None,
             persist_services_enabled: false,
             task_manager: None,

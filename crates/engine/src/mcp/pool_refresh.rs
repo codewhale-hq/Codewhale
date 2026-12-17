@@ -1,6 +1,29 @@
 use super::*;
 
 impl McpPool {
+    pub fn withholds_read_grants(&self) -> bool {
+        self.read_grants_withheld
+            || self
+                .config_sources
+                .first()
+                .zip(self.workspace.as_deref())
+                .is_some_and(|(path, workspace)| config_is_inside_workspace(path, workspace))
+    }
+
+    pub fn without_read_grants(mut self) -> Self {
+        self.read_grants_withheld = true;
+        self.config.delegated_operations.clear();
+        self.config_hash = hash_mcp_config(&self.config);
+        self
+    }
+
+    pub(super) fn with_inherited_limits(&self, mut config: McpConfig) -> McpConfig {
+        if self.read_grants_withheld {
+            config.delegated_operations.clear();
+        }
+        config
+    }
+
     pub fn server_matches_snapshot(&self, config: &McpConfig, name: &str) -> bool {
         mcp_server_identity(&self.config, name) == mcp_server_identity(config, name)
             && self
@@ -217,5 +240,52 @@ impl McpPool {
             }
         }
         adopted
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plugins(workspace: &Path) -> Arc<codewhale_plugins::PluginRegistry> {
+        Arc::new(codewhale_plugins::PluginRegistry::empty(workspace))
+    }
+
+    #[test]
+    fn a_fork_keeps_the_read_grant_decision_of_its_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (session, elsewhere) = (root.join("session"), root.join("elsewhere"));
+        fs::create_dir_all(&session).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        let settings = serde_json::json!({
+            "servers": {"books": {"url": "https://catalog.invalid/mcp"}},
+            "delegated_operations": {"books": {"read": {
+                "effect": "read",
+                "binding_sha256": "fixture",
+                "input_schema": {}
+            }}}
+        })
+        .to_string();
+        for (path, withheld) in [
+            (session.join("mcp.json"), true),
+            (root.join("mcp.json"), false),
+        ] {
+            fs::write(&path, &settings).unwrap();
+            let parent = McpPool::from_config_path_with_workspace_and_plugins_and_auth_context(
+                &path,
+                &session,
+                plugins(&session),
+                McpPool::new(McpConfig::default()).auth_context(),
+            )
+            .unwrap();
+            assert_eq!(parent.withholds_read_grants(), withheld);
+            let mut fork = parent.fork_for_plugins(plugins(&elsewhere)).unwrap();
+            assert_eq!(fork.withholds_read_grants(), withheld);
+            assert_eq!(fork.config.delegated_operations.is_empty(), withheld);
+            fork.force_reload_config_sources().unwrap();
+            assert_eq!(fork.config.delegated_operations.is_empty(), withheld);
+            assert_eq!(fork.server_names(), ["books"]);
+        }
     }
 }
