@@ -104,8 +104,7 @@ impl WorktreeManagerView {
     #[must_use]
     pub fn new(workspace: impl Into<PathBuf>) -> Self {
         let workspace = workspace.into();
-        git_status::refresh_if_stale(&workspace);
-        let last_snapshot = git_status::cached_status();
+        let last_snapshot = git_status::refresh_if_stale(&workspace);
         let mut view = Self {
             workspace,
             selected: 0,

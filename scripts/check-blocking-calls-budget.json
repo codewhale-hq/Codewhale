@@ -171,6 +171,9 @@
   "crates/engine/src/fleet/worker_runtime.rs": {
     "path_canonicalize": 1
   },
+  "crates/engine/src/git_status.rs": {
+    "std_fs": 1
+  },
   "crates/engine/src/hooks/authority.rs": {
     "path_canonicalize": 1,
     "std_fs": 1

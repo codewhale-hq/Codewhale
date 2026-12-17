@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "0f5aeb537cbb5c5643a7e613ef2c200b04eea9327be47c2a13188d9b2b215121"
+    "sha256": "9c0a7cbfe976a63da5bd7fb685c1384dee0716e215f3255d5a31b4027827acbd"
   },
   "features": [
     {
@@ -432,7 +432,7 @@
     {
       "id": "providers",
       "name": "Providers",
-      "summary": "Provider routes including Tinker, Runcrate and Tencent TokenHub, with scoped facts, limits and price estimates.",
+      "summary": "Provider routes including Tinker, Runcrate, Tencent TokenHub, Cysuo and Nodecode, with scoped facts, limits, and price estimates.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
