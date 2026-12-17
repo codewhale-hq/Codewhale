@@ -2411,6 +2411,10 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
                 return ConfigReply::error("mcp_config_path cannot be empty");
             }
             let next_path = PathBuf::from(expand_tilde(value));
+            if let Err(error) = codewhale_engine::mcp::validate_session_mcp_config_path(&next_path)
+            {
+                return ConfigReply::error(error.to_string());
+            }
             let path_changed = next_path != app.mcp_config_path;
             let reload_note = if path_changed {
                 "; run /mcp reload to rebuild the live tool pool"
@@ -2430,23 +2434,15 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
                 None
             };
             app.mcp_config_path = next_path;
-            if path_changed {
-                app.mcp_reload_required = true;
-            }
-            let message = match saved_to {
-                Some(path) => format!(
-                    "mcp_config_path = {} (saved to {}){}",
-                    app.mcp_config_path.display(),
-                    path.display(),
-                    reload_note
-                ),
-                None => format!(
-                    "mcp_config_path = {} (session only){}",
-                    app.mcp_config_path.display(),
-                    reload_note
-                ),
-            };
-            return ConfigReply::message(message);
+            app.mcp_reload_required |= path_changed;
+            let scope = saved_to.map_or_else(
+                || "session only".to_owned(),
+                |path| format!("saved to {}", path.display()),
+            );
+            return ConfigReply::message(format!(
+                "mcp_config_path = {} ({scope}){reload_note}",
+                app.mcp_config_path.display()
+            ));
         }
         "title" | "window_title" | "tab_title" => {
             // Keep the config setter under the same terminal-control and
@@ -5521,6 +5517,10 @@ context_window = 262144
         app.mcp_reload_required = false;
         let timeout_before = app.stream_chunk_timeout_secs;
 
+        let result = set_config_value(&mut app, "mcp_config_path", "relative.json", false);
+        assert!(result.is_error);
+        assert_eq!(app.mcp_config_path, mcp_before);
+        assert!(!app.mcp_reload_required);
         let result = set_config_value(&mut app, "mcp_config_path", "/elsewhere/mcp.json", true);
         assert!(result.is_error, "{:?}", result.message);
         assert_eq!(app.mcp_config_path, mcp_before);

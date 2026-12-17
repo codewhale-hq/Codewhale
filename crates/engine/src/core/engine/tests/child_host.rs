@@ -3518,6 +3518,6 @@ async fn sub_agents_use_the_session_mcp_configuration() {
     assert_eq!(pool.server_names(), ["live"]);
     assert!(pool.withholds_read_grants());
     let nested = child.child_tool_context(child.build_tool_context(AppMode::Agent, false));
+    assert!(nested.runtime.mcp_read_scope.withholds(&live));
     assert_eq!(nested.runtime.session_mcp_config_path, Some(live));
-    assert!(nested.runtime.mcp_read_grants_withheld);
 }

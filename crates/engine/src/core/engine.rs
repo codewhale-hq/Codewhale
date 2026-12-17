@@ -6984,7 +6984,7 @@ impl Engine {
         }
         let builder = if let Some(child) = self.child_host.as_ref() {
             let mut runtime = child.authority.nested_runtime(
-                tool_context.clone(),
+                self.child_tool_context(tool_context.clone()),
                 self.tx_subagent_completion.clone(),
                 SubAgentForkContext {
                     messages: self.messages_with_turn_metadata(),
