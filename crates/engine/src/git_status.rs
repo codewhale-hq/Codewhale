@@ -11,10 +11,12 @@
 //! `rev-parse --git-dir --git-common-dir` (repository name and linked
 //! worktree), `log -5` for recent commits, `worktree list --porcelain`, and
 //! `remote get-url origin` by way of
-//! [`observed_git_repo`]. Git older than 2.11 has no
-//! porcelain v2; the probe then falls back to the old three calls. There is
-//! no `gix` dependency. Each read runs under a timeout, so a wedged git
-//! fails its probe instead of holding the caller. All of these run with
+//! [`observed_git_repo`]. Output without a porcelain v2 branch header, or a
+//! git that rejects the porcelain v2 option, falls back to the old three
+//! calls; any other failed `git status` is reported instead of starting that
+//! fallback. There is no `gix` dependency. Each read runs under
+//! a timeout, so a wedged git fails its probe instead of holding the caller.
+//! All of these run with
 //! `GIT_OPTIONAL_LOCKS=0` so a read never contends for `.git/index.lock` in
 //! the user's repository.
 //!
@@ -27,9 +29,10 @@
 //! `widgets/mod.rs` / `ui.rs` stay projection-only.
 
 use codewhale_dependencies::{ExternalTool, Git, run_bounded_git_with_timeout};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Snapshot of repository status for chrome / worktree manager.
@@ -272,13 +275,28 @@ pub(crate) fn parse_porcelain_v1(raw: &str) -> (ChangeCounts, Vec<ChangedPath>, 
 
 /// Branch, upstream and changes for `workspace` from one git call (two on a
 /// git without porcelain v2). Errors outside a repository or when status fails.
-/// This is the whole cost of the engine's per-turn git line.
+/// Concurrent calls for the same repository and working directory share the
+/// single in-flight probe. This is the whole cost of the engine's per-turn git
+/// line.
 ///
 /// # Errors
 /// Returns the Git diagnostic if status cannot be read.
 pub fn probe_workspace_status(workspace: &Path) -> Result<PorcelainStatus, String> {
-    crate::project_context::find_git_root(workspace).ok_or("not a git repository")?;
-    let raw = git_output(
+    let root = crate::project_context::find_git_root(workspace).ok_or("not a git repository")?;
+    let key = status_flight_key(&root, workspace);
+    single_flight_status(key, || probe_workspace_status_inner(workspace))
+}
+
+/// Like [`probe_workspace_status`], but waits for any in-flight probe to finish
+/// and then runs a fresh `git status` of its own instead of joining it.
+fn probe_workspace_status_fresh(workspace: &Path) -> Result<PorcelainStatus, String> {
+    let root = crate::project_context::find_git_root(workspace).ok_or("not a git repository")?;
+    let key = status_flight_key(&root, workspace);
+    single_flight_status_fresh(key, || probe_workspace_status_inner(workspace))
+}
+
+fn probe_workspace_status_inner(workspace: &Path) -> Result<PorcelainStatus, String> {
+    match git_output_with_locale(
         workspace,
         &[
             "status",
@@ -288,12 +306,30 @@ pub fn probe_workspace_status(workspace: &Path) -> Result<PorcelainStatus, Strin
             "--untracked-files=normal",
             "--ignore-submodules=dirty",
         ],
-    )
-    .ok();
-    if let Some(status) = raw.as_deref().and_then(parse_porcelain_v2) {
-        return Ok(status);
+        true,
+    ) {
+        Ok(raw) => {
+            if let Some(status) = parse_porcelain_v2(&raw) {
+                return Ok(status);
+            }
+            legacy_workspace_status(workspace)
+        }
+        Err(error) if porcelain_v2_rejected(&error) => legacy_workspace_status(workspace),
+        Err(error) => Err(error),
     }
-    legacy_workspace_status(workspace)
+}
+
+/// Whether a failed `git status --porcelain=v2` failed because this git does
+/// not understand the option rather than because status could not be read.
+/// Git before 2.11 parses `--porcelain` as a valueless switch and rejects
+/// `--porcelain=v2` as taking no value or being unknown; only that rejection
+/// means the legacy calls can answer. An unreadable index, a timeout or any
+/// other failure must still be reported rather than hidden behind a fallback.
+fn porcelain_v2_rejected(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("unsupported porcelain version")
+        || (lower.contains("porcelain")
+            && (lower.contains("takes no value") || lower.contains("unknown option")))
 }
 
 /// The pre-2.11 path: the three calls porcelain v2 replaced.
@@ -453,6 +489,183 @@ fn cache() -> &'static Mutex<GitStatusSnapshot> {
     CACHE.get_or_init(|| Mutex::new(GitStatusSnapshot::default()))
 }
 
+/// Per-repository gates for full probes: one slow probe must not block
+/// probes of unrelated worktrees (#7809).
+static PROBE_GATES: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+
+fn probe_gates() -> &'static Mutex<HashMap<PathBuf, Arc<Mutex<()>>>> {
+    PROBE_GATES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn probe_gate_for(key: &Path) -> Arc<Mutex<()>> {
+    let mut gates = probe_gates()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Arc::clone(
+        gates
+            .entry(key.to_path_buf())
+            .or_insert_with(|| Arc::new(Mutex::new(()))),
+    )
+}
+
+/// One in-flight `git status` and the result every concurrent caller shares.
+type StatusResult = Result<PorcelainStatus, String>;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct StatusFlightKey {
+    root: PathBuf,
+    workspace: PathBuf,
+}
+
+struct StatusFlight {
+    result: Mutex<Option<StatusResult>>,
+    ready: Condvar,
+}
+
+/// In-flight `git status` calls, keyed by the repository root and the working
+/// directory they read.
+static STATUS_FLIGHTS: OnceLock<Mutex<HashMap<StatusFlightKey, Arc<StatusFlight>>>> =
+    OnceLock::new();
+
+fn status_flights() -> &'static Mutex<HashMap<StatusFlightKey, Arc<StatusFlight>>> {
+    STATUS_FLIGHTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn canonical_probe_key(root: &Path) -> PathBuf {
+    std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
+}
+
+fn status_flight_key(root: &Path, workspace: &Path) -> StatusFlightKey {
+    StatusFlightKey {
+        root: canonical_probe_key(root),
+        workspace: canonical_probe_key(workspace),
+    }
+}
+
+/// The repository identity full-probe gates key on: the checkout root (so
+/// subdirectories share it), normalized.
+fn probe_gate_key(workspace: &Path) -> PathBuf {
+    match crate::project_context::find_git_root(workspace) {
+        Some(root) => canonical_probe_key(&root),
+        None => canonical_probe_key(workspace),
+    }
+}
+
+/// Publishes the leader's result and wakes every waiter, even if the leader
+/// unwinds.
+struct StatusFlightLeader {
+    key: StatusFlightKey,
+    flight: Arc<StatusFlight>,
+    finished: bool,
+}
+
+impl StatusFlightLeader {
+    fn publish(&mut self, result: StatusResult) {
+        let mut flights = status_flights()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *self
+            .flight
+            .result
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
+        if flights
+            .get(&self.key)
+            .is_some_and(|current| Arc::ptr_eq(current, &self.flight))
+        {
+            flights.remove(&self.key);
+        }
+        drop(flights);
+        self.flight.ready.notify_all();
+        self.finished = true;
+    }
+}
+
+impl Drop for StatusFlightLeader {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.publish(Err("git status probe aborted".to_string()));
+        }
+    }
+}
+
+fn join_or_create_flight(key: &StatusFlightKey) -> (Arc<StatusFlight>, bool) {
+    let mut flights = status_flights()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(existing) = flights.get(key) {
+        (Arc::clone(existing), false)
+    } else {
+        let flight = Arc::new(StatusFlight {
+            result: Mutex::new(None),
+            ready: Condvar::new(),
+        });
+        flights.insert(key.clone(), Arc::clone(&flight));
+        (flight, true)
+    }
+}
+
+fn wait_for_flight(flight: &StatusFlight) -> StatusResult {
+    let mut result = flight
+        .result
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    loop {
+        if let Some(done) = result.clone() {
+            return done;
+        }
+        result = flight
+            .ready
+            .wait(result)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    }
+}
+
+fn run_flight_leader(
+    key: StatusFlightKey,
+    flight: Arc<StatusFlight>,
+    run: impl FnOnce() -> StatusResult,
+) -> StatusResult {
+    let mut leader = StatusFlightLeader {
+        key,
+        flight,
+        finished: false,
+    };
+    let result = run();
+    leader.publish(result.clone());
+    result
+}
+
+fn single_flight_status(key: StatusFlightKey, run: impl FnOnce() -> StatusResult) -> StatusResult {
+    let (flight, is_leader) = join_or_create_flight(&key);
+    if !is_leader {
+        return wait_for_flight(&flight);
+    }
+    run_flight_leader(key, flight, run)
+}
+
+fn single_flight_status_fresh(
+    key: StatusFlightKey,
+    run: impl FnOnce() -> StatusResult,
+) -> StatusResult {
+    let (previous, flight) = {
+        let mut flights = status_flights()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous = flights.get(&key).map(Arc::clone);
+        let flight = Arc::new(StatusFlight {
+            result: Mutex::new(None),
+            ready: Condvar::new(),
+        });
+        flights.insert(key.clone(), Arc::clone(&flight));
+        (previous, flight)
+    };
+    if let Some(previous) = previous {
+        let _stale_result = wait_for_flight(&previous);
+    }
+    run_flight_leader(key, flight, run)
+}
+
 /// Return the last known snapshot without blocking.
 #[must_use]
 pub fn cached_status() -> GitStatusSnapshot {
@@ -482,6 +695,16 @@ pub fn refresh_if_stale(workspace: &Path) -> GitStatusSnapshot {
     if let Some(snap) = cached.as_ref().filter(|g| !snapshot_is_stale(g, workspace)) {
         return snap.clone();
     }
+    let gate = probe_gate_for(&probe_gate_key(workspace));
+    let _guard = match gate.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::WouldBlock) => return cached.unwrap_or_default(),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+    };
+    let cached = cache().lock().ok().map(|g| g.clone());
+    if let Some(snap) = cached.as_ref().filter(|g| !snapshot_is_stale(g, workspace)) {
+        return snap.clone();
+    }
     // Backed off, with a healthy snapshot of this workspace in hand: re-read
     // the status only (#6728).
     if PROBE_BACKED_OFF.load(Ordering::Relaxed)
@@ -493,12 +716,20 @@ pub fn refresh_if_stale(workspace: &Path) -> GitStatusSnapshot {
         }
         return snap;
     }
-    force_refresh(workspace)
+    probe_and_store_locked(workspace, false)
 }
 
 /// Force a refresh (e.g. after checkout / worktree create).
 pub fn force_refresh(workspace: &Path) -> GitStatusSnapshot {
-    let snap = probe_status(workspace);
+    let gate = probe_gate_for(&probe_gate_key(workspace));
+    let _guard = gate
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    probe_and_store_locked(workspace, true)
+}
+
+fn probe_and_store_locked(workspace: &Path, fresh_status: bool) -> GitStatusSnapshot {
+    let snap = probe_status_locked(workspace, fresh_status);
     if let Ok(mut guard) = cache().lock() {
         *guard = snap.clone();
     }
@@ -506,8 +737,21 @@ pub fn force_refresh(workspace: &Path) -> GitStatusSnapshot {
 }
 
 pub fn probe_status(workspace: &Path) -> GitStatusSnapshot {
+    let gate = probe_gate_for(&probe_gate_key(workspace));
+    let _guard = gate
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    probe_status_locked(workspace, false)
+}
+
+fn probe_status_locked(workspace: &Path, fresh_status: bool) -> GitStatusSnapshot {
+    let mut snap = probe_status_inner(workspace, fresh_status);
+    snap.fetched_at = Some(Instant::now());
+    snap
+}
+
+fn probe_status_inner(workspace: &Path, fresh_status: bool) -> GitStatusSnapshot {
     let mut snap = GitStatusSnapshot {
-        fetched_at: Some(Instant::now()),
         probed_workspace: Some(workspace.to_path_buf()),
         ..GitStatusSnapshot::default()
     };
@@ -541,7 +785,12 @@ pub fn probe_status(workspace: &Path) -> GitStatusSnapshot {
     snap.is_linked_worktree = is_linked_worktree;
 
     // Branch, upstream, ahead/behind and every changed path: one call.
-    match probe_workspace_status(&root) {
+    let status = if fresh_status {
+        probe_workspace_status_fresh(&root)
+    } else {
+        probe_workspace_status(&root)
+    };
+    match status {
         Ok(status) => apply_porcelain(&mut snap, status),
         Err(error) => {
             snap.error = Some(format!("git status failed: {}", error.trim()));
@@ -605,14 +854,13 @@ fn can_probe_status_only(prev: &GitStatusSnapshot, workspace: &Path) -> bool {
 /// full probe back.
 fn probe_status_only(prev: &GitStatusSnapshot) -> GitStatusSnapshot {
     let mut snap = prev.clone();
-    snap.fetched_at = Some(Instant::now());
-    let Some(root) = prev.root.as_deref() else {
-        return snap;
-    };
-    match probe_workspace_status(root) {
-        Ok(status) => apply_porcelain(&mut snap, status),
-        Err(error) => snap.error = Some(format!("git status failed: {}", error.trim())),
+    if let Some(root) = prev.root.as_deref() {
+        match probe_workspace_status(root) {
+            Ok(status) => apply_porcelain(&mut snap, status),
+            Err(error) => snap.error = Some(format!("git status failed: {}", error.trim())),
+        }
     }
+    snap.fetched_at = Some(Instant::now());
     snap
 }
 
@@ -649,10 +897,15 @@ fn parse_worktree_list(porcelain: &str) -> Vec<WorktreeEntry> {
 const GIT_READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn git_output(cwd: &Path, args: &[&str]) -> Result<String, String> {
-    // Shared read policy disables repository-selected helpers and lazy
-    // fetch while keeping the sanitized environment and optional locks off.
-    let mut command = Git::review_command(cwd).map_err(|e| format!("{e:#}"))?;
-    command.args(["-c", "log.showSignature=false"]).args(args);
+    git_output_with_locale(cwd, args, false)
+}
+
+fn git_output_with_locale(
+    cwd: &Path,
+    args: &[&str],
+    stable_locale: bool,
+) -> Result<String, String> {
+    let mut command = git_read_command(cwd, args, stable_locale)?;
     let output = run_bounded_git_with_timeout(
         &mut command,
         args.first().copied().unwrap_or("git"),
@@ -660,6 +913,24 @@ fn git_output(cwd: &Path, args: &[&str]) -> Result<String, String> {
     )
     .map_err(|e| e.to_string())?;
     finish_git_output(output)
+}
+
+fn git_read_command(
+    cwd: &Path,
+    args: &[&str],
+    stable_locale: bool,
+) -> Result<std::process::Command, String> {
+    // Shared read policy disables repository-selected helpers and lazy
+    // fetch while keeping the sanitized environment and optional locks off.
+    let mut command = Git::review_command(cwd).map_err(|e| format!("{e:#}"))?;
+    command.args(["-c", "log.showSignature=false"]).args(args);
+    if stable_locale {
+        command
+            .env("LC_ALL", "C")
+            .env("LANG", "C")
+            .env_remove("LANGUAGE");
+    }
+    Ok(command)
 }
 
 // Explicit writes keep the user's own configured behavior. The shared Git
@@ -1008,6 +1279,312 @@ mod tests {
             !snapshot_is_stale(&snap, dir.path()),
             "the negative result must be cached, not re-probed every tick"
         );
+    }
+
+    /// #7809: a stale refresh that lands while another probe is running must
+    /// hand back the cache instead of spawning a second probe on top of it.
+    #[test]
+    fn a_stale_refresh_does_not_start_a_second_probe_while_one_is_in_flight() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let gate = probe_gate_for(&probe_gate_key(dir.path()));
+        let in_flight = gate.lock().expect("gate");
+        let snap = refresh_if_stale(dir.path());
+        drop(in_flight);
+        assert_ne!(
+            snap.probed_workspace.as_deref(),
+            Some(dir.path()),
+            "the busy slot must return the cache instead of probing"
+        );
+    }
+
+    /// #7809: full-probe gates are per repository, so one slow repository
+    /// cannot block a refresh of an unrelated worktree, while two callers
+    /// for the same repository share one gate.
+    #[test]
+    fn full_probe_gates_are_per_repository() {
+        let a = probe_gate_for(Path::new("/test-gate-repository-a"));
+        let b = probe_gate_for(Path::new("/test-gate-repository-b"));
+        assert!(!Arc::ptr_eq(&a, &b));
+        assert!(Arc::ptr_eq(
+            &a,
+            &probe_gate_for(Path::new("/test-gate-repository-a"))
+        ));
+        let held = a.lock().expect("gate a");
+        assert!(
+            b.try_lock().is_ok(),
+            "holding one repository's gate must not block another repository"
+        );
+        assert!(a.try_lock().is_err(), "the same repository shares its gate");
+        drop(held);
+    }
+
+    /// #7809: concurrent `git status` callers for one repository and working
+    /// directory share the in-flight result instead of each spawning git.
+    #[test]
+    fn status_probes_for_one_repository_share_the_in_flight_result() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::mpsc;
+        let key = StatusFlightKey {
+            root: PathBuf::from("/test-status-single-flight-root"),
+            workspace: PathBuf::from("/test-status-single-flight-root"),
+        };
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let leader_calls = Arc::clone(&calls);
+        let leader_key = key.clone();
+        let leader = std::thread::spawn(move || {
+            single_flight_status(leader_key, move || {
+                leader_calls.fetch_add(1, Ordering::SeqCst);
+                started_tx.send(()).expect("signal leader start");
+                release_rx.recv().expect("release leader");
+                Err("fixture status".to_string())
+            })
+        });
+        started_rx.recv().expect("leader started");
+        let follower_key = key.clone();
+        let follower = std::thread::spawn(move || {
+            single_flight_status(follower_key, || {
+                panic!("a follower must share the in-flight result, not run git again")
+            })
+        });
+        // Wait until the follower holds a clone of the in-flight entry (the
+        // leader and the map hold two), then let the leader finish so both
+        // threads are guaranteed to overlap.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let attached = status_flights()
+                .lock()
+                .ok()
+                .and_then(|flights| flights.get(&key).map(Arc::strong_count))
+                .is_some_and(|count| count >= 3);
+            if attached {
+                break;
+            }
+            assert!(Instant::now() < deadline, "follower never attached");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        release_tx.send(()).expect("release leader");
+        let (leader_result, follower_result) = (
+            leader.join().expect("leader thread"),
+            follower.join().expect("follower thread"),
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(leader_result, follower_result);
+        assert!(leader_result.is_err());
+    }
+
+    /// #7809: a subdirectory reads changed paths relative to itself, so only
+    /// callers reading from the same working directory share a status flight.
+    #[test]
+    fn status_flights_do_not_merge_different_working_directories() {
+        let root = Path::new("/test-flight-repository");
+        let sub = Path::new("/test-flight-repository/sub");
+        let at_root = status_flight_key(root, root);
+        let from_sub = status_flight_key(root, sub);
+        assert_ne!(at_root, from_sub);
+        assert_eq!(at_root, status_flight_key(root, root));
+        assert_eq!(from_sub, status_flight_key(root, sub));
+    }
+
+    /// #7809: a forced refresh must not reuse a probe that started before the
+    /// change it is refreshing after; it reserves the successor slot at once,
+    /// waits for the older probe, then runs its own.
+    #[test]
+    fn a_fresh_probe_waits_for_the_in_flight_one_then_runs_its_own() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::mpsc;
+        let key = StatusFlightKey {
+            root: PathBuf::from("/test-fresh-flight-root"),
+            workspace: PathBuf::from("/test-fresh-flight-root"),
+        };
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let leader_calls = Arc::clone(&calls);
+        let leader_key = key.clone();
+        let leader = std::thread::spawn(move || {
+            single_flight_status(leader_key, move || {
+                leader_calls.fetch_add(1, Ordering::SeqCst);
+                started_tx.send(()).expect("signal leader start");
+                release_rx.recv().expect("release leader");
+                Err("stale status".to_string())
+            })
+        });
+        started_rx.recv().expect("leader started");
+        let first_flight = status_flights()
+            .lock()
+            .expect("flights")
+            .get(&key)
+            .cloned()
+            .expect("leader flight");
+        let fresh_calls = Arc::clone(&calls);
+        let fresh_key = key.clone();
+        let fresh = std::thread::spawn(move || {
+            single_flight_status_fresh(fresh_key, move || {
+                fresh_calls.fetch_add(1, Ordering::SeqCst);
+                Err("fresh status".to_string())
+            })
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let reserved = status_flights()
+                .lock()
+                .ok()
+                .and_then(|flights| flights.get(&key).cloned())
+                .is_some_and(|current| !Arc::ptr_eq(&current, &first_flight));
+            if reserved {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "fresh caller never reserved the slot"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        release_tx.send(()).expect("release leader");
+        let leader_result = leader.join().expect("leader thread");
+        let fresh_result = fresh.join().expect("fresh thread");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(leader_result, Err("stale status".to_string()));
+        assert_eq!(fresh_result, Err("fresh status".to_string()));
+        assert!(
+            !status_flights().lock().expect("flights").contains_key(&key),
+            "the completed fresh flight leaves no slot behind"
+        );
+    }
+
+    /// #7809: a fresh caller keeps its reserved slot when ordinary callers
+    /// arrive, so they cannot starve it by opening new flights in between.
+    #[test]
+    fn a_fresh_caller_cannot_be_starved_by_ordinary_callers() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::mpsc;
+        let key = StatusFlightKey {
+            root: PathBuf::from("/test-starve-flight-root"),
+            workspace: PathBuf::from("/test-starve-flight-root"),
+        };
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let leader_calls = Arc::clone(&calls);
+        let leader_key = key.clone();
+        let leader = std::thread::spawn(move || {
+            single_flight_status(leader_key, move || {
+                leader_calls.fetch_add(1, Ordering::SeqCst);
+                started_tx.send(()).expect("signal leader start");
+                release_rx.recv().expect("release leader");
+                Err("stale status".to_string())
+            })
+        });
+        started_rx.recv().expect("leader started");
+        let first_flight = status_flights()
+            .lock()
+            .expect("flights")
+            .get(&key)
+            .cloned()
+            .expect("leader flight");
+        let fresh_calls = Arc::clone(&calls);
+        let fresh_key = key.clone();
+        let fresh = std::thread::spawn(move || {
+            single_flight_status_fresh(fresh_key, move || {
+                fresh_calls.fetch_add(1, Ordering::SeqCst);
+                Err("fresh status".to_string())
+            })
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let fresh_flight = loop {
+            let reserved = status_flights()
+                .lock()
+                .ok()
+                .and_then(|flights| flights.get(&key).cloned());
+            if let Some(current) = reserved {
+                if !Arc::ptr_eq(&current, &first_flight) {
+                    break current;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "fresh caller never reserved the slot"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let ordinary_calls = Arc::clone(&calls);
+        let ordinary_key = key.clone();
+        let ordinary = std::thread::spawn(move || {
+            single_flight_status(ordinary_key, move || {
+                ordinary_calls.fetch_add(1, Ordering::SeqCst);
+                Err("ordinary status".to_string())
+            })
+        });
+        loop {
+            if Arc::strong_count(&fresh_flight) >= 4 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "ordinary caller never joined the reserved fresh flight"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        release_tx.send(()).expect("release leader");
+        let leader_result = leader.join().expect("leader thread");
+        let fresh_result = fresh.join().expect("fresh thread");
+        let ordinary_result = ordinary.join().expect("ordinary thread");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(leader_result, Err("stale status".to_string()));
+        assert_eq!(
+            fresh_result,
+            Err("fresh status".to_string()),
+            "the reserved fresh probe runs its own command"
+        );
+        assert_eq!(ordinary_result, fresh_result);
+    }
+
+    /// #7809: porcelain v2 capability classification must not depend on the
+    /// user's locale translating git diagnostics.
+    #[test]
+    fn status_probe_runs_with_a_stable_locale() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let command =
+            git_read_command(dir.path(), &["status", "--porcelain=v2"], true).expect("git command");
+        let envs: std::collections::HashMap<String, Option<std::ffi::OsString>> = command
+            .get_envs()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().into_owned(),
+                    value.map(std::ffi::OsStr::to_os_string),
+                )
+            })
+            .collect();
+        assert_eq!(
+            envs.get("LC_ALL"),
+            Some(&Some(std::ffi::OsString::from("C")))
+        );
+        assert_eq!(envs.get("LANG"), Some(&Some(std::ffi::OsString::from("C"))));
+        assert!(
+            matches!(envs.get("LANGUAGE"), None | Some(None)),
+            "LANGUAGE must not survive into the status probe: {envs:?}"
+        );
+    }
+
+    /// #7809: only a git that rejects the porcelain v2 option itself may fall
+    /// back to the legacy calls; every other status failure must be reported.
+    #[test]
+    fn only_a_rejected_porcelain_v2_option_falls_back_to_legacy_git() {
+        assert!(porcelain_v2_rejected(
+            "error: option `porcelain' takes no value\n"
+        ));
+        assert!(porcelain_v2_rejected(
+            "error: unknown option `porcelain=v2'\n"
+        ));
+        assert!(porcelain_v2_rejected(
+            "fatal: unsupported porcelain version 'v9'"
+        ));
+        assert!(!porcelain_v2_rejected(
+            "fatal: index file smaller than expected"
+        ));
+        assert!(!porcelain_v2_rejected("git status timed out after 60s"));
     }
 
     #[test]
