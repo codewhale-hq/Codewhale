@@ -1344,3 +1344,95 @@ async fn exec_json_schema_fails_closed_on_invalid_json_or_schema_violation_and_b
     );
     assert!(summary.get("structured_output").is_none());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn go_doctor_probe_reads_the_account_listing_before_its_live_check() {
+    let go = MockServer::start().await;
+    let base = format!("{}/inference/go/v1", go.uri());
+    let chat = format!("{}/inference/go/openai/v1", go.uri());
+    Mock::given(method("GET")).and(path("/inference/go/v1/models"))
+        .and(wiremock::matchers::header("authorization", "Bearer local-go-fixture"))
+        .respond_with(json_response(json!({"data":[{"id":"step-5","type":"chat","api":{"chat-completions":{"base_url":chat}},"capabilities":{"tools":{"supported":true}}}]})))
+        .mount(&go).await;
+    Mock::given(method("GET"))
+        .and(path("/inference/go/v1/models"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&go)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/inference/go/openai/v1/chat/completions"))
+        .and(wiremock::matchers::header(
+            "authorization",
+            "Bearer local-go-fixture",
+        ))
+        .and(wiremock::matchers::body_partial_json(
+            json!({"model":"step-5"}),
+        ))
+        .respond_with(json_response(json!({
+            "id": "probe",
+            "object": "chat.completion",
+            "model": "step-5",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+        })))
+        .mount(&go)
+        .await;
+    let home = TempDir::new().unwrap();
+    let workspace = TempDir::new().unwrap();
+    let config_dir = home.path().join(".codewhale");
+    std::fs::create_dir(&config_dir).unwrap();
+    let config_path = config_dir.join("config.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "provider = \"opencode-go\"\n[providers.opencode_go]\napi_key_env = \"OPENCODE_GO_API_KEY\"\nbase_url = {base:?}\nmodel = \"step-5\"\n"
+        ),
+    )
+    .unwrap();
+    let doctor = |key: &str| {
+        let mut command = Command::new(crate::binary::codewhale());
+        preserve_host_env(&mut command);
+        command
+            .current_dir(workspace.path())
+            .arg("--workspace")
+            .arg(workspace.path())
+            .arg("--no-project-config")
+            .args(["doctor", "--probe-local", "--probe-api"])
+            .env("CODEWHALE_HOME", &config_dir)
+            .env("CODEWHALE_CONFIG_PATH", &config_path)
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("XDG_CONFIG_HOME", home.path().join(".config"))
+            .env("XDG_CACHE_HOME", home.path().join(".cache"))
+            .env("XDG_DATA_HOME", home.path().join(".local/share"))
+            .env("OPENCODE_GO_API_KEY", key)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        run_with_timeout(command, None)
+    };
+    let posts = |requests: &[wiremock::Request]| {
+        requests
+            .iter()
+            .filter(|request| request.method.as_str() == "POST")
+            .count()
+    };
+
+    let (_, out, err) = doctor("local-go-fixture");
+    assert!(
+        out.contains("Ready: the live opencode-go API check passed."),
+        "{out}\n{err}"
+    );
+    let requests = go.received_requests().await.unwrap();
+    assert_eq!(requests[0].method.as_str(), "GET", "{requests:?}");
+    assert_eq!(posts(&requests), 1);
+
+    let (_, out, err) = doctor("rotated-go-fixture");
+    assert!(
+        out.contains(
+            "Not ready: the opencode-go account model listing refused the key (unauthorized)"
+        ),
+        "{out}\n{err}"
+    );
+    assert!(!out.contains("API connection failed"), "{out}");
+    assert_eq!(posts(&go.received_requests().await.unwrap()), 1);
+}

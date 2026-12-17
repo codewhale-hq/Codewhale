@@ -8,6 +8,8 @@ use anyhow::{Context, Result};
 use codewhale_release::InstallMethod;
 use serde::Serialize;
 
+use codewhale_runtime::config::Config;
+
 /// Canonical user-scoped paths reported by both human and JSON doctor output.
 ///
 /// Resolution is read-only: this type does not construct managers, create
@@ -1127,4 +1129,205 @@ pub(crate) fn run_restore(stamp: &str) -> Result<()> {
         anyhow::bail!("some items could not be restored; they stay in the recovery folder");
     }
     Ok(())
+}
+
+/// Test API connectivity by making a minimal request
+pub(crate) async fn test_api_connectivity(config: &Config) -> Result<()> {
+    use codewhale_engine::client::CodewhaleClient;
+    use codewhale_engine::llm_client::LlmClient;
+    use codewhale_models::{ContentBlock, Message, MessageRequest};
+
+    doctor_refresh_account_listing(config).await?;
+    let client = CodewhaleClient::new(config)?;
+    let model = client.model().to_string();
+
+    if crate::doctor::is_keyless_ds4_route(config) {
+        return crate::doctor::probe_ds4_models(config).await;
+    }
+
+    // Minimal request: single word prompt, 1 max token
+    let request = MessageRequest {
+        model: model.clone(),
+        messages: vec![Message {
+            role: codewhale_models::Role::User,
+            content: vec![ContentBlock::Text {
+                text: "hi".to_string(),
+                cache_control: None,
+            }],
+        }],
+        max_tokens: 1,
+        system: None,
+        tools: None,
+        tool_choice: None,
+        metadata: None,
+        thinking: None,
+        // This is a one-token transport probe, not a reasoning task.
+        reasoning_effort: Some("off".to_string()),
+        stream: Some(false),
+        temperature: None,
+        top_p: None,
+        safety_check: None,
+        title: None,
+    };
+
+    // Use tokio timeout to catch hanging requests. The timeout is typed so
+    // the report can tell "no answer yet" from a refusal (#6889).
+    match tokio::time::timeout(DOCTOR_PROBE_TIMEOUT, client.create_message(request)).await {
+        Ok(Ok(_response)) => Ok(()),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err(anyhow::Error::new(
+            codewhale_engine::llm_client::LlmError::Timeout(DOCTOR_PROBE_TIMEOUT),
+        )),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DoctorAccountListingError(
+    pub(crate) Option<codewhale_config::catalog::CatalogRefreshError>,
+);
+
+impl DoctorAccountListingError {
+    fn label(self) -> &'static str {
+        self.0.map_or("refresh failed", |reason| reason.label())
+    }
+
+    pub(crate) fn verdict(self, provider: &str) -> String {
+        if self.key_refused() {
+            format!(
+                "Not ready: the {provider} account model listing refused the key ({}) → `codewhale auth set --provider {provider}` replaces a rejected key.",
+                self.label()
+            )
+        } else {
+            format!(
+                "Not ready: Codewhale could not read the {provider} account model listing ({}) → see API Connectivity below.",
+                self.label()
+            )
+        }
+    }
+
+    fn key_refused(self) -> bool {
+        matches!(
+            self.0,
+            Some(
+                codewhale_config::catalog::CatalogRefreshError::Unauthorized
+                    | codewhale_config::catalog::CatalogRefreshError::Forbidden
+            )
+        )
+    }
+}
+
+impl std::fmt::Display for DoctorAccountListingError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "account model listing unavailable ({})", self.label())
+    }
+}
+
+impl std::error::Error for DoctorAccountListingError {}
+
+async fn doctor_refresh_account_listing(config: &Config) -> Result<()> {
+    let Ok(identity) = config.active_provider_identity() else {
+        return Ok(());
+    };
+    if !codewhale_engine::provider_catalog_live::route_is_account_scoped(config, &identity)
+        || codewhale_engine::provider_lake::live_catalog_unavailable(config, &identity)
+    {
+        return Ok(());
+    }
+    codewhale_engine::provider_lake::update_provider_catalog(config, &identity).await;
+    if identity.provider != codewhale_config::ProviderKind::OpencodeGo {
+        return Ok(());
+    }
+    match codewhale_engine::provider_catalog_live::status_for_route(
+        identity.provider,
+        identity.key.as_str(),
+        &config.active_route_base_url(),
+    ) {
+        codewhale_config::catalog::CatalogStatus::Fresh => Ok(()),
+        codewhale_config::catalog::CatalogStatus::Failed { reason } => {
+            Err(DoctorAccountListingError(Some(reason)).into())
+        }
+        _ => Err(DoctorAccountListingError(None).into()),
+    }
+}
+
+/// How long the opt-in live check waits for its one-token answer.
+pub(crate) const DOCTOR_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Whether the live check ran out of time instead of being refused (#6889).
+/// A provider that loads a model on its first call can take longer than the
+/// check waits, so this means "no answer yet", not a rejected key or a route
+/// that does not work.
+pub(crate) fn doctor_probe_timed_out(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<codewhale_engine::llm_client::LlmError>(),
+            Some(codewhale_engine::llm_client::LlmError::Timeout(_))
+        )
+    })
+}
+
+pub(crate) fn doctor_live_probe_failure(
+    config: &Config,
+    error: &anyhow::Error,
+) -> (&'static str, Vec<String>) {
+    if let Some(listing) = error.downcast_ref::<DoctorAccountListingError>() {
+        let provider = config
+            .active_provider_identity()
+            .ok()
+            .map(|identity| identity.provider)
+            .unwrap_or(codewhale_config::ProviderKind::OpencodeGo);
+        let reason = if listing.key_refused() {
+            format!(
+                "The account model listing refused the key ({}). Check `codewhale auth status`, {}, or config.toml",
+                listing.label(),
+                crate::doctor_provider_key_place(provider)
+            )
+        } else {
+            format!(
+                "Codewhale could not read the {} account model listing ({}), so no model on this connection is proven yet.",
+                provider.provider().display_name(),
+                listing.label()
+            )
+        };
+        return ("Account model listing unavailable", vec![reason]);
+    }
+    let error_msg = error.to_string();
+    let timed_out = doctor_probe_timed_out(error);
+    let headline = if timed_out {
+        "API check got no answer in time"
+    } else {
+        "API connection failed"
+    };
+    let names_status =
+        |status| codewhale_engine::mcp::oauth::text_names_http_status(&error_msg, status);
+    let provider = config
+        .active_provider_identity()
+        .ok()
+        .map(|identity| identity.provider)
+        .unwrap_or(codewhale_config::ProviderKind::Deepseek);
+    let reasons = if names_status("401") || error_msg.contains("Unauthorized") {
+        vec![format!(
+            "Invalid API key. Check `codewhale auth status`, {}, or config.toml",
+            crate::doctor_provider_key_place(provider)
+        )]
+    } else if names_status("403") || error_msg.contains("Forbidden") {
+        vec![format!(
+            "API key lacks permissions. Verify the {} key is active.",
+            provider.provider().display_name()
+        )]
+    } else if timed_out || error_msg.contains("timeout") || error_msg.contains("Timeout") {
+        crate::doctor_timeout_recovery_lines(config)
+    } else if error_msg.contains("dns") || error_msg.contains("resolve") {
+        vec!["DNS resolution failed. Check your network connection".to_string()]
+    } else if error_msg.contains("connect") {
+        vec!["Connection failed. Check firewall settings or try again".to_string()]
+    } else if crate::doctor::is_keyless_ds4_route(config) {
+        vec![error_msg.clone()]
+    } else {
+        vec![
+            "Error details omitted because provider failures can contain credential material."
+                .to_string(),
+        ]
+    };
+    (headline, reasons)
 }

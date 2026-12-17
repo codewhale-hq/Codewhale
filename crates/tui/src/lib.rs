@@ -65,6 +65,12 @@ mod tui;
 pub use tui::ambient_life::pet_sim as pet;
 pub mod whats_new;
 
+#[cfg(test)]
+use crate::doctor::DOCTOR_PROBE_TIMEOUT;
+use crate::doctor::{
+    DoctorAccountListingError, doctor_live_probe_failure, doctor_probe_timed_out,
+    test_api_connectivity,
+};
 use codewhale_app_server::eval::EvalHarness;
 use codewhale_app_server::eval::EvalHarnessConfig;
 use codewhale_app_server::eval::ScenarioStepKind;
@@ -78,12 +84,12 @@ use codewhale_app_server::exec_agent::{
     write_exec_json_receipt,
 };
 use codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL;
-use codewhale_engine::llm_client::LlmClient;
 use codewhale_engine::mcp::{McpCommandAvailability, McpPool};
 #[cfg(test)]
 use codewhale_engine::session_manager::create_saved_session;
 use codewhale_engine::session_manager::{SessionManager, truncate_id};
 use codewhale_mcp::config::{McpServerConfig, McpServerOAuthConfig, is_relative_stdio_path_arg};
+#[cfg(test)]
 use codewhale_models::Role;
 #[cfg(test)]
 use codewhale_models::{ContentBlock, Message, SystemPrompt};
@@ -5612,6 +5618,11 @@ async fn run_doctor(
             live_probe_timed_out: live_probe
                 .as_ref()
                 .is_some_and(|result| result.as_ref().is_err_and(doctor_probe_timed_out)),
+            live_probe_listing: live_probe
+                .as_ref()
+                .and_then(|result| result.as_ref().err())
+                .and_then(|error| error.downcast_ref::<DoctorAccountListingError>())
+                .copied(),
             local_discovery: !probes.probe_local
                 && identity.as_ref().is_some_and(|identity| {
                     codewhale_engine::local_ollama::should_adopt_live_local_ollama(
@@ -6820,51 +6831,6 @@ async fn run_doctor(
     println!("{}", verdict.truecolor(aqua_r, aqua_g, aqua_b).bold());
 }
 
-fn doctor_live_probe_failure(
-    config: &Config,
-    error: &anyhow::Error,
-) -> (&'static str, Vec<String>) {
-    let error_msg = error.to_string();
-    let timed_out = doctor_probe_timed_out(error);
-    let headline = if timed_out {
-        "API check got no answer in time"
-    } else {
-        "API connection failed"
-    };
-    let names_status =
-        |status| codewhale_engine::mcp::oauth::text_names_http_status(&error_msg, status);
-    let provider = config
-        .active_provider_identity()
-        .ok()
-        .map(|identity| identity.provider)
-        .unwrap_or(codewhale_config::ProviderKind::Deepseek);
-    let reasons = if names_status("401") || error_msg.contains("Unauthorized") {
-        vec![format!(
-            "Invalid API key. Check `codewhale auth status`, {}, or config.toml",
-            doctor_provider_key_place(provider)
-        )]
-    } else if names_status("403") || error_msg.contains("Forbidden") {
-        vec![format!(
-            "API key lacks permissions. Verify the {} key is active.",
-            provider.provider().display_name()
-        )]
-    } else if timed_out || error_msg.contains("timeout") || error_msg.contains("Timeout") {
-        doctor_timeout_recovery_lines(config)
-    } else if error_msg.contains("dns") || error_msg.contains("resolve") {
-        vec!["DNS resolution failed. Check your network connection".to_string()]
-    } else if error_msg.contains("connect") {
-        vec!["Connection failed. Check firewall settings or try again".to_string()]
-    } else if crate::doctor::is_keyless_ds4_route(config) {
-        vec![error_msg.clone()]
-    } else {
-        vec![
-            "Error details omitted because provider failures can contain credential material."
-                .to_string(),
-        ]
-    };
-    (headline, reasons)
-}
-
 async fn doctor_short_checks(
     config: &Config,
     config_path_override: Option<&Path>,
@@ -6982,6 +6948,7 @@ struct DoctorVerdictFacts {
     /// The live check failed by running out of time, not by being refused
     /// (#6889). A model the provider is still loading looks exactly like this.
     live_probe_timed_out: bool,
+    live_probe_listing: Option<DoctorAccountListingError>,
     local_discovery: bool,
     route_record_stale: bool,
     route_credential_unavailable: bool,
@@ -7016,6 +6983,11 @@ fn doctor_verdict(
 ) -> String {
     use codewhale_config::StepStatus;
     const PROBE_HINT: &str = "run `codewhale doctor --probe-api` to verify";
+    if facts.live_probe == Some(false)
+        && let Some(listing) = facts.live_probe_listing
+    {
+        return listing.verdict(provider);
+    }
     match facts.live_probe {
         Some(false) if facts.live_probe_timed_out => {
             return format!(
@@ -7244,6 +7216,7 @@ mod doctor_verdict_tests {
             env_key_source: env_key_source.map(str::to_string),
             live_probe,
             live_probe_timed_out: false,
+            live_probe_listing: None,
             local_discovery: false,
             route_record_stale: false,
             route_credential_unavailable: false,
@@ -7338,6 +7311,52 @@ mod doctor_verdict_tests {
     /// #6889: a live check that ran out of time has not shown the key or the
     /// route to be wrong, so the verdict does not say "Not ready" or point at
     /// replacing the key.
+    #[test]
+    fn an_unreadable_go_listing_is_reported_without_blaming_the_key() {
+        let state = codewhale_config::SetupState::default();
+        let listing = |reason| super::DoctorVerdictFacts {
+            live_probe_listing: Some(super::DoctorAccountListingError(reason)),
+            ..facts(true, Some("OPENCODE_GO_API_KEY"), Some(false))
+        };
+        let network = super::doctor_verdict(
+            &state,
+            "opencode-go",
+            &listing(Some(
+                codewhale_config::catalog::CatalogRefreshError::Network,
+            )),
+        );
+        assert!(
+            network
+                .contains("could not read the opencode-go account model listing (network error)"),
+            "{network}"
+        );
+        assert!(!network.contains("auth set"), "{network}");
+        let refused = super::doctor_verdict(
+            &state,
+            "opencode-go",
+            &listing(Some(
+                codewhale_config::catalog::CatalogRefreshError::Forbidden,
+            )),
+        );
+        assert!(refused.contains("refused the key (forbidden)"), "{refused}");
+        assert!(
+            refused.contains("auth set --provider opencode-go"),
+            "{refused}"
+        );
+
+        let config: super::Config = toml::from_str(
+            "provider = \"opencode-go\"\n[providers.opencode_go]\napi_key = \"test-go-key\"\n",
+        )
+        .expect("Go configuration");
+        let (headline, reasons) = super::doctor_live_probe_failure(
+            &config,
+            &anyhow::Error::new(super::DoctorAccountListingError(None)),
+        );
+        assert_eq!(headline, "Account model listing unavailable");
+        assert!(reasons[0].contains("(refresh failed)"), "{reasons:?}");
+        assert!(!reasons[0].contains("test-go-key"), "{reasons:?}");
+    }
+
     #[test]
     fn a_live_probe_that_timed_out_is_not_reported_as_a_rejected_key() {
         let state = codewhale_config::SetupState::default();
@@ -10811,70 +10830,6 @@ mod speech_cli_tests {
         assert_eq!(args.output_dir, Some(PathBuf::from("audio")));
         assert_eq!(args.voice.as_deref(), Some("Mia"));
     }
-}
-
-/// Test API connectivity by making a minimal request
-async fn test_api_connectivity(config: &Config) -> Result<()> {
-    use codewhale_engine::client::CodewhaleClient;
-    use codewhale_models::{ContentBlock, Message, MessageRequest};
-
-    let client = CodewhaleClient::new(config)?;
-    let model = client.model().to_string();
-
-    if crate::doctor::is_keyless_ds4_route(config) {
-        return crate::doctor::probe_ds4_models(config).await;
-    }
-
-    // Minimal request: single word prompt, 1 max token
-    let request = MessageRequest {
-        model: model.clone(),
-        messages: vec![Message {
-            role: Role::User,
-            content: vec![ContentBlock::Text {
-                text: "hi".to_string(),
-                cache_control: None,
-            }],
-        }],
-        max_tokens: 1,
-        system: None,
-        tools: None,
-        tool_choice: None,
-        metadata: None,
-        thinking: None,
-        // This is a one-token transport probe, not a reasoning task.
-        reasoning_effort: Some("off".to_string()),
-        stream: Some(false),
-        temperature: None,
-        top_p: None,
-        safety_check: None,
-        title: None,
-    };
-
-    // Use tokio timeout to catch hanging requests. The timeout is typed so
-    // the report can tell "no answer yet" from a refusal (#6889).
-    match tokio::time::timeout(DOCTOR_PROBE_TIMEOUT, client.create_message(request)).await {
-        Ok(Ok(_response)) => Ok(()),
-        Ok(Err(e)) => Err(e),
-        Err(_) => Err(anyhow::Error::new(
-            codewhale_engine::llm_client::LlmError::Timeout(DOCTOR_PROBE_TIMEOUT),
-        )),
-    }
-}
-
-/// How long the opt-in live check waits for its one-token answer.
-const DOCTOR_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
-
-/// Whether the live check ran out of time instead of being refused (#6889).
-/// A provider that loads a model on its first call can take longer than the
-/// check waits, so this means "no answer yet", not a rejected key or a route
-/// that does not work.
-fn doctor_probe_timed_out(error: &anyhow::Error) -> bool {
-    error.chain().any(|cause| {
-        matches!(
-            cause.downcast_ref::<codewhale_engine::llm_client::LlmError>(),
-            Some(codewhale_engine::llm_client::LlmError::Timeout(_))
-        )
-    })
 }
 
 fn rustc_version() -> String {
