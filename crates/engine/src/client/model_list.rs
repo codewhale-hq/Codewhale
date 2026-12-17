@@ -92,9 +92,9 @@ mod tests {
     fn rows_the_provider_marks_as_media_stay_out_of_the_picker() {
         assert_eq!(
             listed(json!([
-                { "id": "nodecode-cyber-v1", "kind": "chat" },
-                { "id": "nodecode-decide-v1", "kind": "chat" },
-                { "id": "nodecode-image-v1", "kind": "image", "context_length": null },
+                { "id": "relay-chat-v1", "kind": "chat" },
+                { "id": "relay-classify-v1", "kind": "chat" },
+                { "id": "relay-image-v1", "kind": "image", "context_length": null },
                 { "id": "vendor/chat", "category": "text", "output_modalities": ["text"] },
                 { "id": "vendor/image", "category": "image", "output_modalities": ["image", "text"] },
                 { "id": "vendor/video", "output_modalities": ["video"] },
@@ -103,8 +103,8 @@ mod tests {
                 { "id": "vendor/whisper", "category": "audio", "output_modalities": ["text"] },
             ])),
             [
-                "nodecode-cyber-v1",
-                "nodecode-decide-v1",
+                "relay-chat-v1",
+                "relay-classify-v1",
                 "vendor/chat",
                 "vendor/video-reader"
             ]

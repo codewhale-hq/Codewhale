@@ -185,7 +185,7 @@ The Codewhale v0.10.6 source candidate restores tool cards and answers when you 
 
 ### Contributors
 
-Thanks to [@BaoBaoGitHub](https://github.com/BaoBaoGitHub), [@ThomShark](https://github.com/ThomShark), [@founden-bot](https://github.com/founden-bot), [@NginxL](https://github.com/NginxL), [Sh1Zuku @SparkofSpike](https://github.com/SparkofSpike), [@asto18089](https://github.com/asto18089), [Ben Gao @gaord](https://github.com/gaord), [suki @laozidabo](https://github.com/laozidabo), and [Nurlan Mammadli @nurlanmnn](https://github.com/nurlanmnn) for patches, suggestions and reviews.
+Thanks to [@BaoBaoGitHub](https://github.com/BaoBaoGitHub), [@founden-bot](https://github.com/founden-bot), [@NginxL](https://github.com/NginxL), [Sh1Zuku @SparkofSpike](https://github.com/SparkofSpike), [@asto18089](https://github.com/asto18089), [Ben Gao @gaord](https://github.com/gaord), [suki @laozidabo](https://github.com/laozidabo), and [Nurlan Mammadli @nurlanmnn](https://github.com/nurlanmnn) for patches, suggestions and reviews.
 
 Thanks to [@7jrxt42BxFZo4iAnN4CX](https://github.com/7jrxt42BxFZo4iAnN4CX), [@Android-Login-Analysis](https://github.com/Android-Login-Analysis), [@LmeSzinc](https://github.com/LmeSzinc), [@SergiuSSoluS](https://github.com/SergiuSSoluS), [bevis huang @bevis-wong](https://github.com/bevis-wong), [JD Stark @jdstark4](https://github.com/jdstark4), [落尘 @luochen211](https://github.com/luochen211), [@thejayjetson](https://github.com/thejayjetson), [@wjq2026](https://github.com/wjq2026), and [Stephen Xu @wlon](https://github.com/wlon) for reports, reproductions and verification. Earlier DeepSeek endpoint reports in #1079 and #5564 informed #7776.
 

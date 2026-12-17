@@ -445,7 +445,7 @@
     {
       "id": "providers",
       "name": "Providers",
-      "summary": "Provider routes including Tinker, Tencent TokenHub, Cysuo and Nodecode, with scoped facts, limits and prices.",
+      "summary": "Provider routes including Tinker, Tencent TokenHub and Cysuo, with scoped facts, limits and prices.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
