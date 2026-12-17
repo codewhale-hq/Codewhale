@@ -20,7 +20,12 @@ pub trait AuthContext: Send + Sync {
     /// `DEEPSEEK_API_KEY=` is a leftover export, not a credential.
     fn env(&self, name: &str) -> Option<String>;
 
-    fn mcp_bearer(&self, _server: &str, _url: &str, _env: &str) -> Option<String> {
+    fn mcp_bearer_generation(&self, server: &str, url: &str, env: &str) -> Option<u64> {
+        self.mcp_bearer(server, url, env)
+            .map(|(generation, _)| generation)
+    }
+
+    fn mcp_bearer(&self, _server: &str, _url: &str, _env: &str) -> Option<(u64, String)> {
         None
     }
 }

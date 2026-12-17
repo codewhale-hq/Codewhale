@@ -26,6 +26,7 @@ use sha2::Digest as _;
 
 pub type SharedRuntimeMcpServers = Arc<RwLock<HashMap<String, McpServerConfig>>>;
 
+mod call_lease;
 pub mod external_import;
 mod headers;
 mod http;
@@ -2165,6 +2166,7 @@ fn response_id_matches(id: Option<&serde_json::Value>, expected_id: &str) -> boo
 
 /// Manages a single async connection to an MCP server
 pub struct McpConnection {
+    workspace_generation: Option<u64>,
     auth_context: Arc<dyn AuthContext>,
     name: String,
     transport: Box<dyn McpTransport>,
@@ -2481,6 +2483,9 @@ impl McpConnection {
         } else {
             None
         };
+        let workspace_generation = http_client
+            .as_ref()
+            .and_then(http_client::McpHttpClient::workspace_generation);
         let transport: Box<dyn McpTransport> = if backend == McpBackend::Host {
             let sdk_transport = tokio::select! {
                 biased;
@@ -2557,6 +2562,7 @@ impl McpConnection {
         let authority_watch = authority_watch.map(PendingAuthorityWatch::disarm);
 
         let mut conn = Self {
+            workspace_generation,
             auth_context,
             name: name.clone(),
             transport,
@@ -3540,6 +3546,7 @@ impl McpConnection {
         }
         let transport = std::mem::replace(&mut self.transport, Box::new(DetachedTransport));
         let lane = Arc::new(McpCallLane {
+            workspace_generation: self.workspace_generation,
             modern: transport.is_modern(),
             transport: Arc::new(tokio::sync::Mutex::new(transport)),
             turn: Arc::new(tokio::sync::Mutex::new(())),
@@ -3562,56 +3569,6 @@ impl McpConnection {
         self.call_lane
             .as_ref()
             .is_some_and(|lane| lane.transport.try_lock().is_err())
-    }
-
-    async fn lease_for_call(
-        &mut self,
-        turn: Option<McpCallTurn>,
-    ) -> std::result::Result<LeasedConnection, Arc<McpCallLane>> {
-        let lane = self.call_lane();
-        let held = turn
-            .filter(|turn| Arc::ptr_eq(&turn.lane, &lane))
-            .map(|turn| turn.guard);
-        let turn = match held {
-            Some(turn) => turn,
-            None => match Arc::clone(&lane.turn).try_lock_owned() {
-                Ok(turn) => turn,
-                Err(_) => return Err(lane),
-            },
-        };
-        let transport = Arc::clone(&lane.transport).lock_owned().await;
-        let connection = McpConnection {
-            auth_context: Arc::clone(&self.auth_context),
-            name: self.name.clone(),
-            transport: Box::new(LeasedTransport {
-                transport,
-                _turn: turn,
-            }),
-            tools: Vec::new(),
-            resources: Vec::new(),
-            resource_templates: Vec::new(),
-            prompts: Vec::new(),
-            skills: Vec::new(),
-            skills_extension: self.skills_extension,
-            request_id: AtomicU64::new(self.request_id.fetch_add(1, Ordering::SeqCst)),
-            state: self.state,
-            config: self.config.clone(),
-            runtime_registration: self.runtime_registration.clone(),
-            server_capabilities: self.server_capabilities,
-            instructions: None,
-            discovery_timeout: self.discovery_timeout,
-            read_timeout_secs: self.read_timeout_secs,
-            cancel_token: lane.interrupt.child_token(),
-            authority_revocation_reason: Arc::clone(&self.authority_revocation_reason),
-            authority_watch: None,
-            catalog_generation: self.catalog_generation,
-            catalog_revision: self.catalog_revision,
-            catalog_fresh_until: None,
-            catalog_stale: false,
-            decision_key: self.decision_key,
-            call_lane: None,
-        };
-        Ok(LeasedConnection { connection, lane })
     }
 
     fn next_id(&self) -> String {
@@ -3829,7 +3786,15 @@ impl McpConnection {
         self.state = ConnectionState::Disconnected;
     }
 
+    fn workspace_grant_is_current(&self) -> bool {
+        self.workspace_generation
+            == McpHttpAuth::generation(self.auth_context.as_ref(), &self.name, &self.config)
+    }
+
     fn runtime_registration_is_current(&self) -> bool {
+        if !self.workspace_grant_is_current() {
+            return false;
+        }
         self.runtime_registration
             .as_ref()
             .is_none_or(|registration| {
@@ -3884,6 +3849,7 @@ impl Drop for McpConnection {
 }
 
 struct McpCallLane {
+    workspace_generation: Option<u64>,
     transport: Arc<tokio::sync::Mutex<Box<dyn McpTransport>>>,
     turn: Arc<tokio::sync::Mutex<()>>,
     interrupt: tokio_util::sync::CancellationToken,
@@ -4299,6 +4265,9 @@ pub async fn read_ui_resource_unlocked(
                     Ok(value) => return extract_ui_resource_result(uri, value),
                     Err(err) => {
                         let mut guard = pool.lock().await;
+                        if !guard.call_grant_is_current(server_name, &outcome.lane) {
+                            return Err(err);
+                        }
                         return Err(guard.note_live_call_failure(server_name, err));
                     }
                 }
@@ -4416,6 +4385,7 @@ enum ConfigRefresh {
 
 #[derive(Debug, Clone)]
 struct McpToolRoute {
+    workspace_generation: Option<u64>,
     server_name: String,
     tool: McpTool,
     catalog_generation: u64,
@@ -4427,6 +4397,7 @@ struct McpToolRoute {
 impl McpToolRoute {
     fn permits(&self, conn: &McpConnection, timeouts: McpTimeouts) -> bool {
         conn.name == self.server_name
+            && conn.workspace_generation == self.workspace_generation
             && conn.catalog_authorized()
             && conn.config().runtime_added == self.runtime_added
             && conn.catalog_generation == self.catalog_generation
@@ -5603,7 +5574,8 @@ impl McpPool {
             "MCP connection belongs to another credential authority"
         );
         anyhow::ensure!(
-            connection.catalog_generation == self.current_catalog_generation(),
+            connection.catalog_generation == self.current_catalog_generation()
+                && connection.workspace_grant_is_current(),
             "MCP configuration changed while connecting {name}; retry against the current config"
         );
         let current = self
@@ -7129,6 +7101,7 @@ impl McpPool {
         }))
         .expect("minimal server config");
         let conn = McpConnection {
+            workspace_generation: None,
             auth_context: Arc::clone(&self.auth_context),
             name: server.to_string(),
             transport: Box::new(IdleTransport),
@@ -7631,7 +7604,7 @@ impl McpPool {
                 timeout,
                 final_attempt: true,
             }))),
-            Err(lane) => Ok(McpToolCallStep::Wait(McpCallQueue { lane, retry: None })),
+            Err(error) => error.into_step(None),
         }
     }
 
@@ -7773,6 +7746,7 @@ impl McpPool {
         let server_identity =
             mcp_configured_server_identity(self.config.timeouts, &server_name, connection.config());
         Ok(McpToolRoute {
+            workspace_generation: connection.workspace_generation,
             server_name,
             tool,
             catalog_generation: connection.catalog_generation,
@@ -8373,7 +8347,7 @@ impl McpPool {
                 timeout,
                 final_attempt: true,
             }))),
-            Err(lane) => Ok(McpToolCallStep::Wait(McpCallQueue { lane, retry: None })),
+            Err(error) => error.into_step(None),
         }
     }
 
@@ -8420,10 +8394,7 @@ impl McpPool {
                     timeout,
                     final_attempt: true,
                 }))),
-                Err(lane) => Ok(McpToolCallStep::Wait(McpCallQueue {
-                    lane,
-                    retry: Some(route),
-                })),
+                Err(error) => error.into_step(Some(route)),
             };
         }
         let prefixed = Self::mcp_model_tool_name(server_name, tool_name);
@@ -8486,6 +8457,7 @@ impl McpPool {
         let server_identity =
             mcp_configured_server_identity(global_timeouts, server_name, conn.config());
         let route = McpToolRoute {
+            workspace_generation: conn.workspace_generation,
             server_name: server_name.to_string(),
             tool,
             catalog_generation: conn.catalog_generation,
@@ -8504,7 +8476,7 @@ impl McpPool {
                 timeout,
                 final_attempt: false,
             }))),
-            Err(lane) => Ok(McpToolCallStep::Wait(McpCallQueue { lane, retry: None })),
+            Err(error) => error.into_step(None),
         }
     }
 
@@ -8548,7 +8520,7 @@ impl McpPool {
                 timeout,
                 final_attempt: true,
             }))),
-            Err(lane) => Ok(McpToolCallStep::Wait(McpCallQueue { lane, retry: None })),
+            Err(error) => error.into_step(None),
         }
     }
 
@@ -8582,7 +8554,7 @@ impl McpPool {
                 timeout,
                 final_attempt: true,
             }))),
-            Err(lane) => Ok(McpToolCallStep::Wait(McpCallQueue { lane, retry: None })),
+            Err(error) => error.into_step(None),
         }
     }
 
@@ -8687,15 +8659,21 @@ impl McpPool {
                 timeout,
                 final_attempt,
             }))),
-            Ok((_, Err(lane))) => Ok(McpToolCallStep::Wait(McpCallQueue {
-                lane,
-                retry: final_attempt.then(|| Box::new(route)),
-            })),
+            Ok((_, Err(error))) => error.into_step(final_attempt.then(|| Box::new(route))),
             Err(error) if final_attempt => {
                 Err(self.note_live_call_failure(&route.server_name, error))
             }
             Err(error) => Err(error),
         }
+    }
+
+    fn call_grant_is_current(&self, server: &str, lane: &McpCallLane) -> bool {
+        self.connections
+            .get(server)
+            .map_or(lane.workspace_generation.is_none(), |conn| {
+                conn.workspace_generation == lane.workspace_generation
+                    && conn.workspace_grant_is_current()
+            })
     }
 
     async fn finish_tool_call(
@@ -8714,6 +8692,13 @@ impl McpPool {
             Ok(result) => return Ok(McpToolCallStep::Done(result)),
             Err(err) => err,
         };
+        let server = match &target {
+            McpCallTarget::Tool(route) => &route.server_name,
+            McpCallTarget::Helper { server_name, .. } => server_name,
+        };
+        if !self.call_grant_is_current(server, &lane) {
+            return Err(err);
+        }
         let route = match target {
             McpCallTarget::Tool(route) => *route,
             McpCallTarget::Helper { server_name, .. } => {
@@ -10813,7 +10798,11 @@ fn snapshot_from_config(
                         None => snapshot.error = Some(hint),
                     }
                 }
-                if let Some(conn) = pool.connections.get(name) {
+                if let Some(conn) = pool
+                    .connections
+                    .get(name)
+                    .filter(|conn| conn.workspace_grant_is_current())
+                {
                     snapshot.connected = conn.is_ready();
                     snapshot.capability_metadata = conn.server_capabilities.map_or(
                         McpServerCapabilityMetadata::LegacyFallback,

@@ -2615,6 +2615,10 @@ This persisted project decision is separate from a thread’s `trust_mode` / Ful
   characters). `last_error` is omitted when the server is ready or connecting,
   when its configuration changed since the failure, and when its reviewed
   plugin authority no longer holds.
+- `GET /v1/apps/mcp/servers/{name}` reports `desktop_bearer` for a Desktop
+  token binding and `desktop_bearer_active` for a matching grant on this
+  workspace's enabled global server. Replacing or clearing the grant retires
+  the previous session and its tool list. Neither field exposes a secret.
 - `GET /v1/apps/mcp/tools?server=<optional>` — lists model-visible tools, each
   carrying an optional `ui` object (`resource_uri`, `visibility`, `entrypoints`)
   when the server declares SEP-1865 MCP Apps metadata (`_meta.ui` or legacy

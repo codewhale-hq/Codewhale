@@ -4,6 +4,7 @@ struct WorkspaceMcpBearer {
     url: String,
     env: String,
     token: String,
+    generation: u64,
 }
 
 pub(super) struct WorkspaceMcpAuth {
@@ -16,12 +17,20 @@ impl codewhale_runtime::credentials::AuthContext for WorkspaceMcpAuth {
         self.base.env(name)
     }
 
-    fn mcp_bearer(&self, server: &str, url: &str, env: &str) -> Option<String> {
+    fn mcp_bearer_generation(&self, server: &str, url: &str, env: &str) -> Option<u64> {
         self.bearers
             .read()
             .get(server)
             .filter(|entry| entry.url == url && entry.env == env)
-            .map(|entry| entry.token.clone())
+            .map(|entry| entry.generation)
+    }
+
+    fn mcp_bearer(&self, server: &str, url: &str, env: &str) -> Option<(u64, String)> {
+        self.bearers
+            .read()
+            .get(server)
+            .filter(|entry| entry.url == url && entry.env == env)
+            .map(|entry| (entry.generation, entry.token.clone()))
     }
 }
 
@@ -88,12 +97,14 @@ impl RuntimeThreadManager {
         if !allowed || token.trim().is_empty() || token.chars().any(char::is_control) {
             return false;
         }
+        static NEXT_GRANT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         self.workspace_mcp_auth(workspace).bearers.write().insert(
             server.to_owned(),
             WorkspaceMcpBearer {
                 url: url.to_owned(),
                 env: env.to_owned(),
                 token,
+                generation: NEXT_GRANT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             },
         );
         true

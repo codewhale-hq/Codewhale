@@ -37,6 +37,18 @@ pub(super) fn env_name(server: &str) -> String {
     name
 }
 
+pub(super) fn active(
+    auth: &dyn codewhale_runtime::credentials::AuthContext,
+    server: &str,
+    entry: &codewhale_mcp::config::McpServerConfig,
+) -> bool {
+    let Some(url) = entry.url.as_deref() else {
+        return false;
+    };
+    let env = env_name(server);
+    eligible(entry, &env) && auth.mcp_bearer_generation(server, url, &env).is_some()
+}
+
 fn accepts(delivery: &Delivery, entry: &codewhale_mcp::config::McpServerConfig, env: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(&delivery.url) else {
         return false;
@@ -52,7 +64,11 @@ fn accepts(delivery: &Delivery, entry: &codewhale_mcp::config::McpServerConfig, 
             !value.is_empty() && value.len() <= 8192 && value.bytes().all(|b| b.is_ascii_graphic())
         })
         && entry.url.as_deref() == Some(delivery.url.as_str())
-        && entry.bearer_token_env_var.as_deref() == Some(env)
+        && eligible(entry, env)
+}
+
+fn eligible(entry: &codewhale_mcp::config::McpServerConfig, env: &str) -> bool {
+    entry.bearer_token_env_var.as_deref() == Some(env)
         && entry.is_enabled()
         && !entry.runtime_added
         && entry.reviewed_plugin.is_none()
@@ -209,6 +225,38 @@ mod tests {
         assert!(!detail(&server));
         server.bearer_token_env_var = Some(env_name("github"));
         assert!(detail(&server));
+    }
+
+    #[test]
+    fn connector_delivery_reports_only_an_exact_active_grant() {
+        struct Grant;
+        impl codewhale_runtime::credentials::AuthContext for Grant {
+            fn env(&self, _: &str) -> Option<String> {
+                None
+            }
+
+            fn mcp_bearer_generation(&self, server: &str, url: &str, env: &str) -> Option<u64> {
+                (server == "github"
+                    && url == "https://fixture.example/mcp"
+                    && env == env_name("github"))
+                .then_some(7)
+            }
+        }
+        let mut server = serde_json::from_value::<codewhale_mcp::config::McpServerConfig>(
+            serde_json::json!({"url":"https://fixture.example/mcp","bearer_token_env_var":env_name("github")}),
+        ).unwrap();
+        assert!(active(&Grant, "github", &server));
+        assert!(!active(&Grant, "other", &server));
+        assert!(!active(
+            &codewhale_runtime::credentials::context::ProcessAuthContext,
+            "github",
+            &server
+        ));
+        server.disabled = true;
+        assert!(!active(&Grant, "github", &server));
+        server.disabled = false;
+        server.url = Some("https://fixture.example/other".to_owned());
+        assert!(!active(&Grant, "github", &server));
     }
 
     #[test]

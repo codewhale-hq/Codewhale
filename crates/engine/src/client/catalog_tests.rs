@@ -1524,7 +1524,7 @@ async fn authenticated_go_catalog_drives_the_native_model_endpoint() {
         .model = Some("deepseek-v4-pro".into());
     let prior = CodewhaleClient::new(&prior_config).unwrap();
     let payload = json!({"data":[
-        {"id":"step-5","name":"Step 5","type":"chat","api":{"chat-completions":{"base_url":chat}},"capabilities":{"tools":{"supported":true},"reasoning":{"supported":true}},"limit":{"context":1000000,"output":65536}},
+        {"id":"step-5","name":"Step 5","type":"chat","modalities":{"input":["text","image/jpeg","image/png","image/gif","image/webp"],"output":["text"]},"api":{"chat-completions":{"base_url":chat}},"capabilities":{"tools":{"supported":true},"reasoning":{"supported":true}},"limit":{"context":1000000,"output":65536}},
         {"id":"different-wire","type":"chat","api":{"responses":{"base_url":chat},"chat-completions":{"base_url":chat}}},
         {"object":"model"},
         {"id":"image","type":"image","api":{"images":{"base_url":base}}},
@@ -1605,6 +1605,17 @@ async fn authenticated_go_catalog_drives_the_native_model_endpoint() {
         .unwrap();
     assert!(step.readiness.can_attempt());
     assert_eq!(step.tools_supported, Some(true));
+    let route = crate::model_inventory::resolve_inventory_selection(
+        &config,
+        &identity,
+        "step-5",
+        &step.selection,
+    )
+    .unwrap();
+    assert_eq!(
+        route.candidate.capabilities().image_input,
+        codewhale_config::route::CapabilityState::Supported
+    );
     let prior_request = translation_message_request(
         "First account refresh",
         "deepseek-v4-pro".into(),

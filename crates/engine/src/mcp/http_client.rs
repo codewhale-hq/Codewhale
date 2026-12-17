@@ -27,6 +27,7 @@ pub(super) struct McpHttpAuth {
     pub(super) auth_context: Arc<dyn codewhale_runtime::credentials::AuthContext>,
     pub(super) server_name: String,
     pub(super) workspace_bearer_url: Option<String>,
+    pub(super) workspace_generation: Option<u64>,
     pub(super) headers: HashMap<String, String>,
     pub(super) env_headers: HashMap<String, String>,
     pub(super) bearer_token_env_var: Option<String>,
@@ -54,6 +55,7 @@ impl Default for McpHttpAuth {
             auth_context: super::process_mcp_auth_context(),
             server_name: String::new(),
             workspace_bearer_url: None,
+            workspace_generation: None,
             headers: HashMap::new(),
             env_headers: HashMap::new(),
             bearer_token_env_var: None,
@@ -87,6 +89,7 @@ impl McpHttpAuth {
         auth_context: Arc<dyn codewhale_runtime::credentials::AuthContext>,
     ) -> Self {
         Self {
+            workspace_generation: Self::generation(auth_context.as_ref(), server_name, config),
             auth_context,
             server_name: server_name.to_string(),
             workspace_bearer_url: config
@@ -115,12 +118,28 @@ impl McpHttpAuth {
         }
     }
 
+    pub(super) fn generation(
+        context: &dyn codewhale_runtime::credentials::AuthContext,
+        server: &str,
+        config: &McpServerConfig,
+    ) -> Option<u64> {
+        context.mcp_bearer_generation(
+            server,
+            config.url.as_deref()?,
+            config.bearer_token_env_var.as_deref()?,
+        )
+    }
+
     fn workspace_bearer(&self, target: &Url) -> Result<Option<header::HeaderValue>> {
         let (Some(url), Some(env)) = (&self.workspace_bearer_url, &self.bearer_token_env_var)
         else {
             return Ok(None);
         };
-        let Some(token) = self.auth_context.mcp_bearer(&self.server_name, url, env) else {
+        let grant = self.auth_context.mcp_bearer(&self.server_name, url, env);
+        if grant.as_ref().map(|(generation, _)| *generation) != self.workspace_generation {
+            bail!("Workspace MCP authorization changed; reconnect before dispatch");
+        }
+        let Some((_, token)) = grant else {
             return Ok(None);
         };
         if Url::parse(url).ok().as_ref() != Some(target) {
@@ -260,6 +279,10 @@ impl McpHttpClient {
             request_builder: guarded_reqwest_client_builder().build()?,
             clients: Arc::new(Mutex::new(HashMap::new())),
         })
+    }
+
+    pub(super) fn workspace_generation(&self) -> Option<u64> {
+        self.mcp_auth.workspace_generation
     }
 
     /// Bind the server's request-time credentials to its guarded HTTP session.
@@ -541,12 +564,14 @@ impl McpHttpClient {
             // operation expiry and reviewed source must still authorize the
             // write that follows, including every guarded redirect hop.
             validate()?;
-            if self.mcp_auth.workspace_bearer_url.is_some()
-                && let Some(value) = request.headers().get(header::AUTHORIZATION)
-                && value.is_sensitive()
-                && self.mcp_auth.workspace_bearer(&url)?.as_ref() != Some(value)
-            {
-                bail!("Workspace MCP authorization changed before dispatch");
+            if self.mcp_auth.workspace_bearer_url.is_some() {
+                let expected = self.mcp_auth.workspace_bearer(&url)?;
+                if let Some(value) = request.headers().get(header::AUTHORIZATION)
+                    && value.is_sensitive()
+                    && expected.as_ref() != Some(value)
+                {
+                    bail!("Workspace MCP authorization changed before dispatch");
+                }
             }
             if let Some(source) = self.mcp_auth.reviewed_plugin.as_ref() {
                 source.validate_before_use(
@@ -805,11 +830,11 @@ mod tests {
             self.ambient.clone()
         }
 
-        fn mcp_bearer(&self, server: &str, _: &str, env: &str) -> Option<String> {
+        fn mcp_bearer(&self, server: &str, _: &str, env: &str) -> Option<(u64, String)> {
             (self.active.load(std::sync::atomic::Ordering::SeqCst)
                 && server == "fixture"
                 && env == "TOKEN")
-                .then(|| "scoped-fixture".to_owned())
+                .then(|| (1, "scoped-fixture".to_owned()))
         }
     }
 
@@ -918,6 +943,12 @@ mod tests {
         context
             .active
             .store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            http.prepare_mcp_request(http.post(url), true)
+                .await
+                .is_err()
+        );
+        let http = make(&config);
         let request = http
             .prepare_mcp_request(http.post(url), true)
             .await
