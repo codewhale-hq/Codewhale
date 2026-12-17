@@ -1140,7 +1140,6 @@ pub(super) async fn workspace_instructions(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
     use codewhale_dependencies::ExternalTool as _;
 
     #[cfg(unix)]
@@ -1217,11 +1216,11 @@ mod tests {
     #[test]
     fn a_repository_without_commits_reports_its_branch() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;
-        let repo = tmp.path().canonicalize()?;
-        assert!(Git::status(&["init", "--quiet"], &repo)?.success());
-        assert!(Git::status(&["symbolic-ref", "HEAD", "refs/heads/first"], &repo)?.success());
+        let repo = tmp.path();
+        assert!(Git::status(&["init", "--quiet"], repo)?.success());
+        assert!(Git::status(&["symbolic-ref", "HEAD", "refs/heads/first"], repo)?.success());
 
-        let status = collect_workspace_status(&repo);
+        let status = collect_workspace_status(repo);
         assert!(status.git_repo);
         assert_eq!(status.branch.as_deref(), Some("first"));
         assert_eq!(status.head, None);

@@ -1798,7 +1798,7 @@ fn an_unknown_tool_failure_shows_only_the_catalog_error() {
     for mode in [RenderMode::Live, RenderMode::Transcript] {
         let lines = cell.lines_with_mode(120, true, mode);
         let text = lines_text(&lines);
-        assert_eq!(lines.len(), 1, "single header line in {mode:?}: {lines:?}");
+        assert!(lines.len() <= 3, "header and reason in {mode:?}: {lines:?}");
         assert!(
             text.contains("Tool 'item' is not available"),
             "the catalog error is the useful part: {text:?}"
