@@ -3462,14 +3462,10 @@ async fn mcp_login_stalled_discovery_is_cancellable_and_repeat_clicks_keep_one_o
     );
     open_mcp_extensions(&mut app);
     let modal = app.view_stack.top_kind();
-    assert!(!handle_mcp_login_key(
-        &mut app,
-        &KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
-    ));
-    assert!(handle_mcp_login_key(
-        &mut app,
-        &KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-    ));
+    let x_key = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+    assert!(!handle_mcp_login_key(&mut app, &mock.handle, &x_key));
+    let esc_key = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+    assert!(handle_mcp_login_key(&mut app, &mock.handle, &esc_key));
     assert_eq!(
         app.view_stack.top_kind(),
         modal,
@@ -3524,6 +3520,7 @@ fn mcp_login_progress_preserves_cancel_until_finish_and_ignores_cancelled_mailbo
         cancel: token.clone(),
         progress: Arc::clone(&progress),
         cleared: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        dropped: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     });
     poll_mcp_login(&mut app);
     assert!(app.mcp_login.is_some());

@@ -86,10 +86,16 @@ pub(super) fn account_from_claims(claims: &serde_json::Value) -> Option<McpOAuth
 
 fn decode_jwt_claims(token: &str) -> Option<serde_json::Value> {
     let payload = token.split('.').nth(1)?;
+    if payload.len() > MAX_OAUTH_JWT_CLAIMS_BYTES {
+        return None;
+    }
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(payload)
         .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(payload))
         .ok()?;
+    if bytes.len() > MAX_OAUTH_JWT_CLAIMS_BYTES {
+        return None;
+    }
     serde_json::from_slice(&bytes).ok()
 }
 
@@ -102,19 +108,26 @@ async fn userinfo_account(
         return None;
     }
     let request = client.get(endpoint).bearer_auth(access_token);
-    let response = timeout(Duration::from_secs(5), client.send(request))
+    let mut response = timeout(Duration::from_secs(5), client.send(request))
         .await
         .ok()?
         .ok()?;
     if !response.status().is_success() {
         return None;
     }
-    let body = timeout(Duration::from_secs(5), response.bytes())
-        .await
-        .ok()?
-        .ok()?;
-    if body.len() > 64 * 1024 {
-        return None;
+    let mut body = Vec::new();
+    loop {
+        let chunk = timeout(Duration::from_secs(5), response.chunk())
+            .await
+            .ok()?
+            .ok()?;
+        let Some(chunk) = chunk else {
+            break;
+        };
+        if chunk.len() > MAX_OAUTH_USERINFO_RESPONSE_BYTES - body.len() {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
     }
     let claims: serde_json::Value = serde_json::from_slice(&body).ok()?;
     account_from_claims(&claims)
@@ -215,6 +228,7 @@ pub async fn begin_oauth_switch_for_server_with_auth_context(
     callback_url: Option<&str>,
     network_policy: Option<&NetworkPolicyDecider>,
     auth_context: Arc<dyn AuthContext>,
+    on_grant_cleared: impl FnOnce(),
 ) -> Result<McpOAuthSwitchBegin> {
     if server.reviewed_plugin.is_some() {
         bail!(
@@ -242,6 +256,9 @@ pub async fn begin_oauth_switch_for_server_with_auth_context(
         )
         .await;
         previous_grant_cleared = delete_oauth_tokens_for_server(name, server)?;
+        if previous_grant_cleared {
+            on_grant_cleared();
+        }
     }
     let login = begin_oauth_login_for_server_tool_with_intent(
         name,

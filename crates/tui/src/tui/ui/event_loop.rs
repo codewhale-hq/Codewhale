@@ -6565,7 +6565,7 @@ pub(crate) async fn run_event_loop(
 
             // Login cancellation precedes modal/focus dispatch: Extensions
             // must not consume the Esc promised by the authorization notice.
-            if handle_mcp_login_key(app, &key) {
+            if handle_mcp_login_key(app, &engine_handle, &key) {
                 continue;
             }
 

@@ -5,6 +5,7 @@ use codewhale_net::network_policy::{DecisionToml, NetworkPolicy, NetworkPolicyDe
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Mutex as StdMutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -419,8 +420,63 @@ fn revocation_endpoint_requires_https_or_loopback_http() {
     assert!(!revocation_endpoint_allowed("http://auth.example/revoke"));
     assert!(!revocation_endpoint_allowed("ftp://auth.example/revoke"));
     assert!(!revocation_endpoint_allowed("not a url"));
+    assert!(!revocation_endpoint_allowed(
+        "https://user:pass@auth.example/revoke"
+    ));
+    assert!(!revocation_endpoint_allowed(
+        "https://auth.example/revoke#fragment"
+    ));
     assert!(userinfo_endpoint_allowed("https://auth.example/userinfo"));
     assert!(!userinfo_endpoint_allowed("http://auth.example/userinfo"));
+    assert!(!userinfo_endpoint_allowed(
+        "https://user@auth.example/userinfo"
+    ));
+    assert!(!userinfo_endpoint_allowed(
+        "https://auth.example/userinfo#fragment"
+    ));
+}
+
+#[test]
+fn oversized_jwt_claims_payload_is_rejected() {
+    let valid = make_id_token(&json!({"email": "alice@example.com"}));
+    assert!(decode_jwt_claims(&valid).is_some());
+    let payload = URL_SAFE_NO_PAD.encode(vec![b'a'; MAX_OAUTH_JWT_CLAIMS_BYTES + 1]);
+    let token = format!("e30.{payload}.sig");
+    assert!(decode_jwt_claims(&token).is_none());
+    let oversized_json =
+        json!({"email": "alice@example.com", "pad": "x".repeat(MAX_OAUTH_JWT_CLAIMS_BYTES)});
+    let token = format!(
+        "e30.{}.sig",
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&oversized_json).unwrap())
+    );
+    assert!(decode_jwt_claims(&token).is_none());
+}
+
+#[tokio::test]
+async fn begin_switch_refuses_reviewed_plugin_servers() {
+    let (_lock, _home, _home_guard, _backend, _proxy) = env_setup();
+    let mut server = server_config("https://auth.example/mcp");
+    server.reviewed_plugin = Some(codewhale_mcp::config::McpProvenance::new(()));
+    let error = match begin_oauth_switch_for_server_with_auth_context(
+        "plugin",
+        &server,
+        None,
+        McpOAuthIntent::SwitchAccount,
+        None,
+        None,
+        Some(&allow_policy()),
+        process_mcp_auth_context(),
+        || {},
+    )
+    .await
+    {
+        Ok(_) => panic!("plugin-contributed MCP servers must refuse OAuth switching"),
+        Err(error) => error,
+    };
+    assert!(
+        error.to_string().contains("plugin-contributed"),
+        "{error:#}"
+    );
 }
 
 #[test]
@@ -460,6 +516,7 @@ async fn switch_clears_stored_grant_and_starts_fresh_sign_in() {
         None,
         Some(&allow_policy()),
         process_mcp_auth_context(),
+        || {},
     )
     .await
     .unwrap();
@@ -489,6 +546,7 @@ async fn cancelled_switch_leaves_the_server_signed_out_without_partial_tokens() 
         None,
         Some(&allow_policy()),
         process_mcp_auth_context(),
+        || {},
     )
     .await
     .unwrap();
@@ -625,6 +683,7 @@ async fn switch_prompt_selection_and_provider_rejection_falls_back_to_consent() 
         None,
         Some(&allow_policy()),
         process_mcp_auth_context(),
+        || {},
     )
     .await
     .unwrap();
@@ -720,6 +779,7 @@ async fn revocation_is_best_effort_for_supported_loopback_and_failed_endpoints()
         None,
         Some(&allow_policy()),
         process_mcp_auth_context(),
+        || {},
     )
     .await
     .unwrap();
@@ -755,6 +815,7 @@ async fn revocation_is_best_effort_for_supported_loopback_and_failed_endpoints()
         None,
         Some(&allow_policy()),
         process_mcp_auth_context(),
+        || {},
     )
     .await
     .unwrap();
@@ -784,6 +845,7 @@ async fn revocation_is_best_effort_for_supported_loopback_and_failed_endpoints()
         None,
         Some(&allow_policy()),
         process_mcp_auth_context(),
+        || {},
     )
     .await
     .unwrap();
@@ -956,6 +1018,7 @@ async fn new_account_tools_replace_the_old_account_catalog_after_pool_reconnect(
         None,
         Some(&allow_policy()),
         process_mcp_auth_context(),
+        || {},
     )
     .await
     .unwrap();
@@ -986,4 +1049,115 @@ async fn new_account_tools_replace_the_old_account_catalog_after_pool_reconnect(
         .collect();
     assert_eq!(second_tools, vec!["account_b_tool".to_string()]);
     assert!(!second_tools.contains(&"account_a_tool".to_string()));
+}
+
+#[tokio::test]
+async fn cancelled_switch_after_clear_leaves_no_live_connection_or_tools() {
+    let (_lock, _home, _home_guard, _backend, _proxy) = env_setup();
+    let mut state = FixtureState::default();
+    state.tools_by_token.insert(
+        "access-account-a".to_string(),
+        vec!["account_a_tool".to_string()],
+    );
+    let mock = MockServer::spawn(state).await;
+    let url = mock.url();
+    let server = server_config(&url);
+    let login = begin_oauth_login_for_server_tool_with_auth_context(
+        "switching",
+        &server,
+        None,
+        None,
+        None,
+        Some(&allow_policy()),
+        process_mcp_auth_context(),
+    )
+    .await
+    .unwrap();
+    let (state_value, redirect_uri) = flow_parts(&login);
+    let flow = tokio::spawn(login.finish());
+    let _ = http()
+        .get(callback_url(
+            &redirect_uri,
+            &[
+                ("code", "account-a"),
+                ("state", &state_value),
+                ("iss", &mock.issuer()),
+            ],
+        ))
+        .send()
+        .await
+        .unwrap();
+    flow.await.unwrap().expect("first account login completes");
+    let mut mcp_config = McpConfig::default();
+    mcp_config
+        .servers
+        .insert("switching".to_string(), server.clone());
+    let mut pool = McpPool::new(mcp_config)
+        .with_backend(codewhale_config::McpBackend::Rust)
+        .with_network_policy(allow_policy());
+    pool.get_or_connect("switching").await.unwrap();
+    let first_tools: Vec<String> = pool
+        .connections
+        .get("switching")
+        .unwrap()
+        .tools()
+        .iter()
+        .map(|tool| tool.name.clone())
+        .collect();
+    assert_eq!(first_tools, vec!["account_a_tool".to_string()]);
+    let cleared = Arc::new(AtomicBool::new(false));
+    let observed = Arc::clone(&cleared);
+    let begin = begin_oauth_switch_for_server_with_auth_context(
+        "switching",
+        &server,
+        None,
+        McpOAuthIntent::SwitchAccount,
+        None,
+        None,
+        Some(&allow_policy()),
+        process_mcp_auth_context(),
+        move || observed.store(true, Ordering::SeqCst),
+    )
+    .await
+    .unwrap();
+    assert!(begin.previous_grant_cleared);
+    assert!(cleared.load(Ordering::SeqCst));
+    drop(begin);
+    assert!(load_oauth_tokens("switching", &url).unwrap().is_none());
+    pool.drop_connection_for_auth_change("switching");
+    assert!(!pool.connections.contains_key("switching"));
+    let error = match pool.retry_connection("switching").await {
+        Ok(_) => panic!("reconnect without a stored grant must fail"),
+        Err(error) => error,
+    };
+    assert!(error_looks_auth_required(&error), "{error:#}");
+    assert!(
+        !pool.connections.contains_key("switching"),
+        "a cancelled switch after clearing must not keep old-account tools live"
+    );
+}
+
+#[tokio::test]
+async fn switch_reports_when_no_stored_grant_was_cleared() {
+    let (_lock, _home, _home_guard, _backend, _proxy) = env_setup();
+    let mock = MockServer::spawn(FixtureState::default()).await;
+    let url = mock.url();
+    let server = server_config(&url);
+    let cleared = Arc::new(AtomicBool::new(false));
+    let observed = Arc::clone(&cleared);
+    let begin = begin_oauth_switch_for_server_with_auth_context(
+        "no-grant",
+        &server,
+        None,
+        McpOAuthIntent::SwitchAccount,
+        None,
+        None,
+        Some(&allow_policy()),
+        process_mcp_auth_context(),
+        move || observed.store(true, Ordering::SeqCst),
+    )
+    .await
+    .unwrap();
+    assert!(!begin.previous_grant_cleared);
+    assert!(!cleared.load(Ordering::SeqCst));
 }

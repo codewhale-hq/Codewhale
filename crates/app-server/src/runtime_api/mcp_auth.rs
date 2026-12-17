@@ -221,26 +221,41 @@ async fn start_auth_flow(
     let auth_context = state
         .runtime_threads
         .workspace_mcp_auth_context(&state.workspace);
-    let begin = match oauth::begin_oauth_switch_for_server_with_auth_context(
-        &name,
-        &cfg,
-        None,
-        intent,
-        callback_port,
-        callback_url.as_deref(),
-        network_policy.as_ref(),
-        auth_context,
+    let begin_result = match tokio::time::timeout(
+        Duration::from_secs(15),
+        oauth::begin_oauth_switch_for_server_with_auth_context(
+            &name,
+            &cfg,
+            None,
+            intent,
+            callback_port,
+            callback_url.as_deref(),
+            network_policy.as_ref(),
+            auth_context,
+            || {},
+        ),
     )
     .await
     {
+        Ok(result) => result,
+        Err(_) => Err(anyhow::anyhow!(
+            "MCP sign-in timed out while preparing the authorization flow"
+        )),
+    };
+    let begin = match begin_result {
         Ok(begin) => begin,
         Err(error) => {
-            if intent.forces_account_choice() && stored_tokens(&name, &cfg).is_none() {
+            let cleared = intent.forces_account_choice() && stored_tokens(&name, &cfg).is_none();
+            if cleared {
                 slot.state.lock().terminal = Some(McpAuthTerminal {
                     state: "signed_out",
                     error: None,
                     account: None,
                 });
+            }
+            drop(operation);
+            if cleared {
+                drop_pool_connection(&state, &name).await;
             }
             let message = truncate_text(
                 &oauth::mask_oauth_secrets(&codewhale_engine::mcp::format_mcp_error_for_display(

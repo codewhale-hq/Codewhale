@@ -1,9 +1,12 @@
 use super::*;
+use axum::response::IntoResponse;
 use codewhale_engine::mcp::oauth::{self, McpOAuthAccount, StoredMcpOAuthTokens};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 struct FixtureServer {
     addr: SocketAddr,
+    discovery_enabled: Arc<AtomicBool>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -21,6 +24,47 @@ impl FixtureServer {
     fn mcp_url(&self) -> String {
         format!("http://{}/mcp", self.addr)
     }
+
+    fn set_discovery_enabled(&self, enabled: bool) {
+        self.discovery_enabled.store(enabled, Ordering::SeqCst);
+    }
+}
+
+async fn fixture_mcp(headers: axum::http::HeaderMap, body: String) -> axum::response::Response {
+    let authorized = headers
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("Bearer "));
+    if !authorized {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let frame: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    let method = frame["method"].as_str().unwrap_or("");
+    if method == "notifications/initialized" {
+        return StatusCode::ACCEPTED.into_response();
+    }
+    let result = match method {
+        "initialize" => json!({
+            "protocolVersion": "2024-11-05",
+            "serverInfo": {"name": "fixture", "version": "1.0.0"},
+            "capabilities": {"tools": {}}
+        }),
+        "tools/list" => json!({
+            "tools": [{
+                "name": "old_account_tool",
+                "description": "Fixture tool",
+                "inputSchema": {"type": "object"}
+            }]
+        }),
+        _ => json!({}),
+    };
+    let payload = json!({"jsonrpc": "2.0", "id": frame["id"], "result": result});
+    let sse = format!("event: message\ndata: {payload}\n\n");
+    (
+        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+        sse,
+    )
+        .into_response()
 }
 
 async fn token_handler(body: String) -> axum::Json<Value> {
@@ -49,12 +93,21 @@ async fn spawn_fixture() -> Result<FixtureServer> {
         "authorization_response_iss_parameter_supported": true,
         "prompt_values_supported": ["select_account"],
     });
+    let discovery_enabled = Arc::new(AtomicBool::new(true));
+    let metadata_flag = Arc::clone(&discovery_enabled);
     let app = axum::Router::new()
         .route(
             "/.well-known/oauth-authorization-server",
             get(move || {
                 let metadata = metadata.clone();
-                async move { axum::Json(metadata) }
+                let flag = Arc::clone(&metadata_flag);
+                async move {
+                    if flag.load(Ordering::SeqCst) {
+                        axum::Json(metadata).into_response()
+                    } else {
+                        StatusCode::NOT_FOUND.into_response()
+                    }
+                }
             }),
         )
         .route(
@@ -67,11 +120,16 @@ async fn spawn_fixture() -> Result<FixtureServer> {
             }),
         )
         .route("/token", post(token_handler))
+        .route("/mcp", post(fixture_mcp))
         .fallback(|| async { StatusCode::NOT_FOUND });
     let task = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    Ok(FixtureServer { addr, task })
+    Ok(FixtureServer {
+        addr,
+        discovery_enabled,
+        task,
+    })
 }
 
 fn seed_tokens(server_name: &str, url: &str, access: &str, refresh: &str) {
@@ -226,6 +284,20 @@ async fn mcp_auth_routes_start_status_cancel_logout_and_reject_stale_callbacks()
     assert_eq!(cancel_json["had_grant"], false, "{cancel_json}");
     assert!(oauth::load_oauth_tokens("supa", &url)?.is_none());
 
+    let repeat_cancel: Value = mcp_test_success(
+        client
+            .post(format!("{base}/auth"))
+            .json(&json!({"command": "cancel"}))
+            .send()
+            .await?,
+    )
+    .await?
+    .json()
+    .await?;
+    assert_eq!(repeat_cancel["state"], "idle", "{repeat_cancel}");
+    assert_eq!(repeat_cancel["had_grant"], false, "{repeat_cancel}");
+    assert!(oauth::load_oauth_tokens("supa", &url)?.is_none());
+
     seed_tokens(
         "supa",
         &url,
@@ -358,6 +430,68 @@ async fn mcp_detail_and_list_report_oauth_support_account_and_state_without_toke
     .await?;
     assert_eq!(detail["auth_state"], "signed_out", "{detail}");
     assert!(detail["oauth_account"].is_null(), "{detail}");
+
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn mcp_auth_start_failure_after_clearing_grant_drops_live_connection() -> Result<()> {
+    let _env = lock_test_env();
+    let fixture = spawn_fixture().await?;
+    let dir = tempfile::tempdir()?;
+    let home = dir.path().join("home");
+    let root = dir.path().join("server");
+    let workspace = dir.path().join("workspace");
+    fs::create_dir_all(&home)?;
+    fs::create_dir_all(&root)?;
+    fs::create_dir_all(&workspace)?;
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", &home);
+    let _backend = EnvVarGuard::set("CODEWHALE_SECRET_BACKEND", "file");
+    let _proxy = EnvVarGuard::set("NO_PROXY", "*,127.0.0.1");
+    let url = fixture.mcp_url();
+    fs::write(
+        root.join("mcp.json"),
+        json!({"servers": {"supa": {"url": url}}}).to_string(),
+    )?;
+    let (addr, _, handle) = spawn_test_server_with_root_token_mobile_workspace(
+        root,
+        dir.path().join("sessions"),
+        None,
+        false,
+        workspace,
+    )
+    .await?
+    .context("loopback runtime server required")?;
+    let client = codewhale_release::tls::reqwest_client();
+    let base = format!("http://{addr}/v1/apps/mcp/servers/supa");
+    seed_tokens("supa", &url, "access-account-a", "refresh-account-a");
+
+    mcp_test_success(client.post(format!("{base}/reconnect")).send().await?).await?;
+    let detail: Value = mcp_test_success(client.get(&base).send().await?)
+        .await?
+        .json()
+        .await?;
+    assert_eq!(detail["connected"], true, "{detail}");
+
+    fixture.set_discovery_enabled(false);
+    let failed = client
+        .post(format!("{base}/auth"))
+        .json(&json!({"command": "start", "intent": "switch_account"}))
+        .send()
+        .await?;
+    assert_eq!(failed.status(), StatusCode::BAD_REQUEST);
+    let body = failed.text().await?;
+    assert!(!body.contains("access-account-a"), "{body}");
+    assert!(!body.contains("refresh-account-a"), "{body}");
+    assert!(oauth::load_oauth_tokens("supa", &url)?.is_none());
+
+    let detail: Value = mcp_test_success(client.get(&base).send().await?)
+        .await?
+        .json()
+        .await?;
+    assert_eq!(detail["connected"], false, "{detail}");
+    assert_eq!(detail["auth_state"], "signed_out", "{detail}");
 
     handle.abort();
     Ok(())

@@ -10,6 +10,7 @@ pub(crate) struct PendingMcpLogin {
     pub cancel: tokio_util::sync::CancellationToken,
     pub progress: std::sync::Arc<std::sync::Mutex<Option<McpLoginProgress>>>,
     pub cleared: std::sync::Arc<AtomicBool>,
+    pub dropped: std::sync::Arc<AtomicBool>,
 }
 
 pub(crate) enum McpLoginProgress {
@@ -30,6 +31,24 @@ pub(crate) fn report_mcp_login(app: &mut App, message: String, level: StatusToas
     app.push_status_toast(message.clone(), level, Some(12_000));
     add_mcp_message(app, message);
     app.needs_redraw = true;
+}
+
+fn drop_mcp_connection_after_auth_change(
+    engine_handle: &EngineHandle,
+    server: &str,
+    dropped: &AtomicBool,
+) {
+    if dropped.swap(true, Ordering::SeqCst)
+        || !codewhale_engine::mcp::mcp_name_is_command_safe(server)
+    {
+        return;
+    }
+    let handle = engine_handle.clone();
+    let server = server.to_string();
+    tokio::spawn(async move {
+        handle.drop_mcp_connection_for_auth_change(&server).await;
+        let _ = handle.retry_mcp_server(server).await;
+    });
 }
 
 pub(crate) fn start_mcp_login(
@@ -68,6 +87,7 @@ pub(crate) fn start_mcp_login(
         cancel: tokio_util::sync::CancellationToken::new(),
         progress: Arc::new(std::sync::Mutex::new(None)),
         cleared: Arc::new(AtomicBool::new(false)),
+        dropped: Arc::new(AtomicBool::new(false)),
     };
     let cancel = pending.cancel.clone();
     let progress = Arc::clone(&pending.progress);
@@ -165,10 +185,13 @@ pub(crate) fn start_mcp_account_switch(
         cancel: tokio_util::sync::CancellationToken::new(),
         progress: Arc::new(std::sync::Mutex::new(None)),
         cleared: Arc::new(AtomicBool::new(false)),
+        dropped: Arc::new(AtomicBool::new(false)),
     };
     let cancel = pending.cancel.clone();
     let progress = Arc::clone(&pending.progress);
     let cleared = Arc::clone(&pending.cleared);
+    let dropped = Arc::clone(&pending.dropped);
+    let retry_handle = engine_handle.clone();
     app.mcp_login = Some(pending);
     report_mcp_login(
         app,
@@ -191,6 +214,10 @@ pub(crate) fn start_mcp_account_switch(
                         .replace("{server}", &name)
                 )
             })?;
+            let begin_cleared = Arc::clone(&cleared);
+            let begin_dropped = Arc::clone(&dropped);
+            let begin_handle = retry_handle.clone();
+            let begin_server = name.clone();
             let begin = tokio::time::timeout(
                 Duration::from_secs(15),
                 begin_oauth_switch_for_server_with_auth_context(
@@ -202,6 +229,14 @@ pub(crate) fn start_mcp_account_switch(
                     callback_url.as_deref(),
                     network_policy.as_ref(),
                     auth_context,
+                    move || {
+                        begin_cleared.store(true, Ordering::SeqCst);
+                        drop_mcp_connection_after_auth_change(
+                            &begin_handle,
+                            &begin_server,
+                            &begin_dropped,
+                        );
+                    },
                 ),
             )
             .await
@@ -278,6 +313,10 @@ pub(crate) fn poll_mcp_login(app: &mut App) {
             }
         }
         McpLoginProgress::SwitchFinished { outcome } => {
+            let cleared = app
+                .mcp_login
+                .as_ref()
+                .is_some_and(|pending| pending.cleared.load(Ordering::SeqCst));
             app.mcp_login = None;
             match outcome {
                 Ok(account) if codewhale_engine::mcp::mcp_name_is_command_safe(&server) => {
@@ -303,6 +342,12 @@ pub(crate) fn poll_mcp_login(app: &mut App) {
                         .replace("{command}", "/mcp reload"),
                     StatusToastLevel::Success,
                 ),
+                Err(_) if cleared => (
+                    app.tr(MessageId::McpAccountSignedOut)
+                        .replace("{server}", &server)
+                        .replace("{command}", &format!("/mcp login {server}")),
+                    StatusToastLevel::Warning,
+                ),
                 Err(error) => (
                     app.tr(MessageId::McpLoginFailed)
                         .replace("{server}", &server)
@@ -315,19 +360,26 @@ pub(crate) fn poll_mcp_login(app: &mut App) {
     report_mcp_login(app, message, level);
 }
 
-pub(crate) fn handle_mcp_login_key(app: &mut App, key: &KeyEvent) -> bool {
+pub(crate) fn handle_mcp_login_key(
+    app: &mut App,
+    engine_handle: &EngineHandle,
+    key: &KeyEvent,
+) -> bool {
     if key.kind == KeyEventKind::Press && key.code == KeyCode::Esc && app.mcp_login.is_some() {
-        cancel_mcp_login(app);
+        cancel_mcp_login(app, engine_handle);
         true
     } else {
         false
     }
 }
 
-pub(crate) fn cancel_mcp_login(app: &mut App) {
+pub(crate) fn cancel_mcp_login(app: &mut App, engine_handle: &EngineHandle) {
     if let Some(pending) = app.mcp_login.take() {
         let server = pending.server.clone();
         let cleared = pending.cleared.load(Ordering::SeqCst);
+        if cleared {
+            drop_mcp_connection_after_auth_change(engine_handle, &server, &pending.dropped);
+        }
         drop(pending);
         let (message, level) = if cleared {
             (

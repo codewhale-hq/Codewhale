@@ -88,6 +88,10 @@ const TOKEN_RECEIPT_EXCERPT_BYTES: usize = 200;
 /// client refuses the same oversized answers the stock one does.
 const MAX_OAUTH_HTTP_RESPONSE_BODY_BYTES: usize = 1024 * 1024;
 
+const MAX_OAUTH_USERINFO_RESPONSE_BYTES: usize = 64 * 1024;
+
+const MAX_OAUTH_JWT_CLAIMS_BYTES: usize = 64 * 1024;
+
 /// Response fields whose values are credentials. Their values are masked
 /// before any body excerpt is kept; the field names themselves are not
 /// secrets and stay so the operator can see which fields the answer had.
@@ -698,6 +702,9 @@ pub fn revocation_endpoint_allowed(endpoint: &str) -> bool {
     let Ok(url) = Url::parse(endpoint) else {
         return false;
     };
+    if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
+        return false;
+    }
     match url.scheme() {
         "https" => url.host_str().is_some(),
         "http" => matches!(
@@ -1217,11 +1224,7 @@ impl McpOAuthRuntime {
         } else {
             compute_expires_at_millis(&credentials)
         };
-        let account = if same_token {
-            last.as_ref().and_then(|previous| previous.account.clone())
-        } else {
-            None
-        };
+        let account = last.as_ref().and_then(|previous| previous.account.clone());
         let stored = StoredMcpOAuthTokens {
             server_name: self.inner.server_name.clone(),
             url: self.inner.url.clone(),
@@ -3685,6 +3688,58 @@ mod tests {
             codewhale_net::network_policy::Decision::Deny
         );
         drop(login);
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn refresh_rotation_preserves_stored_account_identity() {
+        let _env = crate::test_support::lock_test_env();
+        let dir = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", dir.path());
+        let _backend = crate::test_support::EnvVarGuard::set("CODEWHALE_SECRET_BACKEND", "file");
+        let _proxy = crate::test_support::EnvVarGuard::set("NO_PROXY", "*");
+        let (url, captured, task) = guarded_oauth_fixture(None, false).await;
+        let server: McpServerConfig =
+            serde_json::from_value(serde_json::json!({"url": url})).unwrap();
+        let parsed = Url::parse(&url).unwrap();
+        let stored: StoredMcpOAuthTokens = serde_json::from_value(serde_json::json!({
+            "server_name": "account-refresh",
+            "url": url,
+            "client_id": "fixture-client",
+            "binding": {
+                "issuer": parsed.origin().ascii_serialization(),
+                "resource": parsed.to_string()
+            },
+            "token_response": {
+                "access_token": "fixture-access",
+                "token_type": "Bearer",
+                "refresh_token": "fixture-refresh"
+            },
+            "account": {"label": "alice@example.com", "workspace": "Acme"}
+        }))
+        .unwrap();
+        save_oauth_tokens(&stored).unwrap();
+        let runtime =
+            McpOAuthRuntime::from_server_config("account-refresh", &server, HeaderMap::new())
+                .await
+                .unwrap()
+                .expect("stored grant builds a runtime");
+        runtime.force_refresh().await.unwrap();
+        assert_eq!(captured.load(Ordering::SeqCst), 1);
+        let refreshed = load_oauth_tokens("account-refresh", &url)
+            .unwrap()
+            .expect("rotated credential is stored");
+        assert_eq!(
+            refreshed.token_response.0.access_token().secret(),
+            "new-fixture"
+        );
+        assert_eq!(
+            refreshed.account,
+            Some(McpOAuthAccount {
+                label: "alice@example.com".to_string(),
+                workspace: Some("Acme".to_string()),
+            })
+        );
         task.abort();
     }
 
