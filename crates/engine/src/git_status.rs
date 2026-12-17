@@ -1671,10 +1671,8 @@ mod tests {
                 .lock()
                 .ok()
                 .and_then(|flights| flights.get(&key).cloned());
-            if let Some(current) = reserved {
-                if !Arc::ptr_eq(&current, &first_flight) {
-                    break current;
-                }
+            if let Some(current) = reserved.filter(|current| !Arc::ptr_eq(current, &first_flight)) {
+                break current;
             }
             assert!(
                 Instant::now() < deadline,
