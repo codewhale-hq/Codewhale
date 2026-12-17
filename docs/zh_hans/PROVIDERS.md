@@ -16,6 +16,7 @@ DeepSeek 仍是默认提供商，但 `ProviderKind::ALL` 中的每个条目都�
 | 主机 | Base URL | 示例模型 | API 密钥环境变量 |
 | --- | --- | --- | --- |
 | Thinking Machines Tinker（测试版） | `https://tinker.thinkingmachines.dev/services/tinker-prod/oai/api/v1` | `thinkingmachines/Inkling-2-Small:peft:262144:sampling-nvfp4` | `TINKER_API_KEY` |
+| Cysuo | `https://api.cysuo.com/v1` | `deepseek-v4.1-flash-1017` | `CYSUO_API_KEY` |
 | SenseNova | `https://token.sensenova.cn/v1` | `deepseek-v4-flash` | `SENSENOVA_API_KEY` |
 | Baseten | `https://inference.baseten.co/v1` | `deepseek-ai/DeepSeek-V4-Pro` | `BASETEN_API_KEY` |
 | Groq | `https://api.groq.com/openai/v1` | `llama-3.3-70b-versatile` | `GROQ_API_KEY` |
@@ -34,6 +35,7 @@ DeepSeek 仍是默认提供商，但 `ProviderKind::ALL` 中的每个条目都�
 | WorldRouter | `https://inference-api.worldrouter.ai/v1` | `claude-sonnet-5-5`、`deepseek-v4-flash`、`gemini-4-neon` | `WORLDROUTER_API_KEY` |
 | TrustedRouter | `https://api.trustedrouter.com/v1` | `deepseek/deepseek-v4-flash`、`anthropic/claude-sonnet-4.5`；`trustedrouter/auto`（路由） | `TRUSTEDROUTER_API_KEY` |
 | Prime Intellect | `https://api.pinference.ai/api/v1` | `thinkingmachines/inkling-2-small`、`z-ai/glm-5.4`、`deepseek/deepseek-v4.1-flash-1017` | `PRIME_API_KEY` |
+| Nodecode | `https://api.nodecode.ai/v1` | `nodecode-cyber-v1`、`nodecode-decide-v1` | `NODECODE_API_KEY` |
 
 **内置提供商收录标准：** `provider_descriptors.json` 中的内置条目仅保留给 API 稳定、文档完善且有明确社区需求的成熟提供商。任何 OpenAI 兼容或 Anthropic 兼容端点都无需内置条目，可直接在 `config.toml` 中配置 `[providers.<name>]` 或在 `/provider` 中选择自定义立即使用。
 
@@ -53,7 +55,16 @@ TrustedRouter 是 OpenAI 兼容网关，一个密钥即可使用来自多家实�
 
 Prime Intellect（`prime`，别名 `prime-intellect`、`pinference`）是 OpenAI 兼容的无服务器推理与网关端点，提供 Prime 托管模型（如默认模型 `thinkingmachines/inkling-2-small`、`z-ai/glm-5.4`、`deepseek/deepseek-v4.1-flash-1017`）及多厂商网关模型。模型列表以公开的 `GET https://api.pinference.ai/api/v1/models` 为准，Codewhale 会自动过滤向量、重排、语音转写与决策类非对话条目，并解析目录中的百万 token 价格、上下文上限、模态与推理能力。推理需要带 Inference 权限范围的 `PRIME_API_KEY`（公开列表不能验证密钥）；团队计费账号可在 `[providers.prime.http_headers]` 中配置 `X-Prime-Team-ID`。文档见 <https://docs.primeintellect.ai/inference/overview>。
 
+Nodecode（`nodecode`，别名 `nodecode-ai`、`nodecode-cyber`）是采用零数据保留架构的 OpenAI 兼容端点，提供默认对话模型 `nodecode-cyber-v1`（1M 上下文、131K 最大输出，适用于编程与授权安全测试的 DeepSeek V4.1 Flash 1017 去拒绝版本）与分类模型 `nodecode-decide-v1`。模型列表以公开的 `GET https://api.nodecode.ai/v1/models` 为准（列表同时包含非对话图像模型 `nodecode-image-v1`）。推理需要来自 [nodecode.ai/account/keys](https://nodecode.ai/account/keys) 的 `NODECODE_API_KEY`；公开列表请求成功并不代表密钥有效。文档见 <https://nodecode.ai/docs/cyber>。
+
 WorldRouter 是 OpenAI 兼容网关，一个密钥即可使用 Claude、GPT、Gemini、DeepSeek、Kimi 和 GLM 等模型。模型 ID 不带前缀，例如 `claude-sonnet-5-5`、`deepseek-v4-flash`，模型列表和价格见 <https://www.worldrouter.ai/models>。以带密钥请求 `GET https://inference-api.worldrouter.ai/v1/models` 的结果为准，文档见 <https://www.worldrouter.ai/docs/quickstart>。
+
+将广州入口的 API Key 配置为 `CYSUO_API_KEY`，在 `/provider` 中选择 Cysuo（词元所）
+并保存预填配置。Codewhale 使用该密钥通过 `GET /v1/models` 加载模型列表。在 `/model` 中
+选择支持 Chat Completions 的文本模型。列表不可用时，可使用默认模型
+`deepseek-v4.1-flash-1017`，也可在 `[providers.cysuo]` 中设置 `model`，或用
+`--model` 传入模型 ID。Codewhale 会将模型 ID 原样发送至 `POST /v1/chat/completions`。
+费率取决于请求实际命中的供应商资源，Codewhale 显示费用为未知。参见[词元所调用指南](https://cysuo.com/docs/api-reference/guide)。
 
 使用 `/provider tencent` 选择腾讯 TokenHub 国际端点，模型 ID 为 `hy4`，密钥环境变量为 `TENCENT_API_KEY`。腾讯文档给出的上下文为 1M，最大输入为 960K，最大输出为 64K，并支持图像、工具和推理。可用模型以认证后的 `/v1/models` 为准；若列表未提供限制信息，仍使用兼容路由的保守默认值，可将 `providers.tencent.model_context_windows.hy4` 显式设为 `1000000`，不影响同一网关上的其他模型。直连价格未经核验，不会套用 OpenRouter 的价格。OpenRouter 上的正式版 ID 是 `tencent/hy4`，支持 1,048,576 上下文、65,536 最大输出及 `none`、`low`、`high` 推理级别。预览版和现有 HY3 选择保持不变。文档见 <https://www.tencentcloud.com/document/product/1300/80695>。
 Go 内置描述符保留 `https://opencode.ai/zen/go/v1` 以兼容现有配置。该内置连接通过 `https://opencode.ai/inference/go/v1/models` 获取经过身份验证的模型清单。

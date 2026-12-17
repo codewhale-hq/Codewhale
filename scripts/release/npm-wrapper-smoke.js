@@ -24,44 +24,52 @@ function shellQuote(value) {
   return /\s/.test(value) ? JSON.stringify(value) : value;
 }
 
-function usesWindowsCommandShim(command) {
-  return (
-    process.platform === "win32" &&
-    (command === "npm" || command === "npx" || /\.(cmd|bat)$/i.test(command))
-  );
-}
+const NPM_CLI_SCRIPTS = { npm: "npm-cli.js", npx: "npx-cli.js" };
 
-function resolveWindowsNpmCommand(command, nodePath = process.execPath, exists = fs.existsSync) {
-  if (command !== "npm" && command !== "npx") {
-    return command;
+function resolveWindowsNpmCli(
+  command,
+  nodePath = process.execPath,
+  searchPath = process.env.Path || process.env.PATH || "",
+  exists = fs.existsSync,
+) {
+  const directories = [path.win32.dirname(nodePath), ...searchPath.split(";").filter(Boolean)];
+  for (const directory of directories) {
+    const script = path.win32.join(directory, "node_modules", "npm", "bin", NPM_CLI_SCRIPTS[command]);
+    if (exists(script)) {
+      return script;
+    }
   }
-  const shim = path.win32.join(path.win32.dirname(nodePath), `${command}.cmd`);
-  return exists(shim) ? shim : command;
+  throw new Error(`Could not find ${NPM_CLI_SCRIPTS[command]} beside Node or on PATH`);
 }
 
-function quoteWindowsCmdArg(value) {
-  const text = String(value);
-  if (/[\r\n\0]/.test(text)) {
-    throw new Error(`Refusing control character in Windows command argument: ${JSON.stringify(text)}`);
+function windowsBinShimLine(command, args) {
+  for (const word of [command, ...args]) {
+    if (!/^[A-Za-z0-9._-]+$/.test(word)) {
+      throw new Error(`Refusing unsafe Windows bin shim word: ${JSON.stringify(word)}`);
+    }
   }
-  const escaped = text.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1");
-  return `"${escaped.replace(/([()%!^"<>&|])/g, "^$1")}"`;
+  return `.\\${[`${command}.cmd`, ...args].join(" ")}`;
 }
 
-function buildWindowsCmdLine(command, args) {
-  const quoted = [quoteWindowsCmdArg(command), ...args.map(quoteWindowsCmdArg)].join(" ");
-  return `"${quoted}"`;
+function runInstalledBin(installDir, command, args, options = {}) {
+  const binDir = path.join(installDir, "node_modules", ".bin");
+  if (process.platform !== "win32") {
+    return runCommand(path.join(binDir, command), args, options);
+  }
+  const shell = process.env.ComSpec || "cmd.exe";
+  return runCommand(shell, ["/d", "/s", "/c", windowsBinShimLine(command, args)], {
+    ...options,
+    cwd: binDir,
+  });
 }
 
 function runCommand(command, args, options = {}) {
   const cwd = options.cwd || repoRoot;
   console.log(`$ ${[command, ...args].map(shellQuote).join(" ")}`);
-  const useCmdShim = usesWindowsCommandShim(command);
-  const spawnCmd = useCmdShim ? process.env.ComSpec || "cmd.exe" : command;
-  const spawnArgs = useCmdShim
-    ? ["/d", "/s", "/c", buildWindowsCmdLine(resolveWindowsNpmCommand(command), args)]
-    : args;
-  const child = spawn(spawnCmd, spawnArgs, {
+  const throughNode = process.platform === "win32" && Object.hasOwn(NPM_CLI_SCRIPTS, command);
+  const file = throughNode ? process.execPath : command;
+  const fileArgs = throughNode ? [resolveWindowsNpmCli(command), ...args] : args;
+  const child = spawn(file, fileArgs, {
     cwd,
     env: {
       ...process.env,
@@ -69,7 +77,6 @@ function runCommand(command, args, options = {}) {
     },
     encoding: "utf8",
     shell: false,
-    windowsVerbatimArguments: useCmdShim,
     stdio: options.capture ? ["ignore", "pipe", "pipe"] : "inherit",
     windowsHide: true,
   });
@@ -595,7 +602,7 @@ async function verifyPackedTarball(tarballPath, options = {}) {
         binShim,
         process.platform === "win32" ? fs.constants.F_OK : fs.constants.X_OK,
       );
-      const result = await runCommand(binShim, ["--version"], {
+      const result = await runInstalledBin(installDir, command, ["--version"], {
         capture: true,
         cwd: installDir,
         env: runEnv,
@@ -847,8 +854,9 @@ module.exports = {
   parsePaxPath,
   readTarballEntries,
   removeSmokeWorkspace,
-  resolveWindowsNpmCommand,
+  resolveWindowsNpmCli,
   serveDirectory,
   verifyPackedTarball,
   verifyTarballArchive,
+  windowsBinShimLine,
 };

@@ -20,10 +20,13 @@
 
 /** Contributors whose PRs were merged or harvested into this release. */
 export const RELEASE_CONTRIBUTORS: string[] = [
+  "@BaoBaoGitHub",
   "@NginxL",
   "@SparkofSpike",
   "@Specstreamai",
+  "@ThomShark",
   "@asto18089",
+  "@founden-bot",
   "@gaord",
   "@laozidabo",
   "@nurlanmnn",

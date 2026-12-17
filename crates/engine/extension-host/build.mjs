@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { disableZodJit } from './scripts/disable-zod-jit.mjs'
 import { redactMcpOAuthLogs } from './scripts/redact-mcp-oauth-logs.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -71,7 +72,7 @@ for (const id of builtinIds) {
   })
   builtinMetafiles.push(built.metafile)
   if (id === 'mcp') {
-    writeFileSync(outfile, redactMcpOAuthLogs(readFileSync(outfile, 'utf8')))
+    writeFileSync(outfile, disableZodJit(redactMcpOAuthLogs(readFileSync(outfile, 'utf8'))))
   }
   builtinDigests[id] = createHash('sha256').update(readFileSync(outfile)).digest('hex')
 }

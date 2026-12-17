@@ -44,6 +44,10 @@ visible credit in commits, the changelog or release notes, and this contributor 
 **Contributions**
 
 - **[Specstreamai](https://github.com/Specstreamai)** — first contribution: added SpecStream as an optional web search provider, with tests for its result and error formats ([#7676](https://github.com/codewhale-hq/Codewhale/pull/7676)).
+- **[BaoBaoGitHub](https://github.com/BaoBaoGitHub)** — first contribution: added Cysuo as a bundled provider with offline discovery tests ([#7761](https://github.com/codewhale-hq/Codewhale/pull/7761)).
+- **[founden-bot](https://github.com/founden-bot)** — first contribution: proposed keeping image, video and audio models out of the chat picker ([#7687](https://github.com/codewhale-hq/Codewhale/pull/7687)).
+- **[ThomShark](https://github.com/ThomShark)** — first contribution: added Nodecode as a bundled provider ([#7760](https://github.com/codewhale-hq/Codewhale/pull/7760)).
+- **[SparkofSpike](https://github.com/SparkofSpike)** — traced hundreds of concurrent Git processes on Windows and made status checks share one process per repository ([#7809](https://github.com/codewhale-hq/Codewhale/issues/7809), [#7814](https://github.com/codewhale-hq/Codewhale/pull/7814)).
 - **[Android-Login-Analysis](https://github.com/Android-Login-Analysis)** — reported how shell tools could remain available after disabling them and supplied a delegated-session reproduction ([#7795](https://github.com/codewhale-hq/Codewhale/issues/7795)).
 - **[SergiuSSoluS](https://github.com/SergiuSSoluS)** — reported repeated background save failures during long sessions ([#7794](https://github.com/codewhale-hq/Codewhale/issues/7794)).
 - **[nurlanmnn](https://github.com/nurlanmnn)** — fixed plugin and skill matching for punctuation and Chinese keywords ([#7793](https://github.com/codewhale-hq/Codewhale/pull/7793)). Reported the matching failure in [#7792](https://github.com/codewhale-hq/Codewhale/issues/7792).
