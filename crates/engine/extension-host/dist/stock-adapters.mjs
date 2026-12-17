@@ -35,6 +35,10 @@ function firstText(value, keys) {
   }
   return void 0;
 }
+function joinedText(value) {
+  const joined = array(value).map(string).filter((item) => item !== void 0).map(rustTrim).filter(Boolean).join(" ");
+  return joined || void 0;
+}
 function integer(facts, path) {
   const value = facts[path];
   if (value === void 0) return void 0;
@@ -146,6 +150,16 @@ function provider(input) {
       snippetKeys = ["snippet"];
       trim2 = false;
       break;
+    case "specstream": {
+      const data2 = parsed.data && typeof parsed.data === "object" && !Array.isArray(parsed.data) ? row(parsed.data) : {};
+      items = array(data2.sources).map((value) => {
+        if (!value || typeof value !== "object" || Array.isArray(value) || firstText(row(value), ["snippet"]) !== void 0) return value;
+        const highlights = joinedText(row(value).highlights);
+        return { ...row(value), snippet: highlights ?? null };
+      });
+      snippetKeys = ["snippet"];
+      break;
+    }
     case "volcengine": {
       if (own(parsed, "error")) {
         const value = parsed.error && typeof parsed.error === "object" && !Array.isArray(parsed.error) ? row(parsed.error) : {};
@@ -267,6 +281,9 @@ Schema: {"results":[{"title":"...","url":"https://...","snippet":"..."}]}
       break;
     case "serply":
       pairs = [["q", query], ["num", String(max)], ...language === void 0 ? [] : [["hl", language]], ...region === void 0 ? [] : [["gl", region.toLowerCase()]]];
+      break;
+    case "specstream":
+      pairs = [["q", query], ["num", String(max)], ["speed", "fast"], ...language === void 0 ? [] : [["language", language]], ...region === void 0 ? [] : [["country", region.toLowerCase()]]];
       break;
     case "searchapi":
       pairs = [["q", query], ["engine", "google"], ["num", String(max)], ...window === void 0 ? [] : [["time_period", `last_${window}`]], ...language === void 0 ? [] : [["hl", language]], ...region === void 0 ? [] : [["gl", region.toLowerCase()]]];
