@@ -1133,6 +1133,180 @@ fn prime_intellect_catalog_filters_non_chat_modalities_and_reads_mtok_pricing() 
 }
 
 #[tokio::test]
+async fn inference_net_public_catalog_fixture_covers_default_and_namespaced_chat_ids() {
+    let descriptor =
+        codewhale_config::descriptors::provider_descriptor("inference-net").expect("inference-net");
+    assert_eq!(
+        descriptor.discovery,
+        codewhale_config::descriptors::DescriptorDiscovery::PublicModelsEndpoint
+    );
+    assert!(!provider_api_key_verification_is_observed_for_route(
+        ProviderKind::Custom,
+        &descriptor.base_url
+    ));
+    assert!(
+        verify_provider_api_key(ProviderKind::Custom, "", &descriptor.base_url)
+            .await
+            .expect("public catalog skips key verification probe")
+            .is_none()
+    );
+
+    let mut public_providers = ProvidersConfig::default();
+    public_providers.custom.insert(
+        descriptor.id.clone(),
+        ProviderConfig {
+            kind: Some("openai-compatible".to_string()),
+            base_url: Some(descriptor.base_url.clone()),
+            model: Some(descriptor.default_model.clone()),
+            ..ProviderConfig::default()
+        },
+    );
+    let mut public_config = Config::default();
+    public_config.provider = Some(descriptor.id.clone());
+    public_config.providers = Some(public_providers);
+    let public_identity = public_config
+        .active_provider_identity()
+        .expect("inference-net identity");
+    assert!(CodewhaleClient::public_catalog_for_route(
+        &public_config,
+        &public_identity
+    ));
+
+    let fixture = json!({
+        "object": "list",
+        "data": [
+            {
+                "id": "deepseek-v4.1-flash-1017",
+                "object": "model",
+                "owned_by": "system",
+                "context_length": 1_040_000,
+                "max_completion_tokens": 943_718,
+                "max_output_tokens": 943_718,
+                "supports_tools": true,
+                "input_modalities": ["text", "image"],
+                "output_modalities": ["text"],
+                "supported_endpoints": ["chat", "responses", "messages"],
+                "pricing": {
+                    "prompt": "0.000001",
+                    "completion": "0.000002"
+                }
+            },
+            {
+                "id": "moonshotai/kimi-k3.1-pro",
+                "object": "model",
+                "owned_by": "system",
+                "context_length": 1_048_576,
+                "max_completion_tokens": 1_048_576,
+                "max_output_tokens": 1_048_576,
+                "supports_tools": true,
+                "input_modalities": ["text", "image"],
+                "output_modalities": ["text"],
+                "supported_endpoints": ["chat", "responses", "messages"],
+                "pricing": {
+                    "prompt": "0.000002",
+                    "completion": "0.000006"
+                }
+            }
+        ]
+    });
+    let body = fixture.to_string();
+
+    let delta = catalog_delta_from_models_body(
+        ProviderKind::Custom,
+        descriptor.id.clone(),
+        &descriptor.base_url,
+        &body,
+        &[],
+    )
+    .expect("inference-net synthetic public catalog delta");
+
+    assert_eq!(delta.provider, "inference-net");
+    assert_eq!(
+        delta.base_url_fingerprint,
+        base_url_fingerprint(&descriptor.base_url)
+    );
+    let ids: Vec<&str> = delta
+        .offerings
+        .iter()
+        .map(|row| row.wire_model_id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        vec!["deepseek-v4.1-flash-1017", "moonshotai/kimi-k3.1-pro"]
+    );
+
+    let default_row = &delta.offerings[0];
+    assert_eq!(default_row.provider, "inference-net");
+    assert_eq!(default_row.wire_model_id, descriptor.default_model);
+    assert_eq!(default_row.endpoint_key, "chat");
+    assert_eq!(
+        default_row.limit.as_ref().and_then(|l| l.context),
+        Some(1_040_000)
+    );
+    assert_eq!(
+        default_row.limit.as_ref().and_then(|l| l.output),
+        Some(943_718)
+    );
+    assert_eq!(default_row.tool_call, Some(true));
+    assert_eq!(default_row.cost, None);
+    assert_eq!(default_row.cost_source, None);
+
+    let namespaced_row = &delta.offerings[1];
+    assert_eq!(namespaced_row.provider, "inference-net");
+    assert_eq!(namespaced_row.wire_model_id, "moonshotai/kimi-k3.1-pro");
+    assert_eq!(namespaced_row.endpoint_key, "chat");
+    assert_eq!(
+        namespaced_row.limit.as_ref().and_then(|l| l.context),
+        Some(1_048_576)
+    );
+    assert_eq!(
+        namespaced_row.limit.as_ref().and_then(|l| l.output),
+        Some(1_048_576)
+    );
+    assert_eq!(namespaced_row.tool_call, Some(true));
+    assert_eq!(namespaced_row.cost, None);
+    assert_eq!(namespaced_row.cost_source, None);
+
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let server = MockServer::start().await;
+    mount_models_json(&server, 200, fixture).await;
+    let mut providers = ProvidersConfig::default();
+    providers.custom.insert(
+        descriptor.id.clone(),
+        ProviderConfig {
+            kind: Some("openai-compatible".to_string()),
+            auth_mode: Some("none".to_string()),
+            base_url: Some(format!("{}/v1", server.uri())),
+            model: Some(descriptor.default_model.clone()),
+            ..ProviderConfig::default()
+        },
+    );
+    let mut config = Config::default();
+    config.provider = Some(descriptor.id.clone());
+    config.providers = Some(providers);
+
+    let client = CodewhaleClient::for_catalog_refresh(&config)
+        .expect("unauthenticated inference-net catalog refresh client");
+    let fetched = client
+        .fetch_catalog_delta()
+        .await
+        .expect("public catalog fetch succeeds without credentials");
+    assert_eq!(
+        fetched
+            .offerings
+            .iter()
+            .map(|row| row.wire_model_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["deepseek-v4.1-flash-1017", "moonshotai/kimi-k3.1-pro"]
+    );
+    let requests = server.received_requests().await.expect("requests");
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].url.path(), "/v1/models");
+    assert!(requests[0].headers.get("authorization").is_none());
+    assert!(requests[0].headers.get("x-api-key").is_none());
+}
+
+#[tokio::test]
 async fn later_page_failure_preserves_complete_same_scope_cache_and_observation_time() {
     let server = MockServer::start().await;
     mount_models_json(

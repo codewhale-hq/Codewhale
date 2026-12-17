@@ -1138,6 +1138,26 @@
       },
       "wire_policy": "chat_completions"
     },
+    "inference-net": {
+      "aliases": [
+        "inferencenet",
+        "inference_net"
+      ],
+      "api_key_env": "INFERENCE_API_KEY",
+      "auth": {
+        "env_vars": [
+          "INFERENCE_API_KEY"
+        ],
+        "secret_slot": "inference-net"
+      },
+      "base_url": "https://api.inference.net/v1",
+      "credential_url": "https://inference.net/dashboard",
+      "discovery": "public_models_endpoint",
+      "docs_url": "https://inference.net/docs",
+      "origin": "descriptor",
+      "wire": "openai-compatible",
+      "wire_policy": "openai-compatible"
+    },
     "llmtr": {
       "api_key_env": "LLMTR_API_KEY",
       "auth": {
