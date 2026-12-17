@@ -603,9 +603,15 @@ fn confined_path_stamp(path: &Path, workspace: Option<&Path>) -> Option<WatchedP
 fn local_codex_skill_metadata(
     root: &Path,
     path: &Path,
+    operator_owned_root: bool,
 ) -> io::Result<codewhale_skill_install::frontmatter::CodexSkillMetadata> {
     const MAX_POLICY_BYTES: u64 = 16 * 1024;
-    let file = match codewhale_util::fs_confined::open_read(root, path) {
+    let result = if operator_owned_root {
+        codewhale_util::fs_confined::open_read_resolved_root(root, path)
+    } else {
+        codewhale_util::fs_confined::open_read(root, path)
+    };
+    let file = match result {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
         Err(error) => return Err(error),
@@ -829,7 +835,8 @@ impl SkillRegistry {
                             policy_path.clone(),
                             confined_path_stamp(&policy_path, confine_to),
                         ));
-                        match local_codex_skill_metadata(&path, &policy_path) {
+                        match local_codex_skill_metadata(&path, &policy_path, confine_to.is_none())
+                        {
                             Ok(metadata) => {
                                 if !metadata.allows_implicit_invocation {
                                     skill.invocation = skill.invocation.restrict_implicit();

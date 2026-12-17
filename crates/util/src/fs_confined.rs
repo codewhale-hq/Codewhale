@@ -22,7 +22,15 @@ fn target(root: &Path, path: &Path, create: bool) -> io::Result<WorkspaceFile> {
 }
 
 pub fn open_read(root: &Path, path: &Path) -> io::Result<File> {
-    open_regular(root, path, false)
+    open_regular(root, path, false, false)
+}
+
+/// [`open_read`] for a root the application or user owns and may have relocated
+/// behind a link, such as the user's state directory. The root is resolved once
+/// and the same link-refusing walk applies below it. Not for an untrusted
+/// workspace root: use [`open_read`] there.
+pub fn open_read_resolved_root(root: &Path, path: &Path) -> io::Result<File> {
+    open_regular(root, path, false, true)
 }
 
 /// [`open_read`] for a file another process may hold open for writing, such as
@@ -30,11 +38,25 @@ pub fn open_read(root: &Path, path: &Path) -> io::Result<File> {
 /// is the protected reader), so this takes the sharing reader; the links and
 /// regular-file policy is the same.
 pub fn open_read_shared(root: &Path, path: &Path) -> io::Result<File> {
-    open_regular(root, path, true)
+    open_regular(root, path, true, false)
 }
 
-fn open_regular(root: &Path, path: &Path, shared: bool) -> io::Result<File> {
-    let target = target(root, path, false)?;
+fn resolved_target(root: &Path, path: &Path) -> io::Result<WorkspaceFile> {
+    let relative = path.strip_prefix(root).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "File must stay within its root",
+        )
+    })?;
+    WorkspaceFile::open_resolved_root(root, relative, false)
+}
+
+fn open_regular(root: &Path, path: &Path, shared: bool, resolved_root: bool) -> io::Result<File> {
+    let target = if resolved_root {
+        resolved_target(root, path)?
+    } else {
+        target(root, path, false)?
+    };
     let metadata = fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink() {
         return Err(io::Error::new(
@@ -71,7 +93,7 @@ pub fn open_read_linked_within(root: &Path, path: &Path) -> io::Result<File> {
             "Refusing symlinked file that resolves outside the workspace",
         ));
     }
-    open_regular(&root, &resolved, false)
+    open_regular(&root, &resolved, false, false)
 }
 
 pub fn read_to_string(root: &Path, path: &Path) -> io::Result<String> {
@@ -213,6 +235,91 @@ mod tests {
             assert!(open_append(root.path(), &path).is_err());
             assert!(write(root.path(), &path, b"next").is_err());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolved_root_reads_through_a_linked_root_and_refuses_links_below_it() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real");
+        fs::create_dir_all(real.join("agents")).unwrap();
+        fs::write(real.join("agents/openai.yaml"), "policy").unwrap();
+        let link = temp.path().join("link");
+        symlink(&real, &link).unwrap();
+
+        let existing = link.join("agents/openai.yaml");
+        let mut text = String::new();
+        open_read_resolved_root(&link, &existing)
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, "policy");
+
+        assert_eq!(
+            open_read_resolved_root(&link, &link.join("agents/missing.yaml"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+
+        let elsewhere = temp.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        fs::write(elsewhere.join("secret.yaml"), "secret").unwrap();
+        symlink(&elsewhere, real.join("linked")).unwrap();
+        assert!(
+            open_read_resolved_root(&link, &link.join("linked/secret.yaml")).is_err(),
+            "a link below the resolved root stays refused"
+        );
+        assert!(
+            open_read_resolved_root(&link, &elsewhere.join("secret.yaml")).is_err(),
+            "a path outside the root stays refused"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolved_root_reads_through_a_linked_root_and_refuses_links_below_it() {
+        fn junction(link: &Path, target: &Path) {
+            let output = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real");
+        fs::create_dir_all(real.join("agents")).unwrap();
+        fs::write(real.join("agents/openai.yaml"), "policy").unwrap();
+        let link = temp.path().join("link");
+        junction(&link, &real);
+
+        let existing = link.join("agents/openai.yaml");
+        assert!(open_read(&link, &existing).is_err());
+        let mut text = String::new();
+        open_read_resolved_root(&link, &existing)
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, "policy");
+
+        assert_eq!(
+            open_read_resolved_root(&link, &link.join("agents/missing.yaml"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+
+        let elsewhere = temp.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        fs::write(elsewhere.join("secret.yaml"), "secret").unwrap();
+        junction(&real.join("linked"), &elsewhere);
+        assert!(
+            open_read_resolved_root(&link, &link.join("linked/secret.yaml")).is_err(),
+            "a link below the resolved root stays refused"
+        );
     }
 
     #[cfg(unix)]

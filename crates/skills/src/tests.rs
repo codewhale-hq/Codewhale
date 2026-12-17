@@ -1300,6 +1300,27 @@ fn create_dir_symlink(target: &std::path::Path, link: &std::path::Path) -> std::
     std::os::windows::fs::symlink_dir(target, link)
 }
 
+#[cfg(unix)]
+fn create_dir_link(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[cfg(windows)]
+fn create_dir_link(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> {
+    let output = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ))
+    }
+}
+
 #[test]
 fn skills_directories_returns_existing_dirs_in_precedence_order() {
     let tmpdir = TempDir::new().unwrap();
@@ -1843,6 +1864,58 @@ fn discover_follows_symlinked_skill_directories() {
         .expect("symlinked skill directory should be discovered");
     assert_eq!(skill.description, "browser automation");
     assert_eq!(skill.path, link_path.join("SKILL.md"));
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn discover_reads_skill_policy_through_linked_operator_root() {
+    super::clear_skill_discovery_cache();
+    let tmpdir = TempDir::new().unwrap();
+    let real_root = tmpdir.path().join("state").join("skills");
+    let linked_root = tmpdir.path().join(".codewhale").join("skills");
+    write_skill(&real_root, "relocated-default", "relocated default", "body");
+    write_skill(
+        &real_root,
+        "relocated-explicit",
+        "relocated explicit",
+        "body",
+    );
+    let policy = real_root
+        .join("relocated-explicit")
+        .join("agents/openai.yaml");
+    std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    std::fs::write(policy, "policy:\n  allow_implicit_invocation: false\n").unwrap();
+    std::fs::create_dir_all(linked_root.parent().unwrap()).unwrap();
+    if let Err(err) = create_dir_link(&real_root, &linked_root) {
+        eprintln!("skipping linked operator root assertion: {err}");
+        return;
+    }
+
+    let registry = super::discover_from_directories_with_plugins(vec![linked_root], None);
+    assert!(
+        registry.warnings().is_empty(),
+        "a linked operator root should not warn: {:?}",
+        registry.warnings()
+    );
+    let default_skill = registry
+        .get("relocated-default")
+        .expect("skill under the linked root should be discovered");
+    assert_eq!(
+        default_skill.invocation,
+        super::SkillInvocation::ModelAndUser
+    );
+    assert!(default_skill.invocation.model_invocable());
+    let explicit_skill = registry
+        .get("relocated-explicit")
+        .expect("skill with policy under the linked root should be discovered");
+    assert!(!explicit_skill.invocation.model_invocable());
+    assert!(explicit_skill.invocation.user_invocable());
+
+    let block = super::render_skills_block(&registry, "en", tmpdir.path()).expect("skills index");
+    assert!(block.contains("relocated-default"), "{block}");
+    assert!(block.contains("relocated default"), "{block}");
+    assert!(!block.contains("relocated-explicit"), "{block}");
+    assert!(!block.contains("relocated explicit"), "{block}");
 }
 
 #[cfg(any(unix, windows))]
