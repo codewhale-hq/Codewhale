@@ -3775,6 +3775,22 @@ wrapper under a new name. An override keyed by a drop-in script's name still
 replaces that script. Relative `path` values resolve against the plugin
 directory.
 
+### Turn off `prune_context`
+
+`prune_context` lets the model offload or remove older messages in the root
+session. Applying a change loses provider cache reuse from the earliest changed
+message on; see [what it costs](CACHE.md#what-prune_context-costs). To keep the
+model from rewriting history, disable it:
+
+```toml
+[tools.overrides]
+"prune_context" = { type = "disabled" }
+```
+
+The tool then leaves the catalog for direct calls, Python programs and tool
+search, and the notice that suggests it at half the context window is not sent.
+Automatic compaction and `/purge` still work.
+
 ### `request_user_input` limits
 
 `request_user_input` asks the user a short batch of multiple-choice questions.

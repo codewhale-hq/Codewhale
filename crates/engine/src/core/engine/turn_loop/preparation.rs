@@ -196,7 +196,7 @@ impl Engine {
                     .await;
         }
 
-        let mut active_tools = active_tools_for_request(
+        let active_tools = active_tools_for_request(
             &super::super::tool_catalog::mode_visible_catalog(
                 &progress.tool_catalog,
                 progress.mode,
@@ -347,32 +347,6 @@ impl Engine {
                     )
                     .await;
             }
-        }
-
-        if !zero_tool_turn
-            && route_window_tokens.is_some_and(|window| {
-                window > 0 && (estimated_input as u64).saturating_mul(100) / window >= 50
-            })
-            && tool_policy.allows_tool(codewhale_tools::names::PRUNE_CONTEXT_NAME)
-            && progress
-                .tool_catalog
-                .iter()
-                .any(|tool| tool.name == codewhale_tools::names::PRUNE_CONTEXT_NAME)
-            && progress
-                .active_tool_names
-                .insert(codewhale_tools::names::PRUNE_CONTEXT_NAME.to_string())
-        {
-            self.session
-                .pending_prefix_change_reason
-                .get_or_insert_with(|| "tool_surface".to_string());
-            active_tools = active_tools_for_request(
-                &super::super::tool_catalog::mode_visible_catalog(
-                    &progress.tool_catalog,
-                    progress.mode,
-                ),
-                &progress.active_tool_names,
-                strict_tool_mode,
-            );
         }
 
         // #136: drain any LSP diagnostics collected since the last
@@ -538,7 +512,9 @@ impl Engine {
             &mut progress.rate_limit_noticed,
             estimated_input,
             route_window_tokens,
-            !zero_tool_turn && tool_policy.allows_tool(codewhale_tools::names::PRUNE_CONTEXT_NAME),
+            !zero_tool_turn
+                && tool_policy.allows_tool(codewhale_tools::names::PRUNE_CONTEXT_NAME)
+                && self.root_session_can_prune(Some(&tool_policy.registry)),
         )
         .await;
 
@@ -1077,7 +1053,7 @@ fn high_context_notice(estimated_input: u64, window_tokens: Option<u64>) -> Opti
     let percent = (estimated_input.saturating_mul(100) / window).min(100);
     (percent >= HIGH_CONTEXT_NOTICE_PERCENT).then(|| {
         format!(
-            "{}{percent}% full ({estimated_input} / {window} tokens). Load prune_context if deferred, then call it to drop stale outputs.",
+            "{}{percent}% full ({estimated_input} / {window} tokens). `prune_context` can offload stale tool output. Applying it rewrites earlier history, so the next request resends everything after the earliest change without provider cache reuse. Prune only when much work remains, and prefer recent outputs.",
             crate::runtime_handoff::HIGH_CONTEXT_NOTICE_PREFIX,
         )
     })
@@ -1105,7 +1081,8 @@ mod harness_notice_tests {
         assert_eq!(high_context_notice(99_999, None), None);
         let notice = high_context_notice(110_000, Some(200_000)).unwrap();
         assert!(notice.starts_with("Context is 55% full (110000 / 200000 tokens)."));
-        assert!(notice.contains("prune_context"));
+        assert!(notice.contains("`prune_context`"));
+        assert!(notice.contains("without provider cache reuse"));
     }
 
     #[tokio::test]

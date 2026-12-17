@@ -190,6 +190,18 @@ pub fn build_purge_prompt(messages: &[Message]) -> String {
     buf
 }
 
+pub fn tokens_after_first_change(before: &[Message], after: &[Message]) -> usize {
+    let unchanged = before
+        .iter()
+        .zip(after)
+        .take_while(|(old, new)| old == new)
+        .count();
+    after[unchanged..]
+        .iter()
+        .map(|message| crate::compaction::estimate_tokens_for_message(message, true))
+        .sum()
+}
+
 pub fn format_prune_context_index(messages: &[Message], protected_from: usize) -> String {
     let mut buf = String::with_capacity(messages.len().saturating_mul(160));
     let _ = writeln!(
@@ -198,6 +210,7 @@ pub fn format_prune_context_index(messages: &[Message], protected_from: usize) -
         messages.len(),
         protected_from.saturating_add(1),
     );
+    buf.push_str("Applying a change rewrites history: the next request resends everything after the earliest changed message without provider cache reuse.\n");
     let token_estimates: Vec<_> = messages
         .iter()
         .map(|msg| crate::compaction::estimate_tokens_for_message(msg, true))
@@ -304,7 +317,12 @@ fn append_offload_advice(
             continue;
         }
         let last = members.iter().max().copied().unwrap_or(first);
-        suggestions.push((Reverse(savings), last, first, members.len()));
+        let earliest = members.iter().min().copied().unwrap_or(first);
+        let resent = token_estimates[earliest..]
+            .iter()
+            .fold(0usize, |total, &tokens| total.saturating_add(tokens))
+            .saturating_sub(savings);
+        suggestions.push((Reverse(savings), last, first, members.len(), resent));
         suggestions.sort_unstable();
         suggestions.truncate(MAX_SUGGESTIONS);
     }
@@ -313,10 +331,10 @@ fn append_offload_advice(
         return;
     }
     buf.push_str("Suggested durable offloads for this snapshot:\n");
-    for (Reverse(savings), _, first, count) in suggestions {
+    for (Reverse(savings), _, first, count, resent) in suggestions {
         let _ = writeln!(
             buf,
-            r#"- {{"op":"offload","msg":{}}} — {count} paired messages, ~{savings} context tokens freed. Original messages remain retrievable."#,
+            r#"- {{"op":"offload","msg":{}}} — {count} paired messages, ~{savings} context tokens freed, ~{resent} later tokens resent uncached. Original messages remain retrievable."#,
             first + 1,
         );
     }
@@ -1701,6 +1719,45 @@ mod tests {
                 protected_from,
             ));
         }
+    }
+
+    #[test]
+    fn prune_advice_and_receipt_price_the_later_tokens_a_change_resends() {
+        let tokens = |messages: &[Message]| -> usize {
+            messages
+                .iter()
+                .map(|message| crate::compaction::estimate_tokens_for_message(message, true))
+                .sum()
+        };
+        let before = vec![
+            msg_text("user", "first request"),
+            msg_tool_use("old", "read", json!({"path":"old.rs"})),
+            msg_tool_result("old", &"x".repeat(8_000)),
+            msg_text("assistant", &"later answer ".repeat(400)),
+            msg_text("user", "Keep the active turn"),
+        ];
+        let mut after = before.clone();
+        after.drain(1..3);
+        assert_eq!(
+            tokens_after_first_change(&before, &after),
+            tokens(&after[1..])
+        );
+        assert_eq!(tokens_after_first_change(&before, &before), 0);
+        assert_eq!(tokens_after_first_change(&before, &before[..4]), 0);
+
+        let index = format_prune_context_index(&before, 4);
+        assert!(index.contains("without provider cache reuse"), "{index}");
+        let advice = index
+            .lines()
+            .find(|line| line.starts_with("- {\"op\":\"offload\""))
+            .expect("one suggestion");
+        let resent = advice
+            .split_once("freed, ~")
+            .and_then(|(_, rest)| rest.split_once(' '))
+            .and_then(|(count, _)| count.parse::<usize>().ok())
+            .expect("resent estimate");
+        assert!(resent >= tokens(&before[3..]), "{advice}");
+        assert!(resent < tokens(&before[1..]), "{advice}");
     }
 
     #[test]

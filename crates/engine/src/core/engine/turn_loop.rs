@@ -2472,13 +2472,7 @@ impl Engine {
             if blocked_error.is_none() && tool_name == PRUNE_CONTEXT_NAME && tool_def.is_some() {
                 if registry_has_spec
                     || source == ToolCallSource::Extension
-                    || self.child_host.is_some()
-                    || tool_registry.is_none_or(|registry| {
-                        let context = registry.context();
-                        context.tool_authority.is_some()
-                            || context.child_host.is_some()
-                            || context.acp_host.is_some()
-                    })
+                    || !self.root_session_can_prune(tool_registry)
                 {
                     blocked_error = Some(ToolError::permission_denied(
                         "Only the root session can use the built-in prune_context tool",
@@ -3764,6 +3758,16 @@ impl Engine {
         }
     }
 
+    fn root_session_can_prune(&self, registry: Option<&crate::tools::ToolRegistry>) -> bool {
+        self.child_host.is_none()
+            && registry.is_some_and(|registry| {
+                let context = registry.context();
+                context.tool_authority.is_none()
+                    && context.child_host.is_none()
+                    && context.acp_host.is_none()
+            })
+    }
+
     async fn execute_prune_context(
         &mut self,
         id: &str,
@@ -3842,10 +3846,18 @@ impl Engine {
                 let session_id = self.session.id.clone();
                 #[cfg(any(test, feature = "test-support"))]
                 let env_ticket = crate::test_support::env_scope_ticket();
-                let purged = tokio::task::spawn_blocking(move || {
+                let (purged, resent) = tokio::task::spawn_blocking(move || {
                     #[cfg(any(test, feature = "test-support"))]
                     let _membership = crate::test_support::join_env_scope(env_ticket);
-                    crate::purge::execute_purge_operations(&messages, &ops, &session_id)
+                    crate::purge::execute_purge_operations(&messages, &ops, &session_id).map(
+                        |purged| {
+                            let resent = crate::purge::tokens_after_first_change(
+                                &messages,
+                                &purged.messages,
+                            );
+                            (purged, resent)
+                        },
+                    )
                 })
                 .await
                 .map_err(|error| {
@@ -3864,6 +3876,9 @@ impl Engine {
                         .saturating_sub(messages_before.saturating_sub(messages_after));
                 }
                 self.session.replace_messages(purged.messages);
+                if let Some(pm) = self.session.prefix_stability.as_mut() {
+                    pm.note_history_reset("prune");
+                }
                 self.session.latest_parent_input_tokens = None;
                 batch.turn.clear_parent_input_tokens();
                 self.emit_session_updated().await;
@@ -3874,7 +3889,7 @@ impl Engine {
                 ) as u64;
                 let freed = tokens_before.saturating_sub(tokens_after);
                 let summary = format!(
-                    "Pruned context: {messages_before} -> {messages_after} messages ({} removed, {} offloaded), ~{freed} tokens freed ({tokens_before} -> {tokens_after}). Offloaded messages remain recoverable via retrieve_tool_result.",
+                    "Pruned context: {messages_before} -> {messages_after} messages ({} removed, {} offloaded), ~{freed} tokens freed ({tokens_before} -> {tokens_after}). The next request resends ~{resent} later tokens without provider cache reuse. Offloaded messages remain recoverable via retrieve_tool_result.",
                     purged.removed_count, purged.offloaded_count,
                 );
                 crate::purge::emit_purge_completed_with_tokens(
