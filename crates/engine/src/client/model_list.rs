@@ -19,6 +19,8 @@ const NON_CHAT_KINDS: &[&str] = &[
     "video",
 ];
 
+const VISUAL_KINDS: &[&str] = &["3d", "image", "video"];
+
 #[derive(Debug, Deserialize)]
 pub(super) struct ModelsListResponse {
     pub(super) data: Vec<ModelListItem>,
@@ -41,23 +43,36 @@ pub(super) struct ModelListItem {
 
 impl ModelListItem {
     pub(super) fn is_chat_capable(&self) -> bool {
-        let labelled_non_chat = [&self.category, &self.kind].into_iter().any(|label| {
-            label.as_str().is_some_and(|label| {
-                let label = label.trim().to_ascii_lowercase();
-                NON_CHAT_KINDS.contains(&label.as_str())
-            })
-        });
-        let modalities: Vec<&str> = self
+        let modalities: Vec<String> = self
             .output_modalities
             .as_array()
-            .map(|items| items.iter().filter_map(Value::as_str).collect())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(normalize)
+                    .collect()
+            })
             .unwrap_or_default();
-        let text_free = !modalities.is_empty()
-            && !modalities
-                .iter()
-                .any(|modality| modality.trim().eq_ignore_ascii_case("text"));
-        !labelled_non_chat && !text_free
+        let text_only = !modalities.is_empty() && modalities.iter().all(|kind| kind == "text");
+        let no_text = !modalities.is_empty() && modalities.iter().all(|kind| is_non_chat(kind));
+        let label_rules_it_out = [&self.category, &self.kind]
+            .into_iter()
+            .filter_map(Value::as_str)
+            .map(normalize)
+            .any(|kind| {
+                is_non_chat(&kind) && !(text_only && VISUAL_KINDS.contains(&kind.as_str()))
+            });
+        !no_text && !label_rules_it_out
     }
+}
+
+fn normalize(label: &str) -> String {
+    label.trim().to_ascii_lowercase()
+}
+
+fn is_non_chat(kind: &str) -> bool {
+    NON_CHAT_KINDS.contains(&kind)
 }
 
 #[cfg(test)]
@@ -83,8 +98,16 @@ mod tests {
                 { "id": "vendor/chat", "category": "text", "output_modalities": ["text"] },
                 { "id": "vendor/image", "category": "image", "output_modalities": ["image", "text"] },
                 { "id": "vendor/video", "output_modalities": ["video"] },
+                { "id": "vendor/video-reader", "category": "video", "output_modalities": ["text"] },
+                { "id": "vendor/voice", "category": "audio", "output_modalities": ["text", "audio"] },
+                { "id": "vendor/whisper", "category": "audio", "output_modalities": ["text"] },
             ])),
-            ["nodecode-cyber-v1", "nodecode-decide-v1", "vendor/chat"]
+            [
+                "nodecode-cyber-v1",
+                "nodecode-decide-v1",
+                "vendor/chat",
+                "vendor/video-reader"
+            ]
         );
     }
 
@@ -99,6 +122,7 @@ mod tests {
                 { "id": "e-null", "category": null, "kind": null, "output_modalities": null },
                 { "id": "f-empty", "category": "", "output_modalities": [] },
                 { "id": "g-string", "output_modalities": "text" },
+                { "id": "h-code", "output_modalities": ["code"] },
             ])),
             [
                 "a-plain",
@@ -107,8 +131,16 @@ mod tests {
                 "d-list",
                 "e-null",
                 "f-empty",
-                "g-string"
+                "g-string",
+                "h-code"
             ]
         );
+    }
+
+    #[test]
+    fn a_list_with_only_media_models_is_an_error() {
+        let body = json!({ "data": [{ "id": "vendor/image", "kind": "image" }] }).to_string();
+        assert!(parse_models_response(&body).is_err());
+        assert!(listed(json!([])).is_empty());
     }
 }
