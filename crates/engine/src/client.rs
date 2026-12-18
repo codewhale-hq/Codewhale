@@ -737,9 +737,9 @@ fn configured_model_bound_secret_values_with(
 ) -> Vec<String> {
     let mut values = Vec::new();
     push_model_bound_secret(&mut values, Some(active_api_key));
-    for (_, credential) in config.session_provider_keys.read().values() {
-        push_model_bound_secret(&mut values, Some(credential.expose_secret()));
-    }
+    config.session_provider_keys.for_each_secret(|secret| {
+        push_model_bound_secret(&mut values, Some(secret));
+    });
     push_model_bound_secret(&mut values, config.sandbox_api_key.as_deref());
     push_model_bound_secret(
         &mut values,

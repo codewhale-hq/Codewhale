@@ -558,14 +558,13 @@ mod tests {
         let config = claude_org_config();
         let identity = config.active_provider_identity().expect("identity");
         let endpoint = config.base_url_for_route(&identity);
-        config.session_provider_keys.write().insert(
+        config.session_provider_keys.insert(
             identity,
-            (
-                endpoint,
-                codewhale_runtime::credentials::Credential::ApiKey {
-                    key: "sk-ant-session".to_string(),
-                },
-            ),
+            endpoint,
+            codewhale_runtime::credentials::Credential::ApiKey {
+                key: "sk-ant-session".to_string(),
+            },
+            None,
         );
         let client = CodewhaleClient::new(&config).expect("session-key client");
         assert!(client.claude_org.is_none());

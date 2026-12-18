@@ -125,6 +125,26 @@ pub(super) struct SetProviderKeyRequest {
     scope: ProviderKeyScope,
     #[serde(default)]
     billing_route: Option<String>,
+    #[serde(default)]
+    source_revision: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RevokeProviderKeyRequest {
+    source_revision: String,
+}
+
+fn validate_source_revision(revision: &str) -> Result<(), ApiError> {
+    if revision.strip_prefix("mrev_").is_some_and(|suffix| {
+        suffix.len() == 32
+            && suffix
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }) {
+        return Ok(());
+    }
+    Err(ApiError::bad_request("Invalid session key source revision"))
 }
 
 #[derive(Deserialize)]
@@ -417,7 +437,7 @@ pub(super) fn invalidate_stale_account_catalog(config: &codewhale_runtime::confi
 /// post-write `credential_state` readback. The key itself — and even its
 /// length — never appears in the response, in errors, or in logs.
 ///
-/// There is deliberately no GET: a route that can return a secret can leak
+/// There is deliberately no GET for the key itself: a route that can return a secret can leak
 /// one. Clients needing assurance re-read `credential_state` here or on
 /// `GET /v1/providers`.
 pub(super) async fn set_provider_key(
@@ -439,6 +459,12 @@ pub(super) async fn set_provider_key(
         }
         if request.expected_base_url.as_ref().is_some_and(|url| request.scope != ProviderKeyScope::Session || url.len() > 2048) {
             return Err(ApiError::bad_request("Endpoint-bound credentials require session scope and a bounded endpoint."));
+        }
+        if let Some(revision) = &request.source_revision {
+            if request.scope != ProviderKeyScope::Session {
+                return Err(ApiError::bad_request("A source revision requires session scope"));
+            }
+            validate_source_revision(revision)?;
         }
         let (identity, billing_route_base_url) = {
             let config = state.config.read();
@@ -581,10 +607,14 @@ pub(super) async fn set_provider_key(
                 if request.expected_base_url.as_ref().is_some_and(|expected| expected.trim_end_matches('/') != endpoint.trim_end_matches('/')) {
                     return Err(ApiError::conflict("The configured model endpoint differs from this computer. No credential was installed."));
                 }
-                config.session_provider_keys.write().insert(
+                if !config.session_provider_keys.insert(
                     provider_owned.clone(),
-                    (endpoint, codewhale_runtime::credentials::Credential::ApiKey { key }),
-                );
+                    endpoint,
+                    codewhale_runtime::credentials::Credential::ApiKey { key },
+                    request.source_revision.clone(),
+                ) {
+                    return Err(ApiError::conflict("This session key revision was revoked"));
+                }
                 None
             } else {
                 if let Some(base_url) = billing_route_base_url {
@@ -593,7 +623,7 @@ pub(super) async fn set_provider_key(
                         .map_err(|error| ApiError::conflict(error.to_string()))?;
                 }
                 mirror_saved_key_markers(&mut config, &provider_owned)?;
-                config.session_provider_keys.write().remove(&provider_owned);
+                config.session_provider_keys.remove(&provider_owned);
                 billing_route_base_url.map(|_| config.clone())
             }
         };
@@ -620,11 +650,65 @@ pub(super) async fn set_provider_key(
             receipt["configPath"] = json!(path);
         } else {
             receipt["scope"] = json!("session");
+            if let Some(revision) = request.source_revision {
+                receipt["source_revision"] = json!(revision);
+            }
         }
         Ok(Json(receipt))
     })
     .await
     .map_err(|_| ApiError::internal("credential write task failed"))?
+}
+
+pub(super) async fn inspect_provider_key_revision(
+    State(state): State<RuntimeApiState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let config = state.config.read();
+    let identity = provider_key_identity(&config, &id)?;
+    let selected_billing_route = (identity.provider == ProviderKind::Stepfun)
+        .then(|| {
+            let endpoint = config.base_url_for_route(&identity);
+            codewhale_engine::pricing::billing_surface_for_route(identity.provider, Some(&endpoint))
+        })
+        .flatten()
+        .filter(|route| {
+            matches!(
+                *route,
+                codewhale_engine::pricing::STEPFUN_PAYG_BILLING_SURFACE
+                    | codewhale_engine::pricing::STEPFUN_PLAN_BILLING_SURFACE
+            )
+        });
+    Ok(Json(json!({
+        "provider": identity.key,
+        "scope": "session",
+        "backend": "memory",
+        "session_key_revisions": true,
+        "selected_billing_route": selected_billing_route,
+        "source_revision": config.session_provider_key_revision(&identity),
+    })))
+}
+
+pub(super) async fn revoke_provider_key_revision(
+    State(state): State<RuntimeApiState>,
+    Path(id): Path<String>,
+    Json(request): Json<RevokeProviderKeyRequest>,
+) -> Result<Json<Value>, ApiError> {
+    validate_source_revision(&request.source_revision)?;
+    let _credential_change = state.provider_switches.lock().await;
+    let config = state.config.read();
+    let identity = provider_key_identity(&config, &id)?;
+    let cleared = config
+        .session_provider_keys
+        .revoke(&identity, request.source_revision.clone());
+    Ok(Json(json!({
+        "provider": identity.key,
+        "scope": "session",
+        "backend": "memory",
+        "source_revision": request.source_revision,
+        "revoked": true,
+        "cleared": cleared,
+    })))
 }
 
 fn mirror_saved_key_markers(
@@ -1493,7 +1577,7 @@ pub(super) async fn clear_provider_key(
         let (identity, scope) = {
             let config = state.config.write();
             let identity = provider_key_identity(&config, &id)?;
-            config.session_provider_keys.write().remove(&identity);
+            config.session_provider_keys.remove(&identity);
             let scope = if config.session_provider_keys_only {
                 ProviderKeyScope::Session
             } else {

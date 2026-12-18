@@ -40,6 +40,7 @@ mod profile_constitution;
 mod remote_pairing;
 #[cfg(any(unix, windows))]
 mod runtime_store_convergence;
+mod session_key_revisions;
 mod workspace_instructions;
 
 /// Scale a wait budget for shared CI runners.

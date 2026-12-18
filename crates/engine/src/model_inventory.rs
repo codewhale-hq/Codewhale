@@ -1387,10 +1387,12 @@ model = "Same"
             let credential = Credential::ApiKey {
                 key: key.to_string(),
             };
-            config
-                .session_provider_keys
-                .write()
-                .insert(identity.clone(), (base.clone(), credential.clone()));
+            config.session_provider_keys.insert(
+                identity.clone(),
+                base.clone(),
+                credential.clone(),
+                None,
+            );
             *config.account_model_access.write() =
                 Some(codewhale_runtime::config::AccountModelAccess {
                     session_id: account.to_string(),

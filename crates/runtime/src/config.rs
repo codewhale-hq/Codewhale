@@ -37,6 +37,8 @@ use codewhale_config::hooks::HooksConfig;
 // visibility; `has_api_key_for` is a thin wrapper over it (#pi-auth-port).
 mod credential_resolve;
 pub use credential_resolve::resolve_credential_source;
+mod session_provider_keys;
+pub use session_provider_keys::SessionProviderKeys;
 mod subagent_limits;
 pub use subagent_limits::*;
 use subagent_limits::{resolve_subagent_api_timeout_secs, resolve_subagent_heartbeat_timeout_secs};
@@ -1728,9 +1730,7 @@ pub struct Config {
     #[serde(skip)]
     pub session_provider_keys_only: bool,
     #[serde(skip)]
-    pub session_provider_keys: std::sync::Arc<
-        parking_lot::RwLock<HashMap<ProviderIdentity, (String, crate::credentials::Credential)>>,
-    >,
+    pub session_provider_keys: SessionProviderKeys,
     #[serde(skip)]
     pub required_account_model_owner: Option<String>,
     /// Runtime-only extra roots the tool layer may read and write outside the
@@ -5994,33 +5994,10 @@ impl Config {
         Ok(())
     }
 
-    pub fn session_provider_api_key(&self, identity: &ProviderIdentity) -> Option<String> {
-        self.verify_provider_identity(identity).ok()?;
-        if self.should_skip_secret_store_for_provider(identity) {
-            return None;
-        }
-        let endpoint = self.base_url_for_route(identity);
-        self.session_provider_keys
-            .read()
-            .get(identity)
-            .filter(|(bound_endpoint, _)| bound_endpoint == &endpoint)
-            .map(|(_, credential)| credential.expose_secret().to_string())
-    }
-
     pub fn preserve_runtime_credentials(&mut self, current: &Self) {
         self.account_model_access = current.account_model_access.clone();
         self.session_provider_keys = current.session_provider_keys.clone();
         self.session_provider_keys_only = current.session_provider_keys_only;
-    }
-
-    pub fn retain_compatible_session_keys(&self) {
-        self.session_provider_keys
-            .write()
-            .retain(|identity, (endpoint, _)| {
-                self.verify_provider_identity(identity).is_ok()
-                    && !self.should_skip_secret_store_for_provider(identity)
-                    && self.base_url_for_route(identity) == *endpoint
-            });
     }
 
     pub fn session_policy_without_key(

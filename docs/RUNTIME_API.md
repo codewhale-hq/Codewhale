@@ -3750,6 +3750,19 @@ clearing the overlay takes effect from the next turn. The response omits
 Request bodies reject unknown fields, so an older Engine that does not support
 `scope` rejects a session request instead of silently storing its key.
 
+For cloud handoffs, a session-scoped PUT can also carry a `source_revision`
+(`mrev_` followed by 32 lowercase hex digits). The memory-only receipt echoes
+it. `GET /v1/providers/{id}/key/revision` reports
+`session_key_revisions: true`, the active `source_revision` (or `null`),
+and `selected_billing_route` (the selected StepFun route, or `null`).
+`POST /v1/providers/{id}/key/revoke` takes `{"source_revision":"mrev_…"}`
+and returns that revision with `revoked: true` and whether its matching key
+was `cleared`. Both routes report `provider`, `scope: "session"` and
+`backend: "memory"`, never the key. Revocation preserves any other key and
+rejects subsequent PUTs for the revoked revision and exact provider with
+`409`, even when no matching key was present at revocation. Revocations are
+kept in memory until Engine restart.
+
 Set `CODEWHALE_RUNTIME_KEY_SCOPE=session` before HTTP startup to require
 session-only provider keys. A durable request, including one that omits
 `scope`, returns `409`. The policy is fixed for the process and preserved
