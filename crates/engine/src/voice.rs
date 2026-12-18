@@ -573,7 +573,9 @@ fn configured_asr_model(config: &Config, default: &str) -> String {
         .as_ref()
         .and_then(|voice| voice.asr_model.as_deref())
         .map(str::trim)
-        .filter(|value| !value.is_empty() && *value != "auto")
+        .filter(|value| {
+            !value.is_empty() && *value != "auto" && !std::path::Path::new(value).is_absolute()
+        })
         .unwrap_or(default)
         .into()
 }
@@ -1853,6 +1855,21 @@ mod tests {
         assert_eq!(
             config.active_provider_identity().unwrap().provider,
             ProviderKind::Openai
+        );
+        config.voice.as_mut().unwrap().asr_model = Some(
+            temp.path()
+                .join("missing.bin")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        assert_eq!(
+            asr_choice(&config),
+            ("deepseek".into(), "deepseek-asr".into())
+        );
+        assert!(check_asr(&config, "deepseek").is_ok());
+        assert_eq!(
+            configured_asr_model(&config, GROQ_ASR_MODEL),
+            GROQ_ASR_MODEL
         );
         let profile = config.voice.get_or_insert_with(Default::default);
         profile.tts = TtsBackend::Os;
