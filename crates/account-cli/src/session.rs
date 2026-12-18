@@ -675,7 +675,7 @@ impl<T: CloudTransport> CloudClient<'_, T> {
                             .is_ok_and(|expires| expires.timestamp() > now.timestamp() + 300))
             });
         let (bundle, snapshot) = if refresh {
-            let Some(renewed) = self.refresh_snapshot(&snapshot)? else {
+            let Some(renewed) = self.refresh_snapshot(&snapshot, false)? else {
                 return Ok(None);
             };
             renewed

@@ -10,7 +10,8 @@ use codewhale_secrets::account::AccountSessionSnapshot;
 use serde_json::{Value, json};
 
 use super::{
-    CloudClient, CloudTransport, HttpMethod, expect_json, json_body, validate_resource_id,
+    CloudClient, CloudTransport, HttpMethod, expect_json, json_body, same_account_session,
+    validate_resource_id,
 };
 
 const PLACEMENTS: &str = "/api/placements";
@@ -250,9 +251,12 @@ impl<T: CloudTransport> HandoffAccount<'_, '_, T> {
                     "The signed-in account changed; run the command again"
                 );
                 let current = transaction.snapshot();
-                let original = session_identity(&self.snapshot)?;
+                let original = self.snapshot.load()?;
+                let latest = current.load()?;
                 ensure!(
-                    original.is_some() && session_identity(&current)? == original,
+                    original.zip(latest).is_some_and(|(original, latest)| {
+                        same_account_session(&original.bundle, &latest.bundle)
+                    }),
                     "The signed-in account changed; run the command again"
                 );
                 current.device_access()?;
@@ -264,6 +268,7 @@ impl<T: CloudTransport> HandoffAccount<'_, '_, T> {
             body.map(|body| json_body(&body)).transpose()?,
             snapshot,
             key,
+            self.follow,
         )?;
         self.snapshot = snapshot;
         expect_json(response, &[status])
@@ -288,12 +293,6 @@ impl<T: CloudTransport> HandoffAccount<'_, '_, T> {
         }
         Ok(placement.clone())
     }
-}
-
-fn session_identity(snapshot: &AccountSessionSnapshot) -> Result<Option<(String, String)>> {
-    Ok(snapshot
-        .load()?
-        .and_then(|stored| Some((stored.bundle.user?.id, stored.bundle.session?.id))))
 }
 
 fn placement_id(placement: &Value) -> Result<&str> {
@@ -519,7 +518,54 @@ fn capture_patch(root: &Path, args: &[&str], snapshot: bool) -> Result<String> {
                 .any(|line| line.starts_with("Binary files ") && line.ends_with(" differ")),
         "First snapshots support staged text files only"
     );
+    if !patch.is_empty() {
+        let mut paths_args = vec!["diff", "--name-only", "-z", "--no-renames"];
+        paths_args.extend_from_slice(&args[1..]);
+        let paths = git_text(root, &paths_args)?;
+        ensure!(
+            !paths.is_empty() && paths.ends_with('\0'),
+            "Could not identify the paths in the cloud handoff patch"
+        );
+        for cached in [true, false]
+            .into_iter()
+            .filter(|cached| *cached || !snapshot)
+        {
+            let mut attrs_args = vec!["check-attr", "--all", "-z"];
+            if cached {
+                attrs_args.push("--cached");
+            }
+            attrs_args.push("--");
+            attrs_args.extend(paths.split_terminator('\0'));
+            let attrs = git_text(root, &attrs_args)?;
+            let mut fields = attrs.split_terminator('\0');
+            while fields.next().is_some() {
+                let attr = fields
+                    .next()
+                    .context("Git returned an incomplete attribute")?;
+                let value = fields
+                    .next()
+                    .context("Git returned an incomplete attribute")?;
+                ensure!(
+                    attr != "filter" || !has_filter_driver(root, value)?,
+                    "Cloud handoff patches cannot include paths with Git filter attributes (such as Git LFS); commit and push those changes first"
+                );
+            }
+        }
+    }
     Ok(patch)
+}
+
+fn has_filter_driver(root: &Path, value: &str) -> Result<bool> {
+    if !matches!(value, "unset" | "unspecified" | "set" | "") {
+        return Ok(true);
+    }
+    let pattern = format!(r"^filter\.{value}\.(clean|smudge|process|required)$");
+    let output = git_output(root, &["config", "--name-only", "--get-regexp", &pattern])?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) if output.stdout.is_empty() && output.stderr.is_empty() => Ok(false),
+        _ => bail!("Could not verify the cloud handoff's Git filter configuration"),
+    }
 }
 
 fn github_origin(remote: &str) -> Option<&str> {

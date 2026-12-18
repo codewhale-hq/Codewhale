@@ -8,7 +8,7 @@ use reqwest::Url;
 use tiny_http::{Response, Server, StatusCode};
 
 use super::*;
-use crate::{AuthBundle, ReqwestTransport};
+use crate::{AuthBundle, CloudRequest, CloudResponse, ReqwestTransport};
 
 #[derive(Parser)]
 struct Cli {
@@ -271,6 +271,60 @@ fn capture_keeps_patch_context_when_the_repository_configures_zero_context() {
 }
 
 #[test]
+fn handoff_accepts_an_explicitly_unset_filter_attribute() {
+    let dir = committed_repo();
+    let path = dir.path();
+    std::fs::write(path.join(".gitattributes"), "tracked -filter\n").unwrap();
+    git(path, &["add", ".gitattributes"]);
+    let source = WorkspaceSource::read(path, false).unwrap();
+    assert!(source.patch.contains("+edited"));
+
+    git(path, &["config", "filter.unset.clean", "unused"]);
+    std::fs::write(path.join(".gitattributes"), "tracked filter=unset\n").unwrap();
+    let error = WorkspaceSource::read(path, false).err().unwrap();
+    assert!(error.to_string().contains("Git filter attributes"));
+}
+
+#[test]
+#[cfg(unix)]
+fn handoff_rejects_raw_contents_hidden_by_a_git_clean_filter() {
+    let dir = committed_repo();
+    let path = dir.path();
+    git(
+        path,
+        &["config", "filter.fixture.clean", "sed 's/^smudged //'"],
+    );
+    git(
+        path,
+        &["config", "filter.fixture.smudge", "sed 's/^/smudged /'"],
+    );
+    std::fs::write(path.join(".gitattributes"), "tracked filter=fixture\n").unwrap();
+    git(path, &["add", ".gitattributes"]);
+    git(
+        path,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=tests@example.test",
+            "commit",
+            "-qm",
+            "configure the filter",
+        ],
+    );
+    std::fs::write(path.join("tracked"), "smudged base\n").unwrap();
+    let reviewed = Command::new("git")
+        .current_dir(path)
+        .args(["diff", "HEAD", "--"])
+        .output()
+        .unwrap();
+    assert!(reviewed.status.success());
+    assert!(reviewed.stdout.is_empty());
+    let error = WorkspaceSource::read(path, false).err().unwrap();
+    assert!(error.to_string().contains("Git filter attributes"));
+}
+
+#[test]
 fn snapshot_uses_only_staged_text_and_never_allocates_without_approval() {
     let dir = repo();
     std::fs::write(dir.path().join("staged"), "staged text\n").unwrap();
@@ -410,6 +464,56 @@ fn logs_follow_adopts_tokens_rotated_by_another_client_between_polls() {
     .unwrap();
     let requests = worker.join().unwrap();
     assert_eq!(requests[0].bearer.as_deref(), Some("Bearer fixture-access"));
+    assert_eq!(
+        requests[1].bearer.as_deref(),
+        Some("Bearer fixture-access-next")
+    );
+}
+
+#[test]
+fn resume_retries_with_tokens_rotated_while_a_poll_is_in_flight() {
+    struct RotatingTransport<'a> {
+        http: &'a ReqwestTransport,
+        store: AccountSessionStore,
+    }
+
+    impl CloudTransport for RotatingTransport<'_> {
+        fn execute(&self, request: CloudRequest) -> Result<CloudResponse> {
+            let response = self.http.execute(request)?;
+            if response.status == 401 {
+                let mut renewed = bundle("fixture-access-next");
+                renewed["refreshToken"] = json!("fixture-refresh-next");
+                self.store.with_transaction(|transaction| {
+                    transaction.replace(serde_json::from_value(renewed).unwrap())
+                })?;
+            }
+            Ok(response)
+        }
+    }
+
+    let (origin, worker) = mock(vec![
+        (401, json!({ "code": "access_token_expired" })),
+        (200, placement("home", None)),
+    ]);
+    let http = transport(&origin);
+    let account_store = client(&http, &origin).account_store;
+    let transport = RotatingTransport {
+        http: &http,
+        store: account_store.clone(),
+    };
+    let client = CloudClient {
+        transport: &transport,
+        account_store,
+    };
+    let mut out = Vec::new();
+    run(args(&["resume", "local:1"]), &client, &mut out, &mut |_| {
+        panic!("resume should stop at the terminal placement")
+    })
+    .unwrap();
+    let requests = worker.join().unwrap();
+    assert_eq!(requests[0].path, "/api/placements?thread_id=local:1");
+    assert_eq!(requests[0].bearer.as_deref(), Some("Bearer fixture-access"));
+    assert_eq!(requests[1].path, requests[0].path);
     assert_eq!(
         requests[1].bearer.as_deref(),
         Some("Bearer fixture-access-next")
