@@ -271,6 +271,21 @@ fn capture_keeps_patch_context_when_the_repository_configures_zero_context() {
 }
 
 #[test]
+fn handoff_accepts_an_explicitly_unset_filter_attribute() {
+    let dir = committed_repo();
+    let path = dir.path();
+    std::fs::write(path.join(".gitattributes"), "tracked -filter\n").unwrap();
+    git(path, &["add", ".gitattributes"]);
+    let source = WorkspaceSource::read(path, false).unwrap();
+    assert!(source.patch.contains("+edited"));
+
+    git(path, &["config", "filter.unset.clean", "unused"]);
+    std::fs::write(path.join(".gitattributes"), "tracked filter=unset\n").unwrap();
+    let error = WorkspaceSource::read(path, false).err().unwrap();
+    assert!(error.to_string().contains("Git filter attributes"));
+}
+
+#[test]
 #[cfg(unix)]
 fn handoff_rejects_raw_contents_hidden_by_a_git_clean_filter() {
     let dir = committed_repo();
