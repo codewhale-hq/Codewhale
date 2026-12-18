@@ -1167,8 +1167,20 @@ pub fn tts_choice(config: &Config) -> (&'static str, &str) {
     (kind, tts_model(config, backend))
 }
 
+fn refuse_mimo_voice_design(model: &str) -> Result<(), VoiceTtsError> {
+    if model.to_ascii_lowercase().contains("voicedesign") {
+        return Err(VoiceTtsError::InvalidInput(
+            "MiMo voice-design models need a design prompt, which read-aloud does not send".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub fn check_tts(config: &Config) -> Result<(), VoiceTtsError> {
     let backend = tts_backend(config);
+    if backend == TtsBackend::XiaomiMimo {
+        refuse_mimo_voice_design(tts_model(config, backend))?;
+    }
     match backend {
         TtsBackend::Deepseek => {
             if deepseek_voice_auth(config).is_none() {
@@ -1184,16 +1196,6 @@ pub fn check_tts(config: &Config) -> Result<(), VoiceTtsError> {
                 "wav",
             )
             .map_err(VoiceTtsError::InvalidInput)?;
-        }
-        TtsBackend::XiaomiMimo
-            if tts_model(config, backend)
-                .to_ascii_lowercase()
-                .contains("voicedesign") =>
-        {
-            return Err(VoiceTtsError::InvalidInput(
-                "MiMo voice-design models need a design prompt, which read-aloud does not send"
-                    .into(),
-            ));
         }
         TtsBackend::XiaomiMimo
             if voice_provider(config, ProviderKind::XiaomiMimo)
@@ -1532,6 +1534,7 @@ pub async fn synthesize_voice_tts_with_options(
     let model = tts_model(config, backend);
     let voice = configured_tts_voice(config, voice);
     if backend == TtsBackend::XiaomiMimo {
+        refuse_mimo_voice_design(model)?;
         let route = voice_provider(config, ProviderKind::XiaomiMimo)
             .filter(|route| has_voice_key(route))
             .ok_or_else(|| {
@@ -1926,6 +1929,16 @@ mod tests {
         assert!(check_tts(&config).is_ok());
         config.voice.as_mut().unwrap().tts_model = Some("mimo-v2.5-tts-voicedesign".into());
         assert_eq!(check_tts(&config).unwrap_err().reason(), "invalid_input");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let Err(synthesis) = runtime.block_on(synthesize_voice_tts_with_options(
+            &config, "hello", None, None, false,
+        )) else {
+            panic!("voice-design synthesis must be refused");
+        };
+        assert_eq!(synthesis.reason(), "invalid_input");
     }
 
     #[tokio::test]
