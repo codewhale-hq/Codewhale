@@ -121,6 +121,12 @@ parent-derived profile. The child's tool catalog, its dispatch refusals, and
 its capability envelope all read the same fields — a tool that is visible is
 callable, and a tool that is denied never appears.
 
+Children run without interactive tools: `request_user_input` and
+`request_plugin_install` reach a sub-agent, workflow worker or Fleet worker only
+when its `tools` list names them. A person who messages a running or finished
+worker directly talks to it on its own model, provider and reasoning level; a
+tool list sent with that message can only narrow the worker's tools.
+
 The session's **permission posture** applies inside every child exactly as
 it applies to the parent turn: under Auto-Review the same deterministic
 floor and one-shot model guardian decide a worker's held calls (never a
@@ -130,7 +136,8 @@ root owner's requests — prepending a sanitized `[Auto-Review warning: ...]`
 notice to the returned report on a concern or unavailable check and surfacing
 child blocks (without retry grants) in the parent's blocked-actions list; under Ask a held call
 the role cannot delegate is raised as an approval prompt in the parent's
-UI and the worker waits visibly (`waiting for user`), or is denied with the
+UI and the worker waits visibly (`waiting for user`) for up to 60 seconds,
+after which the prompt is withdrawn and the call denied, or is denied with the
 reason on hosts that cannot prompt; Full Access applies
 exactly as it does to the parent turn, so a call the person granted is not
 stranded by the Auto-Review floor. Each decision nobody was prompted for is a

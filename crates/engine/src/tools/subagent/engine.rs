@@ -110,6 +110,16 @@ impl ChildAccountingProjection {
     }
 }
 
+pub const CHILD_APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
+
+pub(crate) fn settled_by_withdrawal(
+    withdrawn: &mut HashSet<String>,
+    id: &impl AsRef<str>,
+    decision: &std::result::Result<ChildApprovalReply, tokio::sync::oneshot::error::RecvError>,
+) -> bool {
+    decision.is_err() && withdrawn.remove(id.as_ref())
+}
+
 #[derive(Clone)]
 pub struct ChildAuthority {
     pub grant: codewhale_agent_contract::worker_profile::ChildGrant,
@@ -316,6 +326,13 @@ impl ChildAuthority {
         if !self.grant.desktop && is_machine_control_tool(name) {
             return Err(admission_denied(format!(
                 "[tool.family.denied] Desktop/computer-control tool `{name}` is not available to sub-agents. Run it in the parent session instead, or ask the user."
+            )));
+        }
+        if codewhale_tools::names::is_interactive_tool(name)
+            && !codewhale_tools::names::explicit_scope_names(self.grant.scope.as_deref(), name)
+        {
+            return Err(admission_denied(format!(
+                "[tool.family.denied] `{name}` waits for a person and is not available to sub-agents unless their tools list names it. Decide with the evidence you have and report open questions in your result."
             )));
         }
         if self.grant_blocks_tool(registry, name) {
@@ -788,6 +805,11 @@ impl ChildAuthority {
         if name == "agent" && !self.grant.spawn && !self.runtime.fleet_coordination {
             return false;
         }
+        if codewhale_tools::names::is_interactive_tool(name)
+            && !codewhale_tools::names::explicit_scope_names(self.grant.scope.as_deref(), name)
+        {
+            return false;
+        }
         if self.is_tool_denied(name) && !self.allows_bounded_readonly_bash(name) {
             return false;
         }
@@ -813,6 +835,11 @@ impl ChildAuthority {
         let lower = name.to_ascii_lowercase();
         // Desktop / machine-control is never in a child's grant.
         if !self.grant.desktop && is_machine_control_tool(name) {
+            return true;
+        }
+        if codewhale_tools::names::is_interactive_tool(name)
+            && !codewhale_tools::names::explicit_scope_names(self.grant.scope.as_deref(), name)
+        {
             return true;
         }
         // Core's virtual search returns this child's filtered catalog; it is
@@ -2208,6 +2235,7 @@ pub async fn drive_child_actor(
         joined: false,
     };
     let mut approvals = futures_util::stream::FuturesUnordered::new();
+    let mut withdrawn_approvals = std::collections::HashSet::new();
     let mut approval_deliveries = futures_util::stream::FuturesUnordered::<
         std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>>,
     >::new();
@@ -2281,6 +2309,9 @@ pub async fn drive_child_actor(
                 drop(input);
             },
             Some((id, decision)) = approvals.next(), if !approvals.is_empty() => {
+                if settled_by_withdrawal(&mut withdrawn_approvals, &id, &decision) {
+                    continue;
+                }
                 if runtime.cancel_token.is_cancelled() || handle.is_cancelled() {
                     // Core observes the exact cancelled TurnControl before any
                     // queued Allow; do not stall its join on another inbox send.
@@ -2341,6 +2372,7 @@ pub async fn drive_child_actor(
                         }
                     }
                     Event::ApprovalWithdrawn { id } => {
+                        withdrawn_approvals.insert(id.clone());
                         runtime.manager.write().await.cancel_child_approval(id);
                         if let Some(tx) = runtime.event_tx.as_ref() {
                             tokio::select! {

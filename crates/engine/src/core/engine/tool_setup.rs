@@ -41,7 +41,8 @@ impl Engine {
     /// proactive offer, so it exists only in the interactive TUI with
     /// contextual tips on (0.10.1 plugin offering policy, rules 3 and 11).
     /// Exec, ACP, and runtime-API hosts run with terminal chrome off. Applies
-    /// to every mode's surface and is inherited by child agents.
+    /// to every mode's surface; a child agent receives it only when its tools
+    /// list names it.
     fn request_plugin_install_allowed(&self) -> bool {
         self.config.terminal_chrome_enabled
             && codewhale_runtime::settings::Settings::load_read_only()

@@ -358,7 +358,7 @@ impl Engine {
         };
         self.commit_approval_receipt(ask).await?;
         let (publication, mut _producer) = super::NativeApprovalPublication::new(tool_id);
-        publication.set_timeout(self.api_config.approval_timeout());
+        publication.set_timeout(self.effective_approval_timeout());
         _producer
             .install(self.current_approval.clone())
             .map_err(|error| {
@@ -443,7 +443,7 @@ impl Engine {
         let started = std::time::Instant::now();
         // The held Engine request owns this absolute deadline. Hiding or
         // rebuilding a host card cannot restart the configured human wait.
-        let timeout = self.api_config.approval_timeout();
+        let timeout = self.effective_approval_timeout();
         if let Some(publication) = publication {
             publication.set_timeout(timeout);
         }

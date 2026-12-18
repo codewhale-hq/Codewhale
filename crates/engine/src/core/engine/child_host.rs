@@ -599,6 +599,7 @@ impl Engine {
         surface.policy.registry = registry;
         let mut events = handle.rx_event.write().await;
         let mut approvals = futures_util::stream::FuturesUnordered::new();
+        let mut withdrawn_approvals = std::collections::HashSet::new();
         let mut approval_deliveries = futures_util::stream::FuturesUnordered::<
             std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>>,
         >::new();
@@ -612,6 +613,9 @@ impl Engine {
                     result = &mut execute => break result,
                     () = runtime.cancel_token.cancelled(), if !handle.is_cancelled() => handle.cancel(),
                     Some((id, decision)) = approvals.next(), if !approvals.is_empty() => {
+                        if crate::tools::subagent::engine::settled_by_withdrawal(&mut withdrawn_approvals, &id, &decision) {
+                            continue;
+                        }
                         if runtime.cancel_token.is_cancelled() || handle.is_cancelled() {
                             handle.cancel();
                         } else {
@@ -666,6 +670,7 @@ impl Engine {
                                 }
                             }
                             Event::ApprovalWithdrawn { id } => {
+                                withdrawn_approvals.insert(id.clone());
                                 runtime.manager.write().await.cancel_child_approval(id);
                                 if let Some(tx) = &runtime.event_tx {
                                     tokio::select! {
@@ -827,5 +832,15 @@ impl Engine {
             &surface.active_names,
             surface.strict_tool_mode,
         );
+    }
+}
+impl Engine {
+    pub(super) fn effective_approval_timeout(&self) -> Option<std::time::Duration> {
+        let configured = self.api_config.approval_timeout();
+        if self.child_host.is_none() {
+            return configured;
+        }
+        let limit = crate::tools::subagent::engine::CHILD_APPROVAL_TIMEOUT;
+        Some(configured.map_or(limit, |configured| configured.min(limit)))
     }
 }
