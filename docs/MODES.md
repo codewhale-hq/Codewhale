@@ -376,8 +376,12 @@ to MCP tools.
 
 A tool's own MCP annotations count only as far as their source is trusted. A
 tool from a reviewed, enabled plugin that declares `readOnlyHint: true` runs
-like the built-in read helpers, with no prompt; the same claim from any other
-server is ignored. A tool that declares `destructiveHint: true` never gets
+like the built-in read helpers, with no prompt. The same claim from any other
+server relaxes nothing in Ask or Accept Edits; Auto-Review approves it without
+consulting the reviewer only when the tool declares `readOnlyHint: true` and
+does not declare `destructiveHint: true`. A tool with no annotations is never
+approved this way, and an explicit `deny` or `ask` rule for the tool still wins.
+A tool that declares `destructiveHint: true` never gets
 that relaxation, even from a reviewed plugin, and its approval card says the
 server marked it destructive. Full Access still runs it without a prompt, like
 any other tool that would ask.

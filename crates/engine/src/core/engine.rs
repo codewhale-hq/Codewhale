@@ -12169,7 +12169,7 @@ pub fn auto_review_plan_decision_for_context(
             crate::core::authority::auto_review::AutoReviewAction::AskUser
                 if context.approval_mode == ApprovalMode::Auto =>
             {
-                AutoReviewPlanDecision::ConsultReviewer(decision.reason.clone())
+                tool_preparation::auto_mode_review(&context.tool_name, &decision.reason)
             }
             crate::core::authority::auto_review::AutoReviewAction::AskUser => {
                 AutoReviewPlanDecision::NoChange

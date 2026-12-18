@@ -76,7 +76,7 @@
         "mcp_conformance_deleter": "destructive",
         "mcp_conformance_gentle_writer": null,
         "mcp_conformance_plain": null,
-        "mcp_conformance_reader": null
+        "mcp_conformance_reader": "declared_read_only"
       },
       "op": "approval_hints"
     }

@@ -1256,8 +1256,9 @@ pub struct McpTool {
     #[serde(rename = "inputSchema", default)]
     pub input_schema: serde_json::Value,
     /// Behaviour hints the server declares (MCP `ToolAnnotations`). They are
-    /// claims, not proof: only a reviewed plugin's hints relax approval, and
-    /// only toward what the plugin review already covers (CW-11).
+    /// claims, not proof: a reviewed plugin's hints relax approval as before,
+    /// and an ordinary server's declared read-only hint is approved only by
+    /// Auto-Review without its guardian (CW-11).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub annotations: Option<McpToolAnnotations>,
     #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
@@ -1553,6 +1554,7 @@ pub enum McpToolApprovalHint {
     /// A reviewed, enabled plugin declares the tool read-only and not
     /// destructive: it runs without a prompt, like the built-in read tools.
     TrustedReadOnly,
+    DeclaredReadOnly,
     /// The server declares the tool destructive: session-wide auto-approve
     /// does not cover it, so each call keeps its prompt.
     Destructive,
@@ -1613,8 +1615,11 @@ fn approval_hint_for(tool: &McpTool, reviewed_plugin: bool) -> Option<McpToolApp
     if annotations.destructive_hint == Some(true) {
         return Some(McpToolApprovalHint::Destructive);
     }
-    (reviewed_plugin && annotations.read_only_hint == Some(true))
-        .then_some(McpToolApprovalHint::TrustedReadOnly)
+    (annotations.read_only_hint == Some(true)).then_some(if reviewed_plugin {
+        McpToolApprovalHint::TrustedReadOnly
+    } else {
+        McpToolApprovalHint::DeclaredReadOnly
+    })
 }
 
 const MCP_TOOL_DESCRIPTION_MAX_CHARS: usize = 80;
@@ -10958,6 +10963,8 @@ mod qualified_plugin_server_name_tests {
 
 // === Unit Tests ===
 
+#[cfg(test)]
+mod approval_hint_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

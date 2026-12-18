@@ -956,9 +956,11 @@ MCP tools go through approval (skipped in Full Access, except Computer Use conse
 `permissions.toml` (with no `path`), and `enabled_tools` / `disabled_tools` on
 the server. Read-only MCP helpers (resource/prompt listing and reads) can run
 without prompts in Ask and Auto-Review when policy permits, while side-effectful
-MCP tools require approval. In Full Access, explicit `deny` rules and
-`disabled_tools` still block an MCP tool, while repository law does not apply
-to MCP tools.
+MCP tools require approval. Auto-Review approves an MCP tool without the
+reviewer when the tool declares `readOnlyHint: true` and not
+`destructiveHint: true`; explicit `deny` and `ask` rules still win. In Full
+Access, explicit `deny` rules and `disabled_tools` still block an MCP tool,
+while repository law does not apply to MCP tools.
 
 A local stdio MCP server is started as an ordinary child process with a
 scrubbed environment and no OS sandbox wrapper. Codewhale does not check MCP

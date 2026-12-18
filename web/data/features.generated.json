@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "9a133074c56164f5ef1ce540bff0d5ea8b1198d8a53d1f251ab83487693fc075"
+    "sha256": "2b0af4249e1fac1b7152fbd17da7c5aa50e06619878ec3829cf7da14c6b148d8"
   },
   "features": [
     {
@@ -418,7 +418,7 @@
     {
       "id": "permission-postures",
       "name": "Permission postures",
-      "summary": "One Shift+Tab dial: Ask, Accept Edits (default), Plan, Auto-Review, Full Access; cards default to Deny.",
+      "summary": "Ask, Accept Edits, Plan, Auto-Review and Full Access on one dial; Auto-Review trusts declared read-only MCP tools.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",

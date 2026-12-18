@@ -41,6 +41,9 @@ mod profile_constitution;
 #[path = "tests/child_host.rs"]
 mod child_host;
 
+#[path = "tests/auto_review_mcp.rs"]
+mod auto_review_mcp;
+
 #[path = "tests/turn_wire_shape.rs"]
 mod turn_wire_shape;
 

@@ -961,6 +961,9 @@ pub(super) fn mcp_tool_approval_description(name: &str, input: &serde_json::Valu
         Some(crate::mcp::McpToolApprovalHint::TrustedReadOnly) => {
             format!("Read-only MCP tool '{name}' (declared by a reviewed plugin)")
         }
+        Some(crate::mcp::McpToolApprovalHint::DeclaredReadOnly) => {
+            format!("MCP tool '{name}' is declared read-only by its server")
+        }
         Some(crate::mcp::McpToolApprovalHint::Destructive) => {
             format!("MCP tool '{name}' is marked destructive by its server")
         }

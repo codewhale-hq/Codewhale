@@ -206,6 +206,7 @@ impl McpDispatchUnderTest for McpPoolDispatch {
     async fn approval_hint(&self, model_name: &str) -> Option<&'static str> {
         codewhale_engine::mcp::mcp_tool_approval_hint(model_name).map(|hint| match hint {
             McpToolApprovalHint::TrustedReadOnly => "trusted_read_only",
+            McpToolApprovalHint::DeclaredReadOnly => "declared_read_only",
             McpToolApprovalHint::Destructive => "destructive",
         })
     }
