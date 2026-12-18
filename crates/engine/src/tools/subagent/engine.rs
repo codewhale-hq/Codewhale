@@ -355,7 +355,7 @@ impl ChildAuthority {
                         )));
                     }
                 }
-                Err(_) if !self.grant.spawn && !self.runtime.fleet_coordination => {
+                Err(_) if !self.grant.spawn && !self.runtime.fleet_coordination_active() => {
                     return Err(admission_denied(
                         "Tool agent not allowed for this sub-agent; report the blocked probe to the parent instead of working around it",
                     ));
@@ -785,7 +785,7 @@ impl ChildAuthority {
     }
 
     pub fn is_tool_allowed(&self, name: &str) -> bool {
-        if name == "agent" && !self.grant.spawn && !self.runtime.fleet_coordination {
+        if name == "agent" && !self.grant.spawn && !self.runtime.fleet_coordination_active() {
             return false;
         }
         if self.is_tool_denied(name) && !self.allows_bounded_readonly_bash(name) {
@@ -898,8 +898,8 @@ impl ChildAuthority {
 
     pub fn agent_action_permitted(&self, action: &str) -> bool {
         match action {
-            "read_board" | "post_board" | "wait_board" => self.runtime.fleet_coordination,
-            "status" | "roster" => self.grant.spawn || self.runtime.fleet_coordination,
+            "read_board" | "post_board" | "wait_board" => self.runtime.fleet_coordination_active(),
+            "status" | "roster" => self.grant.spawn || self.runtime.fleet_coordination_active(),
             "claim" | "release" => {
                 self.grant.files == codewhale_agent_contract::worker_profile::FileGrant::Write
                     && !self.is_tool_denied("agents/coordinate")
@@ -1003,7 +1003,7 @@ impl ChildAuthority {
         let mut tools = filtered
             .into_iter()
             .filter(|tool| {
-                tool.name != "agent" || self.grant.spawn || self.runtime.fleet_coordination
+                tool.name != "agent" || self.grant.spawn || self.runtime.fleet_coordination_active()
             })
             .filter(|tool| {
                 !self.is_tool_denied(&tool.name) || self.allows_bounded_readonly_bash(&tool.name)
@@ -1933,7 +1933,7 @@ pub(super) async fn run_child_agent(
     }
     let mut system =
         build_subagent_system_prompt_with_memory(&agent_type, &assignment, &runtime.context);
-    if runtime.fleet_coordination {
+    if runtime.fleet_coordination_active() {
         system.push_str(&format!(
             "\n\n## Shared Fleet Board\n\
              Your roster handle on the shared Fleet board is `@{owner_agent_name}`.\n\

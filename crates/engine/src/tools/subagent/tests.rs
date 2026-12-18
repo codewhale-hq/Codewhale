@@ -17909,6 +17909,7 @@ pub fn stub_runtime() -> SubAgentRuntime {
         parent_pinned_project_instructions: std::sync::Arc::default(),
         isolated_worktree: false,
         fleet_coordination: false,
+        fleet_coordination_live: None,
         parent_auto_review_state: None,
         approval_receipt_store: Some(Ok(crate::approval_log::ApprovalReceiptStore::new(
             crate::test_support::test_scratch_dir("codewhale-child-approval-tests"),
@@ -32739,6 +32740,44 @@ async fn fleet_board_authority_gates_non_spawning_fleet_workers_and_blocks_non_f
     assert!(!plain_auth.is_tool_allowed("agent"));
     assert!(!plain_auth.agent_action_permitted("read_board"));
     assert!(!plain_auth.agent_action_permitted("post_board"));
+}
+
+#[tokio::test]
+async fn fleet_board_live_flag_reaches_workers_spawned_after_mid_turn_toggle() {
+    let tmp = tempdir().expect("tempdir");
+    let manager = new_shared_subagent_manager(tmp.path().to_path_buf(), 4);
+    let ctx = ToolContext::new(tmp.path().to_path_buf());
+    let live = Arc::new(AtomicBool::new(false));
+    let runtime = SubAgentRuntime::new(
+        stub_client(),
+        "test-model".to_string(),
+        ctx.clone(),
+        false,
+        None,
+        Arc::clone(&manager),
+    )
+    .with_fleet_coordination_live(Arc::clone(&live));
+    assert!(!runtime.fleet_coordination_active());
+    live.store(true, Ordering::Relaxed);
+    assert!(runtime.fleet_coordination_active());
+    let mut child = runtime.child_runtime();
+    child.worker_profile = WorkerRuntimeProfile::for_role(FleetRole::Scout);
+    child.spawn_depth = child.max_spawn_depth;
+    let auth = engine::ChildAuthority::capture(
+        child,
+        FleetRole::Scout,
+        "agent-late".to_string(),
+        "late".to_string(),
+        None,
+    );
+    let registry = ToolRegistry::new(ctx);
+    assert!(auth.agent_action_permitted("read_board"));
+    assert!(
+        auth.validate(&registry, "agent", &json!({"action": "post_board"}))
+            .is_ok()
+    );
+    live.store(false, Ordering::Relaxed);
+    assert!(auth.agent_action_permitted("read_board"));
 }
 
 #[tokio::test]
