@@ -94,8 +94,7 @@ pub(crate) fn run(store: &mut ConfigStore, profile: Option<&str>, args: VoiceArg
             return Ok(());
         }
     }
-    store.config.voice = Some(voice);
-    store.save()?;
+    store.save_voice_preferences(voice)?;
     println!("Saved voice preferences to {}", store.path().display());
     Ok(())
 }
@@ -138,6 +137,17 @@ mod tests {
         let voice = saved.config.voice.expect("persisted voice preferences");
         assert_eq!(voice.tts, TtsBackend::Os);
         assert_eq!(voice.asr, AsrBackend::LocalWhisper);
+
+        let path = directory.path().join("no-provider.toml");
+        let original = "# provider is selected by the environment\n";
+        std::fs::write(&path, original)?;
+        let mut store = ConfigStore::load(Some(path.clone()))?;
+        run(&mut store, None, parse("--yes")?)?;
+        let raw = std::fs::read_to_string(path)?;
+        assert!(raw.starts_with(original));
+        let saved: toml::Table = toml::from_str(&raw)?;
+        assert_eq!(saved.len(), 1);
+        assert!(saved.contains_key("voice"));
         Ok(())
     }
 }
