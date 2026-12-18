@@ -21,6 +21,8 @@ use codewhale_models::{ContentBlock, Message, MessageRequest, MessageResponse, S
 use codewhale_models::{Role, Usage};
 use codewhale_runtime::config::{AutoRouterKind, Config, ProviderIdentity};
 
+pub(crate) mod classifier_admission;
+
 /// Big/cheap model pair the auto-router may choose between for the active
 /// provider (#3018).
 ///
@@ -818,7 +820,7 @@ pub async fn resolve_auto_route_with_inventory_for_session_and_cache_policy(
         ));
     }
 
-    if cfg!(any(test, feature = "test-support")) {
+    if cfg!(any(test, feature = "test-support")) && !classifier_admission::enabled_for_test() {
         return Ok(normalize_auto_route_selection_for_config(
             config,
             auto_route_declared_fallback(config, &inventory),
@@ -925,6 +927,7 @@ async fn auto_route_via_router(
         Ok(attempt) => Ok(auto_route_from_classifier_attempt(
             fallback, inventory, attempt,
         )),
+        Err(error) if error.is::<classifier_admission::ClassifierCredentialRefused>() => Err(error),
         // Only client construction/preflight failures use the local fallback.
         Err(_) => {
             let mut selection = auto_route_classifier_fallback(fallback, inventory);
@@ -1415,13 +1418,6 @@ fn auto_route_attempt_with_dropped_response(
     }
 }
 
-/// Prove that the deterministic request seam accepts this classifier request
-/// before capturing a quote or entering any provider permit/network path.
-fn preflight_auto_route_request(client: &CodewhaleClient, request: &MessageRequest) -> Result<()> {
-    client.prepare_outbound_request(request.clone(), false)?;
-    Ok(())
-}
-
 #[allow(clippy::too_many_arguments)]
 async fn auto_route_inventory_recommendation(
     config: &Config,
@@ -1489,7 +1485,6 @@ async fn auto_route_inventory_recommendation(
     // starts. Prompt shaping above may be slow and may overlap a catalog
     // refresh; completion-time mutable catalog state must never reprice this
     // already-admitted classifier request.
-    preflight_auto_route_request(&client, &request)?;
     let request_route =
         client.effective_route_envelope(&inventory.router_model, chrono::Utc::now());
     let accounting_source = accounting_source.unwrap_or_else(|| {
@@ -1499,6 +1494,7 @@ async fn auto_route_inventory_recommendation(
         )
     });
     let observation = accounting_source.observation();
+    classifier_admission::admit(&client, &request).await?;
     let response = if allow_response_cache {
         tokio::time::timeout(
             Duration::from_secs(inventory.router_timeout_secs),

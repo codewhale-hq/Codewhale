@@ -3762,9 +3762,12 @@ was `cleared`. Both routes report `provider`, `scope: "session"` and
 rejects subsequent PUTs for the revoked revision and exact provider with
 `409`, even when no matching key was present at revocation. A refused PUT
 does not cancel a pending provider browser sign-in. If a revisioned key
-changes or is revoked between turn preflight and admission, the Engine
-rejects the turn before dispatch. Turns already admitted keep their pinned
-client. Revocations are kept in memory until Engine restart.
+changes or is revoked between preflight and admission, the Engine refuses
+that request before dispatch. An Auto chat classifier and its parent turn
+are admitted separately. If either is refused for a stale key, the same
+`operation_key` can be retried after installing a live key; usage from a
+classifier that already ran is retained. Requests already admitted keep
+their pinned client. Revocations are kept in memory until Engine restart.
 
 Set `CODEWHALE_RUNTIME_KEY_SCOPE=session` before HTTP startup to require
 session-only provider keys. A durable request, including one that omits

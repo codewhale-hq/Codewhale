@@ -7,6 +7,7 @@ pub(super) mod external_agent;
 pub mod history;
 mod native_fleet;
 mod permission_rules;
+mod refused_turn;
 #[cfg(test)]
 mod session_key_admission;
 mod tool_receipts;
@@ -17166,8 +17167,7 @@ impl RuntimeThreadManager {
                 Some(classifier_source),
             );
             let conversation = crate::client::opencode_conversation_key(thread_id, None);
-            let mut selection = crate::client::OPENCODE_CONVERSATION.scope(conversation, classifier)
-            .await?;
+            let mut selection = self.finish_classifier_admission(crate::client::OPENCODE_CONVERSATION.scope(conversation, classifier).await, operation.as_ref(), &turn_id).await?;
             // The classifier call has already completed. Move its immutable
             // receipts out before resolving the selected parent route so a
             // malformed/stale parent catalog entry cannot erase real
@@ -17577,7 +17577,7 @@ source_usage_records: Default::default(),
                 interrupt_requested: false,
                 compaction_id: None,
             };
-            spec.route.claim_preflighted_credential(|| state.active_turn = Some(claimed_turn)).map_err(anyhow::Error::msg)?;
+            self.claim_parent_credential(&spec.route, operation.as_ref(), &turn_id, || state.active_turn = Some(claimed_turn))?;
             state.route_identity = provider_identity;
             state.route_model.clone_from(&model);
             let persistence_result = (|| -> Result<()> {
