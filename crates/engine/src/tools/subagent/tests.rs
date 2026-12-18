@@ -10357,7 +10357,12 @@ fn subagent_general_catalog_keeps_parent_surface_except_root_goal_mutators() {
     let child_names = tool_names(child_registry.tools_for_model(&FleetRole::Worker));
     let expected_child_names = parent_names
         .iter()
-        .filter(|name| !matches!(name.as_str(), "create_goal" | "update_goal"))
+        .filter(|name| {
+            !matches!(
+                name.as_str(),
+                "create_goal" | "update_goal" | "request_user_input" | "request_plugin_install"
+            )
+        })
         .cloned()
         .collect::<HashSet<_>>();
 

@@ -9556,7 +9556,9 @@ mod tests {
                             | super::ConfigSection::Legacy
                     )
                 })
-                .all(|row| !row.editable || row.key.starts_with("notifications."))
+                .all(|row| !row.editable
+                    || row.key.starts_with("notifications.")
+                    || row.key == "agent_view_on_start")
         );
         // Route endpoint rows are provider-specific: DeepSeek routes expose
         // `base_url`, every other provider exposes `provider_url`. Whichever

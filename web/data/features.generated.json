@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "46f150326e693c0ab20b5f1004097d9b719990364a2e5f7639bf87fdd85f1405"
+    "sha256": "2150bfe5fca7920b325f403fe12d90c37c7b2d9385483d2d606bf004bede0171"
   },
   "features": [
     {
@@ -960,7 +960,7 @@
     {
       "id": "hidden-noninteractive-sessions",
       "name": "Scripted sessions stay out of default lists",
-      "summary": "exec and stream-json sessions are hidden from default session lists until resumed interactively; --resume <id> still opens them and makes them visible.",
+      "summary": "exec and stream-json sessions stay hidden from default session lists until resumed interactively.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",

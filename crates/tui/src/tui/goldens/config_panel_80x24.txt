@@ -1,7 +1,7 @@
                                                                                 
- ╭ Settings ────────────────────────────────────────────── Appearance · 22/71 ╮ 
+ ╭ Settings ────────────────────────────────────────────── Appearance · 22/72 ╮ 
  │  Appearance   Models & providers   Work   Tools & MCP   Trust   Advanced   │ 
- │  Search: type to filter  (22/71)                                           │ 
+ │  Search: type to filter  (22/72)                                           │ 
  │ ────────────────────────────────────────────────────────────────────────── │ 
  │   Display                                                                ┃ │ 
  │ ▸ Theme                              terminal               ‹ ›  changed ┃ │ 

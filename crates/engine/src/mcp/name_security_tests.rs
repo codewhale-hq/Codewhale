@@ -45,7 +45,7 @@ fn unsafe_mcp_server_and_tool_names_are_rejected_or_hidden() {
                 serde_json::from_value(json!({"command": "node"})).expect("server config"),
             )
             .expect_err("unsafe dynamic server name must be rejected");
-        assert!(error.contains("MCP server name must be"), "{error}");
+        assert!(error.contains("MCP server name must"), "{error}");
     }
 
     let mut pool = McpPool::new(McpConfig::default());

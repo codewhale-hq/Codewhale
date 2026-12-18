@@ -727,7 +727,7 @@ owner = "crates/app-server/src/exec_agent.rs"
 [[feature]]
 id = "hidden-noninteractive-sessions"
 name = "Scripted sessions stay out of default lists"
-summary = "exec and stream-json sessions are hidden from default session lists until resumed interactively; --resume <id> still opens them and makes them visible."
+summary = "exec and stream-json sessions stay hidden from default session lists until resumed interactively."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 since = "0.10.6"
