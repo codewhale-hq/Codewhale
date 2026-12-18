@@ -61,10 +61,7 @@ async fn oauth_discovery_rejects_public_http_endpoints() {
             };
             let mut bytes = Vec::new();
             let mut buffer = [0u8; 2048];
-            loop {
-                let Ok(n) = socket.read(&mut buffer).await else {
-                    break;
-                };
+            while let Ok(n) = socket.read(&mut buffer).await {
                 if n == 0 {
                     break;
                 }
