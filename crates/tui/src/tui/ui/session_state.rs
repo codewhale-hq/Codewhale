@@ -25,6 +25,33 @@ pub(crate) fn surface_session_load_failure(app: &mut App, message: String) {
     app.show_command_result(message, StatusToastLevel::Error);
 }
 
+pub(crate) fn install_loaded_session_metadata(
+    app: &mut App,
+    metadata: codewhale_engine::session_manager::SessionMetadata,
+) {
+    let hidden = codewhale_engine::session_visibility::is_hidden_from_default_lists(&metadata);
+    app.current_session_metadata = Some(metadata);
+    if !hidden || app.session_write_receipt.is_none() {
+        return;
+    }
+    let Some(id) = app.current_session_id.as_deref() else {
+        return;
+    };
+    let Ok(manager) = SessionManager::default_location() else {
+        return;
+    };
+    match codewhale_engine::promote_interactive_session(&manager, id) {
+        Ok(Some(publication)) => {
+            app.session_write_receipt = Some(publication.write_receipt());
+            app.current_session_metadata = Some(publication.metadata);
+        }
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(%error, session_id = %id, "resumed session could not be marked visible");
+        }
+    }
+}
+
 /// Complete all fallible queue work before a session switch mutates the App.
 /// A second editor must fail without touching either composer or queue file.
 pub(crate) fn prepare_offline_queue_transition(
@@ -2442,4 +2469,86 @@ fn commit_fresh_session(app: &mut App, mut pending: PendingFreshSession) -> bool
     app.refresh_agent_approved_plugins_notice();
     app.needs_redraw = true;
     true
+}
+
+#[cfg(test)]
+mod loaded_session_visibility_tests {
+    use super::*;
+    use codewhale_engine::session_manager::{
+        SessionWriteOwner, create_saved_session_with_id_and_mode,
+    };
+    use codewhale_models::{ContentBlock, Message, Role};
+
+    #[test]
+    fn resuming_an_exec_session_promotes_it_and_keeps_the_write_receipt_current() {
+        let _lock = crate::test_support::lock_test_env();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", dir.path());
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).expect("workspace");
+        let manager = SessionManager::default_location().expect("manager");
+        let messages = vec![Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text {
+                text: "scripted prompt".to_string(),
+                cache_control: None,
+            }],
+        }];
+        let mut saved = create_saved_session_with_id_and_mode(
+            "exec-hidden-ui".to_string(),
+            &messages,
+            "deepseek-chat",
+            &workspace,
+            8,
+            None,
+            Some("exec"),
+        );
+        saved.metadata.id = "exec-hidden-ui".to_string();
+        manager.save_session(&saved).expect("save exec session");
+
+        let (recovery, lease) = manager
+            .attach_session_by_prefix("exec-hidden-ui")
+            .expect("attach hidden session");
+        let session = recovery.session;
+        let mut app = App::new(
+            crate::tui::test_support::test_tui_options(&workspace),
+            &Config::default(),
+        );
+        app.set_current_session_id(Some(session.metadata.id.clone()));
+        app.session_write_receipt = session.write_receipt.clone();
+        app.session_write_owner = session
+            .write_receipt
+            .as_ref()
+            .map(|_| SessionWriteOwner::control());
+        install_loaded_session_metadata(&mut app, session.metadata.clone());
+
+        assert_eq!(
+            app.current_session_metadata
+                .as_ref()
+                .and_then(|metadata| metadata.mode.as_deref()),
+            Some("agent")
+        );
+        let promoted = manager.load_session("exec-hidden-ui").expect("reload");
+        assert_eq!(promoted.metadata.mode.as_deref(), Some("agent"));
+
+        let mut snapshot = build_session_snapshot(&mut app, &manager).expect("snapshot");
+        snapshot
+            .capture_publication(SessionWriteOwner::control())
+            .expect("refreshed receipt accepted");
+        manager
+            .publish_session_preserving_lifecycle(&snapshot)
+            .expect("autosave after interactive resume");
+        drop(lease);
+
+        let visible: Vec<String> = codewhale_engine::visible_sessions(&manager)
+            .expect("visible")
+            .into_iter()
+            .map(|session| session.id)
+            .collect();
+        assert!(
+            visible.contains(&"exec-hidden-ui".to_string()),
+            "{visible:?}"
+        );
+        codewhale_engine::session_manager::set_live_session(None);
+    }
 }

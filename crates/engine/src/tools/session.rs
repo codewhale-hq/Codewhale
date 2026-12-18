@@ -308,6 +308,7 @@ impl ToolSpec for SessionSearchTool {
             let mut sessions = manager.list_sessions()?;
             sessions.retain(|session| {
                 session.id != current_session
+                    && !crate::session_visibility::is_hidden_from_default_lists(session)
                     && workspace_scope_matches(&session.workspace, &workspace)
                     && query.as_deref().is_none_or(|query| {
                         let query = query.to_lowercase();

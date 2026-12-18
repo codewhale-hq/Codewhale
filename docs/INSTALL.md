@@ -1103,7 +1103,10 @@ TUI sessions, resumed exec sessions, and exec runs that offer tools (including
 also saves answer-only runs. Use `codewhale receipts --last` for a saved run's
 receipt. Other answer-only text and `--json` runs are saved only if conversation
 compaction starts; without that, they create no session for `exec --continue`
-or a receipt.
+or a receipt. Exec and stream-json sessions stay out of `codewhale sessions`,
+the picker, and the default session lists until you resume one interactively;
+`codewhale resume <session-id>` (or `--resume <id>`) still opens it directly and
+makes it visible.
 
 ---
 

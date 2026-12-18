@@ -105,6 +105,11 @@ pub const ACCEPTANCE_MATRIX: &[AcceptanceCase] = &[
         test: "tui_and_api_listings_agree",
     },
     AcceptanceCase {
+        contract: Contract::ControlPlane,
+        behavior: "exec and stream-json sessions stay out of default listings until resumed interactively",
+        test: "noninteractive_sessions_hide_until_interactive_resume",
+    },
+    AcceptanceCase {
         contract: Contract::PersistentSessions,
         behavior: "One workspace matcher: a nested path resolves to its repository root's scope",
         test: "a_nested_path_resolves_to_the_same_scope_as_its_repository_root",
@@ -209,7 +214,12 @@ mod tests {
         }
 
         fn save(&self, id: &str, title: &str, workspace: &Path) {
-            let session = saved(id, title, workspace);
+            self.save_with_mode(id, title, workspace, Some("agent"));
+        }
+
+        fn save_with_mode(&self, id: &str, title: &str, workspace: &Path, mode: Option<&str>) {
+            let mut session = saved(id, title, workspace);
+            session.metadata.mode = mode.map(str::to_string);
             self.manager.save_session(&session).expect("save session");
         }
     }
@@ -553,6 +563,77 @@ mod tests {
             .len(),
             2
         );
+    }
+
+    #[test]
+    fn noninteractive_sessions_hide_until_interactive_resume() {
+        let fx = Fixture::new();
+        fx.save_with_mode("exec-run", "Scripted run", &fx.workspace, Some("exec"));
+        fx.save_with_mode(
+            "stream-run",
+            "Stream run",
+            &fx.workspace,
+            Some("stream-json"),
+        );
+        fx.save_with_mode("legacy-run", "Legacy run", &fx.workspace, None);
+        fx.save("human-run", "Human run", &fx.workspace);
+
+        let all = fx.manager.list_sessions().expect("list");
+        let mut visible: Vec<String> = project_sessions(&all, &SessionQuery::default(), None)
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+        visible.sort();
+        assert_eq!(
+            visible,
+            vec!["human-run".to_string(), "legacy-run".to_string()]
+        );
+
+        assert_eq!(
+            fx.manager
+                .resolve_recoverable_session_id_prefix("exec-run")
+                .expect("direct resume resolves hidden id"),
+            "exec-run"
+        );
+
+        assert!(
+            codewhale_engine::promote_interactive_session(&fx.manager, "exec-run")
+                .expect("promote hidden session")
+                .is_some()
+        );
+        let resumed = fx.manager.load_session("exec-run").expect("reload");
+        assert_eq!(resumed.metadata.mode.as_deref(), Some("agent"));
+
+        let reopened = fx.reopen();
+        let listed = reopened.list_sessions().expect("relist");
+        let mut visible: Vec<String> = project_sessions(&listed, &SessionQuery::default(), None)
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+        visible.sort();
+        assert_eq!(
+            visible,
+            vec![
+                "exec-run".to_string(),
+                "human-run".to_string(),
+                "legacy-run".to_string()
+            ]
+        );
+
+        let only_hidden = Fixture::new();
+        only_hidden.save_with_mode(
+            "only-exec",
+            "Only scripted run",
+            &only_hidden.workspace,
+            Some("exec"),
+        );
+        let decision = decide_auto_resume(
+            true,
+            &ResumeRequest::default(),
+            &only_hidden.workspace,
+            &only_hidden.manager,
+        );
+        assert_eq!(decision, AutoResumeDecision::NoSession);
     }
 
     #[test]

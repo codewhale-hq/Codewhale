@@ -94,6 +94,7 @@ pub struct SessionQuery {
     /// (#6014). Off by default so API listings stay complete; browse
     /// surfaces that exist to pick *resumable* work set it.
     pub hide_empty_auto_created: bool,
+    pub include_non_interactive: bool,
     /// Hard row cap, clamped to [`MAX_PROJECTED_SESSIONS`].
     pub limit: usize,
 }
@@ -106,6 +107,7 @@ impl Default for SessionQuery {
             search: String::new(),
             workspace_scope: None,
             hide_empty_auto_created: false,
+            include_non_interactive: false,
             limit: MAX_PROJECTED_SESSIONS,
         }
     }
@@ -147,6 +149,12 @@ impl SessionQuery {
     #[must_use]
     pub fn without_empty_auto_created(mut self) -> Self {
         self.hide_empty_auto_created = true;
+        self
+    }
+
+    #[must_use]
+    pub fn including_non_interactive(mut self) -> Self {
+        self.include_non_interactive = true;
         self
     }
 }
@@ -237,6 +245,10 @@ pub fn select_sessions<'a>(
     let mut matched: Vec<&SessionMetadata> = sessions
         .iter()
         .filter(|session| query.filter.admits(session.archived))
+        .filter(|session| {
+            query.include_non_interactive
+                || !crate::session_visibility::is_hidden_from_default_lists(session)
+        })
         .filter(|session| {
             !query.hide_empty_auto_created
                 || !crate::session_manager::is_empty_auto_created_session(session)
@@ -416,6 +428,30 @@ mod tests {
             only.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
             vec!["gone"]
         );
+    }
+
+    #[test]
+    fn non_interactive_sessions_stay_out_until_requested() {
+        let mut exec = metadata("exec", "Scripted run", "/repo", 3);
+        exec.mode = Some("exec".to_string());
+        let mut stream = metadata("stream", "Stream run", "/repo", 4);
+        stream.mode = Some("stream-json".to_string());
+        let mut legacy = metadata("legacy", "Legacy run", "/repo", 5);
+        legacy.mode = None;
+        let interactive = metadata("agent", "Human run", "/repo", 6);
+        let sessions = vec![exec, stream, legacy, interactive];
+
+        let default_rows = project_sessions(&sessions, &SessionQuery::default(), None);
+        let mut ids: Vec<&str> = default_rows.iter().map(|row| row.id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec!["agent", "legacy"]);
+
+        let all = project_sessions(
+            &sessions,
+            &SessionQuery::default().including_non_interactive(),
+            None,
+        );
+        assert_eq!(all.len(), 4);
     }
 
     #[test]

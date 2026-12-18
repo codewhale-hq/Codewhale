@@ -855,6 +855,12 @@ attached to the project you opened. Press `a` in the picker to show sessions
 from every workspace, or run `codewhale sessions` to list all saved sessions
 with last-updated timestamps before resuming a specific id.
 
+Sessions saved by `codewhale exec` and `--output-format stream-json` are
+hidden from `codewhale sessions`, the session picker, and the default
+`/v1/sessions` list until you resume one interactively; `--resume <id>` still
+opens it by id and makes it visible. Pass `include_non_interactive=true` to
+list the hidden sessions through the Runtime API.
+
 Use `/rename <name>` to change the saved session name shown in the picker.
 Use `/title <name>` to set the terminal tab title for the current session.
 Run `/title` to see the effective title or `/title off` to clear the session
