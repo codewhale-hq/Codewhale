@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "2b0af4249e1fac1b7152fbd17da7c5aa50e06619878ec3829cf7da14c6b148d8"
+    "sha256": "baaa758b2e6ba176d44df1490885699ba56bb5f0fe975d22ad3edfb5ea14cfbf"
   },
   "features": [
     {
@@ -153,7 +153,7 @@
     {
       "id": "mcp-client",
       "name": "MCP connectors",
-      "summary": "Connects MCP servers, exposes their tools and status, and reconnects or switches an OAuth account.",
+      "summary": "Connects MCP servers, lists tools and status in a stable order, and reconnects or switches an OAuth account.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",

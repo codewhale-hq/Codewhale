@@ -33,6 +33,7 @@ mod headers;
 mod http;
 pub mod http_client;
 pub mod oauth;
+mod order;
 pub mod plugin_bearer;
 mod pool_refresh;
 pub mod process_broker;
@@ -3114,6 +3115,7 @@ impl McpConnection {
                 break;
             }
         }
+        discovered.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(discovered)
     }
 
@@ -6510,14 +6512,18 @@ impl McpPool {
     /// globs). These are the names a turn is allowed to start on demand.
     pub fn explicitly_selected_server_names(&self, requested: &[String]) -> Vec<String> {
         let dynamic = self.dynamic_servers.read();
-        self.config
+        let mut names: Vec<String> = self
+            .config
             .servers
             .iter()
             .chain(dynamic.iter())
             .filter(|(name, server)| server.is_enabled() && self.server_allowed(name))
             .filter(|(name, _)| tool_selection_covers_server(requested, name))
             .map(|(name, _)| name.clone())
-            .collect()
+            .collect();
+        names.sort();
+        names.dedup();
+        names
     }
 
     pub fn push_required_server_errors(&self, errors: &mut Vec<McpConnectError>) {
@@ -7250,6 +7256,7 @@ impl McpPool {
                 resources.push((format!("mcp_{server}_{safe_name}"), resource));
             }
         }
+        resources.sort_by(|left, right| left.0.cmp(&right.0));
         resources
     }
 
@@ -7265,6 +7272,7 @@ impl McpPool {
                 templates.push((format!("mcp_{server}_{safe_name}"), template));
             }
         }
+        templates.sort_by(|left, right| left.0.cmp(&right.0));
         templates
     }
 
@@ -7375,6 +7383,7 @@ impl McpPool {
                 items.extend(conn.skill_items(server));
             }
         }
+        items.sort_by_cached_key(order::resource_item_sort_key);
         items
     }
 
@@ -7428,6 +7437,7 @@ impl McpPool {
                 prompts.push((format!("mcp_{}_{}", server, prompt.name), prompt));
             }
         }
+        prompts.sort_by(|left, right| left.0.cmp(&right.0));
         prompts
     }
 
@@ -8838,6 +8848,8 @@ impl McpPool {
                 names.push(name.clone());
             }
         }
+        names.sort();
+        names.dedup();
         names
     }
 
@@ -9010,11 +9022,14 @@ impl McpPool {
 
     /// Get list of connected server names
     pub fn connected_servers(&self) -> Vec<&str> {
-        self.connections
+        let mut names: Vec<&str> = self
+            .connections
             .iter()
             .filter(|(name, c)| self.server_allowed(name) && c.is_ready())
             .map(|(n, _)| n.as_str())
-            .collect()
+            .collect();
+        names.sort_unstable();
+        names
     }
 
     /// Names of every *enabled* server this pool would connect on the next
@@ -9040,6 +9055,8 @@ impl McpPool {
                 names.push(name.clone());
             }
         }
+        names.sort();
+        names.dedup();
         names
     }
 
@@ -10965,6 +10982,8 @@ mod qualified_plugin_server_name_tests {
 
 #[cfg(test)]
 mod approval_hint_tests;
+#[cfg(test)]
+mod order_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

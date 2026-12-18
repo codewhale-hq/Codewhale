@@ -860,7 +860,10 @@ revalidated in place, on the five-second supervision sweep, when either:
 A list without `ttlMs` stays valid until one of those events. Because nothing
 is shared beyond the connection, `cacheScope: "public"` and `"private"` are
 both held to the stricter private rule. Pagination, item and byte bounds are
-the same as at connect, and ordering stays sorted. When revalidation changes
+the same as at connect, and ordering stays sorted. Tool, resource,
+resource-template and prompt listings are ordered by name regardless of
+connection or server iteration order, so identical MCP state produces the same
+model catalog and helper results across runs for prompt caching. When revalidation changes
 the catalog, a tool call resolved against the previous catalog is refused with
 "retry the call", a removed tool can no longer run, and the next model request
 carries the new tool list. When revalidation fails, the connection is retired

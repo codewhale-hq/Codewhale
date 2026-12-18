@@ -152,7 +152,7 @@ owner = "crates/engine/src/tools/apply_patch.rs"
 [[feature]]
 id = "mcp-client"
 name = "MCP connectors"
-summary = "Connects MCP servers, exposes their tools and status, and reconnects or switches an OAuth account."
+summary = "Connects MCP servers, lists tools and status in a stable order, and reconnects or switches an OAuth account."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 since = "0.1.0"
