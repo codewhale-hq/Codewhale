@@ -45,9 +45,9 @@ release_crates=(
   codewhale-runtime
   codewhale-net
   codewhale-notify
+  codewhale-dependencies
   codewhale-account-cli
   codewhale-sandbox
-  codewhale-dependencies
   codewhale-snapshot
   codewhale-lsp
   codewhale-repl
