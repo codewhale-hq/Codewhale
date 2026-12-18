@@ -5,7 +5,7 @@ use clap::{Args, Subcommand};
 use codewhale_config::ConfigStore;
 use codewhale_config::voice::{AsrBackend, TtsBackend};
 use codewhale_engine::voice as voice_core;
-use codewhale_runtime::config::{Config, ConfigEnvironmentPolicy};
+use codewhale_runtime::config::{Config, ConfigEnvironmentPolicy, PreferenceConfigSource};
 use serde::de::DeserializeOwned;
 use serde::de::value::{Error, StrDeserializer};
 
@@ -47,6 +47,17 @@ pub(crate) fn run(store: &mut ConfigStore, profile: Option<&str>, args: VoiceArg
         ConfigEnvironmentPolicy::StructuralDiagnostic,
         &mut |_| Ok(()),
     )?;
+    let can_save =
+        !print_only && (yes || (io::stdin().is_terminal() && io::stdout().is_terminal()));
+    if can_save {
+        ensure!(
+            !matches!(
+                config.preference_sources.get("voice"),
+                Some(PreferenceConfigSource::Managed(_))
+            ),
+            "voice setup cannot save: [voice] is set by managed configuration"
+        );
+    }
     let mut voice = config.voice.clone().unwrap_or_default();
     if let Some(tts) = tts
         && tts != voice.tts
@@ -75,7 +86,7 @@ pub(crate) fn run(store: &mut ConfigStore, profile: Option<&str>, args: VoiceArg
     println!("TTS: {tts_kind} ({tts_model}) — {tts_status}");
     println!("ASR: {asr_kind} ({asr_model}) — {asr_status}");
 
-    if print_only || (!yes && (!io::stdin().is_terminal() || !io::stdout().is_terminal())) {
+    if !can_save {
         return Ok(());
     }
     ensure!(
@@ -103,6 +114,33 @@ pub(crate) fn run(store: &mut ConfigStore, profile: Option<&str>, args: VoiceArg
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn voice_setup_does_not_save_over_managed_voice_preferences() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let managed = directory.path().join("managed.toml");
+        let path = directory.path().join("config.toml");
+        std::fs::write(&managed, "[voice]\ntts = 'os'\n")?;
+        let original = format!("managed_config_path = {:?}\n", managed.to_str().unwrap());
+        std::fs::write(&path, &original)?;
+        let mut store = ConfigStore::load(Some(path.clone()))?;
+        let args = VoiceArgs {
+            command: VoiceCommand::Setup {
+                tts: Some(TtsBackend::Deepseek),
+                asr: None,
+                yes: true,
+                print_only: false,
+            },
+        };
+        let error = run(&mut store, None, args).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("[voice] is set by managed configuration")
+        );
+        assert_eq!(std::fs::read_to_string(path)?, original);
+        Ok(())
+    }
 
     #[test]
     fn voice_setup_preview_does_not_write_and_save_keeps_existing_chat_config() -> Result<()> {
