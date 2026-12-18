@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "5655ce6a4183aaf8c753e7fe1ba2832e988cb92e5f6dd18a0b3cb40dbcb3873e"
+    "sha256": "1cab163d2669ddf5de3924666d9a97bc6ead99dc94a74c8137cc5b6975548189"
   },
   "features": [
     {
@@ -1168,6 +1168,19 @@
       "registryLine": 868
     },
     {
+      "id": "account-workspace-handoff",
+      "name": "Account workspace handoff",
+      "summary": "Send an approved Git task to Codewhale Cloud, follow the result, export a patch, or stop the handoff.",
+      "status": "experimental",
+      "surfaces": {
+        "tui": "preview"
+      },
+      "since": null,
+      "flag": null,
+      "docs": "docs/ACCOUNT.md",
+      "registryLine": 877
+    },
+    {
       "id": "context-anchors",
       "name": "Context anchors",
       "summary": "/anchor pins a fact that survives compaction.",
@@ -1178,7 +1191,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 877
+      "registryLine": 886
     },
     {
       "id": "window-pin",
@@ -1191,7 +1204,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 885
+      "registryLine": 894
     },
     {
       "id": "structured-copy",
@@ -1204,7 +1217,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 893
+      "registryLine": 902
     },
     {
       "id": "conversation-export",
@@ -1217,7 +1230,7 @@
       "since": "0.3.31",
       "flag": null,
       "docs": "docs/GUIDE.md#exporting-a-conversation",
-      "registryLine": 901
+      "registryLine": 910
     },
     {
       "id": "live-thinking",
@@ -1230,7 +1243,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 911
+      "registryLine": 920
     },
     {
       "id": "local-model-reasoning",
@@ -1245,7 +1258,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/LOCAL_MODEL_REASONING.md",
-      "registryLine": 919
+      "registryLine": 928
     },
     {
       "id": "workbar",
@@ -1258,7 +1271,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 929
+      "registryLine": 938
     },
     {
       "id": "terminal-dock",
@@ -1271,7 +1284,7 @@
       "since": "0.10.2",
       "flag": null,
       "docs": null,
-      "registryLine": 937
+      "registryLine": 946
     },
     {
       "id": "telemetry",
@@ -1284,7 +1297,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/TELEMETRY.md",
-      "registryLine": 948
+      "registryLine": 957
     },
     {
       "id": "docker",
@@ -1297,7 +1310,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/DOCKER.md",
-      "registryLine": 957
+      "registryLine": 966
     },
     {
       "id": "termux",
@@ -1310,7 +1323,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/TERMUX.md",
-      "registryLine": 966
+      "registryLine": 975
     },
     {
       "id": "harmonyos-native",
@@ -1323,7 +1336,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/HarmonyOS.md",
-      "registryLine": 975
+      "registryLine": 984
     },
     {
       "id": "chatgpt-plan-sign-in",
@@ -1338,7 +1351,7 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/PROVIDERS.md#sign-in-with-chatgpt",
-      "registryLine": 984
+      "registryLine": 993
     },
     {
       "id": "plugin-oauth-providers",
@@ -1353,7 +1366,7 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/PLUGIN_PROVIDERS.md",
-      "registryLine": 994
+      "registryLine": 1003
     },
     {
       "id": "orcarouter-sign-in",
@@ -1368,7 +1381,7 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/PROVIDERS.md",
-      "registryLine": 1004
+      "registryLine": 1013
     },
     {
       "id": "merch-interest",
@@ -1383,7 +1396,7 @@
       "since": "unreleased",
       "flag": null,
       "docs": "web/lib/merch/README.md",
-      "registryLine": 1015
+      "registryLine": 1024
     },
     {
       "id": "local-whale-voice",
@@ -1397,7 +1410,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/RUNTIME_API.md#local-whale-voice",
-      "registryLine": 1025
+      "registryLine": 1034
     },
     {
       "id": "profile-constitution",
@@ -1411,7 +1424,7 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/RUNTIME_API.md#profile-constitution",
-      "registryLine": 1035
+      "registryLine": 1044
     },
     {
       "id": "plugin-shell-install",
@@ -1424,7 +1437,7 @@
       "since": "0.10.2",
       "flag": null,
       "docs": "docs/PLUGINS.md",
-      "registryLine": 1045
+      "registryLine": 1054
     },
     {
       "id": "herdr-agent-state",
@@ -1437,7 +1450,7 @@
       "since": "0.10.2",
       "flag": null,
       "docs": null,
-      "registryLine": 1055
+      "registryLine": 1064
     },
     {
       "id": "instruction-budgets",
@@ -1450,7 +1463,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#instruction-budget-instruction_budget-6526",
-      "registryLine": 1064
+      "registryLine": 1073
     },
     {
       "id": "github-action-review",
@@ -1463,7 +1476,7 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/GITHUB_ACTION.md",
-      "registryLine": 1074
+      "registryLine": 1083
     },
     {
       "id": "telegram-agent",
@@ -1476,7 +1489,7 @@
       "since": "0.8.53",
       "flag": null,
       "docs": "integrations/telegram-bridge/README.md",
-      "registryLine": 1084
+      "registryLine": 1093
     },
     {
       "id": "dingtalk-agent",
@@ -1489,7 +1502,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "integrations/dingtalk-bridge/README.md",
-      "registryLine": 1094
+      "registryLine": 1103
     },
     {
       "id": "compaction-archive-recall",
@@ -1502,7 +1515,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": null,
-      "registryLine": 1104
+      "registryLine": 1113
     },
     {
       "id": "usage-statistics",
@@ -1515,7 +1528,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#usage-and-execution-statistics",
-      "registryLine": 1113
+      "registryLine": 1122
     },
     {
       "id": "cache-call-receipts",
@@ -1528,7 +1541,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#usage-and-execution-statistics",
-      "registryLine": 1123
+      "registryLine": 1132
     },
     {
       "id": "local-proxy-fallback",
@@ -1542,7 +1555,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/INSTALL.md#a-local-proxy-that-closed-after-the-session-started",
-      "registryLine": 1133
+      "registryLine": 1142
     },
     {
       "id": "rate-limit-recovery",
@@ -1557,7 +1570,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/rate-limit-retries.md",
-      "registryLine": 1143
+      "registryLine": 1152
     },
     {
       "id": "custom-responses-profile",
@@ -1570,7 +1583,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/CONFIGURATION.md",
-      "registryLine": 1152
+      "registryLine": 1161
     },
     {
       "id": "native-runtime-attachment",
@@ -1583,7 +1596,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/NATIVE_RUNTIME.md",
-      "registryLine": 1162
+      "registryLine": 1171
     },
     {
       "id": "workspace-customizations",
@@ -1596,7 +1609,7 @@
       "since": "0.10.5",
       "flag": null,
       "docs": "docs/RUNTIME_API.md",
-      "registryLine": 1172
+      "registryLine": 1181
     }
   ]
 }

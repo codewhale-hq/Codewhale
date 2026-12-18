@@ -984,6 +984,7 @@ dependencies = [
  "chrono",
  "clap",
  "codewhale-config",
+ "codewhale-dependencies",
  "codewhale-localization",
  "codewhale-release",
  "codewhale-runtime",
@@ -993,6 +994,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tiny_http",
  "webbrowser",
  "zeroize",
 ]

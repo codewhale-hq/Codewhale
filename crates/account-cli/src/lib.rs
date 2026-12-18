@@ -26,6 +26,7 @@ use codewhale_secrets::account::{
 };
 use reqwest::Url;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use transport::ReqwestTransport;
 
 mod claude_org;
 mod cloud_keys;
@@ -33,8 +34,10 @@ mod computer;
 pub mod device_connector;
 mod device_start;
 pub mod dispatch;
+mod handoff;
 pub mod machine;
 mod session;
+mod transport;
 
 pub use claude_org::{
     ClaudeOrgError, ClaudeOrgErrorKind, ClaudeOrgLinkFailure, ClaudeOrgLinkStatus, ClaudeOrgToken,
@@ -45,7 +48,6 @@ pub use session::{
 };
 mod work;
 
-const MAX_RESPONSE_BYTES: u64 = 256 * 1024;
 const MAX_FILE_DOWNLOAD_BYTES: u64 = 25 * 1024 * 1024;
 const MAX_COMPUTER_FILE_SAVE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_COMPUTER_FILE_RESTORE_BYTES: u64 = 4 * 1024 * 1024;
@@ -92,6 +94,8 @@ enum CloudCommand {
     Computers(CloudComputersArgs),
     #[command(about = "Start or continue an account conversation on a cloud computer")]
     Session(computer::SessionArgs),
+    #[command(about = "Move a task from this Git workspace to Codewhale Cloud")]
+    Handoff(handoff::HandoffArgs),
     /// List Projects available to this signed-in Codewhale account.
     Projects(CloudProjectsArgs),
     /// Inspect GitHub repositories authorized for this account.
@@ -871,117 +875,12 @@ pub(crate) struct CloudResponse {
 
 pub(crate) trait CloudTransport {
     fn execute(&self, request: CloudRequest) -> Result<CloudResponse>;
-}
 
-#[derive(Clone)]
-struct ReqwestTransport {
-    base: Url,
-    client: reqwest::blocking::Client,
-}
-
-impl ReqwestTransport {
-    fn new(base: Url) -> Result<Self> {
-        let client = codewhale_release::platform_blocking_http_client_builder()
-            .connect_timeout(Duration::from_secs(8))
-            .timeout(Duration::from_secs(30))
-            // Never replay bearer tokens or provider-key request bodies to a
-            // redirect target. The control-plane origin is an explicit trust
-            // boundary, so redirects are treated as ordinary non-2xx replies.
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("codewhale/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .context("failed to initialize the Codewhale account HTTP client")?;
-        Ok(Self { base, client })
-    }
-}
-
-impl CloudTransport for ReqwestTransport {
-    fn execute(&self, request: CloudRequest) -> Result<CloudResponse> {
-        let url = self
-            .base
-            .join(request.path.trim_start_matches('/'))
-            .context("failed to construct the Codewhale account request URL")?;
-        let file_download = request.method == HttpMethod::Get
-            && url
-                .path()
-                .strip_prefix("/v1/files/")
-                .and_then(|path| path.strip_suffix("/content"))
-                .is_some_and(|id| validate_account_file_id(id).is_ok());
-        let max_response_bytes = if request.method == HttpMethod::Get
-            && matches!(
-                request.path.as_str(),
-                "/api/account/model-api" | "/v1/models"
-            ) {
-            4 * 1024 * 1024
-        } else if file_download {
-            MAX_FILE_DOWNLOAD_BYTES
-        } else if matches!(request.method, HttpMethod::Get | HttpMethod::Post)
-            && request
-                .path
-                .strip_prefix("/v1/threads/")
-                .and_then(|path| path.strip_suffix("/computer"))
-                .is_some_and(|id| validate_resource_id(id, "Conversation").is_ok())
-        {
-            16 * 1024 * 1024 + 64 * 1024
-        } else {
-            MAX_RESPONSE_BYTES
-        };
-        let method = match request.method {
-            HttpMethod::Get => reqwest::Method::GET,
-            HttpMethod::Post => reqwest::Method::POST,
-            HttpMethod::Patch => reqwest::Method::PATCH,
-            HttpMethod::Put => reqwest::Method::PUT,
-            HttpMethod::Delete => reqwest::Method::DELETE,
-        };
-        let mut builder = self.client.request(method, url).header(
-            reqwest::header::ACCEPT,
-            if file_download {
-                "application/octet-stream"
-            } else {
-                "application/json"
-            },
-        );
-        // Hosted launch waits for provider creation and guest bootstrap. Its
-        // HTTP deadline is separate from the guest's bounded trial runtime.
-        if request.method == HttpMethod::Post && request.path == "/api/cloud-sessions" {
-            builder = builder.timeout(Duration::from_secs(600));
+    fn execute_with_key(&self, request: CloudRequest, key: Option<&str>) -> Result<CloudResponse> {
+        if key.is_some() {
+            bail!("This transport does not support idempotency keys");
         }
-        if let Some(token) = request.bearer {
-            builder = builder.bearer_auth(token);
-        }
-        if let Some(body) = request.body {
-            builder = builder
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(body);
-        }
-        let response = builder.send().map_err(|source| {
-            CloudTransportError::new("could not reach the Codewhale service", source)
-        })?;
-        let status = response.status().as_u16();
-        let retry_after = response
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.trim().parse::<u64>().ok());
-        let mut body = Vec::new();
-        response
-            .take(max_response_bytes + 1)
-            .read_to_end(&mut body)
-            .map_err(|source| {
-                CloudTransportError::new("failed to read the Codewhale service response", source)
-            })?;
-        if body.len() as u64 > max_response_bytes {
-            return Err(CloudTransportError::new(
-                "The Codewhale service returned an unexpectedly large response",
-                std::io::Error::other("response exceeded the account API size limit"),
-            )
-            .into());
-        }
-        Ok(CloudResponse {
-            status,
-            body,
-            retry_after,
-        })
+        self.execute(request)
     }
 }
 
@@ -1673,18 +1572,32 @@ impl<'a, T: CloudTransport> CloudClient<'a, T> {
         body: Option<Vec<u8>>,
         snapshot: AccountSessionSnapshot,
     ) -> Result<(CloudResponse, AccountSessionSnapshot)> {
+        self.execute_from_snapshot_with_key(method, path, body, snapshot, None)
+    }
+
+    fn execute_from_snapshot_with_key(
+        &self,
+        method: HttpMethod,
+        path: &str,
+        body: Option<Vec<u8>>,
+        snapshot: AccountSessionSnapshot,
+        key: Option<&str>,
+    ) -> Result<(CloudResponse, AccountSessionSnapshot)> {
         let Some(stored) = snapshot.load()? else {
             if !ACCOUNT_SIGN_IN_OPEN {
                 bail!(account_sign_in_closed_message());
             }
             bail!("Not signed in. Run `codewhale login` first");
         };
-        let first = self.transport.execute(CloudRequest {
-            method,
-            path: path.into(),
-            bearer: Some(stored.bundle.access_token.clone()),
-            body: body.clone(),
-        })?;
+        let first = self.transport.execute_with_key(
+            CloudRequest {
+                method,
+                path: path.into(),
+                bearer: Some(stored.bundle.access_token.clone()),
+                body: body.clone(),
+            },
+            key,
+        )?;
         if first.status != 401 {
             return Ok((first, snapshot));
         }
@@ -1696,12 +1609,15 @@ impl<'a, T: CloudTransport> CloudClient<'a, T> {
             ));
         };
         // The rotated token is durable before a potentially failing retry.
-        let retried = self.transport.execute(CloudRequest {
-            method,
-            path: path.into(),
-            bearer: Some(next.access_token),
-            body,
-        })?;
+        let retried = self.transport.execute_with_key(
+            CloudRequest {
+                method,
+                path: path.into(),
+                bearer: Some(next.access_token),
+                body,
+            },
+            key,
+        )?;
         if retried.status == 401 {
             self.account_store.clear_if_unchanged(&next_snapshot)?;
             bail!(expired_session_message(
@@ -3399,6 +3315,14 @@ fn run_with<T: CloudTransport, W: Write>(
             config,
             provider_secrets,
         ),
+        CloudCommand::Handoff(args) => {
+            if machine.is_present() {
+                bail!(
+                    "Cloud handoffs require an account login; unset CODEWHALE_API_KEY and run `codewhale login`"
+                );
+            }
+            handoff::run(args, &client, out, sleeper)
+        }
         CloudCommand::Projects(projects) => run_projects(projects.command, &client, machine, out),
         CloudCommand::Github(github) => run_github(github.command, &client, machine, out),
         CloudCommand::Agents(agents) => run_agents(agents.command, &client, machine, out),
