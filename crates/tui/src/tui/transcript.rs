@@ -711,8 +711,12 @@ impl TranscriptViewCache {
             {
                 return false;
             }
-            let (line, links, rail_prefix_width, meta) =
-                self.flat_cell_line(hint.as_deref(), cell_index, line_in_cell);
+            let mut rows = self.flat_cell_line(hint.as_deref(), cell_index, line_in_cell);
+            // A wrapped hint spans several rows; let the caller rebuild the tail.
+            if rows.len() != 1 {
+                return false;
+            }
+            let (line, links, rail_prefix_width, meta) = rows.remove(0);
             self.lines[at] = line;
             self.line_links[at] = links;
             self.rail_prefix_widths[at] = rail_prefix_width;
@@ -734,18 +738,20 @@ impl TranscriptViewCache {
     }
 
     /// Final flat form of one cached cell line: hint, group rail, links, and
-    /// copy metadata. Shared by flattening and in-place hint repaint.
+    /// copy metadata. Shared by flattening and in-place hint repaint. A line
+    /// longer than the terminal wraps into several rows, each mapped back to
+    /// the same cell line.
     fn flat_cell_line(
         &self,
         hint: Option<&str>,
         cell_index: usize,
         line_in_cell: usize,
-    ) -> (
+    ) -> Vec<(
         Line<'static>,
         Vec<codewhale_tui_kit::osc8::LineLink>,
         usize,
         TranscriptLineMeta,
-    ) {
+    )> {
         let cached = &self.per_cell[cell_index];
         let rendered_line_count = cached.lines.len();
         let line = &cached.lines[line_in_cell];
@@ -777,7 +783,7 @@ impl TranscriptViewCache {
                 rendered_line_count,
             )
         };
-        let final_line = line_with_group_rail(line, rail, usize::from(self.width));
+        let final_lines = line_with_group_rail(line, rail, usize::from(self.width));
         let final_links = if is_hint {
             Vec::new()
         } else {
@@ -787,13 +793,24 @@ impl TranscriptViewCache {
                 usize::from(self.width),
             )
         };
-        let rail_prefix_width = if rail == Some(crate::tui::widgets::tool_card::CardRail::Indent) {
-            2 + compute_rail_prefix_width(line)
+        let rail_prefix_width = final_lines.first().map_or(0, |final_line| {
+            if rail == Some(crate::tui::widgets::tool_card::CardRail::Indent) {
+                2 + compute_rail_prefix_width(line)
+            } else {
+                compute_rail_prefix_width(final_line)
+            }
+        });
+        let continuation_prefix_width = if rail
+            .is_some_and(|rail| !crate::tui::widgets::tool_card::rail_glyph(rail).is_empty())
+        {
+            2
         } else {
-            compute_rail_prefix_width(&final_line)
+            0
         };
         let copy_prefix_width = if is_hint {
-            final_line.width().saturating_sub(rail_prefix_width)
+            final_lines.first().map_or(0, |final_line| {
+                final_line.width().saturating_sub(rail_prefix_width)
+            })
         } else {
             cached
                 .copy_prefix_widths
@@ -801,17 +818,86 @@ impl TranscriptViewCache {
                 .copied()
                 .unwrap_or(0)
         };
-        let meta = TranscriptLineMeta::CellLine {
-            cell_index,
-            line_in_cell,
-            copy_prefix_width,
-            copy_separator_after: cached
-                .copy_separators
-                .get(line_in_cell)
-                .copied()
-                .unwrap_or(CopyLineSeparator::Newline),
-        };
-        (final_line, final_links, rail_prefix_width, meta)
+        let copy_separator_after = cached
+            .copy_separators
+            .get(line_in_cell)
+            .copied()
+            .unwrap_or(CopyLineSeparator::Newline);
+        let row_links =
+            Self::split_links_by_row(&final_links, &final_lines, continuation_prefix_width);
+        let last_row = final_lines.len().saturating_sub(1);
+        final_lines
+            .into_iter()
+            .enumerate()
+            .map(|(index, final_line)| {
+                let row_prefix_width = if index == 0 {
+                    rail_prefix_width
+                } else {
+                    continuation_prefix_width
+                };
+                let meta = TranscriptLineMeta::CellLine {
+                    cell_index,
+                    line_in_cell,
+                    copy_prefix_width: if index == 0 {
+                        copy_prefix_width
+                    } else {
+                        continuation_prefix_width
+                    },
+                    copy_separator_after: if index == last_row {
+                        copy_separator_after
+                    } else {
+                        CopyLineSeparator::Newline
+                    },
+                };
+                let links = row_links.get(index).cloned().unwrap_or_default();
+                (final_line, links, row_prefix_width, meta)
+            })
+            .collect()
+    }
+
+    /// Split whole-line links across the wrapped rows, clamping each piece to
+    /// its row.
+    fn split_links_by_row(
+        links: &[codewhale_tui_kit::osc8::LineLink],
+        rows: &[Line<'static>],
+        prefix_width: usize,
+    ) -> Vec<Vec<codewhale_tui_kit::osc8::LineLink>> {
+        let mut result = vec![Vec::new(); rows.len()];
+        let mut starts = Vec::with_capacity(rows.len());
+        let mut cursor = 0usize;
+        for row in rows {
+            starts.push(cursor);
+            cursor += row.width().saturating_sub(prefix_width);
+        }
+        for link in links {
+            for (index, row) in rows.iter().enumerate() {
+                let content_width = row.width().saturating_sub(prefix_width);
+                let row_start = if index == 0 {
+                    0
+                } else {
+                    prefix_width + starts[index]
+                };
+                let row_end = row_start
+                    + if index == 0 {
+                        row.width()
+                    } else {
+                        content_width
+                    };
+                let start = link.col_start.max(row_start);
+                let end = link.col_end.min(row_end);
+                if start >= end {
+                    continue;
+                }
+                let shift = starts[index];
+                result[index].push(codewhale_tui_kit::osc8::LineLink {
+                    col_start: start - shift,
+                    col_end: end - shift,
+                    target: link.target.clone(),
+                    line: link.line,
+                });
+            }
+        }
+        result
     }
 
     fn flatten(&mut self, spacing: TranscriptSpacing) {
@@ -857,18 +943,26 @@ impl TranscriptViewCache {
     /// backward from the old hot tail, so append-only updates scan the small
     /// replaceable suffix; return false when no canonical boundary exists.
     fn flatten_streaming_tail(&mut self, cell_index: usize, line_from: usize) -> bool {
-        let mut truncate_at = None;
-        for (index, meta) in self.line_meta.iter().enumerate().rev() {
-            self.streaming_meta_rows_scanned = self.streaming_meta_rows_scanned.saturating_add(1);
-            if matches!(
+        let matches_row = |meta: &TranscriptLineMeta| {
+            matches!(
                 meta,
                 TranscriptLineMeta::CellLine {
                     cell_index: candidate,
                     line_in_cell,
                     ..
                 } if *candidate == cell_index && *line_in_cell == line_from
-            ) {
-                truncate_at = Some(index);
+            )
+        };
+        let mut truncate_at = None;
+        for (index, meta) in self.line_meta.iter().enumerate().rev() {
+            self.streaming_meta_rows_scanned = self.streaming_meta_rows_scanned.saturating_add(1);
+            if matches_row(meta) {
+                // A wrapped line owns several rows; truncate at the first one.
+                let mut first = index;
+                while first > 0 && matches_row(&self.line_meta[first - 1]) {
+                    first -= 1;
+                }
+                truncate_at = Some(first);
                 break;
             }
         }
@@ -885,38 +979,16 @@ impl TranscriptViewCache {
         };
         let rendered_line_count = cached.lines.len();
         for line_in_cell in line_from..rendered_line_count {
-            let line = &cached.lines[line_in_cell];
-            let rail = tool_group_rail(
-                self.per_cell.as_slice(),
-                cell_index,
-                line_in_cell,
-                rendered_line_count,
-            );
-            let final_line = line_with_group_rail(line, rail, usize::from(self.width));
-            let final_links = links_with_group_rail(
-                cached.links.get(line_in_cell).map_or(&[], Vec::as_slice),
-                rail,
-                usize::from(self.width),
-            );
-            self.rail_prefix_widths
-                .push(compute_rail_prefix_width(&final_line));
-            self.lines.push(final_line);
-            self.line_links.push(final_links);
-            self.line_meta.push(TranscriptLineMeta::CellLine {
-                cell_index,
-                line_in_cell,
-                copy_prefix_width: cached
-                    .copy_prefix_widths
-                    .get(line_in_cell)
-                    .copied()
-                    .unwrap_or(0),
-                copy_separator_after: cached
-                    .copy_separators
-                    .get(line_in_cell)
-                    .copied()
-                    .unwrap_or(CopyLineSeparator::Newline),
-            });
-            self.streaming_lines_reflattened = self.streaming_lines_reflattened.saturating_add(1);
+            for (final_line, final_links, rail_prefix_width, meta) in
+                self.flat_cell_line(None, cell_index, line_in_cell)
+            {
+                self.rail_prefix_widths.push(rail_prefix_width);
+                self.lines.push(final_line);
+                self.line_links.push(final_links);
+                self.line_meta.push(meta);
+                self.streaming_lines_reflattened =
+                    self.streaming_lines_reflattened.saturating_add(1);
+            }
         }
         true
     }
@@ -936,14 +1008,16 @@ impl TranscriptViewCache {
                 continue;
             }
             for line_in_cell in 0..cached.lines.len() {
-                let (final_line, final_links, rail_prefix_width, meta) =
-                    self.flat_cell_line(hint.as_deref(), cell_index, line_in_cell);
-                self.rail_prefix_widths.push(rail_prefix_width);
-                self.lines.push(final_line);
-                self.line_links.push(final_links);
-                self.line_meta.push(meta);
-                self.streaming_lines_reflattened =
-                    self.streaming_lines_reflattened.saturating_add(1);
+                for (final_line, final_links, rail_prefix_width, meta) in
+                    self.flat_cell_line(hint.as_deref(), cell_index, line_in_cell)
+                {
+                    self.rail_prefix_widths.push(rail_prefix_width);
+                    self.lines.push(final_line);
+                    self.line_links.push(final_links);
+                    self.line_meta.push(meta);
+                    self.streaming_lines_reflattened =
+                        self.streaming_lines_reflattened.saturating_add(1);
+                }
             }
 
             let cached = &self.per_cell[cell_index];
@@ -952,7 +1026,10 @@ impl TranscriptViewCache {
                 let rail = (separator.railed && !self.options.calm_cards())
                     .then_some(crate::tui::widgets::tool_card::CardRail::Middle);
                 for _ in 0..separator.rows {
-                    let line = line_with_group_rail(&Line::from(""), rail, usize::from(self.width));
+                    let line = line_with_group_rail(&Line::from(""), rail, usize::from(self.width))
+                        .into_iter()
+                        .next()
+                        .unwrap_or_default();
                     let copy_prefix_width = compute_rail_prefix_width(&line);
                     self.rail_prefix_widths.push(copy_prefix_width);
                     self.lines.push(line);
@@ -1253,26 +1330,107 @@ fn line_with_group_rail(
     line: &Line<'static>,
     rail: Option<crate::tui::widgets::tool_card::CardRail>,
     max_width: usize,
-) -> Line<'static> {
+) -> Vec<Line<'static>> {
+    use crate::tui::widgets::tool_card::rail_glyph;
+
     let Some(rail) = rail else {
-        return line.clone();
+        return vec![line.clone()];
     };
-    let glyph = crate::tui::widgets::tool_card::rail_glyph(rail);
+    let glyph = rail_glyph(rail);
     if glyph.is_empty() {
-        let mut rendered = line.clone();
-        rendered.spans = truncate_spans_to_width(rendered.spans, max_width);
-        return rendered;
+        return wrap_spans_to_width(line.spans.clone(), max_width)
+            .into_iter()
+            .map(Line::from)
+            .collect();
     }
 
-    let mut rendered = line.clone();
-    let mut spans = Vec::with_capacity(rendered.spans.len() + 1);
-    spans.push(Span::styled(
-        format!("{glyph} "),
-        Style::default().fg(codewhale_palette::TEXT_DIM),
-    ));
-    spans.extend(rendered.spans);
-    rendered.spans = truncate_spans_to_width(spans, max_width);
-    rendered
+    let prefix_width = unicode_width::UnicodeWidthStr::width(glyph) + 1;
+    let content_width = max_width.saturating_sub(prefix_width);
+    if content_width == 0 {
+        return vec![Line::from(truncate_spans_to_width(
+            line.spans.clone(),
+            max_width,
+        ))];
+    }
+    let prefix_style = Style::default().fg(codewhale_palette::TEXT_DIM);
+    wrap_spans_to_width(line.spans.clone(), content_width)
+        .into_iter()
+        .enumerate()
+        .map(|(index, spans)| {
+            let mut row = Vec::with_capacity(spans.len() + 1);
+            row.push(if index == 0 {
+                Span::styled(format!("{glyph} "), prefix_style)
+            } else {
+                Span::raw(" ".repeat(prefix_width))
+            });
+            row.extend(spans);
+            Line::from(row)
+        })
+        .collect()
+}
+
+/// Wrap styled spans to `max_width` display columns, keeping every grapheme in
+/// order. Rows break between words when they can; a word longer than a row is
+/// split between graphemes.
+fn wrap_spans_to_width(spans: Vec<Span<'static>>, max_width: usize) -> Vec<Vec<Span<'static>>> {
+    if max_width == 0 {
+        return vec![Vec::new()];
+    }
+    let mut graphemes: Vec<(String, Style, usize)> = Vec::new();
+    for span in spans {
+        for grapheme in
+            unicode_segmentation::UnicodeSegmentation::graphemes(span.content.as_ref(), true)
+        {
+            graphemes.push((
+                grapheme.to_string(),
+                span.style,
+                codewhale_tui_kit::ui_text::text_display_width(grapheme),
+            ));
+        }
+    }
+
+    let mut rows: Vec<Vec<(String, Style, usize)>> = Vec::new();
+    let mut row: Vec<(String, Style, usize)> = Vec::new();
+    let mut row_width = 0usize;
+    for grapheme in graphemes {
+        if row_width + grapheme.2 > max_width && !row.is_empty() {
+            let split = row
+                .iter()
+                .rposition(|(text, _, _)| text.chars().all(char::is_whitespace))
+                .filter(|&index| index + 1 < row.len())
+                .map(|index| index + 1);
+            match split {
+                Some(at) => {
+                    let rest = row.split_off(at);
+                    rows.push(std::mem::take(&mut row));
+                    row_width = rest.iter().map(|(_, _, width)| width).sum();
+                    row = rest;
+                }
+                None => {
+                    rows.push(std::mem::take(&mut row));
+                    row_width = 0;
+                }
+            }
+        }
+        row_width += grapheme.2;
+        row.push(grapheme);
+    }
+    if !row.is_empty() || rows.is_empty() {
+        rows.push(row);
+    }
+
+    rows.into_iter().map(merge_graphemes).collect()
+}
+
+fn merge_graphemes(graphemes: Vec<(String, Style, usize)>) -> Vec<Span<'static>> {
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    for (text, style, _) in graphemes {
+        match spans.last_mut() {
+            Some(last) if last.style == style => last.content.to_mut().push_str(&text),
+            _ => spans.push(Span::styled(text, style)),
+        }
+    }
+    spans
 }
 
 fn links_with_group_rail(
