@@ -3760,8 +3760,11 @@ and returns that revision with `revoked: true` and whether its matching key
 was `cleared`. Both routes report `provider`, `scope: "session"` and
 `backend: "memory"`, never the key. Revocation preserves any other key and
 rejects subsequent PUTs for the revoked revision and exact provider with
-`409`, even when no matching key was present at revocation. Revocations are
-kept in memory until Engine restart.
+`409`, even when no matching key was present at revocation. A refused PUT
+does not cancel a pending provider browser sign-in. If a revisioned key
+changes or is revoked between turn preflight and admission, the Engine
+rejects the turn before dispatch. Turns already admitted keep their pinned
+client. Revocations are kept in memory until Engine restart.
 
 Set `CODEWHALE_RUNTIME_KEY_SCOPE=session` before HTTP startup to require
 session-only provider keys. A durable request, including one that omits

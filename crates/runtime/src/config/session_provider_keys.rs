@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use parking_lot::RwLock;
 
@@ -11,7 +11,7 @@ pub struct SessionProviderKeys(Arc<RwLock<SessionProviderKeyState>>);
 
 #[derive(Debug, Default)]
 struct SessionProviderKeyState {
-    keys: HashMap<ProviderIdentity, SessionProviderKey>,
+    keys: HashMap<ProviderIdentity, Arc<SessionProviderKey>>,
     revoked: HashMap<ProviderIdentity, HashSet<String>>,
 }
 
@@ -20,6 +20,28 @@ struct SessionProviderKey {
     endpoint: String,
     credential: Credential,
     source_revision: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct SessionProviderKeyAdmission {
+    store: SessionProviderKeys,
+    identity: ProviderIdentity,
+    captured: Weak<SessionProviderKey>,
+}
+
+impl SessionProviderKeyAdmission {
+    pub fn claim(&self, admit: impl FnOnce()) -> Result<(), &'static str> {
+        let state = self.store.0.read();
+        if !state
+            .keys
+            .get(&self.identity)
+            .is_some_and(|key| self.captured.ptr_eq(&Arc::downgrade(key)))
+        {
+            return Err("The session provider key changed while preparing the turn; retry");
+        }
+        admit();
+        Ok(())
+    }
 }
 
 impl SessionProviderKeys {
@@ -41,11 +63,11 @@ impl SessionProviderKeys {
         }
         state.keys.insert(
             identity,
-            SessionProviderKey {
+            Arc::new(SessionProviderKey {
                 endpoint,
                 credential,
                 source_revision,
-            },
+            }),
         );
         true
     }
@@ -83,7 +105,7 @@ impl Config {
     fn with_session_provider_key<T>(
         &self,
         identity: &ProviderIdentity,
-        read: impl FnOnce(&SessionProviderKey) -> Option<T>,
+        read: impl FnOnce(&Arc<SessionProviderKey>) -> Option<T>,
     ) -> Option<T> {
         self.verify_provider_identity(identity).ok()?;
         if self.should_skip_secret_store_for_provider(identity) {
@@ -100,7 +122,24 @@ impl Config {
     }
 
     pub fn session_provider_api_key(&self, identity: &ProviderIdentity) -> Option<String> {
+        self.session_provider_api_key_for_admission(identity, None)
+    }
+
+    pub(super) fn session_provider_api_key_for_admission(
+        &self,
+        identity: &ProviderIdentity,
+        admission: Option<&mut Option<SessionProviderKeyAdmission>>,
+    ) -> Option<String> {
         self.with_session_provider_key(identity, |key| {
+            if let Some(admission) = admission
+                && key.source_revision.is_some()
+            {
+                *admission = Some(SessionProviderKeyAdmission {
+                    store: self.session_provider_keys.clone(),
+                    identity: identity.clone(),
+                    captured: Arc::downgrade(key),
+                });
+            }
             Some(key.credential.expose_secret().to_string())
         })
     }

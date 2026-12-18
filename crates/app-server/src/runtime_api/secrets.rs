@@ -504,20 +504,22 @@ pub(super) async fn set_provider_key(
             ));
         }
 
-        if matches!(kind, ProviderKind::Orcarouter | ProviderKind::Anthropic)
-            && let Some(attempt) = state
+        let cancel_connect = || {
+            if let Some(attempt) = state
                 .provider_connect
                 .0
                 .lock()
                 .as_ref()
                 .filter(|attempt| attempt.provider == kind)
-        {
-            attempt.cancel();
-        }
+            {
+                attempt.cancel();
+            }
+        };
         let provider_owned = identity.clone();
         let (backend, saved_config_path) = if request.scope == ProviderKeyScope::Session {
             ("memory".to_string(), None)
         } else {
+            cancel_connect();
             let secrets = codewhale_runtime::config::credential_secret_store().ok_or_else(|| {
                 ApiError::internal("no credential store is available in this environment")
             })?;
@@ -627,6 +629,9 @@ pub(super) async fn set_provider_key(
                 billing_route_base_url.map(|_| config.clone())
             }
         };
+        if request.scope == ProviderKeyScope::Session {
+            cancel_connect();
+        }
         if let Some(updated) = synced_config {
             runtime
                 .block_on(state.runtime_threads.reload_config(updated))
@@ -901,6 +906,20 @@ fn register_connect_attempt(
         provider,
         status,
     });
+}
+
+#[cfg(test)]
+pub(super) fn register_pending_connect_for_test(
+    state: &RuntimeApiState,
+    provider: ProviderKind,
+    id: &str,
+) {
+    register_connect_attempt(
+        state,
+        provider,
+        id.to_owned(),
+        Arc::new(parking_lot::Mutex::new(ConnectStatus::Waiting)),
+    );
 }
 
 fn finish_connect_attempt(

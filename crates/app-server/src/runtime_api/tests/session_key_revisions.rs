@@ -7,6 +7,76 @@ const ENDPOINT: &str = "https://api.deepseek.com/beta";
 const TOKEN: &str = "session-revisions-token";
 
 #[tokio::test]
+async fn session_key_revisions_refused_reinstall_preserves_pending_browser_sign_in() -> Result<()> {
+    let _env = lock_test_env();
+    let tmp = tempfile::tempdir()?;
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", tmp.path().join("home"));
+    let (state_tx, state_rx) = oneshot::channel();
+    let (addr, _, _handle) = spawn_test_server_with_root_token_mobile_workspace_and_overrides(
+        tmp.path().join("runtime"),
+        tmp.path().join("sessions"),
+        Some(TOKEN.to_string()),
+        false,
+        tmp.path().join("workspace"),
+        TestServerOverrides {
+            state_handle: Some(state_tx),
+            ..TestServerOverrides::default()
+        },
+    )
+    .await?
+    .context("session revision test requires a loopback listener")?;
+    let state = state_rx.await?;
+    let client = codewhale_release::tls::reqwest_client();
+    for (provider, id) in [
+        (ProviderKind::Anthropic, "anthropic"),
+        (ProviderKind::Orcarouter, "orcarouter"),
+    ] {
+        let url = format!("http://{addr}/v1/providers/{id}");
+        let attempt = format!("{id}-pending");
+        secrets::register_pending_connect_for_test(&state, provider, &attempt);
+        client
+            .post(format!("{url}/key/revoke"))
+            .bearer_auth(TOKEN)
+            .json(&json!({"source_revision": FIRST}))
+            .send()
+            .await?
+            .error_for_status()?;
+        let put = |revision| {
+            client
+                .put(format!("{url}/key"))
+                .bearer_auth(TOKEN)
+                .json(&json!({"key": KEY, "scope": "session", "source_revision": revision}))
+        };
+        let status = || {
+            client
+                .get(format!("{url}/connect/{attempt}"))
+                .bearer_auth(TOKEN)
+        };
+        assert_eq!(put(FIRST).send().await?.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            status()
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<Value>()
+                .await?["status"],
+            "waiting"
+        );
+        put(SECOND).send().await?.error_for_status()?;
+        assert_eq!(
+            status()
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<Value>()
+                .await?["status"],
+            "cancelled"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn session_key_revisions_gate_admission_and_revoke_live_keys() -> Result<()> {
     let _env = lock_test_env();
     let tmp = tempfile::tempdir()?;

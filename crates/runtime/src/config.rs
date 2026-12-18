@@ -38,7 +38,7 @@ use codewhale_config::hooks::HooksConfig;
 mod credential_resolve;
 pub use credential_resolve::resolve_credential_source;
 mod session_provider_keys;
-pub use session_provider_keys::SessionProviderKeys;
+pub use session_provider_keys::{SessionProviderKeyAdmission, SessionProviderKeys};
 mod subagent_limits;
 pub use subagent_limits::*;
 use subagent_limits::{resolve_subagent_api_timeout_secs, resolve_subagent_heartbeat_timeout_secs};
@@ -6217,9 +6217,17 @@ impl Config {
     }
 
     pub fn active_route_api_key_with_owner(&self) -> Result<(ResolvedApiKey, Option<String>)> {
+        self.active_route_api_key_for_admission(&mut None)
+    }
+
+    pub fn active_route_api_key_for_admission(
+        &self,
+        admission: &mut Option<SessionProviderKeyAdmission>,
+    ) -> Result<(ResolvedApiKey, Option<String>)> {
         let mut owner = None;
-        let key = self.active_route_api_key_with_owner_and_mode(false, &mut owner)?;
-        Ok((key, owner))
+        let (key, source) =
+            self.resolve_active_route_api_key(false, &mut owner, Some(admission))?;
+        Ok(((codewhale_secrets::normalize_api_key(&key), source), owner))
     }
 
     /// The resolver's xAI OAuth step: `Some` when the active route is xAI on
@@ -6272,7 +6280,7 @@ impl Config {
         read_only: bool,
         account_owner: &mut Option<String>,
     ) -> Result<ResolvedApiKey> {
-        self.resolve_active_route_api_key(read_only, account_owner)
+        self.resolve_active_route_api_key(read_only, account_owner, None)
             .map(|(key, source)| (codewhale_secrets::normalize_api_key(&key), source))
     }
 
@@ -6322,6 +6330,7 @@ impl Config {
         &self,
         read_only: bool,
         account_owner: &mut Option<String>,
+        admission: Option<&mut Option<SessionProviderKeyAdmission>>,
     ) -> Result<ResolvedApiKey> {
         let identity = self
             .active_provider_identity()
@@ -6336,7 +6345,7 @@ impl Config {
                 })
                 .context("The selected account model access is unavailable; no credential fallback is allowed");
         }
-        if let Some(key) = self.session_provider_api_key(&identity) {
+        if let Some(key) = self.session_provider_api_key_for_admission(&identity, admission) {
             return Ok((
                 key,
                 crate::credentials::CredentialSource::SessionKey

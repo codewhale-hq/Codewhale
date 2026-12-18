@@ -68,8 +68,9 @@ impl CodewhaleClient {
         if let Some(credentials) = config.xai_oauth_route_credentials() {
             return Ok(CapturedRouteCredentials::Xai(credentials?));
         }
+        let mut session_key_admission = None;
         let ((api_key, api_key_source), account_owner) =
-            match config.active_route_api_key_with_owner() {
+            match config.active_route_api_key_for_admission(&mut session_key_admission) {
                 Ok(resolved) => resolved,
                 Err(error) => {
                     let Some(grant) = deferred_grant(config, identity, base_url)? else {
@@ -85,6 +86,7 @@ impl CodewhaleClient {
             api_key,
             api_key_source,
             account_owner,
+            session_key_admission,
         })
     }
 

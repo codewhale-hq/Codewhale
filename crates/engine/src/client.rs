@@ -242,6 +242,8 @@ pub struct CodewhaleClient {
     /// Where `api_key` came from (secret store slot, config file, env var
     /// name, CLI, OAuth, …), named in authentication errors (#6528).
     api_key_source: String,
+    pub(crate) session_key_admission:
+        Option<codewhale_runtime::config::SessionProviderKeyAdmission>,
     device_models: Option<device_models::DeviceModels>,
     /// For a subscription sign-in route (ChatGPT, xAI OAuth): which account
     /// is signed in and how to switch, appended to plan-quota errors. Holds
@@ -602,6 +604,7 @@ impl Clone for CodewhaleClient {
             http1_client: self.http1_client.clone(),
             api_key: self.api_key.clone(),
             api_key_source: self.api_key_source.clone(),
+            session_key_admission: self.session_key_admission.clone(),
             device_models: self.device_models.clone(),
             subscription_limit_guidance: self.subscription_limit_guidance.clone(),
             resume_account_scope: self.resume_account_scope.clone(),
@@ -1416,6 +1419,7 @@ enum CapturedRouteCredentials {
         api_key: String,
         api_key_source: String,
         account_owner: Option<String>,
+        session_key_admission: Option<codewhale_runtime::config::SessionProviderKeyAdmission>,
     },
 }
 
@@ -1897,6 +1901,13 @@ impl CodewhaleClient {
         );
         let credentials = captured.credentials;
         let model_bound_secrets = captured.model_bound_secrets;
+        let session_key_admission = match &credentials {
+            CapturedRouteCredentials::ApiKey {
+                session_key_admission,
+                ..
+            } => session_key_admission.clone(),
+            _ => None,
+        };
         let root_cert = captured.root_cert;
         let admitted_identity = admitted.identity;
         let api_provider = admitted_identity.provider;
@@ -1989,6 +2000,7 @@ impl CodewhaleClient {
                 api_key,
                 api_key_source,
                 account_owner,
+                ..
             } => ((api_key, api_key_source), None, None, None, account_owner),
         };
         let model_bound_secret_values = Arc::new(configured_model_bound_secret_values_with(
@@ -2171,6 +2183,7 @@ impl CodewhaleClient {
         ));
         Ok(Self {
             http_client,
+            session_key_admission,
             catalog_connection_base,
             go_route: admitted.go_route,
             models_http_client,
