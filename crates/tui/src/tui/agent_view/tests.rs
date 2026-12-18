@@ -646,6 +646,65 @@ fn clicking_a_row_selects_it_and_clicking_again_opens_it() {
 }
 
 #[test]
+fn snapshot_hides_non_interactive_sessions_but_keeps_the_current_one() {
+    let _lock = crate::test_support::lock_test_env();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", tmp.path());
+    let workspace = tmp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let manager = codewhale_engine::session_manager::SessionManager::default_location()
+        .expect("session manager");
+    let messages = vec![codewhale_models::Message {
+        role: codewhale_models::Role::User,
+        content: vec![codewhale_models::ContentBlock::Text {
+            text: "work".to_string(),
+            cache_control: None,
+        }],
+    }];
+    for (id, mode) in [
+        ("session-exec", Some("exec")),
+        ("session-stream", Some("stream-json")),
+        ("session-agent", Some("agent")),
+    ] {
+        let mut saved = codewhale_engine::session_manager::create_saved_session_with_mode(
+            &messages,
+            "deepseek-v4-pro",
+            &workspace,
+            16,
+            None,
+            mode,
+        );
+        saved.metadata.id = id.to_string();
+        saved.metadata.workspace.clone_from(&workspace);
+        manager.save_session(&saved).expect("save session");
+    }
+    let mut app = crate::tui::test_support::test_app_with_options(
+        crate::tui::test_support::test_tui_options(&workspace),
+    );
+    app.current_session_id = None;
+    let snapshot = snapshot_from_app(&app, None, true, NOW);
+    assert!(snapshot.sessions_included);
+    let ids: Vec<&str> = snapshot
+        .rows
+        .iter()
+        .map(|row| row.item.id.as_str())
+        .collect();
+    assert!(ids.contains(&"session:session-agent"));
+    assert!(!ids.contains(&"session:session-exec"));
+    assert!(!ids.contains(&"session:session-stream"));
+
+    app.current_session_id = Some("session-exec".to_string());
+    let snapshot = snapshot_from_app(&app, None, true, NOW);
+    let ids: Vec<&str> = snapshot
+        .rows
+        .iter()
+        .map(|row| row.item.id.as_str())
+        .collect();
+    assert!(ids.contains(&"session:session-exec"));
+    assert!(!ids.contains(&"session:session-stream"));
+}
+
+#[test]
 fn transcript_projection_skips_harness_text_and_previews_tools() {
     use codewhale_models::{ContentBlock, Message, Role};
     let messages = vec![

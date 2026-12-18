@@ -886,7 +886,8 @@ pub(crate) fn snapshot_from_app(
     let mut current_row: Option<ConversationRow> = None;
     if include_sessions
         && let Ok(manager) = SessionManager::default_location()
-        && let Ok((sessions, recovery_ids, _)) = manager.list_sessions_with_recovery()
+        && let Ok((sessions, recovery_ids, _)) =
+            codewhale_engine::visible_sessions_with_recovery(&manager)
     {
         for metadata in sessions {
             if metadata.archived
