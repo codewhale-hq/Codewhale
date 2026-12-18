@@ -1022,6 +1022,26 @@ docs = "docs/RUNTIME_API.md#local-whale-voice"
 owner = "crates/engine/src/whale_soul.rs"
 
 [[feature]]
+id = "local-specialist-whales"
+name = "Local specialist whales"
+summary = "A thread started with whale_id loads that local whale's SOUL.md, MEMORY.md and defaults."
+status = "experimental"
+surfaces = { api = "preview" }
+since = "unreleased"
+docs = "docs/RUNTIME_API.md#whale-bound-threads"
+owner = "crates/engine/src/whale_soul.rs"
+
+[[feature]]
+id = "whale-cards"
+name = "Whale cards"
+summary = "Tool items carry a structured card for Markdown reports, failed maintenance commands and connector sign-ins."
+status = "experimental"
+surfaces = { api = "preview" }
+since = "unreleased"
+docs = "docs/RUNTIME_API.md#whale-cards"
+owner = "crates/engine/src/whale_cards.rs"
+
+[[feature]]
 id = "profile-constitution"
 name = "Profile constitution"
 summary = "The Engine previews account preferences per turn and checks profile identity for temporary plugin access."

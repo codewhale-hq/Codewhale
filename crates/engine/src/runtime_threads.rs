@@ -412,7 +412,7 @@ pub struct ThreadRecord {
     /// records, whose effective posture is derived from the old fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_posture: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, alias = "whaleId", skip_serializing_if = "Option::is_none")]
     pub whale_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_posture: Option<String>,
@@ -7193,7 +7193,7 @@ mod agent_mail_store;
 pub mod job_operations;
 pub mod manager;
 pub mod thread_graph;
-mod turn_artifacts;
+pub(crate) mod turn_artifacts;
 pub use turn_artifacts::{
     FileChangeKind, TurnArtifactKind, TurnArtifactRef, TurnWorkspaceArtifacts, TurnWorkspaceReason,
     TurnWorkspaceState,

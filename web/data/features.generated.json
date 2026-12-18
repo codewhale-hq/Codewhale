@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "e93554b5cd76db860c33996d35bebb26738afb47c7f25d2ed8c6b5a1abd09b61"
+    "sha256": "b5135982e4451a637315fa85662ad6cae7d21a1d68e07bf8ec56de6872e4cc83"
   },
   "features": [
     {
@@ -1387,6 +1387,32 @@
       "registryLine": 1015
     },
     {
+      "id": "local-specialist-whales",
+      "name": "Local specialist whales",
+      "summary": "A thread started with whale_id loads that local whale's SOUL.md, MEMORY.md and defaults.",
+      "status": "experimental",
+      "surfaces": {
+        "api": "preview"
+      },
+      "since": "unreleased",
+      "flag": null,
+      "docs": "docs/RUNTIME_API.md#whale-bound-threads",
+      "registryLine": 1025
+    },
+    {
+      "id": "whale-cards",
+      "name": "Whale cards",
+      "summary": "Tool items carry a structured card for Markdown reports, failed maintenance commands and connector sign-ins.",
+      "status": "experimental",
+      "surfaces": {
+        "api": "preview"
+      },
+      "since": "unreleased",
+      "flag": null,
+      "docs": "docs/RUNTIME_API.md#whale-cards",
+      "registryLine": 1035
+    },
+    {
       "id": "profile-constitution",
       "name": "Profile constitution",
       "summary": "The Engine previews account preferences per turn and checks profile identity for temporary plugin access.",
@@ -1398,7 +1424,7 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/RUNTIME_API.md#profile-constitution",
-      "registryLine": 1025
+      "registryLine": 1045
     },
     {
       "id": "plugin-shell-install",
@@ -1411,7 +1437,7 @@
       "since": "0.10.2",
       "flag": null,
       "docs": "docs/PLUGINS.md",
-      "registryLine": 1035
+      "registryLine": 1055
     },
     {
       "id": "herdr-agent-state",
@@ -1424,7 +1450,7 @@
       "since": "0.10.2",
       "flag": null,
       "docs": null,
-      "registryLine": 1045
+      "registryLine": 1065
     },
     {
       "id": "instruction-budgets",
@@ -1437,7 +1463,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#instruction-budget-instruction_budget-6526",
-      "registryLine": 1054
+      "registryLine": 1074
     },
     {
       "id": "github-action-review",
@@ -1450,7 +1476,7 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/GITHUB_ACTION.md",
-      "registryLine": 1064
+      "registryLine": 1084
     },
     {
       "id": "telegram-agent",
@@ -1463,7 +1489,7 @@
       "since": "0.8.53",
       "flag": null,
       "docs": "integrations/telegram-bridge/README.md",
-      "registryLine": 1074
+      "registryLine": 1094
     },
     {
       "id": "dingtalk-agent",
@@ -1476,7 +1502,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "integrations/dingtalk-bridge/README.md",
-      "registryLine": 1084
+      "registryLine": 1104
     },
     {
       "id": "compaction-archive-recall",
@@ -1489,7 +1515,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": null,
-      "registryLine": 1094
+      "registryLine": 1114
     },
     {
       "id": "usage-statistics",
@@ -1502,7 +1528,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#usage-and-execution-statistics",
-      "registryLine": 1103
+      "registryLine": 1123
     },
     {
       "id": "cache-call-receipts",
@@ -1515,7 +1541,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#usage-and-execution-statistics",
-      "registryLine": 1113
+      "registryLine": 1133
     },
     {
       "id": "local-proxy-fallback",
@@ -1529,7 +1555,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/INSTALL.md#a-local-proxy-that-closed-after-the-session-started",
-      "registryLine": 1123
+      "registryLine": 1143
     },
     {
       "id": "rate-limit-recovery",
@@ -1544,7 +1570,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/rate-limit-retries.md",
-      "registryLine": 1133
+      "registryLine": 1153
     },
     {
       "id": "custom-responses-profile",
@@ -1557,7 +1583,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/CONFIGURATION.md",
-      "registryLine": 1142
+      "registryLine": 1162
     },
     {
       "id": "native-runtime-attachment",
@@ -1570,7 +1596,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/NATIVE_RUNTIME.md",
-      "registryLine": 1152
+      "registryLine": 1172
     },
     {
       "id": "workspace-customizations",
@@ -1583,7 +1609,7 @@
       "since": "0.10.5",
       "flag": null,
       "docs": "docs/RUNTIME_API.md",
-      "registryLine": 1162
+      "registryLine": 1182
     }
   ]
 }

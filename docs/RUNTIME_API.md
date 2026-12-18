@@ -4788,4 +4788,19 @@ A local whale's `SOUL.md` describes its personality and voice. Read the exact lo
 The root Engine captures the local whale's voice at turn admission and charges it to the global instruction budget. The instruction receipt includes `whale_soul_source_path` and `whale_soul_revision`; internal follow-ups reuse the captured voice. Its personality applies within the existing permissions.
 
 
+### Whale-bound threads
+
+`POST /v1/threads` with `whale_id` binds the thread to that whale. When `~/.codewhale/whales/<id>/` holds a local `whale.toml`, its turns load that whale's `SOUL.md` and optional `MEMORY.md` instead of the default whale's, and its model, provider, ACP agent and posture apply where the request does not set them. A child thread prefers the whale's `childPosture`. A `whale_id` that names neither a local whale nor a saved specialist returns HTTP 400 instead of starting an ordinary thread. Ids are lowercase letters, digits, `-` and `_`, at most 64 characters, starting with a letter or digit, and never a Windows device name.
+
+### Whale cards
+
+A completed tool item can carry `metadata.whale_card`, a structured card a client can draw inline. `kind` is `markdown_artifact` after a write or edit of a Markdown file in the workspace (title, path, a bounded preview and word count), `maintenance_warning` after a failed repository maintenance command, or `connection_required` after a connector returns HTTP 401 or an OAuth error. Card text passes through the same secret redaction as the receipt.
+
+Known limitations:
+
+- A thread is bound to a whale by id only. Replacing a local whale with a new one under the same id gives the old threads the new whale's `SOUL.md` and `MEMORY.md`.
+- A whale whose provider is a non-active Ollama route with no saved model may fail to start a thread until the catalog has seen Ollama's models.
+- `connection_required` cards name the connector by splitting the tool name, so an MCP server whose name contains `_` is reported by its first part.
+- A `MEMORY.md` that cannot be read (too large, not UTF-8, not private) also blocks reading and saving the default whale's `SOUL.md`.
+
 The additive exact-route inventory and fenced thread-selection fields are documented in [Route inventory](ROUTE_INVENTORY.md).

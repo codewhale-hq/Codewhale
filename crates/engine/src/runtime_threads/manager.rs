@@ -972,6 +972,7 @@ pub(super) fn thread_execution_state_matches(left: &ThreadRecord, right: &Thread
         && left.task_id == right.task_id
         && left.session_id == right.session_id
         && left.saved_session_checkpoint == right.saved_session_checkpoint
+        && left.whale_id == right.whale_id
 }
 
 pub(super) fn checkpoint_tool_declarations(
@@ -1619,7 +1620,7 @@ pub enum ThreadListFilter {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CreateThreadRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, alias = "whaleId", skip_serializing_if = "Option::is_none")]
     pub whale_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_posture: Option<String>,
@@ -9191,13 +9192,114 @@ impl RuntimeThreadManager {
 
     async fn create_thread_inner(
         &self,
-        req: CreateThreadRequest,
+        mut req: CreateThreadRequest,
         config_path: Option<&Path>,
         config_profile: Option<&str>,
         reserved_id: Option<String>,
         origin: Option<ThreadOrigin>,
     ) -> Result<ThreadRecord> {
         let now = Utc::now();
+        let requested_whale_id = req
+            .whale_id
+            .clone()
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty());
+        let whale_id = match requested_whale_id {
+            Some(id) => {
+                crate::whale_soul::validate_id(&id).map_err(|e| anyhow!(e.to_string()))?;
+                let id_for_load = id.clone();
+                let local = codewhale_runtime::runtime_control::owner_work(move || {
+                    Ok(crate::whale_soul::get_whale(&id_for_load))
+                })
+                .await?;
+                let whale = match local {
+                    Ok(whale) => Some(whale),
+                    Err(err) => {
+                        if !matches!(&err, crate::whale_soul::WhaleError::NotFound(_)) {
+                            return Err(anyhow!(err.to_string()));
+                        }
+                        let id_for_saved = id.clone();
+                        let saved = codewhale_runtime::runtime_control::owner_work(move || {
+                            crate::saved_whales::get(&id_for_saved).map(|_| ())
+                        })
+                        .await;
+                        if saved.is_err() {
+                            return Err(anyhow!(err.to_string()));
+                        }
+                        None
+                    }
+                };
+                if let Some(whale) = whale {
+                    if req.executor.is_none()
+                        && req.route_selection.is_none()
+                        && req.model.as_deref().is_none_or(|m| m.trim().is_empty())
+                        && req
+                            .model_provider
+                            .as_deref()
+                            .is_none_or(|p| p.trim().is_empty())
+                        && req
+                            .model_provider_id
+                            .as_deref()
+                            .is_none_or(|p| p.trim().is_empty())
+                    {
+                        if let Some(agent_id) = whale.external_agent_id.clone() {
+                            req.executor = Some(CreateThreadExecutor {
+                                kind: super::EXECUTOR_KIND_ACP.to_string(),
+                                agent_id,
+                                config: CreateThreadExecutorConfig {
+                                    model: whale.model.clone(),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            });
+                        } else {
+                            if whale.model_provider_id.is_some() {
+                                req.model_provider_id = whale.model_provider_id.clone();
+                            }
+                            if whale.model.is_some() {
+                                req.model = whale.model.clone();
+                            }
+                        }
+                    } else if req.executor.is_none() && req.route_selection.is_none() {
+                        if req
+                            .model_provider_id
+                            .as_deref()
+                            .is_none_or(|p| p.trim().is_empty())
+                            && req
+                                .model_provider
+                                .as_deref()
+                                .is_none_or(|p| p.trim().is_empty())
+                            && whale.model_provider_id.is_some()
+                        {
+                            req.model_provider_id = whale.model_provider_id.clone();
+                        }
+                        if req.model.as_deref().is_none_or(|m| m.trim().is_empty())
+                            && whale.model.is_some()
+                        {
+                            req.model = whale.model.clone();
+                        }
+                    }
+                    if req
+                        .permission_posture
+                        .as_deref()
+                        .is_none_or(|p| p.trim().is_empty())
+                        && req.auto_approve.is_none()
+                    {
+                        let default_posture = if req.parent_thread_id.is_some() {
+                            whale.child_posture.or(whale.permission_posture)
+                        } else {
+                            whale.permission_posture
+                        };
+                        if let Some(posture) = default_posture {
+                            req.permission_posture = Some(posture);
+                        }
+                    }
+                }
+                Some(id)
+            }
+            None => None,
+        };
+        req.whale_id = whale_id.clone();
         let reasoning_effort = canonical_runtime_reasoning_effort(req.reasoning_effort.as_deref())?;
         if let Some(selection) = req.route_selection.as_ref() {
             let exact_field = |value: &str| {
@@ -18685,6 +18787,7 @@ source_usage_records: Default::default(),
                 &cfg,
                 self.host_profile,
                 self.owner_surface_attached,
+                thread.whale_id.clone(),
                 Arc::clone(&self.config),
                 model_client,
                 Some(subagent_manager),
@@ -20807,6 +20910,71 @@ source_usage_records: Default::default(),
                                         // holds, so it is never persisted.
                                         obj.remove("execution_receipt");
                                     }
+                                    // Failed calls count too: a large error
+                                    // output spills like any other.
+                                    let refs = turn_artifacts::artifact_refs_from_tool_metadata(
+                                        &meta,
+                                        &turn_artifacts::ToolArtifactContext {
+                                            item_id: &item_id,
+                                            tool_call_id: &id,
+                                            tool_name: &name,
+                                            workspace_roots: &artifact_workspace_roots,
+                                            restore_snapshot_id: tool_restore_points
+                                                .get(&id)
+                                                .map(String::as_str),
+                                            recorded_at: now,
+                                        },
+                                    );
+                                    if let Some(obj) = meta.as_object_mut() {
+                                        let parsed_input =
+                                            obj.get("tool_input").and_then(Value::as_str).and_then(
+                                                |text| serde_json::from_str::<Value>(text).ok(),
+                                            );
+                                        let card = if !output.success {
+                                            crate::whale_cards::attach_whale_card_metadata(
+                                                crate::whale_cards::WhaleCardProducerInput {
+                                                    tool_name: &name,
+                                                    tool_input: parsed_input.as_ref(),
+                                                    detail: item.detail.as_deref().unwrap_or(""),
+                                                    is_error: true,
+                                                    metadata: obj,
+                                                    artifacts: &refs,
+                                                    workspace_roots: &artifact_workspace_roots,
+                                                    secrets: &receipt_secrets,
+                                                },
+                                            )
+                                        } else if obj.contains_key("whale_card")
+                                            || !crate::whale_cards::is_write_or_edit_tool(&name)
+                                        {
+                                            None
+                                        } else {
+                                            let tool_name = name.clone();
+                                            let detail = item.detail.clone().unwrap_or_default();
+                                            let artifacts = refs.clone();
+                                            let workspace_roots = artifact_workspace_roots.clone();
+                                            let secrets = receipt_secrets.clone();
+                                            tokio::task::spawn_blocking(move || {
+                                                crate::whale_cards::attach_whale_card_metadata(
+                                                    crate::whale_cards::WhaleCardProducerInput {
+                                                        tool_name: &tool_name,
+                                                        tool_input: parsed_input.as_ref(),
+                                                        detail: &detail,
+                                                        is_error: false,
+                                                        metadata: &serde_json::Map::new(),
+                                                        artifacts: &artifacts,
+                                                        workspace_roots: &workspace_roots,
+                                                        secrets: &secrets,
+                                                    },
+                                                )
+                                            })
+                                            .await
+                                            .ok()
+                                            .flatten()
+                                        };
+                                        if let Some(card) = card {
+                                            obj.insert("whale_card".to_string(), card);
+                                        }
+                                    }
                                     item.metadata = Some(meta);
                                 }
                             }
@@ -20825,14 +20993,6 @@ source_usage_records: Default::default(),
                                 item.summary =
                                     summarize_text(&format!("{name} failed: {err}"), SUMMARY_LIMIT);
                                 item.detail = Some(err);
-                                // The engine answered this call with an error
-                                // result the model received, so the record
-                                // holds that answer the same way a completed
-                                // or `success: false` call holds its own: the
-                                // started identity stays, `detail` is the
-                                // result, and the item is marked as the call's
-                                // result. Without the marker a restart rebuilt
-                                // a call nothing answered (#6803).
                                 if let Some(Value::Object(meta)) = item.metadata.as_mut() {
                                     if let Some(Value::Object(failure)) = failure_meta {
                                         for (key, value) in failure {
@@ -20843,6 +21003,26 @@ source_usage_records: Default::default(),
                                     }
                                     meta.insert("tool_result_for".to_string(), json!(id));
                                     meta.insert("is_error".to_string(), json!(true));
+                                    let parsed_input = meta
+                                        .get("tool_input")
+                                        .and_then(Value::as_str)
+                                        .and_then(|text| serde_json::from_str::<Value>(text).ok());
+                                    if let Some(card) =
+                                        crate::whale_cards::attach_whale_card_metadata(
+                                            crate::whale_cards::WhaleCardProducerInput {
+                                                tool_name: &name,
+                                                tool_input: parsed_input.as_ref(),
+                                                detail: item.detail.as_deref().unwrap_or(""),
+                                                is_error: true,
+                                                metadata: meta,
+                                                artifacts: &[],
+                                                workspace_roots: &artifact_workspace_roots,
+                                                secrets: &receipt_secrets,
+                                            },
+                                        )
+                                    {
+                                        meta.insert("whale_card".to_string(), card);
+                                    }
                                 }
                             }
                         }

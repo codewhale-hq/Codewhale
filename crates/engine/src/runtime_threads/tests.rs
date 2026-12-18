@@ -23076,6 +23076,7 @@ mod external_agent;
 mod literal_auto;
 mod setup_offers;
 mod task_ownership;
+mod whale_runtime;
 mod workspace_mcp;
 
 mod runtime_image_inputs {

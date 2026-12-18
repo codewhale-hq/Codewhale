@@ -437,7 +437,7 @@ async fn stop_ends_a_slow_account_read_at_once_for_interactive_and_hosted_turns(
     let soul = crate::whale_soul::save("new", "Fixture voice")
         .unwrap()
         .unwrap();
-    let pinned_voice = crate::whale_soul::capture().await.unwrap().unwrap();
+    let pinned_voice = crate::whale_soul::capture_for(None).await.unwrap().unwrap();
     codewhale_config::private_directory::PrivateDirectory::inspect(soul.path.parent().unwrap())
         .unwrap()
         .write_owned_file("whale.toml", b"id = \"other\"\n", true)
