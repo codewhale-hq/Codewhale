@@ -3615,7 +3615,9 @@ pub fn build_router(state: RuntimeApiState) -> Router {
         )
         .route(
             "/v1/threads/{id}/turns/{turn_id}/steer",
-            post(steer_thread_turn),
+            post(steer_thread_turn).layer(DefaultBodyLimit::max(
+                codewhale_app_server_protocol::runtime::MAX_RUNTIME_IMAGE_BODY_BYTES,
+            )),
         )
         .route(
             "/v1/threads/{id}/turns/{turn_id}/artifacts",

@@ -2290,6 +2290,7 @@ mod recovery {
                     &first.id,
                     SteerTurnRequest {
                         prompt: "NEW CORRECTION".into(),
+                        images: Vec::new(),
                     },
                 )
                 .await?;
@@ -19964,6 +19965,7 @@ async fn steer_turn_on_active_turn_records_item_and_event() -> Result<()> {
             &turn.id,
             SteerTurnRequest {
                 prompt: steer_text.clone(),
+                images: Vec::new(),
             },
         )
         .await?;
@@ -20050,6 +20052,7 @@ async fn steer_receipts_outlive_caller_cancellation_after_engine_acceptance() ->
                 &turn_id,
                 SteerTurnRequest {
                     prompt: "keep the accepted steer".to_string(),
+                    images: Vec::new(),
                 },
             )
             .await
@@ -20176,6 +20179,7 @@ async fn steer_dropped_by_the_engine_is_reported_as_undelivered() -> Result<()> 
             &turn.id,
             SteerTurnRequest {
                 prompt: "never reaches the model".to_string(),
+                images: Vec::new(),
             },
         )
         .await
@@ -20294,6 +20298,7 @@ async fn steer_rejects_a_terminal_durable_turn_without_dispatch_or_item() -> Res
             &turn.id,
             SteerTurnRequest {
                 prompt: "must be rejected".to_string(),
+                images: Vec::new(),
             },
         )
         .await
@@ -23075,6 +23080,7 @@ mod conversation_modes;
 mod external_agent;
 mod literal_auto;
 mod setup_offers;
+mod steer_images;
 mod task_ownership;
 mod workspace_mcp;
 

@@ -1986,13 +1986,13 @@ impl Engine {
     pub(super) fn commit_pending_steer_with_intent(
         &mut self,
         pending: handle::PendingSteer,
-    ) -> (String, Option<String>) {
+    ) -> (String, Option<String>, Vec<ContentBlock>) {
         if let Some(enabled) = pending.fleet_coordination {
             self.turn_fleet_coordination = enabled;
             self.fleet_coordination_live
                 .store(enabled, Ordering::Relaxed);
         }
-        let (text, owner_steer, person_text) = pending.commit_with_owner_intent();
+        let (text, owner_steer, person_text, images) = pending.commit_with_owner_intent();
         if let Some(approval) = self.team_approval.upgrade() {
             approval.invalidate();
         }
@@ -2006,15 +2006,15 @@ impl Engine {
         {
             self.turn_run_origin = RunOrigin::Interactive;
             self.turn_owner_present = true;
-            (text, person_text)
+            (text, person_text, images)
         } else {
-            (text, None)
+            (text, None, images)
         }
     }
 
     #[cfg(test)]
     pub(super) fn commit_pending_steer(&mut self, pending: handle::PendingSteer) -> String {
-        let (text, _person_text) = self.commit_pending_steer_with_intent(pending);
+        let (text, _person_text, _images) = self.commit_pending_steer_with_intent(pending);
         text
     }
 
@@ -6090,6 +6090,20 @@ impl Engine {
             self.session.reasoning_effort.as_deref(),
             self.session.reasoning_effort_auto,
         )
+    }
+
+    fn steer_user_message(&self, text: String, images: Vec<ContentBlock>) -> Message {
+        let mut message = self.user_text_message_with_turn_metadata(text);
+        if !images.is_empty() {
+            let at = message.content.len();
+            let at = if self.api_config.runtime_chat_isolated {
+                at
+            } else {
+                at.saturating_sub(1)
+            };
+            message.content.splice(at..at, images);
+        }
+        message
     }
 
     fn user_text_message_with_turn_metadata_for_route(
