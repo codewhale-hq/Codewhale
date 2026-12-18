@@ -5,16 +5,46 @@
 
 use super::*;
 
+fn read_aloud_chunks(text: &str, limit: usize) -> impl Iterator<Item = &str> {
+    let mut remaining = text.trim();
+    std::iter::from_fn(move || {
+        if remaining.is_empty() {
+            return None;
+        }
+        let end = remaining.char_indices().nth(limit).map(|(end, _)| end);
+        let (chunk, rest) = if let Some(end) = end {
+            let prefix = &remaining[..end];
+            let split = prefix
+                .rfind("\n\n")
+                .or_else(|| prefix.rfind(['.', '!', '?']).map(|index| index + 1))
+                .or_else(|| prefix.rfind(char::is_whitespace))
+                .filter(|&index| index > 0)
+                .unwrap_or(end);
+            remaining.split_at(split)
+        } else {
+            (remaining, "")
+        };
+        remaining = rest.trim_start();
+        Some(chunk.trim_end())
+    })
+}
+
 fn start_read_aloud(app: &mut App, config: &Config, text: String) {
     if app.read_aloud_task.is_some() {
         return;
     }
     let config = config.clone();
     app.read_aloud_task = Some(tokio::spawn(async move {
-        let speech =
-            codewhale_engine::voice::synthesize_voice_tts(&config, &text, None, Some("wav"))
-                .await?;
-        codewhale_engine::voice::play_voice_wav(&speech.audio_bytes).await
+        for chunk in read_aloud_chunks(
+            &text,
+            codewhale_engine::deepseek_media::DEEPSEEK_TTS_MAX_CHARS,
+        ) {
+            let speech =
+                codewhale_engine::voice::synthesize_voice_tts(&config, chunk, None, Some("wav"))
+                    .await?;
+            codewhale_engine::voice::play_voice_wav(&speech.audio_bytes).await?;
+        }
+        Ok(())
     }));
 }
 
@@ -39,6 +69,20 @@ pub(super) async fn poll_read_aloud(app: &mut App) {
         app.needs_redraw = true;
     }
 }
+
+#[cfg(test)]
+mod read_aloud_tests {
+    use super::read_aloud_chunks;
+
+    #[test]
+    fn read_aloud_chunks_respect_paragraphs_and_unicode_limits() {
+        let chunks: Vec<_> = read_aloud_chunks("First.\n\nSecond sentence.", 10).collect();
+        assert_eq!(chunks, ["First.", "Second", "sentence."]);
+        let chunks: Vec<_> = read_aloud_chunks("鯨鯨鯨鯨鯨", 2).collect();
+        assert_eq!(chunks, ["鯨鯨", "鯨鯨", "鯨"]);
+    }
+}
+
 pub(super) fn start_fleet_preview(app: &mut App, engine: &EngineHandle, run_id: String) {
     launch_fleet_preview(app, engine, Some(run_id));
 }
