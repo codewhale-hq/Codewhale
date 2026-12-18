@@ -29,7 +29,8 @@ use super::web::deepseek::{
     self, SEARCH_ENDPOINT as DEEPSEEK_ENDPOINT, search_key as deepseek_search_key,
 };
 use super::web::scrape::{
-    BROWSER_USER_AGENT as USER_AGENT, ScrapedSearchResult, is_duckduckgo_challenge,
+    BROWSER_USER_AGENT as USER_AGENT, ScrapedSearchResult, is_baidu_challenge,
+    is_duckduckgo_challenge, parse_baidu_html_results as scrape_baidu_html_results,
     parse_bing_results as scrape_bing_results,
     parse_duckduckgo_results as scrape_duckduckgo_results,
 };
@@ -37,6 +38,8 @@ use super::web::scrape::{
 const DUCKDUCKGO_ENDPOINT: &str = "https://html.duckduckgo.com/html/";
 const BING_HOST: &str = "www.bing.com";
 const BING_ENDPOINT: &str = "https://www.bing.com/search";
+const BAIDU_HTML_HOST: &str = "www.baidu.com";
+const BAIDU_HTML_ENDPOINT: &str = "https://www.baidu.com/s";
 const FIRECRAWL_ENDPOINT: &str = "https://api.firecrawl.dev/v2/search";
 const TAVILY_ENDPOINT: &str = "https://api.tavily.com/search";
 const BOCHA_ENDPOINT: &str = "https://api.bochaai.com/v1/web-search";
@@ -578,7 +581,7 @@ impl ToolSpec for WebSearchTool {
     }
 
     fn description(&self) -> &'static str {
-        "Search the web and return ranked results with URLs, snippets, session-scoped ref_ids, and an execution receipt. `web.run` opens a result ref_id when the short summary is not enough. When the exact active route reports a documented first-party server-side search tool, it is tried first; otherwise keyless Firecrawl is the default. Configured API backends visibly degrade through DuckDuckGo then Bing when unavailable, and every hop is recorded. Configuration and network-policy errors fail closed. Explicit Bing and private DuckDuckGo-compatible routes do not cross providers. Set `[search] provider = \"firecrawl\" | \"bing\" | \"tavily\" | \"bocha\" | \"metaso\" | \"searxng\" | \"baidu\" | \"volcengine\" | \"sofya\" | \"serply\" | \"deepseek\" | \"searchapi\"` in config.toml. Firecrawl Cloud works keyless with a bounded quota. `fetch_url` retrieves a known canonical URL directly."
+        "Search the web and return ranked results with URLs, snippets, session-scoped ref_ids, and an execution receipt. `web.run` opens a result ref_id when the short summary is not enough. When the exact active route reports a documented first-party server-side search tool, it is tried first; otherwise keyless Firecrawl is the default. Configured API backends visibly degrade through DuckDuckGo then Bing when unavailable (Chinese queries try the keyless Baidu HTML SERP in between), and every hop is recorded. Configuration and network-policy errors fail closed. Explicit Bing and private DuckDuckGo-compatible routes do not cross providers. Set `[search] provider = \"firecrawl\" | \"bing\" | \"tavily\" | \"bocha\" | \"metaso\" | \"searxng\" | \"baidu\" | \"volcengine\" | \"sofya\" | \"serply\" | \"deepseek\" | \"searchapi\"` in config.toml. Firecrawl Cloud works keyless with a bounded quota. `fetch_url` retrieves a known canonical URL directly."
     }
 
     fn input_schema(&self) -> Value {
@@ -2049,6 +2052,7 @@ const fn default_backend_host(backend: BackendId) -> Option<&'static str> {
         BackendId::Metaso => Some("metaso.cn"),
         BackendId::Searxng => None,
         BackendId::Baidu => Some("qianfan.baidubce.com"),
+        BackendId::BaiduHtml => Some(BAIDU_HTML_HOST),
         BackendId::Volcengine => Some("ark.cn-beijing.volces.com"),
         BackendId::Sofya => Some("sofya.co"),
         BackendId::Serply => Some("api.serply.io"),
@@ -2539,10 +2543,18 @@ pub async fn run_backend_search(
 /// Share of the search budget a DuckDuckGo request may use when Bing is allowed
 /// to answer after it (#6746).
 const DUCKDUCKGO_BUDGET_SHARE: f64 = 0.6;
+/// Share of the remaining scrape budget the Baidu HTML fallback may use when
+/// Bing may still answer after it.
+const BAIDU_HTML_BUDGET_SHARE: f64 = 0.5;
+/// Minimum spacing between live Baidu HTML requests: the SERP endpoint answers
+/// a dense burst with a verification page, so one process paces itself.
+const BAIDU_HTML_MIN_INTERVAL: Duration = Duration::from_secs(2);
+static BAIDU_HTML_LAST_REQUEST: OnceLock<std::sync::Mutex<Option<Instant>>> = OnceLock::new();
 
 #[derive(Clone, Copy)]
 struct ScrapeEndpoints<'a> {
     bing: &'a str,
+    baidu_html: &'a str,
     allow_bing_fallback: Option<bool>,
 }
 
@@ -2550,6 +2562,7 @@ impl Default for ScrapeEndpoints<'static> {
     fn default() -> Self {
         Self {
             bing: BING_ENDPOINT,
+            baidu_html: BAIDU_HTML_ENDPOINT,
             allow_bing_fallback: None,
         }
     }
@@ -2703,50 +2716,20 @@ async fn run_scrape_search_with_endpoints(
                 ToolError::ExecutionFailed { message, .. } => message,
                 other => other.to_string(),
             };
-            check_policy(decider, BING_HOST)?;
-            return match run_bing_search(
+            return fallback_after_duckduckgo(
                 &client,
-                &query.query,
-                query.locale.as_deref(),
+                query,
                 max_results,
-                endpoints.bing,
-                bing_budget(),
+                endpoints,
+                started,
+                budget,
                 context,
+                decider,
+                degraded,
+                Some(error),
+                false,
             )
-            .await
-            {
-                Ok(results) if !results.is_empty() => {
-                    degraded.push(DegradedReason::BackendUnavailable {
-                        backend: BackendId::DuckDuckGo,
-                    });
-                    degraded.push(DegradedReason::BackendFallback {
-                        from: BackendId::DuckDuckGo,
-                        to: BackendId::Bing,
-                    });
-                    prune_fallback_locale_ignored(&mut degraded, query.locale.as_deref());
-                    Ok(BackendSearch {
-                        backend: BackendId::Bing,
-                        source: "bing".to_string(),
-                        backend_detail: None,
-                        results: normalize_entries(results),
-                        degraded,
-                        note: Some(format!("{error}; used Bing fallback")),
-                    })
-                }
-                Ok(_) => Err((ToolError::execution_failed(format!(
-                    "{error}; Bing fallback returned no results"
-                )))
-                .into()),
-                Err(bing_error) if !bing_error.content() => Err(bing_error),
-                Err(bing_error) => Err((ToolError::execution_failed(format!(
-                    "{error}; Bing fallback failed: {}",
-                    match &bing_error.error {
-                        ToolError::ExecutionFailed { message, .. } => message.clone(),
-                        other => other.to_string(),
-                    }
-                )))
-                .into()),
-            };
+            .await;
         }
         Err(error) => return Err(error),
     };
@@ -2793,19 +2776,165 @@ async fn run_scrape_search_with_endpoints(
         });
     }
 
-    check_policy(decider, BING_HOST)?;
-    match run_bing_search(
+    fallback_after_duckduckgo(
         &client,
+        query,
+        max_results,
+        endpoints,
+        started,
+        budget,
+        context,
+        decider,
+        degraded,
+        None,
+        blocked,
+    )
+    .await
+}
+
+/// Continue the keyless scrape chain after DuckDuckGo came back empty, blocked,
+/// or unreachable. Chinese queries try the Baidu HTML SERP first (it carries
+/// the CJK recall this chain lacks), then every query keeps the existing Bing
+/// fallback. Missing results from every hop preserve the caller-facing
+/// refusal shape each branch had before the Baidu layer existed.
+async fn fallback_after_duckduckgo(
+    client: &reqwest::Client,
+    query: &SearchQuery,
+    max_results: usize,
+    endpoints: ScrapeEndpoints<'_>,
+    started: Instant,
+    budget: Duration,
+    context: &ToolContext,
+    decider: Option<&NetworkPolicyDecider>,
+    mut degraded: Vec<DegradedReason>,
+    ddg_error: Option<String>,
+    blocked: bool,
+) -> AdapterResult<BackendSearch> {
+    let remaining = || {
+        budget
+            .saturating_sub(started.elapsed())
+            .max(Duration::from_millis(1))
+    };
+    let wants_baidu =
+        query_contains_han(&query.query) && !query_contains_kana_or_hangul(&query.query);
+    if wants_baidu {
+        check_policy(decider, BAIDU_HTML_HOST)?;
+        let baidu_budget = remaining()
+            .mul_f64(BAIDU_HTML_BUDGET_SHARE)
+            .max(Duration::from_millis(1));
+        match run_baidu_html_search(
+            client,
+            &query.query,
+            max_results,
+            endpoints.baidu_html,
+            baidu_budget,
+            context,
+        )
+        .await
+        {
+            Ok((results, _challenge)) if !results.is_empty() => {
+                if ddg_error.is_some() {
+                    degraded.push(DegradedReason::BackendUnavailable {
+                        backend: BackendId::DuckDuckGo,
+                    });
+                    degraded.push(DegradedReason::BackendFallback {
+                        from: BackendId::DuckDuckGo,
+                        to: BackendId::BaiduHtml,
+                    });
+                } else {
+                    degraded.push(DegradedReason::ScrapeFallback {
+                        from: BackendId::DuckDuckGo,
+                        to: BackendId::BaiduHtml,
+                    });
+                }
+                if query.locale.is_some() {
+                    degraded.retain(|reason| {
+                        !matches!(
+                            reason,
+                            DegradedReason::KnobIgnored {
+                                knob: QueryKnob::Locale
+                            }
+                        )
+                    });
+                    degraded.push(DegradedReason::KnobIgnored {
+                        knob: QueryKnob::Locale,
+                    });
+                }
+                let note = match ddg_error.as_deref() {
+                    Some(error) => format!("{error}; used Baidu HTML fallback"),
+                    None if blocked => {
+                        "DuckDuckGo returned a bot challenge; used Baidu HTML fallback".to_string()
+                    }
+                    None => "DuckDuckGo returned no parseable results; used Baidu HTML fallback"
+                        .to_string(),
+                };
+                return Ok(BackendSearch {
+                    backend: BackendId::BaiduHtml,
+                    source: "baidu_html".to_string(),
+                    backend_detail: None,
+                    results: normalize_entries(results),
+                    degraded,
+                    note: Some(note),
+                });
+            }
+            Ok((_, true)) => degraded.push(DegradedReason::ChallengeDetected {
+                backend: BackendId::BaiduHtml,
+            }),
+            Ok((_, false)) => degraded.push(DegradedReason::NoUsableResults {
+                backend: BackendId::BaiduHtml,
+            }),
+            Err(error) if !error.content() => return Err(error),
+            Err(_) => degraded.push(DegradedReason::BackendUnavailable {
+                backend: BackendId::BaiduHtml,
+            }),
+        }
+    }
+
+    check_policy(decider, BING_HOST)?;
+    let bing = run_bing_search(
+        client,
         &query.query,
         query.locale.as_deref(),
         max_results,
         endpoints.bing,
-        bing_budget(),
+        remaining(),
         context,
     )
-    .await
-    {
-        Ok(results) if !results.is_empty() => {
+    .await;
+
+    match (ddg_error, bing) {
+        (Some(error), Ok(results)) if !results.is_empty() => {
+            degraded.push(DegradedReason::BackendUnavailable {
+                backend: BackendId::DuckDuckGo,
+            });
+            degraded.push(DegradedReason::BackendFallback {
+                from: BackendId::DuckDuckGo,
+                to: BackendId::Bing,
+            });
+            prune_fallback_locale_ignored(&mut degraded, query.locale.as_deref());
+            Ok(BackendSearch {
+                backend: BackendId::Bing,
+                source: "bing".to_string(),
+                backend_detail: None,
+                results: normalize_entries(results),
+                degraded,
+                note: Some(format!("{error}; used Bing fallback")),
+            })
+        }
+        (Some(error), Ok(_)) => Err((ToolError::execution_failed(format!(
+            "{error}; Bing fallback returned no results"
+        )))
+        .into()),
+        (Some(_), Err(error)) if !error.content() => Err(error),
+        (Some(error), Err(bing_error)) => Err((ToolError::execution_failed(format!(
+            "{error}; Bing fallback failed: {}",
+            match &bing_error.error {
+                ToolError::ExecutionFailed { message, .. } => message.clone(),
+                other => other.to_string(),
+            }
+        )))
+        .into()),
+        (None, Ok(results)) if !results.is_empty() => {
             degraded.push(DegradedReason::ScrapeFallback {
                 from: BackendId::DuckDuckGo,
                 to: BackendId::Bing,
@@ -2824,16 +2953,16 @@ async fn run_scrape_search_with_endpoints(
                 }),
             })
         }
-        Err(error) if !error.content() => Err(error),
-        Ok(_) if blocked => Err((ToolError::execution_failed(
+        (None, Err(error)) if !error.content() => Err(error),
+        (None, Ok(_)) if blocked => Err((ToolError::execution_failed(
             "DuckDuckGo returned a bot challenge and Bing fallback returned no results",
         ))
         .into()),
-        Err(error) if blocked => Err((ToolError::execution_failed(format!(
+        (None, Err(error)) if blocked => Err((ToolError::execution_failed(format!(
             "DuckDuckGo returned a bot challenge and Bing fallback failed: {error}"
         )))
         .into()),
-        Ok(_) | Err(_) => Ok(BackendSearch {
+        (None, Ok(_) | Err(_)) => Ok(BackendSearch {
             backend: BackendId::DuckDuckGo,
             source: "duckduckgo".to_string(),
             backend_detail: None,
@@ -2882,6 +3011,92 @@ async fn fetch_duckduckgo_html(
         .into());
     }
     Ok(body)
+}
+
+/// Fetch the Baidu HTML SERP for a Chinese query. A transport failure or a
+/// non-2xx status is an error so the caller can fall through to Bing. The
+/// returned flag reports a verification interstitial (an empty result set with
+/// the challenge flag set must not be read as "no usable results").
+async fn run_baidu_html_search(
+    client: &reqwest::Client,
+    query: &str,
+    max_results: usize,
+    endpoint: &str,
+    timeout: Duration,
+    context: &ToolContext,
+) -> AdapterResult<(Vec<WebSearchEntry>, bool)> {
+    let deadline = Instant::now() + timeout;
+    if endpoint.starts_with(BAIDU_HTML_ENDPOINT) {
+        let lock = BAIDU_HTML_LAST_REQUEST.get_or_init(|| std::sync::Mutex::new(None));
+        let wait = {
+            let mut guard = lock.lock().unwrap_or_else(|error| error.into_inner());
+            let now = Instant::now();
+            let slot = guard
+                .map(|last| (last + BAIDU_HTML_MIN_INTERVAL).max(now))
+                .unwrap_or(now);
+            *guard = Some(slot);
+            slot.saturating_duration_since(now)
+        };
+        if !wait.is_zero() {
+            if wait >= timeout {
+                return Err(ToolError::execution_failed(
+                    "Baidu HTML search waited out its budget before sending the request",
+                )
+                .into());
+            }
+            tokio::time::sleep(wait).await;
+            if Instant::now() >= deadline {
+                return Err(ToolError::execution_failed(
+                    "Baidu HTML search waited out its budget before sending the request",
+                )
+                .into());
+            }
+        }
+    }
+    let mut url = reqwest::Url::parse(endpoint).map_err(|error| {
+        ToolError::invalid_input(format!("Invalid Baidu HTML endpoint: {error}"))
+    })?;
+    url.query_pairs_mut().append_pair("wd", query);
+    let remaining = deadline
+        .saturating_duration_since(Instant::now())
+        .max(Duration::from_millis(1));
+    let resp = client
+        .get(url)
+        .timeout(remaining)
+        .header(
+            "Accept",
+            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        )
+        .header("Accept-Language", scrape_accept_language(Some("zh-CN")))
+        .send()
+        .await
+        .map_err(|error| {
+            ToolError::execution_failed(format!("Baidu HTML search request failed: {error}"))
+        })?;
+    let status = resp.status();
+    let body = if adapter::search_selected(context) {
+        adapter::read_response_with_limit(resp, context, super::web::fetch::HARD_MAX_BYTES).await?
+    } else {
+        resp.text().await.map_err(|error| {
+            ToolError::execution_failed(format!(
+                "Failed to read Baidu HTML search response: {error}"
+            ))
+        })?
+    };
+    if !status.is_success() {
+        return Err(ToolError::execution_failed(format!(
+            "Baidu HTML search failed: HTTP {}",
+            status.as_u16()
+        ))
+        .into());
+    }
+    let challenge = is_baidu_challenge(&body);
+    let entries = scrape_baidu_html_results(&body, max_results)
+        .into_iter()
+        .map(web_search_entry_from_scraped)
+        .collect();
+    let entries = normalize_scraped_entries(entries, context, remaining).await?;
+    Ok((entries, challenge))
 }
 
 async fn normalize_scraped_entries(
@@ -6658,6 +6873,7 @@ mod tests {
             &context,
             ScrapeEndpoints {
                 bing: &format!("{}/bing", server.uri()),
+                baidu_html: &format!("{}/baidu", server.uri()),
                 allow_bing_fallback: Some(true),
             },
         )
@@ -6751,6 +6967,7 @@ mod tests {
             &context,
             ScrapeEndpoints {
                 bing: &format!("{}/bing", server.uri()),
+                baidu_html: &format!("{}/baidu", server.uri()),
                 allow_bing_fallback: Some(true),
             },
         )
@@ -6831,6 +7048,7 @@ mod tests {
                 &context,
                 ScrapeEndpoints {
                     bing: &bing,
+                    baidu_html: &format!("{}/baidu", server.uri()),
                     allow_bing_fallback: Some(true),
                 },
             )
@@ -6873,6 +7091,7 @@ mod tests {
             &context,
             ScrapeEndpoints {
                 bing: &bing,
+                baidu_html: &format!("{}/baidu", server.uri()),
                 allow_bing_fallback: Some(false),
             },
         )
@@ -6927,6 +7146,7 @@ mod tests {
                 &context,
                 ScrapeEndpoints {
                     bing: &format!("{}/bing", server.uri()),
+                    baidu_html: &format!("{}/baidu", server.uri()),
                     allow_bing_fallback: Some(true),
                 },
             ),
@@ -6994,6 +7214,7 @@ mod tests {
                 &context,
                 ScrapeEndpoints {
                     bing: &format!("{}/bing", server.uri()),
+                    baidu_html: &format!("{}/baidu", server.uri()),
                     allow_bing_fallback: None,
                 },
             )
@@ -7612,6 +7833,236 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    /// Chinese queries route through the Baidu HTML SERP between DuckDuckGo
+    /// and Bing: the keyless DuckDuckGo/Bing scrape loses CJK recall, and the
+    /// receipt must name the hop that actually answered.
+    #[tokio::test]
+    async fn chinese_query_uses_baidu_html_fallback_before_bing() {
+        use crate::tools::spec::ToolContext;
+        use codewhale_runtime::config::SearchProvider;
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/html/"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"<html><body><div class="anomaly-modal">Unfortunately, bots use DuckDuckGo too</div></body></html>"#,
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/baidu"))
+            .and(query_param("wd", "凹语言 编程"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"
+                <div class="result c-container" mu="https://wa-lang.org/docs">
+                  <h3 class="cosc-title"><a href="http://www.baidu.com/link?url=x">凹语言文档</a></h3>
+                  <div data-module="abstract">凹语言是一门面向 WebAssembly 的编程语言。</div>
+                </div>
+                "#,
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/bing"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"<ol><li class="b_algo"><h2><a href="https://bing.example/">Bing Result</a></h2><div class="b_caption"><p>Bing snippet.</p></div></li></ol>"#,
+            ))
+            .mount(&server)
+            .await;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut context = ToolContext::new(tmp.path().to_path_buf());
+        context.search_provider = SearchProvider::DuckDuckGo;
+        context.search_base_url = Some(format!("{}/html/", server.uri()));
+        let query = SearchQuery::new("凹语言 编程".to_string(), 5, None, Vec::new(), None);
+        let raw = run_scrape_search_with_endpoints(
+            SearchProvider::DuckDuckGo,
+            &query,
+            5_000,
+            &context,
+            ScrapeEndpoints {
+                bing: &format!("{}/bing", server.uri()),
+                baidu_html: &format!("{}/baidu", server.uri()),
+                allow_bing_fallback: Some(true),
+            },
+        )
+        .await
+        .expect("Baidu HTML fallback should answer a Chinese query");
+
+        assert_eq!(raw.backend, BackendId::BaiduHtml);
+        assert_eq!(raw.source, "baidu_html");
+        assert_eq!(raw.results.len(), 1);
+        assert_eq!(raw.results[0].title, "凹语言文档");
+        assert_eq!(raw.results[0].url, "https://wa-lang.org/docs");
+        assert!(
+            raw.degraded.contains(&DegradedReason::ChallengeDetected {
+                backend: BackendId::DuckDuckGo,
+            }),
+            "{:?}",
+            raw.degraded
+        );
+        assert!(
+            raw.degraded.contains(&DegradedReason::ScrapeFallback {
+                from: BackendId::DuckDuckGo,
+                to: BackendId::BaiduHtml,
+            }),
+            "{:?}",
+            raw.degraded
+        );
+        let requests = server.received_requests().await.expect("recorded requests");
+        let paths: Vec<String> = requests
+            .iter()
+            .map(|request| request.url.path().to_string())
+            .collect();
+        assert_eq!(
+            paths,
+            vec!["/html/", "/baidu"],
+            "Bing must not be contacted once Baidu answers"
+        );
+    }
+
+    #[tokio::test]
+    async fn non_chinese_query_skips_baidu_html_fallback() {
+        use crate::tools::spec::ToolContext;
+        use codewhale_runtime::config::SearchProvider;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/html/"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"<html><body><div class="anomaly-modal">Unfortunately, bots use DuckDuckGo too</div></body></html>"#,
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/baidu"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(
+                    r#"<div class="result c-container"><h3>不该被请求</h3></div>"#,
+                ),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/bing"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"<ol><li class="b_algo"><h2><a href="https://bing.example/">Bing Result</a></h2><div class="b_caption"><p>Bing snippet.</p></div></li></ol>"#,
+            ))
+            .mount(&server)
+            .await;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut context = ToolContext::new(tmp.path().to_path_buf());
+        context.search_provider = SearchProvider::DuckDuckGo;
+        context.search_base_url = Some(format!("{}/html/", server.uri()));
+        let query = SearchQuery::new("rust async".to_string(), 5, None, Vec::new(), None);
+        let raw = run_scrape_search_with_endpoints(
+            SearchProvider::DuckDuckGo,
+            &query,
+            5_000,
+            &context,
+            ScrapeEndpoints {
+                bing: &format!("{}/bing", server.uri()),
+                baidu_html: &format!("{}/baidu", server.uri()),
+                allow_bing_fallback: Some(true),
+            },
+        )
+        .await
+        .expect("Bing fallback should answer a non-Chinese query");
+
+        assert_eq!(raw.backend, BackendId::Bing);
+        let requests = server.received_requests().await.expect("recorded requests");
+        let paths: Vec<String> = requests
+            .iter()
+            .map(|request| request.url.path().to_string())
+            .collect();
+        assert_eq!(paths, vec!["/html/", "/bing"]);
+    }
+
+    #[tokio::test]
+    async fn baidu_html_challenge_or_failure_falls_back_to_bing() {
+        use crate::tools::spec::ToolContext;
+        use codewhale_runtime::config::SearchProvider;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        for (baidu_status, baidu_body, expected_reason) in [
+            (
+                200,
+                r#"<html><body>百度安全验证</body></html>"#.to_string(),
+                DegradedReason::ChallengeDetected {
+                    backend: BackendId::BaiduHtml,
+                },
+            ),
+            (
+                200,
+                r#"<html><body>没有结果</body></html>"#.to_string(),
+                DegradedReason::NoUsableResults {
+                    backend: BackendId::BaiduHtml,
+                },
+            ),
+            (
+                503,
+                String::new(),
+                DegradedReason::BackendUnavailable {
+                    backend: BackendId::BaiduHtml,
+                },
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/html/"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(
+                    r#"<html><body><div class="anomaly-modal">Unfortunately, bots use DuckDuckGo too</div></body></html>"#,
+                ))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/baidu"))
+                .respond_with(ResponseTemplate::new(baidu_status).set_body_string(baidu_body))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/bing"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(
+                    r#"<ol><li class="b_algo"><h2><a href="https://bing.example/">Bing Result</a></h2><div class="b_caption"><p>Bing snippet.</p></div></li></ol>"#,
+                ))
+                .mount(&server)
+                .await;
+
+            let mut context = ToolContext::new(tmp.path().to_path_buf());
+            context.search_provider = SearchProvider::DuckDuckGo;
+            context.search_base_url = Some(format!("{}/html/", server.uri()));
+            let query = SearchQuery::new("中文 查询".to_string(), 5, None, Vec::new(), None);
+            let raw = run_scrape_search_with_endpoints(
+                SearchProvider::DuckDuckGo,
+                &query,
+                5000,
+                &context,
+                ScrapeEndpoints {
+                    bing: &format!("{}/bing", server.uri()),
+                    baidu_html: &format!("{}/baidu", server.uri()),
+                    allow_bing_fallback: Some(true),
+                },
+            )
+            .await
+            .expect("Bing must still answer after a failed Baidu hop");
+
+            assert_eq!(raw.backend, BackendId::Bing);
+            assert_eq!(raw.results.len(), 1);
+            assert!(
+                raw.degraded.contains(&expected_reason),
+                "expected {expected_reason:?} in {:?}",
+                raw.degraded
+            );
+        }
     }
 }
 
