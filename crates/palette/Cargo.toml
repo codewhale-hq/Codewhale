@@ -16,13 +16,14 @@ workspace = true
 # runtime links: `codewhale-palette = { default-features = false }`.
 [features]
 default = ["ratatui"]
-ratatui = ["dep:ratatui"]
+ratatui = ["dep:ratatui", "dep:yaml-rust2"]
 
 [dependencies]
 codewhale-config = { path = "../config", version = "0.10.6" }
 ratatui = { version = "=0.30.2", features = ["unstable-rendered-line-info"], optional = true }
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order", "raw_value"] }
+yaml-rust2 = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

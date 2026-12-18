@@ -693,8 +693,7 @@ pub fn disconnect(contexts: CommandContexts<'_>, arg: Option<&str>) -> ConfigCom
     to_result(reply, &mut parts, &PreparedTemplates::default())
 }
 
-/// `/theme [name|underwater|custom:<name>|schema|path]`.
-/// `/theme [name|underwater|custom:<name>|schema|path]`.
+/// `/theme [name|underwater|custom:<name>|schema|path|import <file>]`.
 pub fn theme(contexts: CommandContexts<'_>, arg: Option<&str>) -> ConfigCommandResult {
     let mut parts = contexts.into_parts();
     if parts.config.is_none() {
@@ -719,6 +718,19 @@ pub fn theme(contexts: CommandContexts<'_>, arg: Option<&str>) -> ConfigCommandR
                 Err(error) => ConfigCommandResult::error(error),
             }
         }
+        Some(raw) if raw == "import" || raw.starts_with("import ") => {
+            let request = match parse_theme_import(raw.trim_start_matches("import")) {
+                Ok(request) => request,
+                Err(error) => return ConfigCommandResult::error(error),
+            };
+            let Some(facet) = parts.config.as_deref_mut() else {
+                return missing("config");
+            };
+            match facet.import_theme(&request.source, request.name.as_deref(), request.replace) {
+                Ok(message) => ConfigCommandResult::message(message),
+                Err(error) => ConfigCommandResult::error(error),
+            }
+        }
         Some(name) => {
             let prepared = match preflight(&mut parts) {
                 Ok(prepared) => prepared,
@@ -730,6 +742,65 @@ pub fn theme(contexts: CommandContexts<'_>, arg: Option<&str>) -> ConfigCommandR
             to_result(facet.set_value("theme", name, true), &mut parts, &prepared)
         }
     }
+}
+
+pub const THEME_IMPORT_USAGE: &str = "Usage: /theme import <file> [--name <name>] [--replace]";
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ThemeImportRequest {
+    pub(crate) source: String,
+    pub(crate) name: Option<String>,
+    pub(crate) replace: bool,
+}
+
+pub(crate) fn parse_theme_import(raw: &str) -> Result<ThemeImportRequest, String> {
+    let mut rest = raw.trim();
+    let mut name = None;
+    let mut replace = false;
+    loop {
+        if let Some(stripped) = rest.strip_suffix("--replace") {
+            if !stripped.is_empty() && !stripped.ends_with(char::is_whitespace) {
+                break;
+            }
+            replace = true;
+            rest = stripped.trim_end();
+            continue;
+        }
+        if let Some(index) = rest.rfind("--name") {
+            let (head, tail) = rest.split_at(index);
+            let value = tail["--name".len()..].trim();
+            if (head.is_empty() || head.ends_with(char::is_whitespace))
+                && !value.is_empty()
+                && !value.contains(char::is_whitespace)
+                && name.is_none()
+            {
+                name = Some(value.to_string());
+                rest = head.trim_end();
+                continue;
+            }
+            if value.is_empty() {
+                return Err(THEME_IMPORT_USAGE.to_string());
+            }
+        }
+        break;
+    }
+    let source = rest
+        .strip_prefix('"')
+        .and_then(|inner| inner.strip_suffix('"'))
+        .or_else(|| {
+            rest.strip_prefix('\'')
+                .and_then(|inner| inner.strip_suffix('\''))
+        })
+        .unwrap_or(rest)
+        .trim();
+    if source.is_empty() {
+        return Err(THEME_IMPORT_USAGE.to_string());
+    }
+    Ok(ThemeImportRequest {
+        source: source.to_string(),
+        name,
+        replace,
+    })
 }
 
 /// `/verbose [on|off]`.
@@ -1682,6 +1753,14 @@ mod tests {
         fn themes_dir(&self) -> Result<String, String> {
             panic!("config facet touched")
         }
+        fn import_theme(
+            &mut self,
+            _source: &str,
+            _name: Option<&str>,
+            _replace: bool,
+        ) -> Result<String, String> {
+            panic!("config facet touched")
+        }
         fn verbose_enabled(&self) -> bool {
             panic!("config facet touched")
         }
@@ -2140,6 +2219,43 @@ mod tests {
                 },
                 true,
             )
+        );
+    }
+
+    #[test]
+    fn theme_import_arguments_parse_paths_names_and_replace() {
+        assert_eq!(
+            parse_theme_import(" ~/themes/Reef Glow.json "),
+            Ok(ThemeImportRequest {
+                source: "~/themes/Reef Glow.json".to_string(),
+                name: None,
+                replace: false,
+            })
+        );
+        assert_eq!(
+            parse_theme_import("\"a b.itermcolors\" --name reef --replace"),
+            Ok(ThemeImportRequest {
+                source: "a b.itermcolors".to_string(),
+                name: Some("reef".to_string()),
+                replace: true,
+            })
+        );
+        assert_eq!(
+            parse_theme_import("x.yaml --replace --name work"),
+            Ok(ThemeImportRequest {
+                source: "x.yaml".to_string(),
+                name: Some("work".to_string()),
+                replace: true,
+            })
+        );
+        assert_eq!(parse_theme_import(""), Err(THEME_IMPORT_USAGE.to_string()));
+        assert_eq!(
+            parse_theme_import("x.yaml --name"),
+            Err(THEME_IMPORT_USAGE.to_string())
+        );
+        assert_eq!(
+            parse_theme_import("--replace"),
+            Err(THEME_IMPORT_USAGE.to_string())
         );
     }
 }

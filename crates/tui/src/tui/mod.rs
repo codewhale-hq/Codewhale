@@ -106,6 +106,7 @@ mod subagent_routing;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod theme_picker;
+pub(crate) mod theme_reload;
 mod thinking_checkpoint;
 pub mod tideline;
 mod tool_routing;

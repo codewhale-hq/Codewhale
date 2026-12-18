@@ -131,6 +131,16 @@ impl CommandConfigContext for ConfigAdapter<'_> {
         codewhale_palette::user_themes_dir().map(|path| path.display().to_string())
     }
 
+    fn import_theme(
+        &mut self,
+        source: &str,
+        name: Option<&str>,
+        replace: bool,
+    ) -> Result<String, String> {
+        let app = self.host.app.borrow();
+        crate::tui::theme_reload::start_import(&app, source, name, replace)
+    }
+
     fn verbose_enabled(&self) -> bool {
         self.host.app.borrow().verbose_transcript
     }

@@ -2811,6 +2811,7 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
             app.theme_name = theme_name;
             app.ui_theme = ui_theme;
             app.needs_redraw = true;
+            crate::tui::theme_reload::sync(app);
         }
         "cost_currency" | "currency" => {
             app.cost_currency =

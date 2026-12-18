@@ -766,10 +766,10 @@ owner = "crates/tui/src/whats_new.rs"
 [[feature]]
 id = "themes"
 name = "Themes"
-summary = "/theme picks a built-in theme; user themes follow a JSON schema."
+summary = "/theme picks a theme; /theme import converts terminal color schemes with WCAG AA checks and live reload."
 status = "stable"
 surfaces = { tui = "stable" }
-docs = "docs/schemas/user-theme.schema.json"
+docs = "docs/CONFIGURATION.md"
 owner = "crates/palette"
 
 [[feature]]

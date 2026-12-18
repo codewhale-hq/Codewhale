@@ -1592,7 +1592,7 @@ pub async fn run_tui(
     // stalled UI into an unbounded queue of captured App mutations.
     let (dispatch_completion_tx, dispatch_completion_rx) =
         tokio::sync::mpsc::channel::<crate::tui::app::DispatchApplyFn>(2);
-    app.dispatch_completion_tx = Some(dispatch_completion_tx);
+    crate::tui::theme_reload::install_dispatch_mailbox(&mut app, dispatch_completion_tx);
 
     if std::mem::take(&mut app.start_remote_control_on_launch) {
         start_remote_control_session(&mut app, config).await;

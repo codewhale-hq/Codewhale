@@ -2247,6 +2247,7 @@ pub struct App {
     /// `theme_id` remains the resolved base theme for behavior such as the
     /// underwater surface and color-compatibility backend.
     pub theme_name: String,
+    pub(crate) theme_reload: crate::tui::theme_reload::ThemeReloadWatch,
     pub(crate) session_setting_overrides: std::collections::BTreeMap<String, String>,
     // Onboarding
     pub onboarding: OnboardingState,

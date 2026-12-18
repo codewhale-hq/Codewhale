@@ -2277,6 +2277,20 @@ Common settings keys:
   changes only listed semantic colors; it cannot include or read another file.
   Open `/theme` to browse valid overlays, preview them live, and keep the
   active `custom:<name>` selector when the picker is opened without moving.
+  `/theme import <file> [--name <name>] [--replace]` converts a terminal color
+  scheme into such an overlay and switches to it: Base16 and Base24 YAML,
+  Ghostty theme files, Windows Terminal schemes (a single scheme or a
+  `settings.json` whose first `schemes` entry is used), iTerm2 `.itermcolors`,
+  and Codewhale's own JSON. Relative paths resolve against the workspace and
+  `~/` against your home directory; sources over 1 MiB are refused. The
+  import checks text, hint, status, diff, error and selection pairs against
+  WCAG AA (4.5:1 for body text, 3:1 for secondary chrome), lifts any color that
+  falls short by the smallest amount that clears the floor, and lists each
+  adjusted color. An existing overlay is kept unless you pass `--replace`.
+  While a `custom:<name>` theme is active, Codewhale watches its file in the
+  background and repaints within about a second of a save. A file that no
+  longer parses leaves the current colors in place with a warning, and an
+  edit that drops a pair below the contrast floor is named in a warning.
 - `auto_compact` (on/off, model-aware default on for known context windows
   unless explicitly configured)
 - `auto_compact_threshold_percent` (10-100, default `80`): pre-send

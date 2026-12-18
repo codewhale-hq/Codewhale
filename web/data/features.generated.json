@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "e93554b5cd76db860c33996d35bebb26738afb47c7f25d2ed8c6b5a1abd09b61"
+    "sha256": "34c412ba13fe15d7a6d838add7b0a430b98edcc4bc6d4b10dc37fe2b5c79198f"
   },
   "features": [
     {
@@ -1012,14 +1012,14 @@
     {
       "id": "themes",
       "name": "Themes",
-      "summary": "/theme picks a built-in theme; user themes follow a JSON schema.",
+      "summary": "/theme picks a theme; /theme import converts terminal color schemes with WCAG AA checks and live reload.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
       },
       "since": null,
       "flag": null,
-      "docs": "docs/schemas/user-theme.schema.json",
+      "docs": "docs/CONFIGURATION.md",
       "registryLine": 767
     },
     {
