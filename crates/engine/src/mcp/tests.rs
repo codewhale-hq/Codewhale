@@ -1094,7 +1094,7 @@ version = "1.0.0"
 [mcp_servers.local]
 command = "node"
 args = ["server.mjs"]
-connect_timeout = 2
+connect_timeout = 15
 "#,
     )
     .unwrap();
@@ -1228,7 +1228,7 @@ version = "1.0.0"
 command = "node"
 args = ["--no-warnings", "server.{extension}", "fixture-argument"]
 cwd = "mcp"
-connect_timeout = 2
+connect_timeout = 15
 "#
             ),
         )

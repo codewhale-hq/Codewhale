@@ -208,6 +208,8 @@ Supported in-TUI actions:
 /mcp add http <name> <url>
 /mcp login <name> [--scope scope]
 /mcp logout <name>
+/mcp reconnect <name>
+/mcp switch-account <name>
 /mcp enable <name>
 /mcp disable <name>
 /mcp remove <name>
@@ -262,7 +264,7 @@ not observed, and says when a `/mcp reload` is pending. It does not reconnect
 anything or change the catalog the model gets; `/mcp reload` is the fresh
 probe.
 
-`/mcp reload` (aliases `/mcp reconnect`, `/mcp restart`) is the hot-reload path.
+`/mcp reload` (alias `/mcp restart`) is the hot-reload path.
 It re-reads the MCP config sources and reconnects the servers session boot starts (see [Connection Lifecycle](#connection-lifecycle)) through the engine-owned pool,
 so the rebuilt catalog is the exact one the next model turn uses — no TUI
 restart. Config edits made from the TUI are written immediately and the manager
@@ -272,6 +274,16 @@ previous live pool intact and says so.
 Headless surfaces are the exception: the `ConfigReload` app-server request does
 **not** refresh MCP connections, so a headless runtime still needs a restart
 after MCP config changes.
+
+`/mcp reconnect <name>` and `/mcp switch-account <name>` (alias
+`/mcp switch_account <name>`) act on one OAuth server rather than the whole
+pool. Both clear that server's stored grant, ask the provider to revoke it when
+the provider supports revocation, start a fresh sign-in that prompts for an
+account choice, and reconnect the server so the new account's tools replace the
+old ones. Cancelling the sign-in leaves the server clearly signed out or the old
+connection intact, and the connected account or workspace is shown when the
+provider reports it. Use `/mcp reload` to re-read config and reconnect every
+server without signing in again.
 
 ## Remote network authority
 
