@@ -68,6 +68,7 @@ const CODEWHALE_PLANS = /\bcode ?whale (?:plans?|tiers?|pricing|subscriptions?|a
 const HELD_BY_SWITCH: Record<string, keyof FounderSwitchValues> = {
   "cloud-computer-dispatch": "cloudComputersBeyondInvite",
   "account-computer-files": "cloudComputersBeyondInvite",
+  "account-workspace-handoff": "cloudComputersBeyondInvite",
 };
 
 export function isFounderHeld(feature: Pick<Feature, "id" | "name" | "summary">, switches: FounderSwitchValues = FOUNDER_SWITCH_VALUES): boolean {

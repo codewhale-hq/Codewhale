@@ -22,6 +22,7 @@ import { FEATURE_CATALOGUE, type Feature } from "./features";
 import { FOUNDER_SWITCHES, FOUNDER_SWITCH_VALUES } from "./founder-switches";
 import { PRODUCT_COPY } from "./content/product";
 import ModelsPage from "../app/[locale]/models/page";
+import { GET as getFeaturesJson } from "../app/features.json/route";
 import { buildLlmsTxt } from "./llms-txt";
 
 vi.mock("next/navigation", () => ({ redirect: vi.fn(), notFound: vi.fn(), usePathname: () => "/en", useRouter: () => ({}) }));
@@ -138,11 +139,16 @@ describe("founder holds stay hidden after a tag", () => {
     }
   });
 
-  it("hold every real registry row about cloud computers", () => {
+  it("holds cloud computer features out of the public catalogue and JSON export", async () => {
     const context = runtimeCapabilityContext(FACTS);
     const listed = new Set(capabilityViews(context).map((view) => view.feature.id));
     expect(listed.has("cloud-computer-dispatch")).toBe(false);
     expect(listed.has("account-computer-files")).toBe(false);
+    expect(listed.has("account-workspace-handoff")).toBe(false);
+    const exported = await getFeaturesJson().json();
+    expect(exported.features).not.toContainEqual(expect.objectContaining({ id: "account-workspace-handoff" }));
+    const enabled = { ...context, switches: { ...FOUNDER_SWITCH_VALUES, cloudComputersBeyondInvite: true } };
+    expect(capabilityViews(enabled).map((view) => view.feature.id)).toContain("account-workspace-handoff");
   });
 });
 
