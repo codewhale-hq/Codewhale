@@ -868,6 +868,7 @@ id = "account-workspace-handoff"
 name = "Account workspace handoff"
 summary = "Send an approved Git task to Codewhale Cloud, follow the result, export a patch, or stop the handoff."
 status = "experimental"
+surfaces = { tui = "preview" }
 docs = "docs/ACCOUNT.md"
 owner = "crates/account-cli/src/handoff.rs"
 
