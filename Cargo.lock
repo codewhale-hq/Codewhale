@@ -112,10 +112,11 @@ dependencies = [
 
 [[package]]
 name = "ansi-to-tui"
-version = "8.0.1"
+version = "9.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e42366bb9d958f042bf58f0a85e1b2d091997c1257ca49bddd7e4827aadc65fd"
+checksum = "818397e178e5f9b7a55c5256f319be4a326c778d0af6184152a876a1a97aca84"
 dependencies = [
+ "lru 0.18.5",
  "nom 8.0.0",
  "ratatui-core",
  "smallvec",
