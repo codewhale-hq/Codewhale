@@ -2649,6 +2649,8 @@ pub struct App {
             )>,
         >,
     >,
+    pub(crate) read_aloud_task:
+        Option<tokio::task::JoinHandle<Result<(), codewhale_engine::voice::VoiceTtsError>>>,
     /// Discovery, registration and the browser callback all run in the
     /// background. Esc or dropping the app cancels the entire operation.
     pub(crate) mcp_login: Option<PendingMcpLogin>,

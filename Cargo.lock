@@ -1288,6 +1288,7 @@ dependencies = [
  "codewhale-memory",
  "codewhale-models",
  "codewhale-net",
+ "codewhale-notify",
  "codewhale-paths",
  "codewhale-plugins",
  "codewhale-protocol",

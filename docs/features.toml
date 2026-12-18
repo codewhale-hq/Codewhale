@@ -819,6 +819,15 @@ surfaces = { tui = "stable", api = "stable" }
 owner = "crates/engine/src/voice.rs"
 
 [[feature]]
+id = "voice-setup-read-aloud"
+name = "Voice setup and read aloud"
+summary = "Set up speech and transcription with codewhale voice setup, and right-click completed assistant replies to read aloud."
+status = "stable"
+surfaces = { tui = "stable", api = "stable" }
+owner = "crates/engine/src/voice.rs"
+docs = "docs/VOICE_INPUT.md"
+
+[[feature]]
 id = "pet"
 name = "Whale view"
 summary = "/whale shows this session as a dot whale drawn locally, with replies and agents on F5; /pet is an alias."

@@ -2827,7 +2827,7 @@ pub(crate) async fn run_event_loop(
         {
             deliver_constitution_draft_result(app, model_label, draft_locale, outcome);
         }
-
+        super::handlers::poll_read_aloud(app).await;
         surface_session_save_health(
             app,
             crate::tui::persistence_actor::session_save_health(),

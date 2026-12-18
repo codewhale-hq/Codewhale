@@ -993,6 +993,9 @@ pub enum ContextMenuAction {
     CopyCell {
         cell_index: usize,
     },
+    ReadMessage {
+        cell_index: usize,
+    },
     OpenDetails {
         cell_index: usize,
     },

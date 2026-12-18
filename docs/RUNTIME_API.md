@@ -3512,7 +3512,8 @@ missing file a 404.
 **Voice** (host dictation & uploaded voice / TTS, CW-8218)
 - `GET /v1/voice` — capability: `available` (host mic recorder),
   `upload_available`, `tts_available`, detected `recorder` command, resolved
-  `asr` `{kind, model}`, `modes`, `send_phrases`, `max_record_seconds`,
+  `asr` and `tts` `{kind, model, reason, message}` (`reason` and `message`
+  are null when ready), `modes`, `send_phrases`, `max_record_seconds`,
   `max_upload_bytes`, `tts_voices`
 - `POST /v1/voice/dictate` — record then transcribe → `{ ok, text }`
 - `POST /v1/voice/send` — same capture with the "send it" / 发送/發送
@@ -3527,11 +3528,13 @@ missing file a 404.
   requiring a host microphone (`CODEWHALE_DISABLE_VOICE=1` does not block
   uploaded audio)
 - `POST /v1/voice/tts` `{ "text", "voice", "voice_id", "format",
-  "filter_markdown" }` — synthesize speech audio via the active Xiaomi MiMo or
-  configured DeepSeek Tools TTS route and answer JSON `{ ok: true, mime_type,
+  "filter_markdown" }` — synthesize speech with the shared Engine voice
+  backend (Xiaomi MiMo, DeepSeek Tools, or host OS WAV) and answer JSON `{ ok: true, mime_type,
   audio_base64, voice_id, provider, model, format }` or `{ ok: false, reason,
   message }`
 
+The Runtime and terminal read the same `[voice]` settings, configurable via
+`codewhale voice setup`; see [Voice input](VOICE_INPUT.md).
 The runtime owns the host microphone, uploaded audio decoding, TTS synthesis,
 and ASR dispatch — the same implementation the TUI's `/voice` commands run,
 headless. Recording is one blocking capture per host (requests serialize; the
@@ -3542,7 +3545,7 @@ auth; uploaded audio and TTS support DeepSeek `/v1/tools/asr` and
 selected ASR backend. If local whisper or Groq fails, the error stays on that
 backend: the runtime never retries the recording or composer text with the
 active model provider. Select provider ASR explicitly to use that route.
-Failure is data: `no_recorder`, `no_speech`, `no_provider_auth`,
+Failure is data: `no_recorder`, `no_speech`, `no_provider_auth`, `missing_dependency`,
 `invalid_input`, `transcription_failed`, `synthesis_failed`.
 `CODEWHALE_DISABLE_VOICE=1` is an operator kill-switch for host microphone
 recording (`available: false`), while uploaded audio continues to follow

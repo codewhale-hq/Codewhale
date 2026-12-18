@@ -91,6 +91,7 @@ codewhale-lane = { path = "../lane", version = "0.10.6" }
 codewhale-mcp = { path = "../mcp", version = "0.10.6" }
 codewhale-models = { path = "../models", version = "0.10.6" }
 codewhale-net = { path = "../net", version = "0.10.6" }
+codewhale-notify = { path = "../notify", version = "0.10.6" }
 codewhale-paths = { path = "../paths", version = "0.10.6" }
 codewhale-protocol = { path = "../protocol", version = "0.10.6" }
 codewhale-release = { path = "../release", version = "0.10.6" }

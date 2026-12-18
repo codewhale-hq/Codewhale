@@ -12,20 +12,26 @@
 //! 16kHz mono 16-bit PCM audio. Records until a silence gap is detected or
 //! the maximum duration is reached (default 10 s).
 
+use std::borrow::Cow;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use regex::Regex;
 
-use codewhale_runtime::config::Config;
+use codewhale_config::ProviderKind;
+use codewhale_config::voice::{AsrBackend, TtsBackend};
+use codewhale_notify::audio::trusted_system_executable;
+use codewhale_runtime::config::{Config, explicit_cli_api_key_override};
 
 /// Transcription model requested from the provider's chat-completions API.
 const ASR_MODEL: &str = "mimo-v2.5-asr";
+const MIMO_TTS_MODEL: &str = "mimo-v2.5-tts";
 const GROQ_ASR_MODEL: &str = "whisper-large-v3-turbo";
 pub const UPLOAD_AUDIO_MAX_BYTES: usize = crate::deepseek_media::DEEPSEEK_ASR_MAX_BYTES;
-/// Local whisper binary names to probe (whisper.cpp, faster-whisper, OpenAI whisper).
-const LOCAL_WHISPER_BINS: &[&str] = &["whisper", "whisper.cpp", "whisper-cpp", "faster-whisper"];
+const LOCAL_WHISPER_BINS: &[&str] = &["whisper-cli", "whisper.cpp", "whisper-cpp"];
+pub const LOCAL_ASR_DEPENDENCY: &str = "local whisper is missing: install whisper.cpp and place ggml-tiny.bin in the Codewhale models directory or set CODEWHALE_WHISPER_MODEL to an absolute model path";
 /// Model used for the AI-assisted voice-control pipeline.
 const VOICE_CONTROL_MODEL: &str = "mimo-v2.5";
 
@@ -409,90 +415,118 @@ pub async fn process_voice_control(
         .ok_or_else(|| "no text field in voice control response".to_string())
 }
 
-/// Detect best free ASR for this host — local whisper > Groq free > provider fallback.
-/// Works on macOS (brew install whisper-cpp), Windows (whisper.cpp binary),
-/// Linux (apt), and HarmonyOS (falls back to cloud).
-fn detect_free_asr() -> &'static str {
-    for bin in LOCAL_WHISPER_BINS {
-        if Command::new(bin)
-            .arg("--help")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .is_ok()
-        {
-            return "local-whisper";
-        }
+fn local_whisper(config: &Config) -> Option<(PathBuf, PathBuf)> {
+    let model = std::env::var_os("CODEWHALE_WHISPER_MODEL")
+        .map(PathBuf::from)
+        .or_else(|| {
+            config
+                .voice
+                .as_ref()?
+                .asr_model
+                .as_deref()
+                .filter(|model| !model.trim().is_empty() && *model != "auto")
+                .map(PathBuf::from)
+        })
+        .or_else(|| {
+            Some(
+                codewhale_paths::codewhale_home()
+                    .ok()
+                    .flatten()?
+                    .join("models/ggml-tiny.bin"),
+            )
+        })?;
+    if !model.is_absolute() || !model.is_file() {
+        return None;
     }
-    if std::env::var("GROQ_API_KEY").is_ok_and(|v| !v.trim().is_empty()) {
-        return "groq";
-    }
-    "provider"
+    LOCAL_WHISPER_BINS
+        .iter()
+        .find_map(|bin| trusted_system_executable(bin).ok())
+        .map(|bin| (bin, model))
 }
 
 /// Transcribe via local whisper.cpp (free, offline, cross-platform).
-///
-/// The whole body is synchronous — temp-file I/O plus `Command::output()`,
-/// which blocks for the entire subprocess run — so it runs on the blocking
-/// pool rather than a Tokio worker (blocking-call convention, #6149).
-pub async fn transcribe_local_whisper(audio_samples: &[i16]) -> Result<String, String> {
+async fn transcribe_local_whisper(
+    config: &Config,
+    audio_samples: &[i16],
+) -> Result<String, DictateError> {
+    let config = config.clone();
     let wav = encode_wav(audio_samples);
-    tokio::task::spawn_blocking(move || transcribe_local_whisper_blocking(&wav))
-        .await
-        .map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(move || {
+        let (bin, model) =
+            local_whisper(&config).ok_or(DictateError::MissingDependency(LOCAL_ASR_DEPENDENCY))?;
+        transcribe_local_whisper_blocking(&bin, &model, &wav).map_err(DictateError::Transcription)
+    })
+    .await
+    .map_err(|e| DictateError::Transcription(e.to_string()))?
 }
 
-fn transcribe_local_whisper_blocking(wav: &[u8]) -> Result<String, String> {
-    // C01-10: a fresh, exclusively created file per call. The old
-    // `cw-voice-<pid>.wav` name was shared by every transcription in the
-    // process (an interim pass, the final pass, a runtime-API dictation) and
-    // predictable in a shared temp dir. Dropping `audio` removes it.
-    let audio = tempfile::Builder::new()
-        .prefix("cw-voice-")
-        .suffix(".wav")
-        .tempfile()
+fn transcribe_local_whisper_blocking(
+    bin: &std::path::Path,
+    model: &std::path::Path,
+    wav: &[u8],
+) -> Result<String, String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let audio = dir.path().join("recording.wav");
+    let transcript = dir.path().join("transcript");
+    std::fs::write(&audio, wav).map_err(|e| e.to_string())?;
+    let status = Command::new(bin)
+        .arg("--file")
+        .arg(audio)
+        .arg("--model")
+        .arg(model)
+        .args([
+            "--language",
+            "auto",
+            "--no-prints",
+            "--output-txt",
+            "--output-file",
+        ])
+        .arg(&transcript)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
         .map_err(|e| e.to_string())?;
-    let tmp = audio.path().to_path_buf();
-    std::fs::write(&tmp, wav).map_err(|e| e.to_string())?;
-    // Try each local binary until one succeeds; whisper.cpp outputs to stdout or file.
-    for bin in LOCAL_WHISPER_BINS {
-        let output = Command::new(bin)
-            .arg(tmp.to_string_lossy().as_ref())
-            .arg("--model")
-            .arg("tiny")
-            .arg("--language")
-            .arg("auto")
-            .arg("--output-txt")
-            .output();
-        if let Ok(out) = output
-            && out.status.success()
-        {
-            let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !txt.is_empty() {
-                return Ok(txt);
-            }
-            // Some builds write to .txt sidecar
-            let sidecar = tmp.with_extension("txt");
-            if let Ok(s) = std::fs::read_to_string(&sidecar) {
-                let _ = std::fs::remove_file(&sidecar);
-                if !s.trim().is_empty() {
-                    return Ok(s.trim().to_string());
-                }
-            }
-        }
+    if !status.success() {
+        return Err(format!("local whisper exited with {status}"));
     }
-    Err("local whisper not available".into())
+    std::fs::read_to_string(transcript.with_extension("txt"))
+        .map(|text| text.trim().to_owned())
+        .map_err(|e| e.to_string())
 }
 
-/// Transcribe via Groq Whisper large-v3-turbo (free tier, ~$0.04/hr, fast).
-/// Groq is NOT a full CodeWhale provider yet — this is a direct ASR call
-/// using `GROQ_API_KEY` only (no provider setup needed). Uses the same
-/// chat-completions `input_audio` path as Xiaomi so no `multipart` feature.
-pub async fn transcribe_groq(audio_samples: &[i16]) -> Result<String, String> {
-    let api_key = std::env::var("GROQ_API_KEY").map_err(|_| "GROQ_API_KEY not set".to_string())?;
-    let base_url = "https://api.groq.com/openai/v1";
-    transcribe_with_model(&api_key, base_url, audio_samples, GROQ_ASR_MODEL, None).await
+fn groq_key() -> Option<String> {
+    std::env::var("GROQ_API_KEY")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+}
+
+async fn transcribe_groq(samples: &[i16], model: &str) -> Result<String, String> {
+    let key = groq_key().ok_or("GROQ_API_KEY not set")?;
+    let (content_type, body) = crate::deepseek_media::build_multipart_body(
+        &[("model", model)],
+        "file",
+        "audio.wav",
+        "audio/wav",
+        &encode_wav(samples),
+    );
+    let response = crate::deepseek_media::standalone_http_client()?
+        .post("https://api.groq.com/openai/v1/audio/transcriptions")
+        .bearer_auth(key.trim())
+        .header(reqwest::header::CONTENT_TYPE, content_type)
+        .body(body)
+        .send()
+        .await
+        .map_err(|err| err.without_url().to_string())?
+        .error_for_status()
+        .map_err(|err| err.without_url().to_string())?
+        .json::<serde_json::Value>()
+        .await
+        .map_err(|err| err.without_url().to_string())?;
+    response["text"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "Groq ASR returned no transcript".into())
 }
 
 fn uses_deepseek(config: &Config) -> bool {
@@ -503,6 +537,40 @@ fn uses_deepseek(config: &Config) -> bool {
                 | codewhale_config::ProviderKind::DeepseekAnthropic
         )
     })
+}
+
+fn voice_provider(config: &Config, provider: ProviderKind) -> Option<Cow<'_, Config>> {
+    let active = config.active_provider_identity().ok()?.provider;
+    if active == provider || (provider == ProviderKind::Deepseek && uses_deepseek(config)) {
+        return Some(Cow::Borrowed(config));
+    }
+    if explicit_cli_api_key_override().is_some() {
+        return None;
+    }
+    let mut scoped = config.clone();
+    scoped.provider = Some(provider.as_str().into());
+    let identity = scoped.active_provider_identity().ok()?;
+    if scoped.provider_uses_custom_endpoint(&identity) {
+        return None;
+    }
+    Some(Cow::Owned(scoped))
+}
+
+fn has_voice_key(config: &Config) -> bool {
+    config
+        .active_route_api_key_read_only()
+        .is_ok_and(|key| !key.trim().is_empty())
+}
+
+fn configured_asr_model(config: &Config, default: &str) -> String {
+    config
+        .voice
+        .as_ref()
+        .and_then(|voice| voice.asr_model.as_deref())
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && *value != "auto")
+        .unwrap_or(default)
+        .into()
 }
 
 fn allows_chat_audio(config: &Config) -> bool {
@@ -516,24 +584,52 @@ pub fn resolve_asr_choice(config: &Config) -> (String, String) {
         let explicit = std::env::var("CODEWHALE_ASR_MODEL")
             .ok()
             .filter(|value| !value.trim().is_empty());
-        let selected = match explicit {
-            Some(value) => explicit_asr_choice(&value),
-            None => Some(match detect_free_asr() {
-                "local-whisper" => ("local-whisper", "tiny"),
-                "groq" => ("groq", GROQ_ASR_MODEL),
-                _ if uses_deepseek(config) => {
+        let (kind, model) = if let Some(value) = explicit {
+            match explicit_asr_choice(&value) {
+                Some(("provider", _)) if !allows_chat_audio(config) => ("unsupported", ""),
+                Some(("deepseek", _)) if !uses_deepseek(config) => ("unsupported", ""),
+                Some(choice) => choice,
+                None => ("unsupported", ""),
+            }
+        } else {
+            match config
+                .voice
+                .as_ref()
+                .map(|voice| voice.asr)
+                .unwrap_or_default()
+            {
+                AsrBackend::Deepseek => ("deepseek", crate::deepseek_media::DEEPSEEK_ASR_MODEL),
+                AsrBackend::XiaomiMimo => ("xiaomi-mimo", ASR_MODEL),
+                AsrBackend::Groq => ("groq", GROQ_ASR_MODEL),
+                AsrBackend::LocalWhisper => ("local-whisper", "ggml-tiny.bin"),
+                AsrBackend::Auto if local_whisper(config).is_some() => {
+                    ("local-whisper", "ggml-tiny.bin")
+                }
+                AsrBackend::Auto if groq_key().is_some() => ("groq", GROQ_ASR_MODEL),
+                AsrBackend::Auto if active_mimo_tts_ready(config) => ("xiaomi-mimo", ASR_MODEL),
+                AsrBackend::Auto
+                    if voice_provider(config, ProviderKind::Deepseek)
+                        .is_some_and(|route| has_voice_key(&route)) =>
+                {
                     ("deepseek", crate::deepseek_media::DEEPSEEK_ASR_MODEL)
                 }
-                _ => ("provider", ASR_MODEL),
-            }),
+                AsrBackend::Auto
+                    if voice_provider(config, ProviderKind::XiaomiMimo)
+                        .is_some_and(|route| has_voice_key(&route)) =>
+                {
+                    ("xiaomi-mimo", ASR_MODEL)
+                }
+                AsrBackend::Auto => ("local-whisper", "ggml-tiny.bin"),
+            }
         };
-        let (kind, model) = match selected {
-            Some(("provider", _)) if !allows_chat_audio(config) => ("unsupported", ""),
-            Some(("deepseek", _)) if !uses_deepseek(config) => ("unsupported", ""),
-            Some(choice) => choice,
-            None => ("unsupported", ""),
+        let model = match kind {
+            "provider" | "xiaomi-mimo" | "groq" => configured_asr_model(config, model),
+            "local-whisper" => local_whisper(config)
+                .and_then(|(_, path)| Some(path.file_name()?.to_string_lossy().into_owned()))
+                .unwrap_or_else(|| model.into()),
+            _ => model.into(),
         };
-        (kind.to_string(), model.to_string())
+        (kind.into(), model)
     };
     #[cfg(any(test, feature = "test-support"))]
     {
@@ -583,6 +679,7 @@ pub enum DictateError {
     NoRecorder,
     NoSpeech,
     NoProviderAuth,
+    MissingDependency(&'static str),
     InvalidInput(String),
     Transcription(String),
 }
@@ -593,6 +690,7 @@ impl DictateError {
             Self::NoRecorder => "no_recorder",
             Self::NoSpeech => "no_speech",
             Self::NoProviderAuth => "no_provider_auth",
+            Self::MissingDependency(_) => "missing_dependency",
             Self::InvalidInput(_) => "invalid_input",
             Self::Transcription(_) => "transcription_failed",
         }
@@ -607,6 +705,7 @@ impl std::fmt::Display for DictateError {
             Self::NoProviderAuth => {
                 write!(f, "provider ASR requires a configured API key")
             }
+            Self::MissingDependency(message) => write!(f, "{message}"),
             Self::InvalidInput(e) | Self::Transcription(e) => write!(f, "{e}"),
         }
     }
@@ -637,30 +736,18 @@ pub fn asr_choice(config: &Config) -> (String, String) {
     resolve_asr_choice(config)
 }
 
-/// One record→transcribe cycle with no UI surface: the HTTP/native-client
-/// equivalent of `commands::voice::capture_and_transcribe`. Recording runs on a blocking
-/// thread; transcription follows the same ASR dispatch as the TUI —
-/// explicit `CODEWHALE_ASR_MODEL` > local whisper > Groq > provider —
-/// but resolves the provider key lazily so free ASR kinds work without
-/// provider auth.
 pub async fn dictate_once(
     config: &Config,
     mode: DictateMode,
 ) -> Result<DictationOutcome, DictateError> {
-    if !is_available() {
-        return Err(DictateError::NoRecorder);
-    }
-    let (asr_kind, asr_model) = resolve_asr_choice(config);
-    if asr_kind == "unsupported" {
-        return Err(unsupported_asr());
-    }
-    let (samples, _duration) = tokio::task::spawn_blocking(record_audio)
+    let (asr_kind, asr_model) = prepare_capture(config).await?;
+    let (samples, _duration) = voice_probe(record_audio)
         .await
         .ok()
         .flatten()
         .ok_or(DictateError::NoSpeech)?;
 
-    let assisted = asr_kind == "provider" && matches!(&mode, DictateMode::Control(_));
+    let assisted = composer_assisted(&asr_kind) && matches!(&mode, DictateMode::Control(_));
     let composer = match &mode {
         DictateMode::Control(composer) => Some(composer.as_str()),
         _ => None,
@@ -688,17 +775,79 @@ fn unsupported_asr() -> DictateError {
     DictateError::InvalidInput("unsupported ASR model or incompatible active provider".into())
 }
 
+async fn voice_probe<T: Send + 'static>(
+    probe: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, tokio::task::JoinError> {
+    #[cfg(any(test, feature = "test-support"))]
+    let ticket = crate::test_support::env_scope_ticket();
+    tokio::task::spawn_blocking(move || {
+        #[cfg(any(test, feature = "test-support"))]
+        let _membership = crate::test_support::join_env_scope(ticket);
+        probe()
+    })
+    .await
+}
+
+async fn prepare_asr(config: &Config, capture: bool) -> Result<(String, String), DictateError> {
+    let config = config.clone();
+    voice_probe(move || {
+        if capture && !is_available() {
+            return Err(DictateError::NoRecorder);
+        }
+        let choice = resolve_asr_choice(&config);
+        check_asr(&config, &choice.0)?;
+        Ok(choice)
+    })
+    .await
+    .map_err(|err| DictateError::Transcription(err.to_string()))?
+}
+
+pub async fn prepare_capture(config: &Config) -> Result<(String, String), DictateError> {
+    prepare_asr(config, true).await
+}
+
+pub fn composer_assisted(kind: &str) -> bool {
+    matches!(kind, "provider" | "xiaomi-mimo")
+}
+
+pub fn check_asr(config: &Config, kind: &str) -> Result<(), DictateError> {
+    match kind {
+        "local-whisper" if local_whisper(config).is_some() => Ok(()),
+        "local-whisper" => Err(DictateError::MissingDependency(LOCAL_ASR_DEPENDENCY)),
+        "groq" if groq_key().is_some() => Ok(()),
+        "groq" => Err(DictateError::NoProviderAuth),
+        "deepseek" => {
+            if configured_asr_model(config, crate::deepseek_media::DEEPSEEK_ASR_MODEL)
+                != crate::deepseek_media::DEEPSEEK_ASR_MODEL
+            {
+                return Err(unsupported_asr());
+            }
+            voice_provider(config, ProviderKind::Deepseek)
+                .filter(|route| has_voice_key(route))
+                .map(|_| ())
+                .ok_or(DictateError::NoProviderAuth)
+        }
+        "xiaomi-mimo" => voice_provider(config, ProviderKind::XiaomiMimo)
+            .filter(|route| has_voice_key(route))
+            .map(|_| ())
+            .ok_or(DictateError::NoProviderAuth),
+        "provider" if allows_chat_audio(config) && has_voice_key(config) => Ok(()),
+        "provider" if allows_chat_audio(config) => Err(DictateError::NoProviderAuth),
+        _ => Err(unsupported_asr()),
+    }
+}
+
 async fn transcribe_complete_deepseek_file(
     config: &Config,
     bytes: &[u8],
     mime: &str,
 ) -> Result<String, DictateError> {
-    if !uses_deepseek(config) {
-        return Err(unsupported_asr());
-    }
+    check_asr(config, "deepseek")?;
     let file =
         crate::deepseek_media::AsrFile::parse(bytes, mime).map_err(DictateError::InvalidInput)?;
-    let (base_url, api_key) = crate::deepseek_media::resolve_deepseek_config_auth(config)
+    let route =
+        voice_provider(config, ProviderKind::Deepseek).ok_or(DictateError::NoProviderAuth)?;
+    let (base_url, api_key) = crate::deepseek_media::resolve_deepseek_config_auth(&route)
         .ok_or(DictateError::NoProviderAuth)?;
     crate::deepseek_media::transcribe_deepseek_file(&base_url, &api_key, file)
         .await
@@ -715,25 +864,41 @@ pub async fn transcribe_selected(
     composer: Option<&str>,
 ) -> Result<String, DictateError> {
     let text = match kind {
-        "local-whisper" => transcribe_local_whisper(samples).await,
-        "groq" => transcribe_groq(samples).await,
+        "local-whisper" => return transcribe_local_whisper(config, samples).await,
+        "groq" => transcribe_groq(samples, &configured_asr_model(config, GROQ_ASR_MODEL)).await,
         "deepseek" => {
             return transcribe_complete_deepseek_file(config, &encode_wav(samples), "audio/wav")
                 .await;
         }
-        "provider" if allows_chat_audio(config) => {
-            let key = config
+        "provider" | "xiaomi-mimo" => {
+            check_asr(config, kind)?;
+            let route = if kind == "xiaomi-mimo" {
+                voice_provider(config, ProviderKind::XiaomiMimo)
+                    .ok_or(DictateError::NoProviderAuth)?
+            } else {
+                Cow::Borrowed(config)
+            };
+            let key = route
                 .active_route_api_key()
                 .map_err(|_| DictateError::NoProviderAuth)?;
-            let base = config.active_route_base_url();
-            let vendor = config
+            let base = route.active_route_base_url();
+            let vendor = route
                 .openrouter_vendor()
                 .map_err(|error| DictateError::Transcription(error.to_string()))?;
             match composer {
                 Some(composer) => {
                     process_voice_control(&key, &base, samples, composer, vendor.as_deref()).await
                 }
-                None => transcribe(&key, &base, samples, vendor.as_deref()).await,
+                None => {
+                    transcribe_with_model(
+                        &key,
+                        &base,
+                        samples,
+                        &configured_asr_model(config, ASR_MODEL),
+                        vendor.as_deref(),
+                    )
+                    .await
+                }
             }
         }
         _ => return Err(unsupported_asr()),
@@ -756,6 +921,7 @@ pub const MIMO_TTS_VOICES: &[&str] = &["mimo_default", "Mia", "Chloe", "Milo", "
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VoiceTtsError {
     NoProviderAuth(String),
+    MissingDependency(String),
     InvalidInput(String),
     SynthesisFailed(String),
 }
@@ -764,6 +930,7 @@ impl VoiceTtsError {
     pub fn reason(&self) -> &'static str {
         match self {
             Self::NoProviderAuth(_) => "no_provider_auth",
+            Self::MissingDependency(_) => "missing_dependency",
             Self::InvalidInput(_) => "invalid_input",
             Self::SynthesisFailed(_) => "synthesis_failed",
         }
@@ -773,7 +940,10 @@ impl VoiceTtsError {
 impl std::fmt::Display for VoiceTtsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NoProviderAuth(msg) | Self::InvalidInput(msg) | Self::SynthesisFailed(msg) => {
+            Self::NoProviderAuth(msg)
+            | Self::MissingDependency(msg)
+            | Self::InvalidInput(msg)
+            | Self::SynthesisFailed(msg) => {
                 write!(f, "{msg}")
             }
         }
@@ -885,59 +1055,293 @@ pub fn decode_wav_pcm16_mono(wav_bytes: &[u8]) -> Result<Vec<i16>, String> {
 
 pub fn upload_available(config: &Config) -> bool {
     let (asr_kind, _) = resolve_asr_choice(config);
-    match asr_kind.as_str() {
-        "local-whisper" => true,
-        "groq" => {
-            let has_groq_key =
-                || std::env::var("GROQ_API_KEY").is_ok_and(|value| !value.trim().is_empty());
-            #[cfg(any(test, feature = "test-support"))]
-            {
-                crate::test_support::with_test_env_lock(has_groq_key)
-            }
-            #[cfg(not(any(test, feature = "test-support")))]
-            {
-                has_groq_key()
-            }
-        }
-        "deepseek" => crate::deepseek_media::resolve_deepseek_config_auth(config).is_some(),
-        "provider" => config
-            .active_route_api_key_read_only()
-            .is_ok_and(|value| !value.trim().is_empty()),
-        _ => false,
-    }
+    check_asr(config, &asr_kind).is_ok()
 }
 
 pub fn deepseek_tts_stream_available(config: &Config) -> bool {
-    crate::deepseek_media::resolve_deepseek_config_auth(config)
-        .is_some_and(|(root, _)| pcm_route(&root))
+    tts_backend(config) == TtsBackend::Deepseek
+        && tts_available(config)
+        && deepseek_voice_auth(config).is_some_and(|(root, _)| pcm_route(&root))
+}
+
+fn deepseek_voice_auth(config: &Config) -> Option<(String, String)> {
+    let route = voice_provider(config, ProviderKind::Deepseek)?;
+    crate::deepseek_media::resolve_deepseek_config_auth(&route)
 }
 
 fn pcm_route(root: &str) -> bool {
-    if root.eq_ignore_ascii_case("https://api.deepseek.com") {
-        return true;
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    if reqwest::Url::parse(root)
-        .is_ok_and(|url| url.scheme() == "http" && url.host_str() == Some("127.0.0.1"))
-    {
-        return true;
-    }
-    false
+    root.eq_ignore_ascii_case("https://api.deepseek.com")
+        || (cfg!(any(test, feature = "test-support"))
+            && reqwest::Url::parse(root)
+                .is_ok_and(|url| url.scheme() == "http" && url.host_str() == Some("127.0.0.1")))
 }
 
 pub fn tts_available(config: &Config) -> bool {
-    active_mimo_tts_ready(config)
-        || crate::deepseek_media::resolve_deepseek_config_auth(config).is_some()
+    check_tts(config).is_ok()
 }
 
 pub fn tts_voices(config: &Config) -> &'static [&'static str] {
-    if active_mimo_tts_ready(config) {
-        MIMO_TTS_VOICES
-    } else if crate::deepseek_media::resolve_deepseek_config_auth(config).is_some() {
-        crate::deepseek_media::DEEPSEEK_TTS_VOICES
-    } else {
-        &[]
+    match tts_backend(config) {
+        TtsBackend::XiaomiMimo if tts_available(config) => MIMO_TTS_VOICES,
+        TtsBackend::Deepseek if tts_available(config) => crate::deepseek_media::DEEPSEEK_TTS_VOICES,
+        _ => &[],
     }
+}
+
+fn tts_backend(config: &Config) -> TtsBackend {
+    match config
+        .voice
+        .as_ref()
+        .map(|voice| voice.tts)
+        .unwrap_or_default()
+    {
+        TtsBackend::Auto if active_mimo_tts_ready(config) => TtsBackend::XiaomiMimo,
+        TtsBackend::Auto if deepseek_voice_auth(config).is_some() => TtsBackend::Deepseek,
+        TtsBackend::Auto
+            if voice_provider(config, ProviderKind::XiaomiMimo)
+                .is_some_and(|route| has_voice_key(&route)) =>
+        {
+            TtsBackend::XiaomiMimo
+        }
+        TtsBackend::Auto => TtsBackend::Os,
+        backend => backend,
+    }
+}
+
+fn tts_model(config: &Config, backend: TtsBackend) -> &str {
+    let default = match backend {
+        TtsBackend::XiaomiMimo => MIMO_TTS_MODEL,
+        TtsBackend::Deepseek => crate::deepseek_media::DEEPSEEK_TTS_MODEL,
+        _ => "system",
+    };
+    config
+        .voice
+        .as_ref()
+        .and_then(|voice| voice.tts_model.as_deref())
+        .map(str::trim)
+        .filter(|model| !model.is_empty() && *model != "auto")
+        .unwrap_or(default)
+}
+
+fn configured_tts_voice<'a>(config: &'a Config, voice: Option<&'a str>) -> Option<&'a str> {
+    voice
+        .map(str::trim)
+        .or_else(|| {
+            config
+                .voice
+                .as_ref()?
+                .tts_voice
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| *value != "auto")
+        })
+        .filter(|value| !value.is_empty())
+}
+
+pub fn tts_choice(config: &Config) -> (&'static str, &str) {
+    let backend = tts_backend(config);
+    let kind = match backend {
+        TtsBackend::Deepseek => "deepseek",
+        TtsBackend::XiaomiMimo => "xiaomi-mimo",
+        _ => "os",
+    };
+    (kind, tts_model(config, backend))
+}
+
+pub fn check_tts(config: &Config) -> Result<(), VoiceTtsError> {
+    let backend = tts_backend(config);
+    match backend {
+        TtsBackend::Deepseek => {
+            if deepseek_voice_auth(config).is_none() {
+                return Err(VoiceTtsError::NoProviderAuth(
+                    "DeepSeek TTS requires a configured API key".into(),
+                ));
+            }
+            crate::deepseek_media::validate_deepseek_tts_inputs(
+                Some(tts_model(config, backend)),
+                "test",
+                None,
+                configured_tts_voice(config, None),
+                "wav",
+            )
+            .map_err(VoiceTtsError::InvalidInput)?;
+        }
+        TtsBackend::XiaomiMimo
+            if voice_provider(config, ProviderKind::XiaomiMimo)
+                .is_some_and(|route| has_voice_key(&route)) => {}
+        TtsBackend::XiaomiMimo => {
+            return Err(VoiceTtsError::NoProviderAuth(
+                "MiMo TTS requires a configured API key".into(),
+            ));
+        }
+        _ if tts_model(config, backend) != "system" => {
+            return Err(VoiceTtsError::InvalidInput(
+                "OS speech uses the system model".into(),
+            ));
+        }
+        _ => {
+            os_tts_executable()?;
+        }
+    }
+    Ok(())
+}
+
+fn audio_helper(names: &[&str]) -> Result<PathBuf, VoiceTtsError> {
+    names
+        .iter()
+        .find_map(|name| trusted_system_executable(name).ok())
+        .ok_or_else(|| {
+            VoiceTtsError::MissingDependency(if names.is_empty() {
+                "system audio is unavailable on this platform".into()
+            } else {
+                format!(
+                    "system audio requires {} in a trusted system location",
+                    names.join(" or ")
+                )
+            })
+        })
+}
+
+fn os_tts_executable() -> Result<PathBuf, VoiceTtsError> {
+    if cfg!(target_os = "macos") {
+        audio_helper(&["say"])
+    } else if cfg!(target_os = "linux") {
+        audio_helper(&["espeak-ng", "espeak"])
+    } else if cfg!(windows) {
+        audio_helper(&["powershell"])
+    } else {
+        audio_helper(&[])
+    }
+}
+
+async fn run_audio_helper(command: &mut tokio::process::Command) -> Result<Vec<u8>, VoiceTtsError> {
+    let output = tokio::time::timeout(
+        Duration::from_secs(120),
+        command
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output(),
+    )
+    .await
+    .map_err(|_| VoiceTtsError::SynthesisFailed("system audio command timed out".into()))?
+    .map_err(|err| VoiceTtsError::SynthesisFailed(err.to_string()))?;
+    if !output.status.success() {
+        return Err(VoiceTtsError::SynthesisFailed(format!(
+            "system audio exited with {}",
+            output.status
+        )));
+    }
+    Ok(output.stdout)
+}
+
+async fn audio_temp_dir() -> Result<tempfile::TempDir, VoiceTtsError> {
+    tokio::task::spawn_blocking(tempfile::tempdir)
+        .await
+        .map_err(|err| VoiceTtsError::SynthesisFailed(err.to_string()))?
+        .map_err(|err| VoiceTtsError::SynthesisFailed(err.to_string()))
+}
+
+async fn synthesize_os(
+    text: &str,
+    voice: Option<&str>,
+    format: Option<&str>,
+) -> Result<VoiceTtsOutcome, VoiceTtsError> {
+    if format.is_some_and(|format| !matches!(format.trim(), "" | "wav")) {
+        return Err(VoiceTtsError::InvalidInput(
+            "OS speech only supports WAV".into(),
+        ));
+    }
+    let helper = voice_probe(os_tts_executable)
+        .await
+        .map_err(|err| VoiceTtsError::SynthesisFailed(err.to_string()))??;
+    let dir = audio_temp_dir().await?;
+    let input = dir.path().join("speech.txt");
+    let wav = dir.path().join("speech.wav");
+    tokio::fs::write(&input, text)
+        .await
+        .map_err(|err| VoiceTtsError::SynthesisFailed(err.to_string()))?;
+    let mut command = tokio::process::Command::new(helper);
+    if cfg!(target_os = "macos") {
+        command
+            .args(["--file-format=WAVE", "--data-format=LEI16@22050", "-f"])
+            .arg(&input)
+            .arg("-o")
+            .arg(&wav);
+        if let Some(voice) = voice {
+            command.arg("-v").arg(voice);
+        }
+    } else if cfg!(windows) {
+        command.args(["-NoProfile", "-NonInteractive", "-Command",
+            "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Speech; $s=New-Object System.Speech.Synthesis.SpeechSynthesizer; if ($env:CW_SPEECH_VOICE) { $s.SelectVoice($env:CW_SPEECH_VOICE) }; $s.SetOutputToWaveFile($env:CW_SPEECH_WAV); $s.Speak([IO.File]::ReadAllText($env:CW_SPEECH_INPUT)); $s.Dispose()"])
+            .env("CW_SPEECH_INPUT", &input).env("CW_SPEECH_WAV", &wav)
+            .env("CW_SPEECH_VOICE", voice.unwrap_or(""));
+    } else {
+        command.args(["--stdout", "-f"]).arg(&input);
+        if let Some(voice) = voice {
+            command.arg("-v").arg(voice);
+        }
+    }
+    let stdout = run_audio_helper(&mut command).await?;
+    let mut audio_bytes = if cfg!(target_os = "linux") {
+        stdout
+    } else {
+        tokio::fs::read(wav)
+            .await
+            .map_err(|err| VoiceTtsError::SynthesisFailed(err.to_string()))?
+    };
+    if !audio_bytes.starts_with(b"RIFF") || audio_bytes.get(8..12) != Some(b"WAVE") {
+        return Err(VoiceTtsError::SynthesisFailed(
+            "system speech did not produce WAV audio".into(),
+        ));
+    }
+    if cfg!(target_os = "linux")
+        && audio_bytes.get(36..40) == Some(b"data")
+        && audio_bytes.len() >= 44
+    {
+        let riff_len = (audio_bytes.len() - 8) as u32;
+        let data_len = (audio_bytes.len() - 44) as u32;
+        audio_bytes[4..8].copy_from_slice(&riff_len.to_le_bytes());
+        audio_bytes[40..44].copy_from_slice(&data_len.to_le_bytes());
+    }
+    Ok(VoiceTtsOutcome {
+        audio_bytes,
+        content_type: "audio/wav".into(),
+        format: "wav".into(),
+        provider: "os".into(),
+        model: "system".into(),
+        voice: voice.unwrap_or("system").into(),
+    })
+}
+
+pub async fn play_voice_wav(audio: &[u8]) -> Result<(), VoiceTtsError> {
+    let helper = voice_probe(|| {
+        if cfg!(target_os = "macos") {
+            audio_helper(&["afplay"])
+        } else if cfg!(target_os = "linux") {
+            audio_helper(&["pw-play", "aplay"])
+        } else if cfg!(windows) {
+            audio_helper(&["powershell"])
+        } else {
+            audio_helper(&[])
+        }
+    })
+    .await
+    .map_err(|err| VoiceTtsError::SynthesisFailed(err.to_string()))??;
+    let dir = audio_temp_dir().await?;
+    let path = dir.path().join("speech.wav");
+    tokio::fs::write(&path, audio)
+        .await
+        .map_err(|err| VoiceTtsError::SynthesisFailed(err.to_string()))?;
+    let mut command = tokio::process::Command::new(helper);
+    if cfg!(windows) {
+        command.args(["-NoProfile", "-NonInteractive", "-Command",
+            "$ErrorActionPreference='Stop'; $s=New-Object System.Media.SoundPlayer; $s.SoundLocation=$env:CW_SPEECH_WAV; $s.PlaySync()"])
+            .env("CW_SPEECH_WAV", &path);
+    } else {
+        command.arg(&path);
+    }
+    run_audio_helper(&mut command).await.map(|_| ())
 }
 
 pub async fn transcribe_uploaded_audio(
@@ -959,12 +1363,10 @@ pub async fn transcribe_uploaded_audio(
     }
     let canonical_mime = crate::deepseek_media::normalize_deepseek_asr_mime(mime_type)
         .map_err(DictateError::InvalidInput)?;
-    let (asr_kind, asr_model) = resolve_asr_choice(config);
-    let assisted = asr_kind == "provider" && matches!(&mode, DictateMode::Control(_));
+    let (asr_kind, asr_model) = prepare_asr(config, false).await?;
+    let assisted = composer_assisted(&asr_kind) && matches!(&mode, DictateMode::Control(_));
     let text = if asr_kind == "deepseek" {
         transcribe_complete_deepseek_file(config, audio_bytes, canonical_mime).await?
-    } else if asr_kind == "unsupported" {
-        return Err(unsupported_asr());
     } else {
         if canonical_mime != "audio/wav" {
             return Err(DictateError::InvalidInput(format!(
@@ -1008,15 +1410,26 @@ pub async fn stream_deepseek_tts_pcm(
     voice: Option<&str>,
     filter_markdown: bool,
 ) -> Result<DeepseekPcmStream, VoiceTtsError> {
-    let (_, voice_id, _, _) =
-        crate::deepseek_media::validate_deepseek_tts_inputs(None, text, None, voice, "pcm")
-            .map_err(VoiceTtsError::InvalidInput)?;
-    let (base_url, api_key) = crate::deepseek_media::resolve_deepseek_config_auth(config)
-        .ok_or_else(|| {
-            VoiceTtsError::NoProviderAuth(
-                "PCM streaming requires an active DeepSeek provider and API key".into(),
-            )
-        })?;
+    let voice = configured_tts_voice(config, voice);
+    let (backend, auth) = prepare_tts(config).await?;
+    if backend != TtsBackend::Deepseek {
+        return Err(VoiceTtsError::InvalidInput(
+            "PCM streaming requires the DeepSeek voice backend".into(),
+        ));
+    }
+    let (_, voice_id, _, _) = crate::deepseek_media::validate_deepseek_tts_inputs(
+        Some(tts_model(config, TtsBackend::Deepseek)),
+        text,
+        None,
+        voice,
+        "pcm",
+    )
+    .map_err(VoiceTtsError::InvalidInput)?;
+    let (base_url, api_key) = auth.ok_or_else(|| {
+        VoiceTtsError::NoProviderAuth(
+            "PCM streaming requires an active DeepSeek provider and API key".into(),
+        )
+    })?;
     if !pcm_route(&base_url) {
         return Err(VoiceTtsError::InvalidInput(
             "PCM streaming requires an official DeepSeek route".into(),
@@ -1025,6 +1438,21 @@ pub async fn stream_deepseek_tts_pcm(
     crate::deepseek_media::stream_pcm(&base_url, &api_key, text, voice_id, filter_markdown)
         .await
         .map_err(VoiceTtsError::SynthesisFailed)
+}
+
+async fn prepare_tts(
+    config: &Config,
+) -> Result<(TtsBackend, Option<(String, String)>), VoiceTtsError> {
+    let config = config.clone();
+    voice_probe(move || {
+        let backend = tts_backend(&config);
+        let auth = (backend == TtsBackend::Deepseek)
+            .then(|| deepseek_voice_auth(&config))
+            .flatten();
+        (backend, auth)
+    })
+    .await
+    .map_err(|err| VoiceTtsError::SynthesisFailed(err.to_string()))
 }
 
 pub async fn synthesize_voice_tts(
@@ -1054,7 +1482,15 @@ pub async fn synthesize_voice_tts_with_options(
             crate::deepseek_media::DEEPSEEK_TTS_MAX_CHARS
         )));
     }
-    if active_mimo_tts_ready(config) {
+    let (backend, auth) = prepare_tts(config).await?;
+    let model = tts_model(config, backend);
+    let voice = configured_tts_voice(config, voice);
+    if backend == TtsBackend::XiaomiMimo {
+        let route = voice_provider(config, ProviderKind::XiaomiMimo)
+            .filter(|route| has_voice_key(route))
+            .ok_or_else(|| {
+                VoiceTtsError::NoProviderAuth("MiMo TTS requires a configured API key".into())
+            })?;
         let req_format = format.unwrap_or("wav").trim();
         let format_value = if req_format.is_empty() {
             "wav".to_string()
@@ -1069,11 +1505,11 @@ pub async fn synthesize_voice_tts_with_options(
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .unwrap_or("mimo_default");
-        let client = crate::client::CodewhaleClient::new(config)
+        let client = crate::client::CodewhaleClient::new(&route)
             .map_err(|err| VoiceTtsError::SynthesisFailed(err.to_string()))?;
         let response = client
             .synthesize_speech(crate::client::SpeechSynthesisRequest {
-                model: "mimo-v2.5-tts".to_string(),
+                model: model.to_string(),
                 text: text.to_string(),
                 instruction: None,
                 audio_format: format_value,
@@ -1098,9 +1534,12 @@ pub async fn synthesize_voice_tts_with_options(
         });
     }
 
-    if let Some((base_url, api_key)) = crate::deepseek_media::resolve_deepseek_config_auth(config) {
+    if backend == TtsBackend::Deepseek {
+        let (base_url, api_key) = auth.ok_or_else(|| {
+            VoiceTtsError::NoProviderAuth("DeepSeek TTS requires a configured API key".into())
+        })?;
         crate::deepseek_media::validate_deepseek_tts_inputs(
-            Some(crate::deepseek_media::DEEPSEEK_TTS_MODEL),
+            Some(model),
             text,
             None,
             voice,
@@ -1127,9 +1566,12 @@ pub async fn synthesize_voice_tts_with_options(
         });
     }
 
-    Err(VoiceTtsError::NoProviderAuth(
-        "voice TTS requires an active DeepSeek or Xiaomi MiMo provider and API key".to_string(),
-    ))
+    if model != "system" {
+        return Err(VoiceTtsError::InvalidInput(
+            "OS speech uses the system model".into(),
+        ));
+    }
+    synthesize_os(text, voice, format).await
 }
 
 #[cfg(test)]
@@ -1335,6 +1777,7 @@ mod tests {
         assert_eq!(error.reason(), "invalid_input");
         let mut other = config.clone();
         other.provider = Some("openai".into());
+        other.voice.get_or_insert_with(Default::default).tts = TtsBackend::Deepseek;
         assert!(!upload_available(&other));
         assert!(!deepseek_tts_stream_available(&other));
         assert!(!tts_available(&other));
@@ -1350,6 +1793,48 @@ mod tests {
                 .is_err()
         );
         assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[test]
+    fn voice_profile_detects_existing_provider_without_switching_chat_and_reports_missing_local_model()
+     {
+        use crate::test_support::{EnvVarGuard, lock_test_env};
+        let _lock = lock_test_env();
+        let temp = tempfile::tempdir().unwrap();
+        let _home = EnvVarGuard::set("CODEWHALE_HOME", temp.path());
+        let _asr = EnvVarGuard::remove("CODEWHALE_ASR_MODEL");
+        let _local = EnvVarGuard::set("CODEWHALE_WHISPER_MODEL", temp.path().join("missing.bin"));
+        let _groq = EnvVarGuard::remove("GROQ_API_KEY");
+        let _base = EnvVarGuard::remove("CODEWHALE_BASE_URL");
+        let _ds_base = EnvVarGuard::remove("DEEPSEEK_BASE_URL");
+        let _cli_key = EnvVarGuard::remove(codewhale_config::CLI_API_KEY_ENV);
+        let mut config = Config::from_saved_document(
+            "provider = 'openai'\n[providers.deepseek]\napi_key = 'fixture-key'\n[voice]\ntts_voice = 'auto'\n",
+            None,
+        )
+        .unwrap();
+        assert_eq!(tts_choice(&config), ("deepseek", "deepseek-tts"));
+        assert!(check_tts(&config).is_ok());
+        assert_eq!(
+            asr_choice(&config),
+            ("deepseek".into(), "deepseek-asr".into())
+        );
+        assert_eq!(
+            config.active_provider_identity().unwrap().provider,
+            ProviderKind::Openai
+        );
+        let profile = config.voice.get_or_insert_with(Default::default);
+        profile.tts = TtsBackend::Os;
+        profile.asr = AsrBackend::LocalWhisper;
+        assert_eq!(tts_choice(&config), ("os", "system"));
+        assert!(!deepseek_tts_stream_available(&config));
+        assert_eq!(
+            check_asr(&config, &asr_choice(&config).0)
+                .unwrap_err()
+                .reason(),
+            "missing_dependency"
+        );
+        assert!(!upload_available(&config));
     }
 
     #[tokio::test]

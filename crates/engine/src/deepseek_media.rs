@@ -261,7 +261,7 @@ fn sanitize_multipart_header_value(raw: &str, fallback: &str) -> String {
     }
 }
 
-fn build_multipart_body(
+pub(crate) fn build_multipart_body(
     fields: &[(&str, &str)],
     file_field: &str,
     file_name: &str,
@@ -300,7 +300,7 @@ fn build_multipart_body(
     (format!("multipart/form-data; boundary={boundary}"), body)
 }
 
-fn standalone_http_client() -> Result<reqwest::Client, String> {
+pub(crate) fn standalone_http_client() -> Result<reqwest::Client, String> {
     media_client(Duration::from_secs(60))
 }
 

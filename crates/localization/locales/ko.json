@@ -1139,6 +1139,8 @@
   "CtxMenuClearSelection": "선택 해제",
   "CtxMenuOpenDetails": "세부 정보 열기",
   "CtxMenuCopyMessage": "메시지 복사",
+  "CtxMenuReadMessage": "이 메시지 읽어 주기",
+  "CtxMenuReadMessageFailed": "메시지를 소리 내어 읽지 못했습니다",
   "CtxMenuCopyMessageDesc": "클릭한 대화 기록 셀 쓰기",
   "CtxMenuOpenInEditor": "편집기에서 열기",
   "CtxMenuOpenLink": "링크 열기",

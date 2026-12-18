@@ -1997,7 +1997,7 @@ pub struct Config {
     /// Desktop notification settings (OSC 9 / BEL on long turn completion).
     #[serde(default)]
     pub notifications: Option<NotificationsConfig>,
-
+    pub voice: Option<codewhale_config::voice::VoiceConfig>,
     /// Approval-card presentation (`[approval]`). Absent defaults to
     /// `ApprovalDefaultSelection::AllowOnce` preselection.
     #[serde(default)]
@@ -10379,6 +10379,7 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
         extension_host: override_cfg.extension_host.or(base.extension_host),
         plugins: override_cfg.plugins.or(base.plugins),
         notifications: override_cfg.notifications.or(base.notifications),
+        voice: override_cfg.voice.or(base.voice),
         approval: override_cfg.approval.or(base.approval),
         network: override_cfg.network.or(base.network),
         network_layer_is_managed: override_cfg.network_layer_is_managed

@@ -5,6 +5,40 @@
 
 use super::*;
 
+fn start_read_aloud(app: &mut App, config: &Config, text: String) {
+    if app.read_aloud_task.is_some() {
+        return;
+    }
+    let config = config.clone();
+    app.read_aloud_task = Some(tokio::spawn(async move {
+        let speech =
+            codewhale_engine::voice::synthesize_voice_tts(&config, &text, None, Some("wav"))
+                .await?;
+        codewhale_engine::voice::play_voice_wav(&speech.audio_bytes).await
+    }));
+}
+
+pub(super) async fn poll_read_aloud(app: &mut App) {
+    if app
+        .read_aloud_task
+        .as_ref()
+        .is_some_and(tokio::task::JoinHandle::is_finished)
+        && let Some(task) = app.read_aloud_task.take()
+    {
+        let error = match task.await {
+            Ok(Ok(())) => return,
+            Ok(Err(error)) => error.to_string(),
+            Err(error) => error.to_string(),
+        };
+        let label = app.tr(MessageId::CtxMenuReadMessageFailed);
+        app.push_status_toast(
+            format!("{label}: {error}"),
+            StatusToastLevel::Error,
+            Some(8_000),
+        );
+        app.needs_redraw = true;
+    }
+}
 pub(super) fn start_fleet_preview(app: &mut App, engine: &EngineHandle, run_id: String) {
     launch_fleet_preview(app, engine, Some(run_id));
 }
@@ -3860,6 +3894,7 @@ pub(crate) async fn handle_view_events(
             ViewEvent::ContextMenuSelected { action } => {
                 match apply_context_menu_action(app, action) {
                     ContextMenuOutcome::Done => {}
+                    ContextMenuOutcome::ReadMessage(text) => start_read_aloud(app, config, text),
                     ContextMenuOutcome::Events(events) => {
                         if handle_view_events_boxed(terminal, app, config, engine_handle, events)
                             .await?

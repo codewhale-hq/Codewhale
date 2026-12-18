@@ -1227,6 +1227,7 @@ impl App {
             draft_gen: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             fleet_draft_cell: std::sync::Arc::new(std::sync::Mutex::new(None)),
             constitution_draft_cell: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            read_aloud_task: None,
             mcp_login: None,
             mcp_retries: Vec::new(),
             mcp_login_reconnect: None,

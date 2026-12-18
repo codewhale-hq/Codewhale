@@ -177,8 +177,9 @@ use codewhale_app_server::exec_agent::summarize_tool_output;
 // `crate::tui::ui::{...}` importers (mouse_ui, footer_ui) keep resolving, and
 // import the ui-internal entry points used from this file's own body.
 pub(crate) use self::activity_detail::{
-    completed_assistant_answer_text, copy_cell_to_clipboard, detail_target_label,
-    open_details_pager_for_cell, open_focused_cell_pager, turn_handoff_markdown,
+    append_transcript_context_menu_entries, completed_assistant_answer_text,
+    copy_cell_to_clipboard, open_details_pager_for_cell, open_focused_cell_pager,
+    read_message_text, turn_handoff_markdown,
 };
 use self::activity_detail::{
     copy_focused_cell, detail_target_cell_index, extract_reasoning_header,

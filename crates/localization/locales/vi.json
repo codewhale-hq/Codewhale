@@ -1139,6 +1139,8 @@
   "CtxMenuClearSelection": "Xóa vùng chọn",
   "CtxMenuOpenDetails": "Mở chi tiết",
   "CtxMenuCopyMessage": "Sao chép tin nhắn",
+  "CtxMenuReadMessage": "Đọc tin nhắn này",
+  "CtxMenuReadMessageFailed": "Không thể đọc to tin nhắn",
   "CtxMenuCopyMessageDesc": "ghi ô transcript đã bấm",
   "CtxMenuOpenInEditor": "Mở trong trình soạn thảo",
   "CtxMenuOpenLink": "Mở liên kết",

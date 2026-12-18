@@ -4,7 +4,7 @@ use crate::commands::CommandResult;
 use crate::commands::groups::core::navigation::voice::VOICE_INFO;
 use crate::tui::app::{App, StatusToastKind};
 use codewhale_engine::voice::{
-    is_available, record_audio, resolve_asr_choice, split_send_suffix, transcribe_selected,
+    DictateError, prepare_capture, record_audio, split_send_suffix, transcribe_selected,
 };
 use codewhale_localization::{MessageId, tr};
 use codewhale_runtime::config::Config;
@@ -37,16 +37,14 @@ fn recording_status(locale: codewhale_localization::Locale, interim: Option<&str
     }
 }
 
-fn asr_refusal(asr_kind: &str, config: &Config) -> Option<MessageId> {
-    match asr_kind {
-        "unsupported" => Some(MessageId::VoiceErrUnsupported),
-        "provider" if config.active_route_api_key().is_err() => Some(MessageId::VoiceErrNoAuth),
-        "deepseek"
-            if codewhale_engine::deepseek_media::resolve_deepseek_config_auth(config).is_none() =>
-        {
-            Some(MessageId::VoiceErrNoAuth)
+fn asr_refusal(error: &DictateError) -> MessageId {
+    match error {
+        DictateError::NoRecorder => MessageId::VoiceErrNoRecorder,
+        DictateError::NoProviderAuth => MessageId::VoiceErrNoAuth,
+        DictateError::InvalidInput(_) | DictateError::MissingDependency(_) => {
+            MessageId::VoiceErrUnsupported
         }
-        _ => None,
+        _ => MessageId::VoiceErrNetwork,
     }
 }
 
@@ -63,17 +61,13 @@ pub async fn capture_and_transcribe(
 ) -> Result<VoiceCaptureOutcome, String> {
     let locale = app.ui_locale;
 
-    if !is_available() {
-        return Err(tr(locale, MessageId::VoiceErrNoRecorder).to_string());
-    }
-    // C01-10: the credential check follows the ASR backend that will run,
-    // not the chat provider. Local Whisper and Groq need no provider key, so
-    // resolve it lazily — the same contract as `codewhale_engine::voice::dictate_once`
-    // — and only refuse before recording when provider ASR is the backend.
-    let (asr_kind, _asr_model) = resolve_asr_choice(config);
-    if let Some(refusal) = asr_refusal(&asr_kind, config) {
-        return Err(tr(locale, refusal).to_string());
-    }
+    let (asr_kind, _asr_model) = prepare_capture(config).await.map_err(|error| {
+        let label = tr(locale, asr_refusal(&error));
+        match error {
+            DictateError::MissingDependency(_) => format!("{label}: {error}"),
+            _ => label.into_owned(),
+        }
+    })?;
     let original_input = app.composer.input.clone();
     app.replace_progress_notice(
         StatusToastKind::VoiceCapture,
@@ -129,16 +123,20 @@ pub async fn capture_and_transcribe(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codewhale_engine::voice::check_asr;
 
     #[test]
     fn an_unsupported_recogniser_is_not_reported_as_a_missing_key() {
-        let config = Config::default();
+        let error = check_asr(&Config::default(), "unsupported").unwrap_err();
+        assert_eq!(asr_refusal(&error), MessageId::VoiceErrUnsupported);
         assert_eq!(
-            asr_refusal("unsupported", &config),
-            Some(MessageId::VoiceErrUnsupported)
+            asr_refusal(&DictateError::MissingDependency("local whisper")),
+            MessageId::VoiceErrUnsupported
         );
-        assert_eq!(asr_refusal("local-whisper", &config), None);
-        assert_eq!(asr_refusal("groq", &config), None);
+        assert_eq!(
+            asr_refusal(&DictateError::NoProviderAuth),
+            MessageId::VoiceErrNoAuth
+        );
     }
 
     #[test]
