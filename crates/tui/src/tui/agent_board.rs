@@ -84,6 +84,10 @@ impl BoardState {
     }
 }
 
+pub(crate) const fn ratatui_state(state: BoardState) -> State {
+    state.ratatui_state()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BoardItemTarget {
     Session {
@@ -1017,7 +1021,7 @@ pub(crate) fn open_from_app(app: &mut App) {
     }
 }
 
-fn item_from_session(
+pub(crate) fn item_from_session(
     metadata: SessionMetadata,
     is_recovery: bool,
     is_active_loading: bool,
@@ -1094,7 +1098,7 @@ fn item_from_session(
     }
 }
 
-fn item_from_subagent(agent: &SubAgentResult) -> BoardItem {
+pub(crate) fn item_from_subagent(agent: &SubAgentResult) -> BoardItem {
     let state =
         if agent.needs_input.is_some() || matches!(agent.status, SubAgentStatus::Interrupted(_)) {
             BoardState::NeedsYou
@@ -1288,7 +1292,7 @@ pub(crate) fn items_from_fleet_ledger(
     out
 }
 
-fn item_from_workflow(workflow: &WorkflowPanel) -> BoardItem {
+pub(crate) fn item_from_workflow(workflow: &WorkflowPanel) -> BoardItem {
     let has_waiting_gate = workflow
         .gates
         .iter()
@@ -1390,14 +1394,14 @@ fn item_from_workflow(workflow: &WorkflowPanel) -> BoardItem {
     }
 }
 
-fn default_pin_store_path() -> Option<PathBuf> {
+pub(crate) fn default_pin_store_path() -> Option<PathBuf> {
     codewhale_paths::codewhale_home()
         .ok()
         .flatten()
         .map(|home| home.join("agent_board_pins.json"))
 }
 
-fn load_pins(path: &Path) -> HashSet<String> {
+pub(crate) fn load_pins(path: &Path) -> HashSet<String> {
     let path = path.to_path_buf();
     std::thread::spawn(move || {
         let Ok(raw) = std::fs::read_to_string(&path) else {
@@ -1411,7 +1415,7 @@ fn load_pins(path: &Path) -> HashSet<String> {
     .unwrap_or_default()
 }
 
-fn save_pins(path: &Path, pins: &HashSet<String>) {
+pub(crate) fn save_pins(path: &Path, pins: &HashSet<String>) {
     let path = path.to_path_buf();
     let mut sorted: Vec<String> = pins.iter().cloned().collect();
     sorted.sort();
@@ -1427,7 +1431,7 @@ fn save_pins(path: &Path, pins: &HashSet<String>) {
     let _ = handle.join();
 }
 
-fn short_id(id: &str) -> &str {
+pub(crate) fn short_id(id: &str) -> &str {
     id.get(..8).unwrap_or(id)
 }
 

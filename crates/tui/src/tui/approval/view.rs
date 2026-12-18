@@ -511,6 +511,10 @@ impl ModalView for ApprovalView {
         Some(&self.request.id)
     }
 
+    fn pending_approval_request(&self) -> Option<&crate::tui::approval::ApprovalRequest> {
+        Some(&self.request)
+    }
+
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }

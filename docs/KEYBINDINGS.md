@@ -23,6 +23,7 @@ Global key chords are not yet user-configurable — tracked for a future release
 | `Ctrl-Shift-T`       | Toggle live transcript overlay (sticky-tail auto-scroll)                       |
 | `Ctrl-R`             | Open the resume-session picker                                 |
 | `Ctrl-\`             | Open or toggle the Agent Board (`/dashboard`, alias `/board`)  |
+| `F6`                 | Open or close Agent View (`/view`): every conversation and Fleet worker beside the selected conversation |
 | `Ctrl-L`             | Compact the conversation context (status line shows progress; no-op while a compaction is already running) |
 | `Ctrl-O`             | Open the reasoning detail for the selected or current turn, regardless of composer contents |
 | `Ctrl-Alt-O`         | Open the whole-turn Turn Inspector, regardless of composer contents |
@@ -282,6 +283,34 @@ destructive one and keeps its confirmation.
 | `/`                  | Filter entries by text (supports clipboard paste)               |
 | `c`                  | Copy a Markdown catch-up digest of the board to the clipboard   |
 | `Esc` / `q` / `Ctrl-\`| Close the board                                                |
+
+## Agent View (`F6` or `/view`)
+
+Agent View lists every conversation, sub-agent, Fleet run and Fleet worker in
+groups (Pinned, Needs you, Working, Unread, Recent, Older) beside the selected
+conversation. Decisions waiting on you can be answered from the list.
+
+| Chord                | Action                                                          |
+|----------------------|-----------------------------------------------------------------|
+| `↑` / `↓` / `j` / `k`| Move the selection; in the conversation-only layout, scroll it  |
+| `J` / `K`            | Move the selection in any layout                                |
+| `Shift+↑` / `Shift+↓`| Scroll the selected conversation by a line                      |
+| `PgUp` / `PgDn`      | Scroll the selected conversation by a page                      |
+| `Home` / `End`       | Jump to the first or last conversation                          |
+| `Tab` / `Shift+Tab`  | Cycle the layout: split, list only, conversation only           |
+| `Enter`              | Open the selected conversation, agent transcript, Fleet board or workflow |
+| `a` / `d`            | Approve or deny the selected conversation's oldest waiting decision |
+| `/`                  | Search titles, models, branches, roles and waiting decisions    |
+| `p`                  | Pin or unpin (shared with the Agent Board pins)                 |
+| `u`                  | Mark read or unread                                             |
+| `r`                  | Rename a saved conversation                                     |
+| `s`                  | Stop a running sub-agent or this conversation's turn            |
+| `e`                  | Archive a saved conversation that is not working                |
+| `n`                  | Insert a new `/agent` launch into the composer                  |
+| `Esc` / `q` / `F6` / `Ctrl-\`| Close Agent View                                        |
+
+The split layout falls back to the list alone below 72 columns. Turn on
+`agent_view_on_start` in `/settings` to start in Agent View.
 
 ## Question sheet (`request_user_input`)
 

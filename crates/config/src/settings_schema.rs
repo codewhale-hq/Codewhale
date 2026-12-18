@@ -1011,6 +1011,17 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
         ),
     ),
     def(
+        "agent_view_on_start",
+        SettingKind::Bool(ON_OFF),
+        "false",
+        ui(
+            TAB_WORK,
+            "session",
+            "ConfigLabelAgentViewOnStart",
+            "ConfigHintAgentViewOnStart",
+        ),
+    ),
+    def(
         "goal_command",
         SettingKind::String,
         "",

@@ -15,14 +15,14 @@ PAIRS = (
     ("home", "HomeCmd"), ("home", "OverviewCmd"), ("workspace", "WorkspaceCmd"),
     ("translate", "TranslateCmd"), ("voice", "VoiceCmd"),
     ("voice", "VoiceSendCmd"), ("voice", "VoiceControlCmd"),
-    ("dashboard", "DashboardCmd"), ("workspace", "WorktreeCmd"),
+    ("dashboard", "DashboardCmd"), ("workspace", "WorktreeCmd"), ("agent_view", "AgentViewCmd"),
 )
 NAMES = {
     "anchor": ("anchor",), "help": ("help",), "copy": ("copy",), "hotbar": ("hotbar",),
     "links": ("links",), "transcript": ("transcript",), "turn": ("turn",),
     "home": ("home", "overview"), "workspace": ("workspace", "worktree"),
     "translate": ("translate",), "voice": ("voice", "voicesend", "voicecontrol"),
-    "dashboard": ("dashboard",),
+    "dashboard": ("dashboard",), "agent_view": ("view",),
 }
 REQUIRED = {ROOTS[0]} | {f"{GROUP}/{name}.rs" for name in NAMES}
 ALLOWED_NORMAL = {

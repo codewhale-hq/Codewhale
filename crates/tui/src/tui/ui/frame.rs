@@ -754,60 +754,10 @@ fn register_info_interaction_targets(app: &mut App, hitboxes: InfoLineInteractio
     }
 
     for target in app.viewport.interaction_targets.iter() {
-        let label = match target.mouse_action {
-            Some(crate::tui::tideline::InteractionAction::InspectContext) => format!(
-                "{} · {}",
-                codewhale_localization::tr(
-                    app.ui_locale,
-                    codewhale_localization::MessageId::CtxMenuContextInspector,
-                ),
-                codewhale_localization::tr(
-                    app.ui_locale,
-                    codewhale_localization::MessageId::CtxMenuContextInspectorDesc,
-                ),
-            ),
-            Some(crate::tui::tideline::InteractionAction::OpenProviderPicker) => format!(
-                "{} · {}",
-                codewhale_localization::tr(
-                    app.ui_locale,
-                    codewhale_localization::MessageId::RoutePanelHeader,
-                ),
-                codewhale_localization::tr(
-                    app.ui_locale,
-                    codewhale_localization::MessageId::CmdProviderDescription,
-                ),
-            ),
-            // `/model` is a command name, not prose, so it stays verbatim in
-            // every locale; only the description is translated.
-            Some(crate::tui::tideline::InteractionAction::OpenModelPicker) => format!(
-                "/model · {}",
-                codewhale_localization::tr(
-                    app.ui_locale,
-                    codewhale_localization::MessageId::CmdModelDescription,
-                ),
-            ),
-            Some(crate::tui::tideline::InteractionAction::OpenUpdate) => format!(
-                "/update · {}",
-                codewhale_localization::tr(
-                    app.ui_locale,
-                    codewhale_localization::MessageId::CmdUpdateDescription,
-                ),
-            ),
-            Some(crate::tui::tideline::InteractionAction::ShowDockPanel(panel)) => {
-                panel.title().to_string()
-            }
-            Some(crate::tui::tideline::InteractionAction::OpenAutomations) => {
-                "/automation".to_string()
-            }
-            Some(crate::tui::tideline::InteractionAction::DismissDock) => {
-                codewhale_localization::tr(
-                    app.ui_locale,
-                    codewhale_localization::MessageId::KbCloseMenu,
-                )
-                .into_owned()
-            }
-            None => continue,
+        let Some(action) = target.mouse_action else {
+            continue;
         };
+        let label = action.hover_label(app.ui_locale);
         crate::tui::hover_layer::register_rect(
             crate::tui::hover_hit::HoverTargetKind::Link,
             target.area,
@@ -1791,6 +1741,7 @@ pub(crate) fn render(f: &mut Frame, app: &mut App, _config: &Config) -> Option<(
     app.sidebar_hover = crate::tui::app::SidebarHoverState::default();
     app.viewport.last_prompt_area = None;
     app.viewport.interaction_targets.clear();
+    crate::tui::agent_view::sync_from_app(app);
     // Keep the OSC-0 whale title truthful to the current shell phase so
     // alt-tabbed sessions communicate state without a second in-app spinner.
     crate::tui::underwater::sync_title_activity(app);

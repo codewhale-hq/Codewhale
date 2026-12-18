@@ -205,6 +205,7 @@ pub(crate) fn key_to_message_id(key: &'static str) -> Option<MessageId> {
         "cmd_context_description" => MessageId::CmdContextDescription,
         "cmd_cost_description" => MessageId::CmdCostDescription,
         "cmd_dashboard_description" => MessageId::CmdDashboardDescription,
+        "cmd_view_description" => MessageId::CmdViewDescription,
         "cmd_diff_description" => MessageId::CmdDiffDescription,
         "cmd_edit_description" => MessageId::CmdEditDescription,
         "cmd_effort_description" => MessageId::CmdEffortDescription,
@@ -8305,9 +8306,7 @@ mod tests {
             let facet = parts.lifecycle.as_deref_mut().expect("lifecycle slot");
             facet.save_session(None).expect("seed journaled session");
             match facet.tree_body().expect("tree ok") {
-                TreeBodyProjection::Journal { rendered } => {
-                    assert!(!rendered.is_empty());
-                }
+                TreeBodyProjection::Journal { rendered } => assert!(!rendered.is_empty()),
                 other => panic!("expected Journal projection, got {other:?}"),
             }
         }

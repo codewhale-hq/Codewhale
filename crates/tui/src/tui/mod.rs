@@ -17,6 +17,7 @@ pub(crate) mod agent_board;
 pub(crate) mod agent_details;
 pub(crate) mod agent_focus;
 pub(crate) mod agent_roster;
+pub(crate) mod agent_view;
 pub mod ambient_life;
 pub mod app;
 pub mod approval;

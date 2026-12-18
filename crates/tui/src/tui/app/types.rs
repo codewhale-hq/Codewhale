@@ -551,6 +551,7 @@ pub enum AppAction {
     /// Open the native git worktree manager.
     OpenWorktreeManager,
     OpenAgentBoard,
+    OpenAgentView,
     OpenPlanArtifact {
         arg: Option<String>,
     },

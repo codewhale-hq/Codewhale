@@ -1003,6 +1003,7 @@ pub(crate) fn sync_title_activity(app: &App) {
     // config defaults; change detection inside makes this free when nothing
     // moved.
     crate::tui::notifications::set_title_prefix(app.window_title_prefix());
+    crate::tui::notifications::set_title_needs_you(crate::tui::agent_view::needs_you_count(app));
     if app.is_loading
         || matches!(
             ShellPhase::from_app(app),

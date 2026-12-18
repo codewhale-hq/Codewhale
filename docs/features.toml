@@ -809,6 +809,16 @@ owner = "crates/tui/src/tui/pet_watch"
 docs = "docs/PET_MODE.md"
 
 [[feature]]
+id = "agent-view"
+name = "Agent View"
+summary = "F6 or /view groups every conversation and Fleet worker by who needs you, beside the live conversation."
+status = "stable"
+surfaces = { tui = "stable" }
+since = "0.10.6"
+docs = "docs/KEYBINDINGS.md#agent-view-f6-or-view"
+owner = "crates/tui/src/tui/agent_view"
+
+[[feature]]
 id = "overview"
 name = "Home dashboard"
 summary = "/overview shows the home dashboard."
