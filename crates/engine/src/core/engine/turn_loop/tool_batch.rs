@@ -179,12 +179,13 @@ impl Engine {
             || (!self.cancel_token.is_cancelled() && self.has_pending_turn_steer());
         if !pending_steers.is_empty() {
             for pending in pending_steers.drain(..) {
-                let (raw_steer, person_text) = self.commit_pending_steer_with_intent(pending);
+                let (raw_steer, person_text, images) =
+                    self.commit_pending_steer_with_intent(pending);
                 let steer = raw_steer.trim().to_string();
                 self.session
                     .working_set
                     .observe_user_message(&steer, &self.session.workspace);
-                self.add_session_message(self.user_text_message_with_turn_metadata(steer))
+                self.add_session_message(self.steer_user_message(steer, images))
                     .await;
                 if let Some(person_text) = person_text {
                     let index = self.session.messages.len().saturating_sub(1);

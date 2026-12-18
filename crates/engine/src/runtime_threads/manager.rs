@@ -2292,6 +2292,8 @@ impl RuntimeTurnInputSource {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SteerTurnRequest {
     pub prompt: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<codewhale_app_server_protocol::runtime::RuntimeImageInput>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -15829,10 +15831,27 @@ impl RuntimeThreadManager {
                     (|| -> Result<TurnRecord> {
                         manager.store.save_item(&item)?;
                         let mut turn = manager.store.load_turn(&item.turn_id)?;
+                        let mut schema_changed = false;
                         if outcome == SteerOutcome::Accepted {
                             turn.steer_count = turn.steer_count.saturating_add(1);
+                            if item.schema_version > turn.schema_version {
+                                turn.schema_version = item.schema_version;
+                                schema_changed = true;
+                            }
                         }
                         manager.store.save_turn(&turn)?;
+                        if schema_changed
+                            && let Ok(mut thread) = manager.store.load_thread(&turn.thread_id)
+                        {
+                            if thread.schema_version < turn.schema_version {
+                                thread.schema_version = turn.schema_version;
+                                if let Err(err) = manager.store.save_thread(&thread) {
+                                    tracing::warn!(
+                                        "Failed to raise thread schema version after steer: {err}"
+                                    );
+                                }
+                            }
+                        }
                         Ok(turn)
                     })()
                 };
@@ -17800,6 +17819,8 @@ source_usage_records: Default::default(),
         if prompt.is_empty() {
             bail!("prompt is required");
         }
+        let image_blocks = crate::image_attach::prepare_runtime_images(&req.images)?;
+        let runtime_chat_isolated = self.config.read().runtime_chat_isolated;
         if self.external_thread_loaded(thread_id).await {
             return Err(external_agent::refuse(
                 crate::external_agents::acp::refusal::UNSUPPORTED_CONTROL,
@@ -17807,9 +17828,9 @@ source_usage_records: Default::default(),
             ));
         }
 
-        let engine = {
+        let (engine, route_identity, route_model) = {
             let mut active = self.active.lock().await;
-            let engine = {
+            let (engine, route_identity, route_model) = {
                 let Some(active_thread) = active.engines.get_mut(thread_id) else {
                     bail!("Thread is not loaded");
                 };
@@ -17822,11 +17843,28 @@ source_usage_records: Default::default(),
                 if active_turn.interrupt_requested {
                     bail!("Turn {turn_id} is stopping and cannot be steered");
                 }
-                active_thread.engine.clone()
+                (
+                    active_thread.engine.clone(),
+                    active_thread.route_identity.clone(),
+                    active_thread.route_model.clone(),
+                )
             };
             touch_lru(&mut active.lru, thread_id);
-            engine
+            (engine, route_identity, route_model)
         };
+        if !image_blocks.is_empty() {
+            let config = self.config.read().clone();
+            let route = resolve_runtime_thread_route_for_identity(
+                &config,
+                &route_identity,
+                Some(&route_model),
+            )?;
+            if route.candidate.capabilities().image_input
+                != codewhale_config::route::CapabilityState::Supported
+            {
+                bail!("image inputs require a model with explicitly supported image input");
+            }
+        }
 
         let permit = engine
             .reserve_steer()
@@ -17835,7 +17873,7 @@ source_usage_records: Default::default(),
 
         let now = Utc::now();
         let queued_turn;
-        let item = TurnItemRecord {
+        let mut item = TurnItemRecord {
             schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
             id: runtime_record_id("item"),
             turn_id: turn_id.to_string(),
@@ -17852,6 +17890,19 @@ source_usage_records: Default::default(),
             started_at: Some(now),
             ended_at: None,
         };
+        if !image_blocks.is_empty() {
+            let text = if runtime_chat_isolated {
+                crate::core::engine::sanitize_isolated_chat_attachments(prompt.clone())
+            } else {
+                prompt.clone()
+            };
+            let mut content = vec![ContentBlock::Text {
+                text,
+                cache_control: None,
+            }];
+            content.extend(image_blocks.iter().cloned());
+            item.set_image_content(content);
+        }
         let settle_rx = {
             let mut active = self.active.lock().await;
             let Some(active_thread) = active.engines.get(thread_id) else {
@@ -17909,8 +17960,9 @@ source_usage_records: Default::default(),
             let person_text = is_owner_steer.then(|| prompt.clone());
             // The reserved send has no await/failure point. From here the
             // engine and durable record agree even if the API caller drops.
-            let outcome_rx = permit.send_with_outcome_and_authorship(
+            let outcome_rx = permit.send_with_outcome_and_authorship_and_images(
                 prompt.clone(),
+                image_blocks,
                 is_owner_steer,
                 person_text,
             );

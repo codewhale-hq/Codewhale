@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 use codewhale_config::AppMode;
 use codewhale_execpolicy::ApprovalMode;
+use codewhale_models::ContentBlock;
 
 use super::approval::{ApprovalDecision, SubmittedApproval, UserInputDecision};
 use super::{
@@ -243,6 +244,7 @@ pub struct SteerInput {
     pub(super) turn_id: Option<u64>,
     pub(super) replace_pending: bool,
     pub content: String,
+    pub images: Vec<ContentBlock>,
     pub(super) person_text: Option<String>,
     pub(super) fleet_coordination: Option<bool>,
     pub(super) outcome: Option<oneshot::Sender<SteerOutcome>>,
@@ -270,6 +272,7 @@ pub enum SteerOutcome {
 pub struct PendingSteer {
     pub replace_pending: bool,
     pub content: String,
+    pub images: Vec<ContentBlock>,
     person_text: Option<String>,
     pub(super) fleet_coordination: Option<bool>,
     outcome: Option<oneshot::Sender<SteerOutcome>>,
@@ -280,6 +283,7 @@ impl PendingSteer {
     pub fn new(content: String, outcome: Option<oneshot::Sender<SteerOutcome>>) -> Self {
         Self {
             content,
+            images: Vec::new(),
             person_text: None,
             fleet_coordination: None,
             outcome,
@@ -305,10 +309,13 @@ impl PendingSteer {
         std::mem::take(&mut self.content)
     }
 
-    pub(super) fn commit_with_owner_intent(mut self) -> (String, bool, Option<String>) {
+    pub(super) fn commit_with_owner_intent(
+        mut self,
+    ) -> (String, bool, Option<String>, Vec<ContentBlock>) {
         let owner_steer = self.owner_steer;
         let person_text = self.person_text.take();
-        (self.commit(), owner_steer, person_text)
+        let images = std::mem::take(&mut self.images);
+        (self.commit(), owner_steer, person_text, images)
     }
 }
 
@@ -331,6 +338,7 @@ impl SteerInput {
         // settle and the verdict travels with the `PendingSteer`.
         let mut pending = PendingSteer::new(std::mem::take(&mut self.content), self.outcome.take());
         pending.replace_pending = self.replace_pending;
+        pending.images = std::mem::take(&mut self.images);
         pending.fleet_coordination = self.fleet_coordination;
         pending.person_text = self.person_text.take();
         pending.owner_steer = self.owner_steer;
@@ -371,6 +379,7 @@ impl SteerPermit {
             turn_id: self.turn_id,
             replace_pending: false,
             content,
+            images: Vec::new(),
             person_text: None,
             fleet_coordination: None,
             outcome: None,
@@ -392,6 +401,7 @@ impl SteerPermit {
             turn_id: self.turn_id,
             replace_pending: false,
             content,
+            images: Vec::new(),
             person_text,
             fleet_coordination,
             outcome: None,
@@ -406,7 +416,7 @@ impl SteerPermit {
     /// (#6276).
     pub fn send_with_outcome(self, content: String) -> oneshot::Receiver<SteerOutcome> {
         let owner_steer = self.owner_steer;
-        self.send_with_replacement_outcome(content, None, false, owner_steer)
+        self.send_with_replacement_outcome(content, Vec::new(), None, false, owner_steer)
     }
 
     pub fn send_with_outcome_and_authorship(
@@ -416,17 +426,35 @@ impl SteerPermit {
         person_text: Option<String>,
     ) -> oneshot::Receiver<SteerOutcome> {
         let allowed_owner_steer = self.owner_steer && owner_steer;
-        self.send_with_replacement_outcome(content, person_text, false, allowed_owner_steer)
+        self.send_with_replacement_outcome(
+            content,
+            Vec::new(),
+            person_text,
+            false,
+            allowed_owner_steer,
+        )
+    }
+
+    pub fn send_with_outcome_and_authorship_and_images(
+        self,
+        content: String,
+        images: Vec<ContentBlock>,
+        owner_steer: bool,
+        person_text: Option<String>,
+    ) -> oneshot::Receiver<SteerOutcome> {
+        let allowed_owner_steer = self.owner_steer && owner_steer;
+        self.send_with_replacement_outcome(content, images, person_text, false, allowed_owner_steer)
     }
 
     pub fn send_replacing_with_outcome(self, content: String) -> oneshot::Receiver<SteerOutcome> {
         let owner_steer = self.owner_steer;
-        self.send_with_replacement_outcome(content, None, true, owner_steer)
+        self.send_with_replacement_outcome(content, Vec::new(), None, true, owner_steer)
     }
 
     fn send_with_replacement_outcome(
         self,
         content: String,
+        images: Vec<ContentBlock>,
         person_text: Option<String>,
         replace_pending: bool,
         owner_steer: bool,
@@ -436,6 +464,7 @@ impl SteerPermit {
             turn_id: self.turn_id,
             replace_pending,
             content,
+            images,
             person_text,
             fleet_coordination: None,
             outcome: Some(outcome_tx),
