@@ -1223,17 +1223,22 @@ fn os_tts_executable() -> Result<PathBuf, VoiceTtsError> {
     }
 }
 
-async fn run_audio_helper(command: &mut tokio::process::Command) -> Result<Vec<u8>, VoiceTtsError> {
-    let output = tokio::time::timeout(
-        Duration::from_secs(120),
-        command
-            .kill_on_drop(true)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output(),
-    )
-    .await
-    .map_err(|_| VoiceTtsError::SynthesisFailed("system audio command timed out".into()))?
+async fn run_audio_helper(
+    command: &mut tokio::process::Command,
+    timeout: Option<Duration>,
+) -> Result<Vec<u8>, VoiceTtsError> {
+    let output = command
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    let output = if let Some(timeout) = timeout {
+        tokio::time::timeout(timeout, output)
+            .await
+            .map_err(|_| VoiceTtsError::SynthesisFailed("system audio command timed out".into()))?
+    } else {
+        output.await
+    }
     .map_err(|err| VoiceTtsError::SynthesisFailed(err.to_string()))?;
     if !output.status.success() {
         return Err(VoiceTtsError::SynthesisFailed(format!(
@@ -1303,7 +1308,7 @@ async fn synthesize_os(
             command.arg("-v").arg(voice);
         }
     }
-    let stdout = run_audio_helper(&mut command).await?;
+    let stdout = run_audio_helper(&mut command, Some(Duration::from_secs(120))).await?;
     let mut audio_bytes = if cfg!(target_os = "linux") {
         stdout
     } else {
@@ -1362,7 +1367,7 @@ pub async fn play_voice_wav(audio: &[u8]) -> Result<(), VoiceTtsError> {
     } else {
         command.arg(&path);
     }
-    run_audio_helper(&mut command).await.map(|_| ())
+    run_audio_helper(&mut command, None).await.map(|_| ())
 }
 
 pub async fn transcribe_uploaded_audio(
