@@ -108,6 +108,26 @@ async fn failed_groq_without_a_key_never_falls_back_to_the_configured_provider()
 }
 
 #[tokio::test]
+async fn keyless_provider_asr_omits_authorization() {
+    let _env = isolated_env();
+    let server = provider_fixture("local transcript").await;
+    let config: Config = toml::from_str(&format!(
+        "provider = 'openai'\n[providers.openai]\nauth_mode = 'none'\nbase_url = '{}/v1'\n",
+        server.uri()
+    ))
+    .unwrap();
+    assert_eq!(
+        transcribe_selected(&config, "provider", &[0; 16], None)
+            .await
+            .unwrap(),
+        "local transcript"
+    );
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(!requests[0].headers.contains_key("authorization"));
+}
+
+#[tokio::test]
 async fn selected_provider_asr_uses_plain_or_composer_aware_request() {
     let _env = isolated_env();
     let server = provider_fixture("{\"text\":\"hello from provider\"}").await;

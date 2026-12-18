@@ -290,12 +290,17 @@ async fn post_chat_completions(
     crate::client::apply_openrouter_vendor(&mut body, openrouter_vendor);
     let _inference = crate::client::acquire_remote_control_inference_participant().await;
     let client = codewhale_release::tls::reqwest_client();
-    let resp = client
+    let request = client
         .post(chat_completions_url(base_url))
         .header("Content-Type", "application/json")
-        .header("Authorization", format!("Bearer {api_key}"))
         .timeout(Duration::from_secs(30))
-        .json(&body)
+        .json(&body);
+    let request = if api_key.is_empty() {
+        request
+    } else {
+        request.bearer_auth(api_key)
+    };
+    let resp = request
         .send()
         .await
         .map_err(|e| format!("request failed: {e}"))?;
@@ -828,11 +833,13 @@ pub fn check_asr(config: &Config, kind: &str) -> Result<(), DictateError> {
                 .ok_or(DictateError::NoProviderAuth)
         }
         "xiaomi-mimo" => voice_provider(config, ProviderKind::XiaomiMimo)
-            .filter(|route| has_voice_key(route))
+            .filter(|route| route.active_route_api_key_read_only().is_ok())
             .map(|_| ())
             .ok_or(DictateError::NoProviderAuth),
-        "provider" if allows_chat_audio(config) && has_voice_key(config) => Ok(()),
-        "provider" if allows_chat_audio(config) => Err(DictateError::NoProviderAuth),
+        "provider" if allows_chat_audio(config) => config
+            .active_route_api_key_read_only()
+            .map(|_| ())
+            .map_err(|_| DictateError::NoProviderAuth),
         _ => Err(unsupported_asr()),
     }
 }
