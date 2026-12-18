@@ -465,7 +465,7 @@ fn transcribe_local_whisper_blocking(
     model: &std::path::Path,
     wav: &[u8],
 ) -> Result<String, String> {
-    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let dir = private_voice_tempdir().map_err(|e| e.to_string())?;
     let audio = dir.path().join("recording.wav");
     let transcript = dir.path().join("transcript");
     std::fs::write(&audio, wav).map_err(|e| e.to_string())?;
@@ -1236,10 +1236,22 @@ async fn run_audio_helper(command: &mut tokio::process::Command) -> Result<Vec<u
 }
 
 async fn audio_temp_dir() -> Result<tempfile::TempDir, VoiceTtsError> {
-    tokio::task::spawn_blocking(tempfile::tempdir)
+    tokio::task::spawn_blocking(private_voice_tempdir)
         .await
         .map_err(|err| VoiceTtsError::SynthesisFailed(err.to_string()))?
         .map_err(|err| VoiceTtsError::SynthesisFailed(err.to_string()))
+}
+
+fn private_voice_tempdir() -> std::io::Result<tempfile::TempDir> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+    }
+    #[cfg(not(unix))]
+    tempfile::tempdir()
 }
 
 async fn synthesize_os(
@@ -1696,6 +1708,18 @@ mod tests {
         assert_eq!(
             split_send_suffix("resend it to the queue"),
             ("resend it to the queue", false)
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn voice_temp_directory_blocks_other_users() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = private_voice_tempdir().unwrap();
+        assert_eq!(
+            dir.path().metadata().unwrap().permissions().mode() & 0o077,
+            0
         );
     }
 
