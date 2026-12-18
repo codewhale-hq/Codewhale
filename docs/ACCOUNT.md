@@ -175,9 +175,10 @@ codewhale account handoff stop local-fix
 - `--confirm` approves EU or UK cloud compute. Omit `--allow-allocation` to
   refuse starting a new computer; you can still use compatible running
   capacity. Review any tracked diff locally and pass `--include-edits` to
-  approve sending it. For a Git branch without a first commit, omit
-  `--environment` and use `--snapshot --include-edits --allow-allocation` to
-  send staged text files only.
+  approve sending it. Patches cannot include paths with Git filter attributes
+  such as Git LFS; commit and push those changes first. For a Git branch
+  without a first commit, omit `--environment` and use
+  `--snapshot --include-edits --allow-allocation` to send staged text files only.
 - `status` (also `list`) accepts one or more known local thread IDs; the
   service does not list all handoffs. `resume` is shorthand for `logs --follow`.
   It reattaches without restarting a computer or starting another turn.

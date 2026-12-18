@@ -519,6 +519,35 @@ fn capture_patch(root: &Path, args: &[&str], snapshot: bool) -> Result<String> {
                 .any(|line| line.starts_with("Binary files ") && line.ends_with(" differ")),
         "First snapshots support staged text files only"
     );
+    if !patch.is_empty() {
+        let mut paths_args = vec!["diff", "--name-only", "-z", "--no-renames"];
+        paths_args.extend_from_slice(&args[1..]);
+        let paths = git_text(root, &paths_args)?;
+        ensure!(
+            !paths.is_empty() && paths.ends_with('\0'),
+            "Could not identify the paths in the cloud handoff patch"
+        );
+        for cached in [true, false]
+            .into_iter()
+            .filter(|cached| *cached || !snapshot)
+        {
+            let mut attrs_args = vec!["check-attr", "--all", "-z"];
+            if cached {
+                attrs_args.push("--cached");
+            }
+            attrs_args.push("--");
+            attrs_args.extend(paths.split_terminator('\0'));
+            let attrs = git_text(root, &attrs_args)?;
+            ensure!(
+                !attrs
+                    .split_terminator('\0')
+                    .skip(1)
+                    .step_by(3)
+                    .any(|attr| attr == "filter"),
+                "Cloud handoff patches cannot include paths with Git filter attributes (such as Git LFS); commit and push those changes first"
+            );
+        }
+    }
     Ok(patch)
 }
 

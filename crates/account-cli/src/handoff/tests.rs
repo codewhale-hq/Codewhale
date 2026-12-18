@@ -271,6 +271,45 @@ fn capture_keeps_patch_context_when_the_repository_configures_zero_context() {
 }
 
 #[test]
+#[cfg(unix)]
+fn handoff_rejects_raw_contents_hidden_by_a_git_clean_filter() {
+    let dir = committed_repo();
+    let path = dir.path();
+    git(
+        path,
+        &["config", "filter.fixture.clean", "sed 's/^smudged //'"],
+    );
+    git(
+        path,
+        &["config", "filter.fixture.smudge", "sed 's/^/smudged /'"],
+    );
+    std::fs::write(path.join(".gitattributes"), "tracked filter=fixture\n").unwrap();
+    git(path, &["add", ".gitattributes"]);
+    git(
+        path,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=tests@example.test",
+            "commit",
+            "-qm",
+            "configure the filter",
+        ],
+    );
+    std::fs::write(path.join("tracked"), "smudged base\n").unwrap();
+    let reviewed = Command::new("git")
+        .current_dir(path)
+        .args(["diff", "HEAD", "--"])
+        .output()
+        .unwrap();
+    assert!(reviewed.status.success());
+    assert!(reviewed.stdout.is_empty());
+    let error = WorkspaceSource::read(path, false).err().unwrap();
+    assert!(error.to_string().contains("Git filter attributes"));
+}
+
+#[test]
 fn snapshot_uses_only_staged_text_and_never_allocates_without_approval() {
     let dir = repo();
     std::fs::write(dir.path().join("staged"), "staged text\n").unwrap();
