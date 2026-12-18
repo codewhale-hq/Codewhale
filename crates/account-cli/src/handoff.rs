@@ -409,7 +409,13 @@ impl WorkspaceSource {
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'/' | b'-')),
             "The current Git branch is not supported for cloud handoff"
         );
-        let mut diff = vec!["diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"];
+        let mut diff = vec![
+            "diff",
+            "--unified=3",
+            "--no-color",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+        ];
         diff.extend(Git::REVIEW_DIFF_ARGS);
         let revision = if snapshot {
             let present = git_output(&root, &["show-ref", "--verify", "--quiet", head])?;

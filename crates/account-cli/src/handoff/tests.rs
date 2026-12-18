@@ -239,6 +239,37 @@ fn start_quotes_without_edits_and_replays_the_same_approved_request_after_refres
 }
 
 #[test]
+fn capture_keeps_patch_context_when_the_repository_configures_zero_context() {
+    let dir = committed_repo();
+    let path = dir.path();
+    std::fs::write(path.join("tracked"), "before\nbase\nafter\n").unwrap();
+    git(path, &["add", "tracked"]);
+    git(
+        path,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=tests@example.test",
+            "commit",
+            "-qm",
+            "add surrounding lines",
+        ],
+    );
+    std::fs::write(path.join("tracked"), "before\nedited\nafter\n").unwrap();
+    git(path, &["config", "--local", "diff.context", "0"]);
+    let patch = path.join("upload.patch");
+    let no_context = git_text(path, &["diff", "HEAD", "--"]).unwrap();
+    std::fs::write(&patch, no_context).unwrap();
+    let baseline = git_output(path, &["apply", "--cached", "--check", "upload.patch"]).unwrap();
+    assert!(!baseline.status.success());
+
+    let source = WorkspaceSource::read(path, false).unwrap();
+    std::fs::write(&patch, source.patch).unwrap();
+    git(path, &["apply", "--cached", "--check", "upload.patch"]);
+}
+
+#[test]
 fn snapshot_uses_only_staged_text_and_never_allocates_without_approval() {
     let dir = repo();
     std::fs::write(dir.path().join("staged"), "staged text\n").unwrap();
