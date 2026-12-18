@@ -884,6 +884,19 @@ pub(crate) trait CloudTransport {
     }
 }
 
+fn same_account_session(first: &AuthBundle, second: &AuthBundle) -> bool {
+    first
+        .user
+        .as_ref()
+        .zip(second.user.as_ref())
+        .is_some_and(|(first, second)| first.id == second.id)
+        && first
+            .session
+            .as_ref()
+            .zip(second.session.as_ref())
+            .is_some_and(|(first, second)| first.id == second.id)
+}
+
 use device_start::DeviceStart;
 
 #[derive(Deserialize)]
@@ -1572,7 +1585,7 @@ impl<'a, T: CloudTransport> CloudClient<'a, T> {
         body: Option<Vec<u8>>,
         snapshot: AccountSessionSnapshot,
     ) -> Result<(CloudResponse, AccountSessionSnapshot)> {
-        self.execute_from_snapshot_with_key(method, path, body, snapshot, None)
+        self.execute_from_snapshot_with_key(method, path, body, snapshot, None, false)
     }
 
     fn execute_from_snapshot_with_key(
@@ -1582,6 +1595,7 @@ impl<'a, T: CloudTransport> CloudClient<'a, T> {
         body: Option<Vec<u8>>,
         snapshot: AccountSessionSnapshot,
         key: Option<&str>,
+        allow_rotated_session: bool,
     ) -> Result<(CloudResponse, AccountSessionSnapshot)> {
         let Some(stored) = snapshot.load()? else {
             if !ACCOUNT_SIGN_IN_OPEN {
@@ -1601,7 +1615,7 @@ impl<'a, T: CloudTransport> CloudClient<'a, T> {
         if first.status != 401 {
             return Ok((first, snapshot));
         }
-        let renewed = self.refresh_snapshot(&snapshot)?;
+        let renewed = self.refresh_snapshot(&snapshot, allow_rotated_session)?;
         let Some((next, next_snapshot)) = renewed else {
             bail!(expired_session_message(
                 ACCOUNT_SIGN_IN_OPEN,
@@ -1671,6 +1685,7 @@ impl<'a, T: CloudTransport> CloudClient<'a, T> {
     fn refresh_snapshot(
         &self,
         snapshot: &AccountSessionSnapshot,
+        allow_rotated_session: bool,
     ) -> Result<Option<(AuthBundle, AccountSessionSnapshot)>> {
         let Some(stored) = snapshot.load()? else {
             return Ok(None);
@@ -1678,6 +1693,16 @@ impl<'a, T: CloudTransport> CloudClient<'a, T> {
         self.account_store
             .with_transaction(|transaction| -> Result<_> {
                 if !transaction.matches(snapshot) {
+                    if allow_rotated_session {
+                        let current = transaction.snapshot();
+                        if let Some(next) = current.load()?
+                            && same_account_session(&stored.bundle, &next.bundle)
+                            && next.bundle.access_token != stored.bundle.access_token
+                        {
+                            current.device_access()?;
+                            return Ok(Some((next.bundle, current)));
+                        }
+                    }
                     bail!("The signed-in account changed. Refresh and try again.");
                 }
                 let Some(next) = self.refresh_bundle(stored.bundle)? else {

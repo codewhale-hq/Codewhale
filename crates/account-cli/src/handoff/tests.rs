@@ -8,7 +8,7 @@ use reqwest::Url;
 use tiny_http::{Response, Server, StatusCode};
 
 use super::*;
-use crate::{AuthBundle, ReqwestTransport};
+use crate::{AuthBundle, CloudRequest, CloudResponse, ReqwestTransport};
 
 #[derive(Parser)]
 struct Cli {
@@ -449,6 +449,56 @@ fn logs_follow_adopts_tokens_rotated_by_another_client_between_polls() {
     .unwrap();
     let requests = worker.join().unwrap();
     assert_eq!(requests[0].bearer.as_deref(), Some("Bearer fixture-access"));
+    assert_eq!(
+        requests[1].bearer.as_deref(),
+        Some("Bearer fixture-access-next")
+    );
+}
+
+#[test]
+fn resume_retries_with_tokens_rotated_while_a_poll_is_in_flight() {
+    struct RotatingTransport<'a> {
+        http: &'a ReqwestTransport,
+        store: AccountSessionStore,
+    }
+
+    impl CloudTransport for RotatingTransport<'_> {
+        fn execute(&self, request: CloudRequest) -> Result<CloudResponse> {
+            let response = self.http.execute(request)?;
+            if response.status == 401 {
+                let mut renewed = bundle("fixture-access-next");
+                renewed["refreshToken"] = json!("fixture-refresh-next");
+                self.store.with_transaction(|transaction| {
+                    transaction.replace(serde_json::from_value(renewed).unwrap())
+                })?;
+            }
+            Ok(response)
+        }
+    }
+
+    let (origin, worker) = mock(vec![
+        (401, json!({ "code": "access_token_expired" })),
+        (200, placement("home", None)),
+    ]);
+    let http = transport(&origin);
+    let account_store = client(&http, &origin).account_store;
+    let transport = RotatingTransport {
+        http: &http,
+        store: account_store.clone(),
+    };
+    let client = CloudClient {
+        transport: &transport,
+        account_store,
+    };
+    let mut out = Vec::new();
+    run(args(&["resume", "local:1"]), &client, &mut out, &mut |_| {
+        panic!("resume should stop at the terminal placement")
+    })
+    .unwrap();
+    let requests = worker.join().unwrap();
+    assert_eq!(requests[0].path, "/api/placements?thread_id=local:1");
+    assert_eq!(requests[0].bearer.as_deref(), Some("Bearer fixture-access"));
+    assert_eq!(requests[1].path, requests[0].path);
     assert_eq!(
         requests[1].bearer.as_deref(),
         Some("Bearer fixture-access-next")

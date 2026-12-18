@@ -10,7 +10,8 @@ use codewhale_secrets::account::AccountSessionSnapshot;
 use serde_json::{Value, json};
 
 use super::{
-    CloudClient, CloudTransport, HttpMethod, expect_json, json_body, validate_resource_id,
+    CloudClient, CloudTransport, HttpMethod, expect_json, json_body, same_account_session,
+    validate_resource_id,
 };
 
 const PLACEMENTS: &str = "/api/placements";
@@ -250,9 +251,12 @@ impl<T: CloudTransport> HandoffAccount<'_, '_, T> {
                     "The signed-in account changed; run the command again"
                 );
                 let current = transaction.snapshot();
-                let original = session_identity(&self.snapshot)?;
+                let original = self.snapshot.load()?;
+                let latest = current.load()?;
                 ensure!(
-                    original.is_some() && session_identity(&current)? == original,
+                    original.zip(latest).is_some_and(|(original, latest)| {
+                        same_account_session(&original.bundle, &latest.bundle)
+                    }),
                     "The signed-in account changed; run the command again"
                 );
                 current.device_access()?;
@@ -264,6 +268,7 @@ impl<T: CloudTransport> HandoffAccount<'_, '_, T> {
             body.map(|body| json_body(&body)).transpose()?,
             snapshot,
             key,
+            self.follow,
         )?;
         self.snapshot = snapshot;
         expect_json(response, &[status])
@@ -288,12 +293,6 @@ impl<T: CloudTransport> HandoffAccount<'_, '_, T> {
         }
         Ok(placement.clone())
     }
-}
-
-fn session_identity(snapshot: &AccountSessionSnapshot) -> Result<Option<(String, String)>> {
-    Ok(snapshot
-        .load()?
-        .and_then(|stored| Some((stored.bundle.user?.id, stored.bundle.session?.id))))
 }
 
 fn placement_id(placement: &Value) -> Result<&str> {
