@@ -864,6 +864,14 @@ since = "0.10.2"
 owner = "crates/account-cli/src/lib.rs"
 
 [[feature]]
+id = "account-workspace-handoff"
+name = "Account workspace handoff"
+summary = "Send an approved Git task to Codewhale Cloud, follow the result, export a patch, or stop the handoff."
+status = "experimental"
+docs = "docs/ACCOUNT.md"
+owner = "crates/account-cli/src/handoff.rs"
+
+[[feature]]
 id = "context-anchors"
 name = "Context anchors"
 summary = "/anchor pins a fact that survives compaction."

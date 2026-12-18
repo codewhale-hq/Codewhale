@@ -15,6 +15,7 @@ anyhow.workspace = true
 clap.workspace = true
 chrono.workspace = true
 codewhale-config = { path = "../config", version = "0.10.6" }
+codewhale-dependencies = { path = "../dependencies", version = "0.10.6" }
 codewhale-localization = { path = "../localization", version = "0.10.6" }
 codewhale-release = { path = "../release", version = "0.10.6" }
 codewhale-runtime = { path = "../runtime", version = "0.10.6" }
@@ -26,3 +27,6 @@ serde_json.workspace = true
 tempfile.workspace = true
 webbrowser = "1.0"
 zeroize = "1.8.2"
+
+[dev-dependencies]
+tiny_http = "0.12"
