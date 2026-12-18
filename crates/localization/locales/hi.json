@@ -2436,6 +2436,8 @@
   "McpLoginCancelled": "MCP सर्वर '{server}' का OAuth लॉगिन रद्द कर दिया गया।",
   "McpLoginHandshakeTimeout": "OAuth खोज या पंजीकरण का समय समाप्त हो गया; फिर से लॉगिन करें।",
   "McpLoginServerNotFound": "MCP सर्वर '{server}' नहीं मिला।",
+  "McpAccountConnected": "MCP server '{server}' is connected as {account}.",
+  "McpAccountSignedOut": "MCP server '{server}' is signed out; stored credentials were cleared. Run {command} to sign in again.",
   "McpDiagnosisUnobserved": "इस सत्र में MCP सर्वर '{server}' की कनेक्शन स्थिति देखी नहीं गई है। सक्रिय पूल जाँचने के लिए {command} चलाएँ।",
   "McpDiagnosisSummary": "MCP सर्वर '{server}' — पिछली देखी गई स्थिति: {state}; ट्रांसपोर्ट {transport}; {tools} टूल, {resources} संसाधन, {prompts} प्रॉम्प्ट।",
   "McpDiagnosisLastError": "पिछली त्रुटि: {error}।",

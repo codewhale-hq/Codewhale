@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "89b5114bcfebe106321c84643281873d51d1029668116c25532cb2c06a1ca53f"
+    "sha256": "df51eb6c9f203e0a10aa017bb5eb6e1c69d10e2b2b1b1e571ac3a5480215a6c5"
   },
   "features": [
     {
@@ -153,7 +153,7 @@
     {
       "id": "mcp-client",
       "name": "MCP connectors",
-      "summary": "A plugin kind: connects MCP servers, exposes permitted tools and tells the model each server's status and tools.",
+      "summary": "Connects MCP servers, exposes their tools and status, and reconnects or switches an OAuth account.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",

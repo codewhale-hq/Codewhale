@@ -27,6 +27,7 @@ mod external_agent_options;
 mod external_agent_quota;
 mod headless_catalog;
 #[cfg(any(unix, windows))]
+mod mcp_account_switch;
 mod member_operations;
 mod native_runtime;
 #[cfg(unix)]
@@ -1631,6 +1632,7 @@ async fn build_test_server(
         git_writes: Arc::new(tokio::sync::Mutex::new(())),
         provider_switches: Arc::new(tokio::sync::Mutex::new(())),
         provider_connect: Default::default(),
+        mcp_auth: Default::default(),
         compat_stream_test_hook: overrides.compat_stream_test_hook,
         automation_admission_test_hook: Default::default(),
     };

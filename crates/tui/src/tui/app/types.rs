@@ -926,6 +926,12 @@ pub enum McpUiAction {
         name: String,
         scopes: Vec<String>,
     },
+    Reconnect {
+        name: String,
+    },
+    SwitchAccount {
+        name: String,
+    },
     Logout {
         name: String,
     },

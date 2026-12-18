@@ -5576,6 +5576,12 @@ impl McpPool {
         Ok(server_config)
     }
 
+    pub fn drop_connection_for_auth_change(&mut self, server_name: &str) {
+        self.drop_connection(server_name, "authentication changed");
+        self.needs_auth_servers.remove(server_name);
+        self.connect_backoff.remove(server_name);
+    }
+
     pub fn store_ready_connection(
         &mut self,
         name: String,

@@ -2434,6 +2434,8 @@
   "McpLoginCancelled": "已取消 MCP 伺服器「{server}」的 OAuth 登入。",
   "McpLoginHandshakeTimeout": "OAuth 探索或註冊逾時；請重試登入。",
   "McpLoginServerNotFound": "找不到 MCP 伺服器「{server}」。",
+  "McpAccountConnected": "MCP server '{server}' is connected as {account}.",
+  "McpAccountSignedOut": "MCP server '{server}' is signed out; stored credentials were cleared. Run {command} to sign in again.",
   "McpDiagnosisUnobserved": "此工作階段尚未觀測到 MCP 伺服器「{server}」的連線狀態。執行 {command} 查看目前連線池。",
   "McpDiagnosisSummary": "MCP 伺服器「{server}」——上次觀測：{state}；傳輸方式 {transport}；{tools} 個工具、{resources} 個資源、{prompts} 個提示。",
   "McpDiagnosisLastError": "上次錯誤：{error}。",

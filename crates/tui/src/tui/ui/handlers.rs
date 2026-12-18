@@ -609,186 +609,6 @@ pub(crate) async fn handle_bang_shell_input(
     Ok(true)
 }
 
-fn report_mcp_login(app: &mut App, message: String, level: StatusToastLevel) {
-    app.push_status_toast(message.clone(), level, Some(12_000));
-    add_mcp_message(app, message);
-    app.needs_redraw = true;
-}
-
-fn start_mcp_login(
-    app: &mut App,
-    config: &Config,
-    engine_handle: &EngineHandle,
-    name: String,
-    scopes: Vec<String>,
-) {
-    use crate::tui::app::{McpLoginProgress, PendingMcpLogin};
-
-    if let Some(pending) = &app.mcp_login {
-        let server = pending.server.clone();
-        report_mcp_login(
-            app,
-            app.tr(MessageId::McpLoginInProgress)
-                .replace("{server}", &server)
-                .replace("{cancel_key}", "Esc"),
-            StatusToastLevel::Info,
-        );
-        return;
-    }
-
-    let path = app.mcp_config_path.clone();
-    let workspace = app.workspace.clone();
-    let plugin_registry = Arc::clone(&app.plugin_registry);
-    let network_policy = config.network.clone().map(|network| {
-        codewhale_net::network_policy::NetworkPolicyDecider::with_default_audit(
-            codewhale_net::network_policy::NetworkPolicy::from(network),
-        )
-    });
-    let callback_port = config.mcp_oauth_callback_port;
-    let callback_url = config.mcp_oauth_callback_url.clone();
-    let locale = app.ui_locale;
-    let auth_context = engine_handle.mcp_auth_context();
-    let pending = PendingMcpLogin {
-        server: name.clone(),
-        cancel: tokio_util::sync::CancellationToken::new(),
-        progress: Arc::new(std::sync::Mutex::new(None)),
-    };
-    let cancel = pending.cancel.clone();
-    let progress = Arc::clone(&pending.progress);
-    app.mcp_login = Some(pending);
-    report_mcp_login(
-        app,
-        app.tr(MessageId::McpLoginStarting)
-            .replace("{server}", &name)
-            .replace("{cancel_key}", "Esc"),
-        StatusToastLevel::Info,
-    );
-
-    tokio::spawn(async move {
-        let handshake = async {
-            let cfg = codewhale_engine::mcp::load_config_with_workspace_and_plugins(
-                &path,
-                &workspace,
-                plugin_registry.as_ref(),
-            )?;
-            let server = cfg.servers.get(&name).ok_or_else(|| {
-                anyhow::anyhow!(
-                    codewhale_localization::tr(locale, MessageId::McpLoginServerNotFound)
-                        .replace("{server}", &name)
-                )
-            })?;
-            codewhale_engine::mcp::oauth::begin_oauth_login_for_server_tool_with_auth_context(
-                &name,
-                server,
-                (!scopes.is_empty()).then_some(scopes),
-                callback_port,
-                callback_url.as_deref(),
-                network_policy.as_ref(),
-                auth_context,
-            )
-            .await
-        };
-        let operation = async {
-            // Bound the whole handshake as well as each guarded HTTP request.
-            // The timeout is in the background: even an unresponsive issuer
-            // cannot delay redraw, input or cancellation.
-            let login = tokio::time::timeout(Duration::from_secs(15), handshake)
-                .await
-                .with_context(|| {
-                    codewhale_localization::tr(locale, MessageId::McpLoginHandshakeTimeout)
-                        .into_owned()
-                })??;
-            if let Ok(mut cell) = progress.lock() {
-                *cell = Some(McpLoginProgress::AuthorizationUrl(
-                    login.authorization_url().to_string(),
-                ));
-            }
-            login.finish().await
-        };
-        let outcome = tokio::select! {
-            biased;
-            () = cancel.cancelled() => return,
-            result = operation => result.map_err(|error| {
-                codewhale_engine::mcp::oauth::mask_oauth_secrets(&format!("{error:#}"))
-            }),
-        };
-        if let Ok(mut cell) = progress.lock() {
-            *cell = Some(McpLoginProgress::Finished(outcome));
-        }
-    });
-}
-
-pub(crate) fn poll_mcp_login(app: &mut App) {
-    use crate::tui::app::McpLoginProgress;
-
-    let delivery = app.mcp_login.as_ref().and_then(|pending| {
-        pending
-            .progress
-            .try_lock()
-            .ok()
-            .and_then(|mut cell| cell.take())
-            .map(|progress| (pending.server.clone(), progress))
-    });
-    let Some((server, progress)) = delivery else {
-        return;
-    };
-    let (message, level) = match progress {
-        McpLoginProgress::AuthorizationUrl(url) => (
-            app.tr(MessageId::McpLoginBrowser)
-                .replace("{server}", &server)
-                .replace("{cancel_key}", "Esc")
-                .replace("{url}", &url),
-            StatusToastLevel::Info,
-        ),
-        McpLoginProgress::Finished(outcome) => {
-            app.mcp_login = None;
-            match outcome {
-                Ok(()) if codewhale_engine::mcp::mcp_name_is_command_safe(&server) => {
-                    app.mcp_login_reconnect = Some(server);
-                    return;
-                }
-                Ok(()) => (
-                    app.tr(MessageId::McpLoginStored)
-                        .replace("{server}", &server)
-                        .replace("{command}", "/mcp reload"),
-                    StatusToastLevel::Success,
-                ),
-                Err(error) => (
-                    app.tr(MessageId::McpLoginFailed)
-                        .replace("{server}", &server)
-                        .replace("{error}", &error),
-                    StatusToastLevel::Error,
-                ),
-            }
-        }
-    };
-    report_mcp_login(app, message, level);
-}
-
-pub(crate) fn handle_mcp_login_key(app: &mut App, key: &KeyEvent) -> bool {
-    if key.kind == KeyEventKind::Press && key.code == KeyCode::Esc && app.mcp_login.is_some() {
-        cancel_mcp_login(app);
-        true
-    } else {
-        false
-    }
-}
-
-pub(crate) fn cancel_mcp_login(app: &mut App) {
-    if let Some(pending) = app.mcp_login.take() {
-        // Drop cancels before the next input event; future writes belong only
-        // to this abandoned mailbox, even if the same server starts again.
-        let server = pending.server.clone();
-        drop(pending);
-        report_mcp_login(
-            app,
-            app.tr(MessageId::McpLoginCancelled)
-                .replace("{server}", &server),
-            StatusToastLevel::Info,
-        );
-    }
-}
-
 /// The config file that owns `name`, for a mutation that must land where the
 /// server is actually declared.
 ///
@@ -1000,6 +820,26 @@ pub(crate) async fn handle_mcp_ui_action(
     // running turn simply queues it; `poll_mcp_retries` reports the outcome.
     if let crate::tui::app::McpUiAction::Retry { name } = &action {
         start_mcp_retry(app, engine_handle, name.clone());
+        return;
+    }
+    if let crate::tui::app::McpUiAction::Reconnect { name } = &action {
+        start_mcp_account_switch(
+            app,
+            config,
+            engine_handle,
+            name.clone(),
+            codewhale_engine::mcp::oauth::McpOAuthIntent::Reconnect,
+        );
+        return;
+    }
+    if let crate::tui::app::McpUiAction::SwitchAccount { name } = &action {
+        start_mcp_account_switch(
+            app,
+            config,
+            engine_handle,
+            name.clone(),
+            codewhale_engine::mcp::oauth::McpOAuthIntent::SwitchAccount,
+        );
         return;
     }
     let snapshot_live_pool = matches!(&action, crate::tui::app::McpUiAction::Show);
@@ -1255,7 +1095,9 @@ pub(crate) async fn handle_mcp_ui_action(
         }
         crate::tui::app::McpUiAction::Reload => Ok(()),
         // Dispatched before this match.
-        crate::tui::app::McpUiAction::Retry { .. } => Ok(()),
+        crate::tui::app::McpUiAction::Retry { .. }
+        | crate::tui::app::McpUiAction::Reconnect { .. }
+        | crate::tui::app::McpUiAction::SwitchAccount { .. } => Ok(()),
     };
 
     if let Err(err) = action_result {

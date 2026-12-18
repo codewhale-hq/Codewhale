@@ -1481,6 +1481,22 @@ impl EngineHandle {
             .map_err(anyhow::Error::msg)
     }
 
+    pub async fn drop_mcp_connection_for_auth_change(&self, name: &str) -> bool {
+        let pool = {
+            let slot = self
+                .mcp_pool_slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            slot.pool.upgrade()
+        };
+        let Some(pool) = pool else {
+            return false;
+        };
+        let mut pool = pool.lock().await;
+        pool.drop_connection_for_auth_change(name);
+        true
+    }
+
     /// Retry one failed server through the existing engine-owned pool.
     pub async fn retry_mcp_server(
         &self,

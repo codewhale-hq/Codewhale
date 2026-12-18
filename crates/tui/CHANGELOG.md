@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Reconnect an MCP server to a different account with `/mcp reconnect <name>` or `/mcp switch-account <name>`. Codewhale clears the stored grant, revokes it at the provider when supported, forces a fresh account choice, and reconnects with the new account's tools. Cancelling leaves the old connection intact or the server clearly signed out, and the connected account or workspace is shown when the provider reports it.
+
 ## [0.10.6] - Unreleased candidate
 
 The Codewhale v0.10.6 source candidate restores tool cards and answers when you reopen a session. You can return to an unanswered question from Home, see what a worker finished before reaching its budget, and confirm which worker to stop on the Fleet board. Terminal and Desktop sign-in share the same local profile.

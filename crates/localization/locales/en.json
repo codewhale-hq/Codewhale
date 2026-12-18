@@ -2436,6 +2436,8 @@
   "McpLoginCancelled": "Cancelled the OAuth login for MCP server '{server}'.",
   "McpLoginHandshakeTimeout": "OAuth discovery or registration timed out; retry the login.",
   "McpLoginServerNotFound": "MCP server '{server}' was not found.",
+  "McpAccountConnected": "MCP server '{server}' is connected as {account}.",
+  "McpAccountSignedOut": "MCP server '{server}' is signed out; stored credentials were cleared. Run {command} to sign in again.",
   "McpDiagnosisUnobserved": "MCP server '{server}' has no observed connection state in this session. Run {command} to inspect the live pool.",
   "McpDiagnosisSummary": "MCP server '{server}' — last observed: {state}; transport {transport}; {tools} tools, {resources} resources, {prompts} prompts.",
   "McpDiagnosisLastError": "Last error: {error}.",

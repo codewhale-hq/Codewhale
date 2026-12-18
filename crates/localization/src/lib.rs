@@ -227,6 +227,8 @@ pub enum MessageId {
     McpLoginCancelled,
     McpLoginHandshakeTimeout,
     McpLoginServerNotFound,
+    McpAccountConnected,
+    McpAccountSignedOut,
     McpDiagnosisUnobserved,
     McpDiagnosisSummary,
     McpDiagnosisLastError,
@@ -575,7 +577,6 @@ pub enum MessageId {
     FeedbackReviewNotice,
     FeedbackHelp,
     FeedbackDraftRequested,
-
     CmdHfDescription,
     CmdHelpDescription,
     CmdProfileDescription,
@@ -798,7 +799,6 @@ pub enum MessageId {
     PagerCopyAnswerLabel,
     PagerSearchMatch,
     ToolOutputShortened,
-
     CmdPluginBundleDetail,
     CmdPluginOwnerReport,
     CmdPluginOwnerActivating,
@@ -1529,14 +1529,12 @@ pub enum MessageId {
     WindowPinReleased,
     /// Status toast: window change failed or was not observed before timeout.
     WindowPinFailed,
-
     // App mode picker (names, hints) and composer vim indicator.
     AppModeAgent,
     AppModeAuto,
     AppModePlan,
     AppModeAgentHint,
     AppModePlanHint,
-
     // Approval dialog — risk badges, category labels, field labels, options.
     ApprovalRiskDestructive,
     ApprovalCategorySafe,
@@ -3353,6 +3351,8 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::McpLoginCancelled,
     MessageId::McpLoginHandshakeTimeout,
     MessageId::McpLoginServerNotFound,
+    MessageId::McpAccountConnected,
+    MessageId::McpAccountSignedOut,
     MessageId::McpDiagnosisUnobserved,
     MessageId::McpDiagnosisSummary,
     MessageId::McpDiagnosisLastError,
