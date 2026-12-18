@@ -11,7 +11,13 @@ fn read_aloud_chunks(text: &str, limit: usize) -> impl Iterator<Item = &str> {
         if remaining.is_empty() {
             return None;
         }
-        let end = remaining.char_indices().nth(limit).map(|(end, _)| end);
+        let mut billed = 0;
+        let end = remaining.char_indices().find_map(|(index, ch)| {
+            billed += codewhale_engine::deepseek_media::deepseek_tts_billed_characters(
+                ch.encode_utf8(&mut [0; 4]),
+            );
+            (billed > limit).then_some(index)
+        });
         let (chunk, rest) = if let Some(end) = end {
             let prefix = &remaining[..end];
             let split = prefix
@@ -78,7 +84,7 @@ mod read_aloud_tests {
     fn read_aloud_chunks_respect_paragraphs_and_unicode_limits() {
         let chunks: Vec<_> = read_aloud_chunks("First.\n\nSecond sentence.", 10).collect();
         assert_eq!(chunks, ["First.", "Second", "sentence."]);
-        let chunks: Vec<_> = read_aloud_chunks("鯨鯨鯨鯨鯨", 2).collect();
+        let chunks: Vec<_> = read_aloud_chunks("鯨鯨鯨鯨鯨", 4).collect();
         assert_eq!(chunks, ["鯨鯨", "鯨鯨", "鯨"]);
     }
 }
