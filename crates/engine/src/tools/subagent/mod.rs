@@ -15,6 +15,7 @@ use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[cfg(test)]
 use tokio::sync::Mutex;
@@ -3402,6 +3403,7 @@ pub struct SubAgentRuntime {
     pub compaction: crate::compaction::CompactionConfig,
     pub activation: Option<ChildActivationContext>,
     pub fleet_coordination: bool,
+    fleet_coordination_live: Option<Arc<AtomicBool>>,
 }
 
 impl SubAgentRuntime {
@@ -3487,6 +3489,7 @@ impl SubAgentRuntime {
             compaction: crate::compaction::CompactionConfig::default(),
             activation: None,
             fleet_coordination: false,
+            fleet_coordination_live: None,
             // Stamped by the spawning manager in
             // `spawn_background_with_assignment_options`, so every descendant
             // LLM attempt reports 429s/successes to the fleet's rate-limit
@@ -3901,14 +3904,30 @@ impl SubAgentRuntime {
             ),
             isolated_worktree: false,
             parent_auto_review_state: self.parent_auto_review_state.clone(),
-            fleet_coordination: self.fleet_coordination,
+            fleet_coordination: self.fleet_coordination_active(),
+            fleet_coordination_live: None,
         }
     }
 
     #[must_use]
     pub fn with_fleet_coordination(mut self, enabled: bool) -> Self {
         self.fleet_coordination = enabled;
+        self.fleet_coordination_live = None;
         self
+    }
+
+    #[must_use]
+    pub fn with_fleet_coordination_live(mut self, live: Arc<AtomicBool>) -> Self {
+        self.fleet_coordination = live.load(Ordering::Relaxed);
+        self.fleet_coordination_live = Some(live);
+        self
+    }
+
+    #[must_use]
+    pub fn fleet_coordination_active(&self) -> bool {
+        self.fleet_coordination_live
+            .as_ref()
+            .map_or(self.fleet_coordination, |live| live.load(Ordering::Relaxed))
     }
 
     /// Whether the next spawn would exceed the depth cap.
@@ -17958,7 +17977,7 @@ impl ToolSpec for AgentTool {
                 .get("worktree")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let fleet_mode_active = self.runtime.fleet_coordination;
+            let fleet_mode_active = self.runtime.fleet_coordination_active();
             let mut workers = Vec::new();
             let mut errors = Vec::new();
             for (idx, slice_opt) in fanout.into_iter().enumerate() {
@@ -18087,7 +18106,7 @@ impl ToolSpec for AgentTool {
             .get("worktree")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let fleet_mode_active = self.runtime.fleet_coordination;
+        let fleet_mode_active = self.runtime.fleet_coordination_active();
         let (snapshot, _spawn_metadata) = spawn_subagent_from_input(
             input,
             self.manager.clone(),

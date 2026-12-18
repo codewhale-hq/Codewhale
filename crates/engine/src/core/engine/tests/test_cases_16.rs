@@ -1957,6 +1957,37 @@ async fn skills_context_invalidates_immediately_when_skill_state_changes() {
 }
 
 #[tokio::test]
+async fn fleet_coordination_steer_updates_live_runtime_flag() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let (mut engine, _handle) = Engine::new(
+        EngineConfig {
+            workspace: workspace.path().to_path_buf(),
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    let mut pending = handle::PendingSteer::new("Use fleet mode".into(), None);
+    pending.fleet_coordination = Some(true);
+    let (text, _) = engine.commit_pending_steer_with_intent(pending);
+    assert_eq!(text, "Use fleet mode");
+    assert!(engine.turn_fleet_coordination);
+    assert!(
+        engine
+            .fleet_coordination_live
+            .load(std::sync::atomic::Ordering::Relaxed)
+    );
+    let mut pending = handle::PendingSteer::new("Turn fleet off".into(), None);
+    pending.fleet_coordination = Some(false);
+    let _ = engine.commit_pending_steer_with_intent(pending);
+    assert!(!engine.turn_fleet_coordination);
+    assert!(
+        !engine
+            .fleet_coordination_live
+            .load(std::sync::atomic::Ordering::Relaxed)
+    );
+}
+
+#[tokio::test]
 async fn fleet_coordination_context_records_only_on_transitions_and_preserves_prefix() {
     let workspace = tempfile::tempdir().expect("tempdir");
     let (mut engine, _handle) = Engine::new(

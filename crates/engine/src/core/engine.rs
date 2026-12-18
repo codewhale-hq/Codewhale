@@ -11,6 +11,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
@@ -1093,6 +1094,7 @@ pub struct Engine {
     child_host: Option<child_host::ChildHostState>,
     turn_narrowing: TurnNarrowing,
     turn_fleet_coordination: bool,
+    fleet_coordination_live: Arc<AtomicBool>,
     fleet_coordinator_session: Option<String>,
     turn_acp_shell_ceiling: Option<bool>,
     active_turn_accounting_origin: Option<crate::cost_status::NativeUsageOrigin>,
@@ -1987,6 +1989,8 @@ impl Engine {
     ) -> (String, Option<String>) {
         if let Some(enabled) = pending.fleet_coordination {
             self.turn_fleet_coordination = enabled;
+            self.fleet_coordination_live
+                .store(enabled, Ordering::Relaxed);
         }
         let (text, owner_steer, person_text) = pending.commit_with_owner_intent();
         if let Some(approval) = self.team_approval.upgrade() {
@@ -2992,6 +2996,7 @@ impl Engine {
             turn_owner_present: false,
             turn_narrowing: TurnNarrowing::Inherit,
             turn_fleet_coordination: false,
+            fleet_coordination_live: Arc::new(AtomicBool::new(false)),
             fleet_coordinator_session: None,
             turn_acp_shell_ceiling: None,
             active_turn_accounting_origin: None,
@@ -7156,7 +7161,7 @@ impl Engine {
                     self.session.pinned_project_instructions.clone(),
                 )
                 .with_parent_auto_review_state(Arc::clone(&self.auto_review_state))
-                .with_fleet_coordination(self.turn_fleet_coordination);
+                .with_fleet_coordination_live(Arc::clone(&self.fleet_coordination_live));
                 if matches!(input_policy.mode, AppMode::Plan) {
                     rt.worker_profile = WorkerRuntimeProfile::for_role(FleetRole::Planner);
                 }
@@ -7518,6 +7523,8 @@ impl Engine {
             &mut self.turn_fleet_coordination,
             control.fleet_coordination,
         );
+        self.fleet_coordination_live
+            .store(control.fleet_coordination, Ordering::Relaxed);
         let previous = std::mem::replace(&mut self.turn_narrowing, control.narrowing);
         let (turn_run_origin, turn_owner_present) =
             self.mint_turn_origin(control.origin, spec.provenance);
@@ -7543,6 +7550,8 @@ impl Engine {
         self.turn_run_origin = previous_origin;
         self.turn_narrowing = previous;
         self.turn_fleet_coordination = previous_fleet;
+        self.fleet_coordination_live
+            .store(previous_fleet, Ordering::Relaxed);
         drop(control);
         self.clear_turn_meta_git_snapshot();
         outcome
@@ -9285,7 +9294,7 @@ impl Engine {
                 .and_then(|child| child.authority.runtime.parent_auto_review_state.clone())
                 .unwrap_or_else(|| Arc::clone(&self.auto_review_state)),
         )
-        .with_fleet_coordination(self.turn_fleet_coordination);
+        .with_fleet_coordination_live(Arc::clone(&self.fleet_coordination_live));
         if matches!(mode, AppMode::Plan) {
             rt.worker_profile = WorkerRuntimeProfile::for_role(FleetRole::Planner);
         }
