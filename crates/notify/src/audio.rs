@@ -80,6 +80,9 @@ fn trusted_player_dirs() -> Vec<PathBuf> {
     {
         // Package-manager shim directories from known folders, never PATH.
         let mut found = Vec::new();
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            found.push(PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0"));
+        }
         if let Some(local) = dirs::data_local_dir() {
             found.push(local.join("Microsoft").join("WinGet").join("Links"));
         }

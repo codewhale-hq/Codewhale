@@ -1120,6 +1120,8 @@
   "CtxMenuClearSelection": "Снять выделение",
   "CtxMenuOpenDetails": "Открыть детали",
   "CtxMenuCopyMessage": "Копировать сообщение",
+  "CtxMenuReadMessage": "Прочитать это сообщение",
+  "CtxMenuReadMessageFailed": "Не удалось прочитать сообщение вслух",
   "CtxMenuCopyMessageDesc": "записать выбранную ячейку транскрипта",
   "CtxMenuOpenInEditor": "Открыть в редакторе",
   "CtxMenuOpenLink": "Открыть ссылку",

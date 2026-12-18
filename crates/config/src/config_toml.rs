@@ -125,6 +125,8 @@ pub struct ConfigToml {
     /// masking is enabled — the shipped security default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redaction: Option<crate::redaction::RedactionToml>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<crate::voice::VoiceConfig>,
     #[serde(flatten)]
     pub extras: BTreeMap<String, toml::Value>,
 }

@@ -1139,6 +1139,8 @@
   "CtxMenuClearSelection": "Limpiar selección",
   "CtxMenuOpenDetails": "Abrir detalles",
   "CtxMenuCopyMessage": "Copiar mensaje",
+  "CtxMenuReadMessage": "Leer este mensaje",
+  "CtxMenuReadMessageFailed": "No se pudo leer el mensaje en voz alta",
   "CtxMenuCopyMessageDesc": "copiar celda de transcripción seleccionada",
   "CtxMenuOpenInEditor": "Abrir en editor",
   "CtxMenuOpenLink": "Abrir enlace",

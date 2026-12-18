@@ -10,19 +10,15 @@
 | --- | --- | --- |
 | Text to speech (TTS) | `speech` tool; `codewhale --provider xiaomi-mimo speech "Hello from Codewhale"`; `codewhale --provider deepseek speech "Hello from Codewhale"`; CLI alias `tts`; Runtime `POST /v1/voice/tts` | Xiaomi MiMo (`mimo-v2.5-tts`, `mimo-v2.5-tts-voicedesign`, `mimo-v2.5-tts-voiceclone`, legacy `mimo-v2-tts`) and DeepSeek Tools `/v1/tools/tts` (`deepseek-tts`, voices `stella` / `tide`, formats `wav` / `pcm`). Voice design and cloning remain Xiaomi MiMo-only and require their corresponding input. |
 | MiniMax text to speech | `speech` tool with the active `minimax` provider on its standard `/v1` route | Uses the configured regional endpoint and voice ID. Defaults to `speech-2.8-hd` and WAV. Also supports MP3, FLAC and PCM. Accepts up to 9,999 characters. WAV, PCM and FLAC also stop at about 3,500 Chinese, Japanese or Korean characters, which count three times, so the audio fits the 128 MiB response limit; MP3 allows about four times as much, and `<#x#>` pause markers count as their seconds. |
-| Speech to text (STT/ASR) | Terminal voice input, Runtime `/v1/voice/*` including `POST /v1/voice/transcribe` (WAV/OGG); the desktop app uses that Runtime path. See [Voice input](VOICE_INPUT.md) | Explicit `CODEWHALE_ASR_MODEL`, otherwise detected local Whisper → Groq → active DeepSeek (`/v1/tools/asr`, `deepseek-asr`) → configured provider (`mimo-v2.5-asr`). Local `tiny`; Groq `whisper-large-v3-turbo`; DeepSeek `deepseek-asr`. A chat endpoint does not prove ASR support. |
+| Speech to text (STT/ASR) | Terminal voice input and Runtime `POST /v1/voice/transcribe`; see [Voice input](VOICE_INPUT.md) | Shared `[voice]` profile with local Whisper, Groq, DeepSeek and Xiaomi MiMo. WAV works across backends; Ogg Opus requires DeepSeek. |
 | Video understanding | Media attachment/read paths and applicable provider capabilities | Reading video, translating subtitles and generating video are separate operations. |
 | Video generation | No first-class generation client/tool in the audited source | A remote catalogue row does not create an executable generation route. |
 
-`CODEWHALE_ASR_MODEL=local-whisper` explicitly selects offline recognition;
-its binary/model must already be installed. `groq` needs `GROQ_API_KEY`;
-`deepseek` selects DeepSeek Tools `/v1/tools/asr` (`deepseek-asr`); `mimo`
-selects the configured provider endpoint. When `CODEWHALE_ASR_MODEL` is unset
-and neither local Whisper nor `GROQ_API_KEY` is present, an active `deepseek`
-or `deepseek-anthropic` provider selects `deepseek-asr`. There is no
-config-file ASR selector or arbitrary model-ID override. A failed selected
-local/Groq/DeepSeek backend does not silently upload to another provider.
-Setting a Qwen/Index model name in this variable does not install a new backend.
+Use `codewhale voice setup` to discover or choose the shared backends
+behind terminal **Read this message**, dictation, and the Runtime voice API.
+The OS synthesizer needs no API key and returns WAV. Local Whisper requires
+an installed binary and model. A failed backend does not silently fall back
+to another provider.
 
 Owners: [speech tool](../crates/engine/src/tools/speech.rs),
 [synthesis client](../crates/engine/src/client.rs), [DeepSeek media client](../crates/engine/src/deepseek_media.rs),

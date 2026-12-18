@@ -1139,6 +1139,8 @@
   "CtxMenuClearSelection": "選択を解除",
   "CtxMenuOpenDetails": "詳細を開く",
   "CtxMenuCopyMessage": "メッセージをコピー",
+  "CtxMenuReadMessage": "このメッセージを読み上げる",
+  "CtxMenuReadMessageFailed": "メッセージを読み上げられませんでした",
   "CtxMenuCopyMessageDesc": "クリックしたトランスクリプトセルを書き込む",
   "CtxMenuOpenInEditor": "エディタで開く",
   "CtxMenuOpenLink": "リンクを開く",

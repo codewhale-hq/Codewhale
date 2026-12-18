@@ -1120,6 +1120,8 @@
   "CtxMenuClearSelection": "चयन हटाएँ",
   "CtxMenuOpenDetails": "विवरण खोलें",
   "CtxMenuCopyMessage": "संदेश कॉपी करें",
+  "CtxMenuReadMessage": "यह संदेश पढ़ें",
+  "CtxMenuReadMessageFailed": "संदेश को बोलकर नहीं पढ़ सके",
   "CtxMenuCopyMessageDesc": "क्लिक किया ट्रांसक्रिप्ट सेल लिखें",
   "CtxMenuOpenInEditor": "एडिटर में खोलें",
   "CtxMenuOpenLink": "लिंक खोलें",

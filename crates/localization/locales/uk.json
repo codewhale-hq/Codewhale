@@ -1120,6 +1120,8 @@
   "CtxMenuClearSelection": "Зняти виділення",
   "CtxMenuOpenDetails": "Відкрити деталі",
   "CtxMenuCopyMessage": "Копіювати повідомлення",
+  "CtxMenuReadMessage": "Прочитати це повідомлення",
+  "CtxMenuReadMessageFailed": "Не вдалося прочитати повідомлення вголос",
   "CtxMenuCopyMessageDesc": "записати клітинку стенограми, по якій клікнули",
   "CtxMenuOpenInEditor": "Відкрити в редакторі",
   "CtxMenuOpenLink": "Відкрити посилання",

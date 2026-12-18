@@ -5,7 +5,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{ApiError, RuntimeApiState};
-use codewhale_engine::deepseek_media::DEEPSEEK_TTS_MAX_CHARS;
 use codewhale_engine::voice as voice_core;
 use voice_core::{DictateError, DictateMode, UPLOAD_AUDIO_MAX_BYTES};
 
@@ -14,34 +13,43 @@ static DICTATE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 pub(super) async fn voice_status(
     State(state): State<RuntimeApiState>,
 ) -> Result<Json<Value>, ApiError> {
-    let (asr_kind, asr_model, upload_available, tts_available, tts_stream_available, tts_voices) = {
-        let config = state.config.read();
-        let (asr_kind, asr_model) = voice_core::asr_choice(&config);
-        let upload_available = voice_core::upload_available(&config);
-        let tts_available = voice_core::tts_available(&config);
-        let tts_voices = voice_core::tts_voices(&config);
-        (
-            asr_kind,
-            asr_model,
-            upload_available,
-            tts_available,
-            voice_core::deepseek_tts_stream_available(&config),
-            tts_voices,
-        )
-    };
-    Ok(Json(json!({
-        "available": voice_core::is_available(),
-        "upload_available": upload_available,
-        "tts_available": tts_available,
-        "tts_stream_available": tts_stream_available,
-        "recorder": voice_core::recorder_command(),
-        "asr": { "kind": asr_kind, "model": asr_model },
+    let config = state.config.read().clone();
+    #[cfg(test)]
+    let env_ticket = codewhale_engine::test_support::env_scope_ticket();
+    tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
+        voice_status_snapshot(&config)
+    })
+    .await
+    .map(Json)
+    .map_err(|_| ApiError::internal("voice capability check failed"))
+}
+
+fn voice_status_snapshot(config: &codewhale_runtime::config::Config) -> Value {
+    let (asr_kind, asr_model) = voice_core::asr_choice(config);
+    let (tts_kind, tts_model) = voice_core::tts_choice(config);
+    let asr_error = voice_core::check_asr(config, &asr_kind).err();
+    let tts_error = voice_core::check_tts(config).err();
+    let recorder = voice_core::recorder_command();
+    json!({
+        "available": recorder.is_some(),
+        "upload_available": asr_error.is_none(),
+        "tts_available": tts_error.is_none(),
+        "tts_stream_available": voice_core::deepseek_tts_stream_available(config),
+        "recorder": recorder,
+        "asr": { "kind": asr_kind, "model": asr_model,
+            "reason": asr_error.as_ref().map(DictateError::reason),
+            "message": asr_error.map(|error| error.to_string()) },
+        "tts": { "kind": tts_kind, "model": tts_model,
+            "reason": tts_error.as_ref().map(voice_core::VoiceTtsError::reason),
+            "message": tts_error.map(|error| error.to_string()) },
         "modes": ["insert", "send", "control"],
         "send_phrases": voice_core::SEND_PHRASES,
         "max_record_seconds": voice_core::MAX_RECORD_SECS,
         "max_upload_bytes": UPLOAD_AUDIO_MAX_BYTES,
-        "tts_voices": tts_voices,
-    })))
+        "tts_voices": voice_core::tts_voices(config),
+    })
 }
 
 fn dictate_failure(error: DictateError) -> Json<Value> {
@@ -183,15 +191,6 @@ pub(super) async fn voice_tts(
     State(state): State<RuntimeApiState>,
     Json(request): Json<VoiceTtsRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    if request.text.trim().is_empty() {
-        return Ok(tts_failure("invalid_input", "speech text cannot be empty"));
-    }
-    if request.text.chars().count() > DEEPSEEK_TTS_MAX_CHARS {
-        return Ok(tts_failure(
-            "invalid_input",
-            format!("speech text exceeds maximum of {DEEPSEEK_TTS_MAX_CHARS} characters"),
-        ));
-    }
     let voice = request.voice.as_deref().or(request.voice_id.as_deref());
     let filter_markdown = request.filter_markdown.unwrap_or(true);
     let config = state.config.read().clone();

@@ -1139,6 +1139,8 @@
   "CtxMenuClearSelection": "清除选择",
   "CtxMenuOpenDetails": "打开详情",
   "CtxMenuCopyMessage": "复制消息",
+  "CtxMenuReadMessage": "朗读此消息",
+  "CtxMenuReadMessageFailed": "无法朗读消息",
   "CtxMenuCopyMessageDesc": "将点击的记录条目写入剪贴板",
   "CtxMenuOpenInEditor": "在编辑器中打开",
   "CtxMenuOpenLink": "打开链接",

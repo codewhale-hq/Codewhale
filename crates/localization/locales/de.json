@@ -1120,6 +1120,8 @@
   "CtxMenuClearSelection": "Auswahl aufheben",
   "CtxMenuOpenDetails": "Details öffnen",
   "CtxMenuCopyMessage": "Nachricht kopieren",
+  "CtxMenuReadMessage": "Diese Nachricht vorlesen",
+  "CtxMenuReadMessageFailed": "Nachricht konnte nicht vorgelesen werden",
   "CtxMenuCopyMessageDesc": "angeklickte Transkriptzelle kopieren",
   "CtxMenuOpenInEditor": "Im Editor öffnen",
   "CtxMenuOpenLink": "Link öffnen",

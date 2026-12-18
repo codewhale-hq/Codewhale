@@ -8,10 +8,12 @@
 //! footer detail labels live here too.
 
 use crate::tui::app::App;
+use crate::tui::context_menu::ContextMenuEntry;
 use crate::tui::footer_ui::one_line_summary;
 use crate::tui::history::text::{history_cell_to_clipboard_text, history_cell_to_text};
 use crate::tui::history::{HistoryCell, ToolCell, ToolStatus, tool_status_label};
 use crate::tui::pager::{PagerPage, PagerView};
+use crate::tui::views::ContextMenuAction;
 use codewhale_localization::{MessageId, tr};
 use codewhale_snapshot::SnapshotRepo;
 use codewhale_tui_kit::ui_text::truncate_line_to_width;
@@ -513,6 +515,72 @@ pub(crate) fn copy_cell_to_clipboard(app: &mut App, cell_index: usize) -> bool {
 pub(crate) fn completed_assistant_answer_text(cell: &HistoryCell, width: u16) -> Option<String> {
     cell.is_completed_assistant_answer()
         .then(|| history_cell_to_clipboard_text(cell, width))
+}
+
+pub(crate) fn read_message_text(app: &App, cell_index: usize) -> Option<String> {
+    let cell = app.cell_at_virtual_index(cell_index)?;
+    let width = app
+        .viewport
+        .last_transcript_area
+        .map_or(80, |area| area.width);
+    completed_assistant_answer_text(cell, width).filter(|text| !text.trim().is_empty())
+}
+
+pub(crate) fn append_transcript_context_menu_entries(
+    app: &App,
+    entries: &mut Vec<ContextMenuEntry>,
+    cell_index: usize,
+) {
+    let target = detail_target_label(app, cell_index)
+        .map(|label| truncate_line_to_width(label.as_str(), 28))
+        .unwrap_or_else(|| "message".to_string());
+    entries.push(
+        ContextMenuEntry::new(
+            app.tr(MessageId::CtxMenuOpenDetails),
+            target,
+            ContextMenuAction::OpenDetails { cell_index },
+        )
+        .with_glyph("▣")
+        .section_start(),
+    );
+    entries.push(
+        ContextMenuEntry::new(
+            app.tr(MessageId::CtxMenuCopyMessage),
+            app.tr(MessageId::CtxMenuCopyMessageDesc),
+            ContextMenuAction::CopyCell { cell_index },
+        )
+        .with_glyph("⎘"),
+    );
+    if app
+        .cell_at_virtual_index(cell_index)
+        .is_some_and(HistoryCell::is_completed_assistant_answer)
+    {
+        entries.push(
+            ContextMenuEntry::new(
+                app.tr(MessageId::CtxMenuReadMessage),
+                "",
+                ContextMenuAction::ReadMessage { cell_index },
+            )
+            .with_glyph("♫"),
+        );
+    }
+    let (label, description, action, glyph) = if app.collapsed_cells.contains(&cell_index) {
+        (
+            MessageId::CtxMenuShowCell,
+            MessageId::CtxMenuShowCellDesc,
+            ContextMenuAction::ShowCell { cell_index },
+            "◇",
+        )
+    } else {
+        (
+            MessageId::CtxMenuHideCell,
+            MessageId::CtxMenuHideCellDesc,
+            ContextMenuAction::HideCell { cell_index },
+            "○",
+        )
+    };
+    entries
+        .push(ContextMenuEntry::new(app.tr(label), app.tr(description), action).with_glyph(glyph));
 }
 
 /// Latest completed assistant answer inside the virtual-cell range
@@ -2077,6 +2145,38 @@ mod tests {
         assert!(open_reasoning_detail_pager(&mut app));
         let top = app.view_stack.top_kind();
         assert_eq!(top, Some(crate::tui::views::ModalKind::Pager));
+    }
+
+    #[test]
+    fn read_message_menu_uses_only_completed_assistant_source() {
+        let mut app = test_app();
+        let content = "Read **this** response, not the rendered UI.";
+        app.history = vec![
+            HistoryCell::Assistant {
+                content: content.into(),
+                streaming: false,
+            },
+            HistoryCell::Assistant {
+                content: "unfinished".into(),
+                streaming: true,
+            },
+        ];
+        app.resync_history_revisions();
+        let mut entries = Vec::new();
+        append_transcript_context_menu_entries(&app, &mut entries, 0);
+        append_transcript_context_menu_entries(&app, &mut entries, 1);
+        assert_eq!(
+            entries
+                .iter()
+                .filter_map(|entry| match entry.action {
+                    ContextMenuAction::ReadMessage { cell_index } => Some(cell_index),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            [0],
+        );
+        assert_eq!(read_message_text(&app, 0).as_deref(), Some(content));
+        assert_eq!(read_message_text(&app, 1), None);
     }
 
     #[test]

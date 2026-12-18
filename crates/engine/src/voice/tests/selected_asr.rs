@@ -45,11 +45,12 @@ struct IsolatedEnv {
     _lock: crate::test_support::TestEnvLock,
 }
 
-fn isolated_env(path_override: Option<&std::path::Path>) -> IsolatedEnv {
+fn isolated_env() -> IsolatedEnv {
     let lock = lock_test_env();
     let home = tempfile::tempdir().expect("isolated codewhale home");
-    let mut guards = vec![
+    let guards = vec![
         EnvVarGuard::set("CODEWHALE_HOME", home.path()),
+        EnvVarGuard::set("CODEWHALE_WHISPER_MODEL", home.path().join("missing.bin")),
         EnvVarGuard::remove("GROQ_API_KEY"),
         EnvVarGuard::remove("CODEWHALE_BASE_URL"),
         EnvVarGuard::remove("DEEPSEEK_BASE_URL"),
@@ -59,9 +60,6 @@ fn isolated_env(path_override: Option<&std::path::Path>) -> IsolatedEnv {
         EnvVarGuard::remove(codewhale_config::CLI_API_KEY_SOURCE_ENV),
         EnvVarGuard::remove(codewhale_config::LEGACY_CLI_API_KEY_SOURCE_ENV),
     ];
-    if let Some(dir) = path_override {
-        guards.push(EnvVarGuard::set("PATH", dir));
-    }
     IsolatedEnv {
         _guards: guards,
         _home: home,
@@ -71,16 +69,14 @@ fn isolated_env(path_override: Option<&std::path::Path>) -> IsolatedEnv {
 
 #[tokio::test]
 async fn failed_local_whisper_never_uploads_to_the_configured_provider() {
-    // No whisper binary resolves from an empty PATH; HOME is left alone.
-    let empty_path = tempfile::tempdir().expect("empty PATH dir");
-    let _env = isolated_env(Some(empty_path.path()));
+    let _env = isolated_env();
     let server = provider_fixture("{\"text\":\"must not be requested\"}").await;
     let config = fixture_config(&server);
 
     let result = transcribe_selected(&config, "local-whisper", &[0; 16], None).await;
 
     assert!(
-        matches!(&result, Err(DictateError::Transcription(msg)) if msg.contains("local whisper")),
+        matches!(&result, Err(DictateError::MissingDependency(msg)) if msg.contains("local whisper")),
         "{result:?}"
     );
     let requests = server.received_requests().await.expect("request log");
@@ -93,7 +89,7 @@ async fn failed_local_whisper_never_uploads_to_the_configured_provider() {
 
 #[tokio::test]
 async fn failed_groq_without_a_key_never_falls_back_to_the_configured_provider() {
-    let _env = isolated_env(None);
+    let _env = isolated_env();
     let server = provider_fixture("{\"text\":\"must not be requested\"}").await;
     let config = fixture_config(&server);
 
@@ -112,8 +108,52 @@ async fn failed_groq_without_a_key_never_falls_back_to_the_configured_provider()
 }
 
 #[tokio::test]
+async fn keyless_provider_asr_omits_authorization() {
+    let _env = isolated_env();
+    let server = provider_fixture("local transcript").await;
+    let config: Config = toml::from_str(&format!(
+        "provider = 'openai'\n[providers.openai]\nauth_mode = 'none'\nbase_url = '{}/v1'\n",
+        server.uri()
+    ))
+    .unwrap();
+    assert_eq!(
+        transcribe_selected(&config, "provider", &[0; 16], None)
+            .await
+            .unwrap(),
+        "local transcript"
+    );
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(!requests[0].headers.contains_key("authorization"));
+}
+
+#[tokio::test]
+async fn selected_provider_asr_preserves_absolute_model_id() {
+    let _env = isolated_env();
+    let _selector = EnvVarGuard::set("CODEWHALE_ASR_MODEL", "mimo");
+    let server = provider_fixture("transcript").await;
+    let mut config = fixture_config(&server);
+    let model = if cfg!(windows) {
+        "C:/models/custom-asr"
+    } else {
+        "/models/custom-asr"
+    };
+    config.voice.get_or_insert_with(Default::default).asr_model = Some(model.into());
+    let (kind, selected_model) = crate::voice::asr_choice(&config);
+    assert_eq!(kind, "provider");
+    assert_eq!(selected_model, model);
+    transcribe_selected(&config, &kind, &[0; 16], None)
+        .await
+        .unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(body["model"], model);
+}
+
+#[tokio::test]
 async fn selected_provider_asr_uses_plain_or_composer_aware_request() {
-    let _env = isolated_env(None);
+    let _env = isolated_env();
     let server = provider_fixture("{\"text\":\"hello from provider\"}").await;
     let config = fixture_config(&server);
 

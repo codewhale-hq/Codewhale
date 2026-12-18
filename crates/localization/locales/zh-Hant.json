@@ -1137,6 +1137,8 @@
   "CtxMenuClearSelection": "清除選擇",
   "CtxMenuOpenDetails": "開啟詳情",
   "CtxMenuCopyMessage": "複製訊息",
+  "CtxMenuReadMessage": "朗讀這則訊息",
+  "CtxMenuReadMessageFailed": "無法朗讀訊息",
   "CtxMenuCopyMessageDesc": "將點擊的記錄條目寫入剪貼板",
   "CtxMenuOpenInEditor": "在編輯器中開啟",
   "CtxMenuOpenLink": "開啟連結",

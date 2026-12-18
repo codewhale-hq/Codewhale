@@ -122,8 +122,8 @@ use codewhale_tui_kit::ui_text::{
 
 // These functions will need to be imported from ui.rs or we can just import crate::tui::ui::*.
 use crate::tui::ui::{
-    copy_cell_to_clipboard, detail_target_label, open_context_inspector,
-    open_details_pager_for_cell, open_pager_for_selection,
+    append_transcript_context_menu_entries, copy_cell_to_clipboard, open_context_inspector,
+    open_details_pager_for_cell, open_pager_for_selection, read_message_text,
 };
 
 const COMPOSER_MOUSE_SCROLL_LINES: usize = 3;
@@ -1839,45 +1839,7 @@ pub(crate) fn build_context_menu_entries(app: &App, mouse: MouseEvent) -> Vec<Co
 
     if let Some(cell_index) = clicked_cell {
         targeted = true;
-        let target = detail_target_label(app, cell_index)
-            .map(|label| truncate_line_to_width(label.as_str(), 28))
-            .unwrap_or_else(|| "message".to_string());
-        entries.push(
-            ContextMenuEntry::new(
-                app.tr(MessageId::CtxMenuOpenDetails),
-                target,
-                ContextMenuAction::OpenDetails { cell_index },
-            )
-            .with_glyph("▣")
-            .section_start(),
-        );
-        entries.push(
-            ContextMenuEntry::new(
-                app.tr(MessageId::CtxMenuCopyMessage),
-                app.tr(MessageId::CtxMenuCopyMessageDesc),
-                ContextMenuAction::CopyCell { cell_index },
-            )
-            .with_glyph("⎘"),
-        );
-        if app.collapsed_cells.contains(&cell_index) {
-            entries.push(
-                ContextMenuEntry::new(
-                    app.tr(MessageId::CtxMenuShowCell),
-                    app.tr(MessageId::CtxMenuShowCellDesc),
-                    ContextMenuAction::ShowCell { cell_index },
-                )
-                .with_glyph("◇"),
-            );
-        } else {
-            entries.push(
-                ContextMenuEntry::new(
-                    app.tr(MessageId::CtxMenuHideCell),
-                    app.tr(MessageId::CtxMenuHideCellDesc),
-                    ContextMenuAction::HideCell { cell_index },
-                )
-                .with_glyph("○"),
-            );
-        }
+        append_transcript_context_menu_entries(app, &mut entries, cell_index);
     }
 
     if !on_work_surface && !paste_first {
@@ -2150,6 +2112,7 @@ pub(crate) fn transcript_cell_index_from_mouse(app: &App, mouse: MouseEvent) -> 
 #[derive(Debug)]
 pub(crate) enum ContextMenuOutcome {
     Done,
+    ReadMessage(String),
     /// Row actions produce the same view events a left click on the row does;
     /// the host runs them through its view-event dispatcher.
     Events(Vec<ViewEvent>),
@@ -2189,6 +2152,11 @@ pub(crate) fn apply_context_menu_action(
         }
         ContextMenuAction::CopyCell { cell_index } => {
             copy_cell_to_clipboard(app, cell_index);
+        }
+        ContextMenuAction::ReadMessage { cell_index } => {
+            if let Some(text) = read_message_text(app, cell_index) {
+                outcome = ContextMenuOutcome::ReadMessage(text);
+            }
         }
         ContextMenuAction::OpenDetails { cell_index } => {
             if !open_details_pager_for_cell(app, cell_index) {

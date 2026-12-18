@@ -31,6 +31,7 @@ pub mod settings_schema;
 pub mod setup_state;
 pub mod suggest;
 pub mod user_constitution;
+pub mod voice;
 #[cfg(windows)]
 pub mod windows_identity;
 mod xai_credentials;

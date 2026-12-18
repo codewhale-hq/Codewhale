@@ -27283,6 +27283,10 @@ async fn voice_upload_transcribe_and_tts_use_deepseek_even_when_host_mic_disable
     assert_eq!(status["upload_available"], true);
     assert_eq!(status["tts_available"], true);
     assert_eq!(status["tts_stream_available"], true);
+    assert_eq!(status["asr"]["kind"], "deepseek");
+    assert_eq!(status["tts"]["kind"], "deepseek");
+    assert!(status["asr"]["reason"].is_null());
+    assert!(status["tts"]["reason"].is_null());
     let response = client
         .post(format!("{base}/v1/voice/tts/stream"))
         .bearer_auth("voice-ds-token")

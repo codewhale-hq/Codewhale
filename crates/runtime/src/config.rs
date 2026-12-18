@@ -1997,7 +1997,7 @@ pub struct Config {
     /// Desktop notification settings (OSC 9 / BEL on long turn completion).
     #[serde(default)]
     pub notifications: Option<NotificationsConfig>,
-
+    pub voice: Option<codewhale_config::voice::VoiceConfig>,
     /// Approval-card presentation (`[approval]`). Absent defaults to
     /// `ApprovalDefaultSelection::AllowOnce` preselection.
     #[serde(default)]
@@ -10137,26 +10137,26 @@ fn preference_source_entries(
     config: &Config,
     origin: PreferenceConfigSource,
 ) -> BTreeMap<String, PreferenceConfigSource> {
-    let fields = [
+    [
         ("mcp_config_path", config.mcp_config_path.is_some()),
         ("notifications", config.notifications.is_some()),
         ("tui", config.tui.is_some()),
         ("reasoning_effort", config.reasoning_effort_is_explicit()),
         ("telemetry", config.telemetry.is_some()),
         ("fleet", config.fleet.is_some()),
-    ];
-    fields
-        .into_iter()
-        .filter(|(_, present)| *present)
-        .map(|(key, _)| key.to_owned())
-        .chain(
-            config
-                .features
-                .iter()
-                .flat_map(|features| features.entries.keys().map(|key| format!("features.{key}"))),
-        )
-        .map(|key| (key, origin.clone()))
-        .collect()
+        ("voice", config.voice.is_some()),
+    ]
+    .into_iter()
+    .filter(|(_, present)| *present)
+    .map(|(key, _)| key.to_owned())
+    .chain(
+        config
+            .features
+            .iter()
+            .flat_map(|features| features.entries.keys().map(|key| format!("features.{key}"))),
+    )
+    .map(|key| (key, origin.clone()))
+    .collect()
 }
 
 fn apply_profile(mut config: ConfigFile, profile: Option<&str>) -> Result<Config> {
@@ -10379,6 +10379,7 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
         extension_host: override_cfg.extension_host.or(base.extension_host),
         plugins: override_cfg.plugins.or(base.plugins),
         notifications: override_cfg.notifications.or(base.notifications),
+        voice: codewhale_config::voice::VoiceConfig::layer(base.voice, override_cfg.voice),
         approval: override_cfg.approval.or(base.approval),
         network: override_cfg.network.or(base.network),
         network_layer_is_managed: override_cfg.network_layer_is_managed

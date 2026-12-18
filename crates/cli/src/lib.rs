@@ -8,6 +8,7 @@ mod hashing;
 mod metrics;
 #[cfg(not(target_env = "ohos"))]
 mod update;
+mod voice;
 
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -221,6 +222,8 @@ enum Commands {
     /// Generate speech audio with Xiaomi MiMo TTS models.
     #[command(visible_alias = "tts")]
     Speech(TuiPassthroughArgs),
+    #[command(about = "Configure shared speech and transcription.")]
+    Voice(voice::VoiceArgs),
     /// List saved sessions.
     Sessions(TuiPassthroughArgs),
     /// Show what a session did: files, commands, web and MCP calls, agents,
@@ -2253,19 +2256,11 @@ fn split_lane_log_proxy_command(
 }
 
 fn config_command_targets_project(matches: &clap::ArgMatches) -> bool {
-    let Some(config_matches) = matches.subcommand_matches("config") else {
-        return false;
-    };
-    let Some((command, command_matches)) = config_matches.subcommand() else {
-        return false;
-    };
-    if !matches!(command, "import" | "export") {
-        return false;
-    }
-    command_matches
-        .try_get_one::<bool>("project")
-        .ok()
-        .flatten()
+    matches
+        .subcommand_matches("config")
+        .and_then(clap::ArgMatches::subcommand)
+        .filter(|(command, _)| matches!(*command, "import" | "export"))
+        .and_then(|(_, args)| args.try_get_one::<bool>("project").ok().flatten())
         .copied()
         .unwrap_or(false)
 }
@@ -2693,6 +2688,10 @@ fn run() -> Result<()> {
         Some(Commands::Speech(args)) => {
             let resolved_runtime = resolve_runtime_for_dispatch(&mut store, &runtime_overrides);
             run_tui_in_process(&cli, &resolved_runtime, tui_args("speech", args))
+        }
+        Some(Commands::Voice(args)) => {
+            let profile = account_profile.as_deref();
+            voice::run_for_cli(&mut store, &cli, &runtime_overrides, profile, args)
         }
         Some(Commands::Sessions(args)) => {
             let resolved_runtime = resolve_runtime_for_dispatch(&mut store, &runtime_overrides);

@@ -1120,6 +1120,8 @@
   "CtxMenuClearSelection": "Hapus pilihan",
   "CtxMenuOpenDetails": "Buka detail",
   "CtxMenuCopyMessage": "Salin pesan",
+  "CtxMenuReadMessage": "Bacakan pesan ini",
+  "CtxMenuReadMessageFailed": "Pesan tidak dapat dibacakan",
   "CtxMenuCopyMessageDesc": "tulis sel transkrip yang diklik",
   "CtxMenuOpenInEditor": "Buka di editor",
   "CtxMenuOpenLink": "Buka tautan",

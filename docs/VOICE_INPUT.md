@@ -13,6 +13,24 @@ routes are in [Media models](MEDIA_MODELS.md).
 
 ## Before you start
 
+Run `codewhale voice setup` to see which speech (TTS) and transcription
+(ASR) backends the Engine can use. It can reuse existing provider credentials
+without changing your chat provider or storing any voice-specific keys.
+Use `--print-only` to preview, or `--yes` to save without a prompt. With
+redirected input or output, setup only prints unless you pass `--yes`.
+
+```sh
+codewhale voice setup --print-only
+codewhale voice setup --tts os --asr local-whisper --yes
+```
+
+The shared config table is `[voice]`. Both `tts` and `asr` default to
+`"auto"`; optional `tts_model`, `tts_voice`, and `asr_model` set backend
+defaults. TTS choices are `auto`, `deepseek`, `xiaomi-mimo`, and `os`.
+ASR choices are `auto`, `deepseek`, `xiaomi-mimo`, `groq`, and
+`local-whisper`. Existing explicit settings are kept unless you override
+them. Saved `auto` settings keep detecting what's available.
+
 Install one recorder. Codewhale uses the first one it finds:
 
 | System | Recorders tried, in order |
@@ -70,18 +88,21 @@ One backend handles each recording. Codewhale picks it in this order and does
 not change your chat provider:
 
 1. The backend named in `CODEWHALE_ASR_MODEL`, when set.
-2. Local Whisper, when a `whisper`, `whisper.cpp`, `whisper-cpp` or
-   `faster-whisper` binary is on `PATH`. The audio stays on your machine.
-3. Groq, when `GROQ_API_KEY` is set (`whisper-large-v3-turbo`).
-4. DeepSeek, when the active provider is `deepseek` or `deepseek-anthropic`
-   (`deepseek-asr`).
-5. The active provider's endpoint, with the model `mimo-v2.5-asr`.
+2. An explicit `[voice].asr` selection, if set.
+3. Local whisper.cpp, when an installed `whisper-cli`, `whisper.cpp` or
+   `whisper-cpp` and a model file are both available. The audio stays on your
+   machine. Use `models/ggml-tiny.bin` under the Codewhale home, or set
+   `CODEWHALE_WHISPER_MODEL` or `[voice].asr_model` to an absolute path.
+4. Groq, when `GROQ_API_KEY` is set (defaults to `whisper-large-v3-turbo`).
+5. Authenticated active Xiaomi MiMo, then DeepSeek, then Xiaomi MiMo on
+   its official route. Without a usable selection, setup reports the missing
+   local Whisper dependency. No model is installed or downloaded automatically.
 
 `CODEWHALE_ASR_MODEL` accepts:
 
 | Value | Backend |
 | --- | --- |
-| `local-whisper` | Local Whisper with the `tiny` model. The binary and model must already be installed. |
+| `local-whisper` | Local whisper.cpp. The binary and model must already be installed. |
 | `groq` | Groq. Needs `GROQ_API_KEY`. |
 | `deepseek` | DeepSeek Tools speech recognition requires an active DeepSeek route and its key. |
 | `mimo` | The active provider's endpoint with `mimo-v2.5-asr`. |
@@ -91,6 +112,16 @@ DeepSeek [speech recognition](https://api-docs.deepseek.com/guides/asr/) accepts
 a complete recording after capture ends. The limit is 8 MiB and 120 seconds
 for PCM16 WAV or Ogg Opus. Only the resulting text goes into the composer.
 There is no streaming recognition or raw microphone input to DeepSeek chat.
+
+## Read aloud
+
+Right-click a finished assistant reply in the terminal and choose **Read
+this message**. The terminal and the Runtime API use the same TTS selection.
+Automatic TTS reuses an authenticated active Xiaomi MiMo or DeepSeek route,
+then checks the other supported provider on its official endpoint. Without a
+key, it uses the host voice: macOS `say`, Linux `espeak-ng` or `espeak`, or
+Windows PowerShell and the system speech synthesizer. Linux terminal playback
+also needs `pw-play` or `aplay`. Select `--tts os` to keep reply text local.
 
 Desktop Read Aloud sends the selected reply text on request. On the official
 DeepSeek route, [speech synthesis](https://api-docs.deepseek.com/guides/tts/)

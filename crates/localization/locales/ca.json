@@ -1120,6 +1120,8 @@
   "CtxMenuClearSelection": "Esborra la selecció",
   "CtxMenuOpenDetails": "Obre els detalls",
   "CtxMenuCopyMessage": "Copia el missatge",
+  "CtxMenuReadMessage": "Llegeix aquest missatge",
+  "CtxMenuReadMessageFailed": "No s’ha pogut llegir el missatge",
   "CtxMenuCopyMessageDesc": "escriu la cel·la de transcripció clicada",
   "CtxMenuOpenInEditor": "Obre a l'editor",
   "CtxMenuOpenLink": "Obre l'enllaç",
