@@ -128,6 +128,30 @@ async fn keyless_provider_asr_omits_authorization() {
 }
 
 #[tokio::test]
+async fn selected_provider_asr_preserves_absolute_model_id() {
+    let _env = isolated_env();
+    let _selector = EnvVarGuard::set("CODEWHALE_ASR_MODEL", "mimo");
+    let server = provider_fixture("transcript").await;
+    let mut config = fixture_config(&server);
+    let model = if cfg!(windows) {
+        "C:/models/custom-asr"
+    } else {
+        "/models/custom-asr"
+    };
+    config.voice.get_or_insert_with(Default::default).asr_model = Some(model.into());
+    let (kind, selected_model) = crate::voice::asr_choice(&config);
+    assert_eq!(kind, "provider");
+    assert_eq!(selected_model, model);
+    transcribe_selected(&config, &kind, &[0; 16], None)
+        .await
+        .unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(body["model"], model);
+}
+
+#[tokio::test]
 async fn selected_provider_asr_uses_plain_or_composer_aware_request() {
     let _env = isolated_env();
     let server = provider_fixture("{\"text\":\"hello from provider\"}").await;

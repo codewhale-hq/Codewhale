@@ -13,7 +13,7 @@
 //! the maximum duration is reached (default 10 s).
 
 use std::borrow::Cow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -424,9 +424,11 @@ fn local_whisper(config: &Config) -> Option<(PathBuf, PathBuf)> {
     let model = std::env::var_os("CODEWHALE_WHISPER_MODEL")
         .map(PathBuf::from)
         .or_else(|| {
-            config
-                .voice
-                .as_ref()?
+            let voice = config.voice.as_ref()?;
+            if !matches!(voice.asr, AsrBackend::Auto | AsrBackend::LocalWhisper) {
+                return None;
+            }
+            voice
                 .asr_model
                 .as_deref()
                 .filter(|model| !model.trim().is_empty() && *model != "auto")
@@ -567,14 +569,17 @@ fn has_voice_key(config: &Config) -> bool {
         .is_ok_and(|key| !key.trim().is_empty())
 }
 
-fn configured_asr_model(config: &Config, default: &str) -> String {
+fn configured_asr_model(config: &Config, kind: &str, default: &str) -> String {
     config
         .voice
         .as_ref()
-        .and_then(|voice| voice.asr_model.as_deref())
-        .map(str::trim)
-        .filter(|value| {
-            !value.is_empty() && *value != "auto" && !std::path::Path::new(value).is_absolute()
+        .and_then(|voice| {
+            let model = voice.asr_model.as_deref()?.trim();
+            let local_model = voice.asr == AsrBackend::LocalWhisper
+                || (voice.asr == AsrBackend::Auto
+                    && kind != "provider"
+                    && Path::new(model).is_absolute());
+            (!local_model && !model.is_empty() && model != "auto").then_some(model)
         })
         .unwrap_or(default)
         .into()
@@ -630,7 +635,7 @@ pub fn resolve_asr_choice(config: &Config) -> (String, String) {
             }
         };
         let model = match kind {
-            "provider" | "xiaomi-mimo" | "groq" => configured_asr_model(config, model),
+            "provider" | "xiaomi-mimo" | "groq" => configured_asr_model(config, kind, model),
             "local-whisper" => local_whisper(config)
                 .and_then(|(_, path)| Some(path.file_name()?.to_string_lossy().into_owned()))
                 .unwrap_or_else(|| model.into()),
@@ -824,7 +829,7 @@ pub fn check_asr(config: &Config, kind: &str) -> Result<(), DictateError> {
         "groq" if groq_key().is_some() => Ok(()),
         "groq" => Err(DictateError::NoProviderAuth),
         "deepseek" => {
-            if configured_asr_model(config, crate::deepseek_media::DEEPSEEK_ASR_MODEL)
+            if configured_asr_model(config, kind, crate::deepseek_media::DEEPSEEK_ASR_MODEL)
                 != crate::deepseek_media::DEEPSEEK_ASR_MODEL
             {
                 return Err(unsupported_asr());
@@ -874,7 +879,9 @@ pub async fn transcribe_selected(
 ) -> Result<String, DictateError> {
     let text = match kind {
         "local-whisper" => return transcribe_local_whisper(config, samples).await,
-        "groq" => transcribe_groq(samples, &configured_asr_model(config, GROQ_ASR_MODEL)).await,
+        "groq" => {
+            transcribe_groq(samples, &configured_asr_model(config, kind, GROQ_ASR_MODEL)).await
+        }
         "deepseek" => {
             return transcribe_complete_deepseek_file(config, &encode_wav(samples), "audio/wav")
                 .await;
@@ -903,7 +910,7 @@ pub async fn transcribe_selected(
                         &key,
                         &base,
                         samples,
-                        &configured_asr_model(config, ASR_MODEL),
+                        &configured_asr_model(config, kind, ASR_MODEL),
                         vendor.as_deref(),
                     )
                     .await
@@ -1873,7 +1880,7 @@ mod tests {
         );
         assert!(check_asr(&config, "deepseek").is_ok());
         assert_eq!(
-            configured_asr_model(&config, GROQ_ASR_MODEL),
+            configured_asr_model(&config, "groq", GROQ_ASR_MODEL),
             GROQ_ASR_MODEL
         );
         let profile = config.voice.get_or_insert_with(Default::default);
