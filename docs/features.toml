@@ -161,6 +161,15 @@ docs = "docs/MCP.md"
 owner = "crates/mcp"
 
 [[feature]]
+id = "mcp-security-hardening"
+name = "MCP security hardening"
+summary = "Credential files stay off limits, OAuth requires HTTPS or loopback, and unsafe MCP names and metadata are rejected."
+status = "stable"
+surfaces = { tui = "stable", api = "stable" }
+docs = "docs/MCP.md#safety-notes"
+owner = "crates/engine/src/mcp.rs"
+
+[[feature]]
 id = "mcp-tool-approval"
 name = "MCP tool approval rules"
 summary = "Global per-tool Always, Ask and Off rules stay bound to the current server and preserve required consent."

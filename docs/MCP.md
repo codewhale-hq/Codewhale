@@ -402,6 +402,13 @@ Codewhale-hosted metadata document is supplied by this setting. Servers must
 publish discoverable authorization metadata; guessed legacy OAuth endpoints
 are not used for login or credential reload.
 
+Discovered OAuth endpoints (authorization, token, registration, issuer and
+JWKS, plus revocation and userinfo before use) must be HTTPS, or HTTP only on
+an explicit loopback host, without embedded credentials or a fragment.
+Codewhale also validates the authorization URL before opening the browser: it
+must be HTTPS or loopback HTTP and contain no credentials, fragment, whitespace
+or control characters.
+
 User-level config can set callback behavior when the provider requires a fixed
 redirect:
 
@@ -964,6 +971,13 @@ reviewer when the tool declares `readOnlyHint: true` and not
 `destructiveHint: true`; explicit `deny` and `ask` rules still win. In Full
 Access, explicit `deny` rules and `disabled_tools` still block an MCP tool,
 while repository law does not apply to MCP tools.
+
+MCP server names are limited to 1-128 ASCII letters, digits, `.`, `_` and `-`,
+must start with a letter, digit or `_`, and may not use the reserved `plugin-`
+prefix unless a reviewed plugin supplied the server. Tool names from a server
+must pass the same rule; unsafe entries are skipped. Reserved `_meta` and
+`resultType` fields are stripped recursively from MCP tool results before the
+model sees them.
 
 A local stdio MCP server is started as an ordinary child process with a
 scrubbed environment and no OS sandbox wrapper. Codewhale does not check MCP

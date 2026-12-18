@@ -698,7 +698,20 @@ pub fn set_query_param(url: &str, key: &str, value: Option<&str>) -> String {
     )
 }
 
-pub fn revocation_endpoint_allowed(endpoint: &str) -> bool {
+fn explicit_loopback_oauth_host(url: &Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.trim_end_matches('.');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+pub fn oauth_endpoint_allowed(endpoint: &str) -> bool {
     let Ok(url) = Url::parse(endpoint) else {
         return false;
     };
@@ -707,12 +720,64 @@ pub fn revocation_endpoint_allowed(endpoint: &str) -> bool {
     }
     match url.scheme() {
         "https" => url.host_str().is_some(),
-        "http" => matches!(
-            url.host_str(),
-            Some("localhost" | "127.0.0.1" | "[::1]" | "::1")
-        ),
+        "http" => explicit_loopback_oauth_host(&url),
         _ => false,
     }
+}
+
+fn ensure_oauth_metadata_endpoints_allowed(
+    metadata: &rmcp::transport::auth::AuthorizationMetadata,
+) -> Result<()> {
+    let endpoints: Vec<(&str, Option<&str>)> = vec![
+        (
+            "authorization_endpoint",
+            Some(metadata.authorization_endpoint.as_str()),
+        ),
+        ("token_endpoint", Some(metadata.token_endpoint.as_str())),
+        (
+            "registration_endpoint",
+            metadata.registration_endpoint.as_deref(),
+        ),
+        ("issuer", metadata.issuer.as_deref()),
+        ("jwks_uri", metadata.jwks_uri.as_deref()),
+    ];
+    for (field, endpoint) in endpoints {
+        if let Some(endpoint) = endpoint {
+            anyhow::ensure!(
+                oauth_endpoint_allowed(endpoint),
+                "MCP OAuth {field} must be an HTTPS URL or a loopback HTTP URL without credentials or a fragment"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn clean_browser_url(url: &str) -> Result<String> {
+    anyhow::ensure!(!url.is_empty(), "MCP OAuth authorization URL is empty");
+    anyhow::ensure!(
+        !url.chars().any(|ch| ch.is_control() || ch.is_whitespace()),
+        "MCP OAuth authorization URL contains whitespace or control characters"
+    );
+    let parsed = Url::parse(url).context("invalid MCP OAuth authorization URL")?;
+    anyhow::ensure!(
+        parsed.host_str().is_some()
+            && (parsed.scheme() == "https"
+                || (parsed.scheme() == "http" && explicit_loopback_oauth_host(&parsed))),
+        "MCP OAuth authorization URL must use HTTPS or loopback HTTP"
+    );
+    anyhow::ensure!(
+        parsed.username().is_empty() && parsed.password().is_none(),
+        "MCP OAuth authorization URL must not contain credentials"
+    );
+    anyhow::ensure!(
+        parsed.fragment().is_none(),
+        "MCP OAuth authorization URL must not contain a fragment"
+    );
+    Ok(parsed.to_string())
+}
+
+pub fn revocation_endpoint_allowed(endpoint: &str) -> bool {
+    oauth_endpoint_allowed(endpoint)
 }
 
 pub fn userinfo_endpoint_allowed(endpoint: &str) -> bool {
@@ -843,6 +908,7 @@ async fn prepare_authorization_manager(
         resolution.source.is_discovered(),
         "MCP OAuth requires published authorization server metadata"
     );
+    ensure_oauth_metadata_endpoints_allowed(&resolution.metadata)?;
     let issuer = resolution
         .metadata
         .issuer
@@ -1381,6 +1447,7 @@ async fn discover_streamable_http_oauth_with_client(
     let manager = AuthorizationManager::new_with_oauth_http_client(url, client).await?;
     match tokio::time::timeout(Duration::from_secs(5), manager.resolve_metadata()).await? {
         Ok(resolution) if resolution.source.is_discovered() => {
+            ensure_oauth_metadata_endpoints_allowed(&resolution.metadata)?;
             Ok(Some(McpOAuthDiscovery::from_metadata(&resolution.metadata)))
         }
         Ok(_) | Err(AuthError::NoAuthorizationSupport) => Ok(None),
@@ -2387,6 +2454,7 @@ impl OauthLoginFlow {
         };
         let prompt = forced_prompt.unwrap_or_else(|| choose_login_prompt(intent, &metadata));
         let auth_url = set_query_param(&auth_url, "prompt", Some(prompt));
+        let auth_url = clean_browser_url(&auth_url)?;
 
         Ok(Self {
             auth_url,
@@ -2906,6 +2974,9 @@ impl McpServerConfigOAuthExt for McpServerConfig {
             .and_then(|oauth| oauth.client_id.as_deref())
     }
 }
+
+#[cfg(test)]
+mod security_tests;
 
 #[cfg(test)]
 mod tests {
