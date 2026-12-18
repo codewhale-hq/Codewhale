@@ -387,6 +387,22 @@ impl ResolvedRuntimeRoute {
         self.preflighted_client.take().map(|client| *client)
     }
 
+    pub(crate) fn claim_preflighted_credential(
+        &self,
+        admit: impl FnOnce(),
+    ) -> Result<(), &'static str> {
+        if let Some(admission) = self
+            .preflighted_client
+            .as_ref()
+            .and_then(|client| client.session_key_admission.as_ref())
+        {
+            admission.claim(admit)
+        } else {
+            admit();
+            Ok(())
+        }
+    }
+
     pub async fn validate_async(self) -> Result<ValidatedRuntimeRoute, String> {
         self.validate_for_async(RouteErrorSurface::Interactive)
             .await

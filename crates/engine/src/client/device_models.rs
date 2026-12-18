@@ -54,7 +54,32 @@ fn unavailable() -> anyhow::Error {
     anyhow::anyhow!("Reconnect the signed-in Codewhale device to continue.")
 }
 
+impl CapturedRouteCredentials {
+    pub(super) fn session_key_admission(
+        &self,
+    ) -> Option<codewhale_runtime::config::SessionProviderKeyAdmission> {
+        match self {
+            Self::ApiKey {
+                session_key_admission,
+                ..
+            } => session_key_admission.clone(),
+            _ => None,
+        }
+    }
+}
+
 impl CodewhaleClient {
+    pub(super) fn refuse_revoked_session_key(&self) -> Result<()> {
+        if let Some(admission) = &self.session_key_admission {
+            admission.claim(|| ()).map_err(|_| {
+                anyhow::anyhow!(
+                    "The session provider key was revoked or replaced; the request was not sent"
+                )
+            })?;
+        }
+        Ok(())
+    }
+
     pub(super) fn capture_route_credentials(
         config: &Config,
         identity: &ProviderIdentity,
@@ -68,8 +93,9 @@ impl CodewhaleClient {
         if let Some(credentials) = config.xai_oauth_route_credentials() {
             return Ok(CapturedRouteCredentials::Xai(credentials?));
         }
+        let mut session_key_admission = None;
         let ((api_key, api_key_source), account_owner) =
-            match config.active_route_api_key_with_owner() {
+            match config.active_route_api_key_for_admission(&mut session_key_admission) {
                 Ok(resolved) => resolved,
                 Err(error) => {
                     let Some(grant) = deferred_grant(config, identity, base_url)? else {
@@ -85,6 +111,7 @@ impl CodewhaleClient {
             api_key,
             api_key_source,
             account_owner,
+            session_key_admission,
         })
     }
 

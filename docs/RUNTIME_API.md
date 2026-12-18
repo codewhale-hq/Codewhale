@@ -3753,6 +3753,28 @@ clearing the overlay takes effect from the next turn. The response omits
 Request bodies reject unknown fields, so an older Engine that does not support
 `scope` rejects a session request instead of silently storing its key.
 
+For cloud handoffs, a session-scoped PUT can also carry a `source_revision`
+(`mrev_` followed by 32 lowercase hex digits). The memory-only receipt echoes
+it. `GET /v1/providers/{id}/key/revision` reports
+`session_key_revisions: true`, the active `source_revision` (or `null`),
+and `selected_billing_route` (the selected StepFun route, or `null`).
+`POST /v1/providers/{id}/key/revoke` takes `{"source_revision":"mrev_…"}`
+and returns that revision with `revoked: true` and whether its matching key
+was `cleared`. Both routes report `provider`, `scope: "session"` and
+`backend: "memory"`, never the key. Revocation preserves any other key and
+rejects subsequent PUTs for the revoked revision and exact provider with
+`409`, even when no matching key was present at revocation. A refused PUT
+does not cancel a pending provider browser sign-in. If a revisioned key
+changes or is revoked between preflight and admission, the Engine refuses
+that request before dispatch. An Auto chat classifier and its parent turn
+are admitted separately. If either is refused for a stale key, the same
+`operation_key` can be retried after installing a live key; usage from a
+classifier that already ran is retained. A request already sent finishes,
+but every later model request from a client holding the revoked or replaced
+key is refused before it is sent, including requests from turns, agents and
+other actions already in progress. Revocations are kept in memory until
+Engine restart.
+
 Set `CODEWHALE_RUNTIME_KEY_SCOPE=session` before HTTP startup to require
 session-only provider keys. A durable request, including one that omits
 `scope`, returns `409`. The policy is fixed for the process and preserved

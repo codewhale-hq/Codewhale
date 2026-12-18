@@ -242,6 +242,8 @@ pub struct CodewhaleClient {
     /// Where `api_key` came from (secret store slot, config file, env var
     /// name, CLI, OAuth, …), named in authentication errors (#6528).
     api_key_source: String,
+    pub(crate) session_key_admission:
+        Option<codewhale_runtime::config::SessionProviderKeyAdmission>,
     device_models: Option<device_models::DeviceModels>,
     /// For a subscription sign-in route (ChatGPT, xAI OAuth): which account
     /// is signed in and how to switch, appended to plan-quota errors. Holds
@@ -602,6 +604,7 @@ impl Clone for CodewhaleClient {
             http1_client: self.http1_client.clone(),
             api_key: self.api_key.clone(),
             api_key_source: self.api_key_source.clone(),
+            session_key_admission: self.session_key_admission.clone(),
             device_models: self.device_models.clone(),
             subscription_limit_guidance: self.subscription_limit_guidance.clone(),
             resume_account_scope: self.resume_account_scope.clone(),
@@ -737,9 +740,9 @@ fn configured_model_bound_secret_values_with(
 ) -> Vec<String> {
     let mut values = Vec::new();
     push_model_bound_secret(&mut values, Some(active_api_key));
-    for (_, credential) in config.session_provider_keys.read().values() {
-        push_model_bound_secret(&mut values, Some(credential.expose_secret()));
-    }
+    config.session_provider_keys.for_each_secret(|secret| {
+        push_model_bound_secret(&mut values, Some(secret));
+    });
     push_model_bound_secret(&mut values, config.sandbox_api_key.as_deref());
     push_model_bound_secret(
         &mut values,
@@ -1416,6 +1419,7 @@ enum CapturedRouteCredentials {
         api_key: String,
         api_key_source: String,
         account_owner: Option<String>,
+        session_key_admission: Option<codewhale_runtime::config::SessionProviderKeyAdmission>,
     },
 }
 
@@ -1897,6 +1901,7 @@ impl CodewhaleClient {
         );
         let credentials = captured.credentials;
         let model_bound_secrets = captured.model_bound_secrets;
+        let session_key_admission = credentials.session_key_admission();
         let root_cert = captured.root_cert;
         let admitted_identity = admitted.identity;
         let api_provider = admitted_identity.provider;
@@ -1989,6 +1994,7 @@ impl CodewhaleClient {
                 api_key,
                 api_key_source,
                 account_owner,
+                ..
             } => ((api_key, api_key_source), None, None, None, account_owner),
         };
         let model_bound_secret_values = Arc::new(configured_model_bound_secret_values_with(
@@ -2171,6 +2177,7 @@ impl CodewhaleClient {
         ));
         Ok(Self {
             http_client,
+            session_key_admission,
             catalog_connection_base,
             go_route: admitted.go_route,
             models_http_client,
@@ -2232,6 +2239,7 @@ impl CodewhaleClient {
         &self,
         request: reqwest::RequestBuilder,
     ) -> Result<reqwest::RequestBuilder> {
+        self.refuse_revoked_session_key()?;
         anyhow::ensure!(
             !self.session_provider_keys_only || self.plugin_provider.is_none(),
             "Stored OAuth authorization is unavailable under session-only provider key policy"
@@ -4978,6 +4986,7 @@ impl CodewhaleClient {
     ) -> Result<SpeechSynthesisResponse> {
         let _inference = self.acquire_remote_control_inference_permit().await;
         let _permit = self.acquire_provider_request_permit().await;
+        self.refuse_revoked_session_key()?;
         if self.uses_minimax_speech() {
             return self.synthesize_minimax_speech(request).await;
         }
@@ -5372,6 +5381,8 @@ impl CodewhaleClient {
         request: reqwest::RequestBuilder,
         operation: crate::llm_client::RetryOperation,
     ) -> std::result::Result<(reqwest::Response, Option<String>), LlmError> {
+        self.refuse_revoked_session_key()
+            .map_err(|error| LlmError::Other(error.to_string()))?;
         let (request, sent_token) = match &self.claude_org {
             Some(_) if self.session_provider_keys_only => {
                 return Err(LlmError::Other(
@@ -5429,6 +5440,7 @@ impl CodewhaleClient {
         F: FnMut() -> Fut,
         Fut: std::future::Future<Output = std::result::Result<reqwest::Response, LlmError>>,
     {
+        self.refuse_revoked_session_key()?;
         if self.isolated_request_state {
             return self
                 .send_with_isolated_retry(attempt, disclosure, operation)

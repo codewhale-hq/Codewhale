@@ -170,6 +170,8 @@ registration index.
 | DELETE / GET | `/v1/providers/{id}/connect/{attempt_id}` |
 | DELETE / PUT | `/v1/providers/{id}/key` |
 | POST | `/v1/providers/{id}/key/check` |
+| GET | `/v1/providers/{id}/key/revision` |
+| POST | `/v1/providers/{id}/key/revoke` |
 | GET | `/v1/providers/{id}/models` |
 | POST | `/v1/providers/{id}/models/refresh` |
 | POST | `/v1/providers/{id}/switch` |
@@ -304,4 +306,4 @@ registration index.
 | GET / POST | `/v1/worktrees` |
 | POST | `/v1/worktrees/remove` |
 
-The source contains 284 distinct literal paths in this table.
+The source contains 286 distinct literal paths in this table.

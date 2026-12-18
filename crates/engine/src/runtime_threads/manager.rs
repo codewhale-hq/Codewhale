@@ -7,6 +7,9 @@ pub(super) mod external_agent;
 pub mod history;
 mod native_fleet;
 mod permission_rules;
+mod refused_turn;
+#[cfg(test)]
+mod session_key_admission;
 mod tool_receipts;
 mod workspace_mcp;
 pub use permission_rules::{
@@ -17164,8 +17167,7 @@ impl RuntimeThreadManager {
                 Some(classifier_source),
             );
             let conversation = crate::client::opencode_conversation_key(thread_id, None);
-            let mut selection = crate::client::OPENCODE_CONVERSATION.scope(conversation, classifier)
-            .await?;
+            let mut selection = self.finish_classifier_admission(crate::client::OPENCODE_CONVERSATION.scope(conversation, classifier).await, operation.as_ref(), &turn_id).await?;
             // The classifier call has already completed. Move its immutable
             // receipts out before resolving the selected parent route so a
             // malformed/stale parent catalog entry cannot erase real
@@ -17476,14 +17478,8 @@ source_usage_records: Default::default(),
             // Durable-runtime submissions carry no host correlation token.
             submission_id: None,
         };
-        let op = match &input_source {
-            RuntimeTurnInputSource::Review(request) => Op::Review {
-                turn: Box::new(spec),
-                request: request.clone(),
-            },
-            _ => Op::SendMessage(spec),
-        };
-
+        #[cfg(test)]
+        session_key_admission::pause_after_preflight().await;
         // Reserve mailbox capacity before claiming the parent. Cancellation
         // retains any classifier reservation and its original usage without
         // handing a parent turn to the Engine.
@@ -17571,7 +17567,7 @@ source_usage_records: Default::default(),
             let (turn_run_origin, turn_owner_present) =
                 self.mint_turn_origin_for_source(&input_source, narrowing);
             let previous_active_route = (state.route_identity.clone(), state.route_model.clone());
-            state.active_turn = Some(ActiveTurnState {
+            let claimed_turn = ActiveTurnState {
                 narrowing,
                 run_origin: turn_run_origin,
                 owner_present: turn_owner_present,
@@ -17580,10 +17576,10 @@ source_usage_records: Default::default(),
                 goal_progress: None,
                 interrupt_requested: false,
                 compaction_id: None,
-            });
+            };
+            self.claim_parent_credential(&spec.route, operation.as_ref(), &turn_id, || state.active_turn = Some(claimed_turn))?;
             state.route_identity = provider_identity;
             state.route_model.clone_from(&model);
-
             let persistence_result = (|| -> Result<()> {
                 if let Some(operation) = operation.as_ref()
                     && operation.preparation.is_none()
@@ -17684,7 +17680,10 @@ source_usage_records: Default::default(),
             );
             engine.send_reserved_op_with_origin(
                 permit,
-                op,
+                match &input_source {
+                    RuntimeTurnInputSource::Review(request) => Op::Review { turn: Box::new(spec), request: request.clone() },
+                    _ => Op::SendMessage(spec),
+                },
                 narrowing,
                 turn_run_origin,
                 turn_owner_present,
@@ -18115,11 +18114,6 @@ source_usage_records: Default::default(),
             workspace_snapshots: Vec::new(),
             delegated_writes: Vec::new(),
         };
-        let op = Op::CompactContext {
-            id: compaction_id.clone(),
-            route: Box::new(route),
-            compaction: Box::new(compaction),
-        };
         let permit = engine.tx_op.clone().reserve_owned().await.map_err(|_| {
             anyhow!("Failed to trigger compaction: engine operation channel closed")
         })?;
@@ -18138,7 +18132,7 @@ source_usage_records: Default::default(),
                 bail!("Thread execution settings changed while preparing compaction; retry");
             }
             let previous_active_route = (state.route_identity.clone(), state.route_model.clone());
-            state.active_turn = Some(ActiveTurnState {
+            let claimed_turn = ActiveTurnState {
                 narrowing: crate::core::engine::TurnNarrowing::Inherit,
                 run_origin: crate::core::authority::auto_review::RunOrigin::Background,
                 owner_present: false,
@@ -18146,11 +18140,13 @@ source_usage_records: Default::default(),
                 turn_id: turn_id.clone(),
                 goal_progress: None,
                 interrupt_requested: false,
-                compaction_id: Some(compaction_id),
-            });
+                compaction_id: Some(compaction_id.clone()),
+            };
+            route
+                .claim_preflighted_credential(|| state.active_turn = Some(claimed_turn))
+                .map_err(anyhow::Error::msg)?;
             state.route_identity = route_identity;
             state.route_model = route_model;
-
             let persistence_result = (|| -> Result<()> {
                 self.store.save_turn(&turn)?;
                 current_thread.latest_turn_id = Some(turn_id.clone());
@@ -18186,6 +18182,11 @@ source_usage_records: Default::default(),
                 policy.permission,
                 configured_sandbox_mode,
             );
+            let op = Op::CompactContext {
+                id: compaction_id,
+                route: Box::new(route),
+                compaction: Box::new(compaction),
+            };
             engine.send_reserved_op(permit, op);
             touch_lru(&mut active.lru, thread_id);
             self.spawn_claimed_turn_monitor(

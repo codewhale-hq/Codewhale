@@ -3945,6 +3945,16 @@ pub fn build_router(state: RuntimeApiState) -> Router {
         )
         .route("/v1/providers/{id}/switch", post(switch_provider))
         .route(
+            "/v1/providers/{id}/key/revision",
+            get(secrets::inspect_provider_key_revision),
+        )
+        .route(
+            "/v1/providers/{id}/key/revoke",
+            post(secrets::revoke_provider_key_revision).layer(DefaultBodyLimit::max(
+                secrets::PROVIDER_KEY_BODY_LIMIT_BYTES,
+            )),
+        )
+        .route(
             "/v1/providers/{id}/key/check",
             post(secrets::check_provider_key).layer(DefaultBodyLimit::max(
                 secrets::PROVIDER_KEY_BODY_LIMIT_BYTES,

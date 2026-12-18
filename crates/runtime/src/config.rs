@@ -37,6 +37,8 @@ use codewhale_config::hooks::HooksConfig;
 // visibility; `has_api_key_for` is a thin wrapper over it (#pi-auth-port).
 mod credential_resolve;
 pub use credential_resolve::resolve_credential_source;
+mod session_provider_keys;
+pub use session_provider_keys::{SessionProviderKeyAdmission, SessionProviderKeys};
 mod subagent_limits;
 pub use subagent_limits::*;
 use subagent_limits::{resolve_subagent_api_timeout_secs, resolve_subagent_heartbeat_timeout_secs};
@@ -1728,9 +1730,7 @@ pub struct Config {
     #[serde(skip)]
     pub session_provider_keys_only: bool,
     #[serde(skip)]
-    pub session_provider_keys: std::sync::Arc<
-        parking_lot::RwLock<HashMap<ProviderIdentity, (String, crate::credentials::Credential)>>,
-    >,
+    pub session_provider_keys: SessionProviderKeys,
     #[serde(skip)]
     pub required_account_model_owner: Option<String>,
     /// Runtime-only extra roots the tool layer may read and write outside the
@@ -5994,33 +5994,10 @@ impl Config {
         Ok(())
     }
 
-    pub fn session_provider_api_key(&self, identity: &ProviderIdentity) -> Option<String> {
-        self.verify_provider_identity(identity).ok()?;
-        if self.should_skip_secret_store_for_provider(identity) {
-            return None;
-        }
-        let endpoint = self.base_url_for_route(identity);
-        self.session_provider_keys
-            .read()
-            .get(identity)
-            .filter(|(bound_endpoint, _)| bound_endpoint == &endpoint)
-            .map(|(_, credential)| credential.expose_secret().to_string())
-    }
-
     pub fn preserve_runtime_credentials(&mut self, current: &Self) {
         self.account_model_access = current.account_model_access.clone();
         self.session_provider_keys = current.session_provider_keys.clone();
         self.session_provider_keys_only = current.session_provider_keys_only;
-    }
-
-    pub fn retain_compatible_session_keys(&self) {
-        self.session_provider_keys
-            .write()
-            .retain(|identity, (endpoint, _)| {
-                self.verify_provider_identity(identity).is_ok()
-                    && !self.should_skip_secret_store_for_provider(identity)
-                    && self.base_url_for_route(identity) == *endpoint
-            });
     }
 
     pub fn session_policy_without_key(
@@ -6240,9 +6217,17 @@ impl Config {
     }
 
     pub fn active_route_api_key_with_owner(&self) -> Result<(ResolvedApiKey, Option<String>)> {
+        self.active_route_api_key_for_admission(&mut None)
+    }
+
+    pub fn active_route_api_key_for_admission(
+        &self,
+        admission: &mut Option<SessionProviderKeyAdmission>,
+    ) -> Result<(ResolvedApiKey, Option<String>)> {
         let mut owner = None;
-        let key = self.active_route_api_key_with_owner_and_mode(false, &mut owner)?;
-        Ok((key, owner))
+        let (key, source) =
+            self.resolve_active_route_api_key(false, &mut owner, Some(admission))?;
+        Ok(((codewhale_secrets::normalize_api_key(&key), source), owner))
     }
 
     /// The resolver's xAI OAuth step: `Some` when the active route is xAI on
@@ -6295,7 +6280,7 @@ impl Config {
         read_only: bool,
         account_owner: &mut Option<String>,
     ) -> Result<ResolvedApiKey> {
-        self.resolve_active_route_api_key(read_only, account_owner)
+        self.resolve_active_route_api_key(read_only, account_owner, None)
             .map(|(key, source)| (codewhale_secrets::normalize_api_key(&key), source))
     }
 
@@ -6345,6 +6330,7 @@ impl Config {
         &self,
         read_only: bool,
         account_owner: &mut Option<String>,
+        admission: Option<&mut Option<SessionProviderKeyAdmission>>,
     ) -> Result<ResolvedApiKey> {
         let identity = self
             .active_provider_identity()
@@ -6359,7 +6345,7 @@ impl Config {
                 })
                 .context("The selected account model access is unavailable; no credential fallback is allowed");
         }
-        if let Some(key) = self.session_provider_api_key(&identity) {
+        if let Some(key) = self.session_provider_api_key_for_admission(&identity, admission) {
             return Ok((
                 key,
                 crate::credentials::CredentialSource::SessionKey
