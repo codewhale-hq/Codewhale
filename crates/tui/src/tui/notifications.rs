@@ -23,7 +23,7 @@
 
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::atomic::{AtomicU8, AtomicU64};
+use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -358,9 +358,20 @@ pub fn set_title_prefix(prefix: Option<&str>) {
     // re-locks [`title_prefix_slot`] through `decorate_title`, and a `Mutex`
     // is not reentrant — drawing while holding it would deadlock the
     // render loop on the first `/title` during an active turn.
-    if !changed {
-        return;
+    if changed {
+        redraw_title();
     }
+}
+
+static TITLE_NEEDS_YOU: AtomicUsize = AtomicUsize::new(0);
+
+pub fn set_title_needs_you(count: usize) {
+    if TITLE_NEEDS_YOU.swap(count, Ordering::SeqCst) != count {
+        redraw_title();
+    }
+}
+
+fn redraw_title() {
     if TITLE_ANIMATION_RUNNING.load(Ordering::SeqCst) {
         let base = title_animation_base()
             .lock()
@@ -481,10 +492,14 @@ fn decorate_title(raw: &str) -> String {
     let prefix = title_prefix_slot()
         .lock()
         .map_or_else(|_| String::new(), |prefix| prefix.clone());
-    if prefix.is_empty() {
+    let titled = if prefix.is_empty() {
         raw.to_string()
     } else {
         format!("[{prefix}] {raw}")
+    };
+    match TITLE_NEEDS_YOU.load(Ordering::SeqCst) {
+        0 => titled,
+        count => format!("({count}) {titled}"),
     }
 }
 
@@ -1069,6 +1084,24 @@ mod tests {
         set_title_prefix(Some("   "));
         assert_eq!(decorate_title("codewhale"), "codewhale");
         set_title_prefix(None);
+    }
+
+    #[test]
+    fn waiting_count_decorates_activity_and_rest_titles() {
+        let _guard = prefix_lock();
+        if let Ok(mut verb) = title_activity_verb().lock() {
+            "reasoning…".clone_into(&mut *verb);
+        }
+        set_title_prefix(Some("task-7"));
+        set_title_needs_you(2);
+        assert_eq!(
+            title_activity_label("codewhale", Duration::ZERO, true, true),
+            "(2) [task-7] 🐳 reasoning…"
+        );
+        assert_eq!(decorate_title("codewhale"), "(2) [task-7] codewhale");
+        set_title_needs_you(0);
+        set_title_prefix(None);
+        assert_eq!(decorate_title("codewhale"), "codewhale");
     }
 
     #[test]

@@ -7052,8 +7052,8 @@ pub(crate) async fn run_event_loop(
                 continue;
             }
 
-            if key_shortcuts::is_agent_board_shortcut(&key) {
-                crate::tui::agent_board::open_from_app(app);
+            if let Some(open) = crate::tui::agent_view::shell_shortcut(&key) {
+                open(app);
                 app.needs_redraw = true;
                 continue;
             }

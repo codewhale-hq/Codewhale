@@ -862,6 +862,24 @@ mod tests {
     }
 
     #[test]
+    fn view_command_opens_agent_view_with_agent_view_alias() {
+        let view = command_infos()
+            .into_iter()
+            .find(|cmd| cmd.name == "view")
+            .expect("view command should exist");
+        assert_eq!(view.aliases, &["agent-view"]);
+        assert_eq!(view.usage, "/view");
+        assert_eq!(view.description_id, MessageId::CmdViewDescription);
+
+        let mut app = create_test_app();
+        for cmd in ["/view", "/agent-view"] {
+            let result = execute(cmd, &mut app);
+            assert!(!result.is_error, "{cmd}: {result:?}");
+            assert!(matches!(result.action, Some(AppAction::OpenAgentView)));
+        }
+    }
+
+    #[test]
     fn transcript_command_is_discoverable_and_opens_live_overlay() {
         let transcript = command_infos()
             .into_iter()

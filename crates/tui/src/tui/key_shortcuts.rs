@@ -56,6 +56,10 @@ pub(super) fn is_agent_board_shortcut(key: &KeyEvent) -> bool {
     ctrl_backslash || legacy_fs
 }
 
+pub(super) fn is_agent_view_shortcut(key: &KeyEvent) -> bool {
+    key.code == KeyCode::F(6) && key.modifiers.is_empty()
+}
+
 /// Toggle the file-tree pane: `Ctrl+Shift+E` on Linux/Windows or
 /// `Cmd+Shift+E` on macOS.
 pub(super) fn is_file_tree_toggle_shortcut(key: &KeyEvent) -> bool {

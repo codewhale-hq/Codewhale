@@ -1029,9 +1029,10 @@ pub(crate) fn context_percent_from_app(app: &App) -> u8 {
         .unwrap_or(0)
 }
 
-/// The live counts: running sub-agents, live shells, background tasks, and
-/// scheduled automation. Each count is zero-suppressed — the bar never
-/// grows furniture for work that is not happening.
+/// The live counts: running sub-agents, live shells, background tasks,
+/// scheduled automation, and decisions waiting on you. Each count is
+/// zero-suppressed — the bar never grows furniture for work that is not
+/// happening.
 fn live_counts(
     app: &App,
     tier: ShellTier,
@@ -1093,6 +1094,14 @@ fn live_counts(
     if let Some(automation) = automation {
         counts.push((automation, app.automation_panel.activity_ink()));
         panels.push(InteractionAction::OpenAutomations);
+    }
+    let needs_you = crate::tui::agent_view::needs_you_count(app);
+    if needs_you > 0 {
+        counts.push((
+            tr(app.ui_locale, MessageId::AgentViewNeedsYouCount)
+                .replace("{count}", &needs_you.to_string()),
+            ChromeInk::Attention,
+        ));
     }
     (counts, panels)
 }

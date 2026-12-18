@@ -2417,6 +2417,12 @@ Common settings keys:
   which session was skipped and why. It applies to the interactive launch only
   — `codewhale "<prompt>"` and `codewhale exec` are never silently prefixed
   with a prior conversation.
+- `agent_view_on_start` (`on`/`off`; default `off`; alias `agent_view`):
+  open Agent View when the terminal app starts, instead of a single
+  conversation. Agent View (`F6` or `/view`) groups every conversation,
+  sub-agent and Fleet worker as Pinned, Needs you, Working, Unread, Recent and
+  Older beside the selected conversation. The setting takes effect on the next
+  launch; see [Agent View keys](KEYBINDINGS.md#agent-view-f6-or-view).
 - `max_input_history` (number of submitted input history entries; cleared
   drafts are also kept locally for composer history search). Note the spelling:
   the serde field on disk is `max_input_history`

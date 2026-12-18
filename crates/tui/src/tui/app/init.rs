@@ -1341,6 +1341,9 @@ impl App {
             app.emit_auto_review_broad_allows_paused_note();
         }
         app.refresh_agent_approved_plugins_notice();
+        if settings.agent_view_on_start {
+            crate::tui::agent_view::open_from_app(&mut app);
+        }
         app
     }
 }

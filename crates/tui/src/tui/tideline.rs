@@ -183,6 +183,57 @@ pub enum InteractionAction {
     DismissDock,
 }
 
+impl InteractionAction {
+    pub(crate) fn hover_label(self, locale: codewhale_localization::Locale) -> String {
+        match self {
+            Self::InspectContext => format!(
+                "{} · {}",
+                codewhale_localization::tr(
+                    locale,
+                    codewhale_localization::MessageId::CtxMenuContextInspector,
+                ),
+                codewhale_localization::tr(
+                    locale,
+                    codewhale_localization::MessageId::CtxMenuContextInspectorDesc,
+                ),
+            ),
+            Self::OpenProviderPicker => format!(
+                "{} · {}",
+                codewhale_localization::tr(
+                    locale,
+                    codewhale_localization::MessageId::RoutePanelHeader
+                ),
+                codewhale_localization::tr(
+                    locale,
+                    codewhale_localization::MessageId::CmdProviderDescription,
+                ),
+            ),
+            // `/model` is a command name, not prose, so it stays verbatim in
+            // every locale; only the description is translated.
+            Self::OpenModelPicker => format!(
+                "/model · {}",
+                codewhale_localization::tr(
+                    locale,
+                    codewhale_localization::MessageId::CmdModelDescription,
+                ),
+            ),
+            Self::OpenUpdate => format!(
+                "/update · {}",
+                codewhale_localization::tr(
+                    locale,
+                    codewhale_localization::MessageId::CmdUpdateDescription,
+                ),
+            ),
+            Self::ShowDockPanel(panel) => panel.title().to_string(),
+            Self::OpenAutomations => "/automation".to_string(),
+            Self::DismissDock => {
+                codewhale_localization::tr(locale, codewhale_localization::MessageId::KbCloseMenu)
+                    .into_owned()
+            }
+        }
+    }
+}
+
 /// Focus metadata for a selectable target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InteractionFocus {

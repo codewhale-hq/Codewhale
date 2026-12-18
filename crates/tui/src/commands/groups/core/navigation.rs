@@ -1,3 +1,5 @@
+#[path = "agent_view.rs"]
+pub mod agent_view;
 #[path = "anchor.rs"]
 pub mod anchor;
 #[path = "copy.rs"]
@@ -30,7 +32,7 @@ use codewhale_command_contract::outcome::CoreNavigationCommandResult;
 pub fn portable_handlers() -> [(
     &'static CommandInfo,
     CommandHandler<CoreNavigationCommandResult>,
-); 16] {
+); 17] {
     [
         (anchor::AnchorCmd::info(), anchor::AnchorCmd::handler()),
         (help::HelpCmd::info(), help::HelpCmd::handler()),
@@ -65,6 +67,10 @@ pub fn portable_handlers() -> [(
         (
             workspace::WorktreeCmd::info(),
             workspace::WorktreeCmd::handler(),
+        ),
+        (
+            agent_view::AgentViewCmd::info(),
+            agent_view::AgentViewCmd::handler(),
         ),
     ]
 }

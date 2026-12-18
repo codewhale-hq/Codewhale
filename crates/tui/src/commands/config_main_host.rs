@@ -439,19 +439,14 @@ pub(crate) fn show_single_setting(app: &App, key: &str) -> ConfigReply {
         }
         "mode" | "default_mode" => Some(app.mode.as_setting().to_string()),
         // Read the persisted value rather than reporting a hard-coded default:
-        // this setting is consumed at startup by `main`, so `App` has no live
-        // copy, and printing "false" unconditionally would misreport a user who
-        // has it on.
-        "session_auto_resume" | "auto_resume" => Some(
-            if codewhale_runtime::settings::Settings::load_persisted()
-                .map(|settings| settings.session_auto_resume)
-                .unwrap_or(false)
-            {
-                "true"
-            } else {
-                "false"
-            }
-            .to_string(),
+        // these settings are consumed at startup, so `App` has no live copy,
+        // and printing "false" unconditionally would misreport a user who has
+        // one on.
+        "session_auto_resume" | "auto_resume" | "agent_view_on_start" | "agent_view" => Some(
+            codewhale_runtime::settings::Settings::load_persisted()
+                .ok()
+                .and_then(|settings| settings.value(&key))
+                .unwrap_or_else(|| "false".to_string()),
         ),
         "default_model" => match saved_deepseek_default_model(app) {
             Ok(model) => Some(model),
@@ -1894,7 +1889,10 @@ pub(crate) fn set_explicit_setting(
             if canonical == "reasoning_effort" {
                 app.fleet_reasoning_applied = false;
             }
-        } else if !matches!(canonical, "default_mode" | "session_auto_resume") {
+        } else if !matches!(
+            canonical,
+            "default_mode" | "session_auto_resume" | "agent_view_on_start"
+        ) {
             app.session_setting_overrides
                 .insert(canonical.to_owned(), value.to_owned());
         }
