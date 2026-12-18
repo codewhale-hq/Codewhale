@@ -190,6 +190,7 @@ fn start_quotes_without_edits_and_replays_the_same_approved_request_after_refres
     let mut account = HandoffAccount {
         client: &client,
         snapshot: client.account_store.snapshot().unwrap(),
+        follow: false,
     };
     let rejected = start(&mut account, dir.path(), make_args(&[])).unwrap_err();
     assert!(rejected.to_string().contains("--confirm"));
@@ -297,6 +298,7 @@ fn snapshot_uses_only_staged_text_and_never_allocates_without_approval() {
     let mut account = HandoffAccount {
         client: &client,
         snapshot: client.account_store.snapshot().unwrap(),
+        follow: false,
     };
     let HandoffCommand::Start(args) = args(&[
         "start",
@@ -382,6 +384,60 @@ fn status_resume_stop_and_preferences_use_desktop_placement_routes() {
 }
 
 #[test]
+fn logs_follow_adopts_tokens_rotated_by_another_client_between_polls() {
+    let (origin, worker) = mock(vec![
+        (200, placement("accepted", None)),
+        (200, placement("home", None)),
+    ]);
+    let http = transport(&origin);
+    let client = client(&http, &origin);
+    let mut out = Vec::new();
+    run(
+        args(&["logs", "local:1", "--follow"]),
+        &client,
+        &mut out,
+        &mut |_| {
+            let mut renewed = bundle("fixture-access-next");
+            renewed["refreshToken"] = json!("fixture-refresh-next");
+            client
+                .account_store
+                .with_transaction(|transaction| {
+                    transaction.replace(serde_json::from_value(renewed).unwrap())
+                })
+                .unwrap();
+        },
+    )
+    .unwrap();
+    let requests = worker.join().unwrap();
+    assert_eq!(requests[0].bearer.as_deref(), Some("Bearer fixture-access"));
+    assert_eq!(
+        requests[1].bearer.as_deref(),
+        Some("Bearer fixture-access-next")
+    );
+}
+
+#[test]
+fn resume_rejects_a_replacement_session_for_the_same_account() {
+    let (origin, worker) = mock(vec![(200, placement("accepted", None))]);
+    let http = transport(&origin);
+    let client = client(&http, &origin);
+    let mut out = Vec::new();
+    let error = run(args(&["resume", "local:1"]), &client, &mut out, &mut |_| {
+        let mut replacement = bundle("fixture-access-next");
+        replacement["session"]["id"] = json!("session-two");
+        client
+            .account_store
+            .with_transaction(|transaction| {
+                transaction.replace(serde_json::from_value(replacement).unwrap())
+            })
+            .unwrap();
+    })
+    .unwrap_err();
+    assert!(error.to_string().contains("The signed-in account changed"));
+    worker.join().unwrap();
+}
+
+#[test]
 fn resume_reads_the_original_running_binding_when_history_has_not_been_retained() {
     let mut moved = placement("moved", Some("execution-one"));
     moved["placement"]["execution"]["cloudTimeRunning"] = json!(true);
@@ -440,6 +496,7 @@ fn export_checks_the_local_revision_and_patch_digest_without_applying_or_overwri
     let mut account = HandoffAccount {
         client: &client,
         snapshot: client.account_store.snapshot().unwrap(),
+        follow: false,
     };
     let output = dir.path().join("cloud.patch");
     assert!(export(&mut account, dir.path(), "local", &output).is_err());

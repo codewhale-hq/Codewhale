@@ -124,6 +124,7 @@ pub(crate) fn run<T: CloudTransport>(
     let mut account = HandoffAccount {
         client,
         snapshot: client.account_store.snapshot()?,
+        follow: false,
     };
     match args.command {
         HandoffCommand::Environments => {
@@ -225,6 +226,7 @@ pub(crate) fn run<T: CloudTransport>(
 struct HandoffAccount<'a, 'b, T: CloudTransport> {
     client: &'a CloudClient<'b, T>,
     snapshot: AccountSessionSnapshot,
+    follow: bool,
 }
 
 impl<T: CloudTransport> HandoffAccount<'_, '_, T> {
@@ -236,20 +238,31 @@ impl<T: CloudTransport> HandoffAccount<'_, '_, T> {
         status: u16,
         key: Option<&str>,
     ) -> Result<Value> {
-        self.client
+        let snapshot = self
+            .client
             .account_store
-            .with_transaction(|transaction| -> Result<()> {
+            .with_transaction(|transaction| -> Result<_> {
+                if transaction.matches(&self.snapshot) {
+                    return Ok(self.snapshot.clone());
+                }
                 ensure!(
-                    transaction.matches(&self.snapshot),
+                    self.follow,
                     "The signed-in account changed; run the command again"
                 );
-                Ok(())
+                let current = transaction.snapshot();
+                let original = session_identity(&self.snapshot)?;
+                ensure!(
+                    original.is_some() && session_identity(&current)? == original,
+                    "The signed-in account changed; run the command again"
+                );
+                current.device_access()?;
+                Ok(current)
             })?;
         let (response, snapshot) = self.client.execute_from_snapshot_with_key(
             method,
             path,
             body.map(|body| json_body(&body)).transpose()?,
-            self.snapshot.clone(),
+            snapshot,
             key,
         )?;
         self.snapshot = snapshot;
@@ -275,6 +288,12 @@ impl<T: CloudTransport> HandoffAccount<'_, '_, T> {
         }
         Ok(placement.clone())
     }
+}
+
+fn session_identity(snapshot: &AccountSessionSnapshot) -> Result<Option<(String, String)>> {
+    Ok(snapshot
+        .load()?
+        .and_then(|stored| Some((stored.bundle.user?.id, stored.bundle.session?.id))))
 }
 
 fn placement_id(placement: &Value) -> Result<&str> {
@@ -589,6 +608,7 @@ fn logs<T: CloudTransport>(
     out: &mut impl Write,
     sleeper: &mut dyn FnMut(Duration),
 ) -> Result<()> {
+    account.follow = follow;
     let mut previous = Value::Null;
     let mut followed_id = None;
     loop {
