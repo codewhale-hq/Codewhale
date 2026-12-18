@@ -1688,3 +1688,44 @@ async fn authenticated_go_catalog_drives_the_native_model_endpoint() {
     crate::provider_catalog_live::reset_cache_for_test();
     crate::provider_lake::clear_live_snapshot();
 }
+
+#[test]
+fn parse_models_response_filters_mixed_catalog_non_chat_entries() {
+    let payload = json!({
+        "object": "list",
+        "data": [
+            {
+                "id": "deepseek/deepseek-v3.2",
+                "owned_by": "DeepSeek",
+                "category": "text",
+                "output_modalities": ["text"]
+            },
+            {
+                "id": "google/veo-3.1-lite",
+                "owned_by": "Google",
+                "category": "video",
+                "output_modalities": ["video"]
+            },
+            {
+                "id": "google/gemini-nano-banana-3",
+                "owned_by": "Google",
+                "category": "image",
+                "output_modalities": ["image"]
+            },
+            {
+                "id": "google/lyria-4",
+                "owned_by": "Google",
+                "category": "audio",
+                "output_modalities": ["audio"]
+            },
+            {
+                "id": "legacy/no-metadata-chat"
+            }
+        ]
+    })
+    .to_string();
+
+    let models = parse_models_response(&payload).expect("mixed catalog parses cleanly");
+    let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, vec!["deepseek/deepseek-v3.2", "legacy/no-metadata-chat"]);
+}
