@@ -1968,7 +1968,7 @@ async fn fleet_coordination_steer_updates_live_runtime_flag() {
     );
     let mut pending = handle::PendingSteer::new("Use fleet mode".into(), None);
     pending.fleet_coordination = Some(true);
-    let (text, _) = engine.commit_pending_steer_with_intent(pending);
+    let (text, _, _) = engine.commit_pending_steer_with_intent(pending);
     assert_eq!(text, "Use fleet mode");
     assert!(engine.turn_fleet_coordination);
     assert!(
