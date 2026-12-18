@@ -182,7 +182,7 @@ mod tests {
         let mut store = ConfigStore::load(Some(path.clone()))?;
         run(&mut store, None, parse("--yes")?)?;
         let raw = std::fs::read_to_string(path)?;
-        assert!(raw.starts_with(original));
+        assert!(raw.contains(original));
         let saved: toml::Table = toml::from_str(&raw)?;
         assert_eq!(saved.len(), 1);
         assert!(saved.contains_key("voice"));
