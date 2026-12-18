@@ -351,6 +351,44 @@ fn status_resume_stop_and_preferences_use_desktop_placement_routes() {
 }
 
 #[test]
+fn resume_reads_the_original_running_binding_when_history_has_not_been_retained() {
+    let mut moved = placement("moved", Some("execution-one"));
+    moved["placement"]["execution"]["cloudTimeRunning"] = json!(true);
+    moved["placement"]["execution"]["computerId"] = json!("computer-one");
+    let binding = json!({
+        "state": "bound", "threadId": "execution-one", "computerId": "computer-one",
+        "runtimeThreadId": "runtime-one"
+    });
+    let mut completed = binding.clone();
+    completed["result"] = json!({
+        "thread": { "id": "runtime-one" },
+        "turns": [{ "id": "turn-one", "thread_id": "runtime-one", "status": "completed" }],
+        "items": [{ "detail": "Done from the computer" }]
+    });
+    let (origin, worker) = mock(vec![(200, moved), (200, binding), (200, completed)]);
+    let http = transport(&origin);
+    let client = client(&http, &origin);
+    let mut out = Vec::new();
+    run(args(&["resume", "local:1"]), &client, &mut out, &mut |_| {
+        panic!("resume must stop polling a completed task")
+    })
+    .unwrap();
+    let output: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(
+        output["result"]["items"][0]["detail"],
+        "Done from the computer"
+    );
+    let requests = worker.join().unwrap();
+    assert_eq!(requests[1].method, "GET");
+    assert_eq!(requests[2].method, "POST");
+    assert_eq!(requests[2].path, requests[1].path);
+    assert_eq!(
+        requests[2].body,
+        json!({ "operation": { "kind": "read", "request": {} } })
+    );
+}
+
+#[test]
 fn export_checks_the_local_revision_and_patch_digest_without_applying_or_overwriting() {
     let dir = committed_repo();
     let source = WorkspaceSource::read(dir.path(), false).unwrap();

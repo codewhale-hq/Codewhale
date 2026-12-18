@@ -593,16 +593,7 @@ fn logs<T: CloudTransport>(
             "The latest handoff changed; check its status before following it"
         );
         let execution = &placement["execution"];
-        let result = if let Some(thread) = execution["threadId"].as_str() {
-            ensure!(
-                validate_resource_id(thread, "Cloud execution thread")? == thread,
-                "The service returned an invalid cloud execution thread ID"
-            );
-            let history = account.get(&format!("/v1/threads/{thread}/computer"))?;
-            history.get("result").cloned().unwrap_or(Value::Null)
-        } else {
-            Value::Null
-        };
+        let result = execution_result(account, execution)?;
         let finished = result["turns"].as_array().is_some_and(|turns| {
             execution["turnId"].as_str().is_some_and(|turn_id| {
                 turns.iter().any(|turn| {
@@ -631,6 +622,45 @@ fn logs<T: CloudTransport>(
         }
         sleeper(LOG_INTERVAL);
     }
+}
+
+fn execution_result<T: CloudTransport>(
+    account: &mut HandoffAccount<'_, '_, T>,
+    execution: &Value,
+) -> Result<Value> {
+    let Some(thread) = execution["threadId"].as_str() else {
+        return Ok(Value::Null);
+    };
+    ensure!(
+        validate_resource_id(thread, "Cloud execution thread")? == thread,
+        "The service returned an invalid cloud execution thread ID"
+    );
+    let path = format!("/v1/threads/{thread}/computer");
+    let history = account.get(&path)?;
+    if !history["result"].is_null() {
+        return Ok(history["result"].clone());
+    }
+    if execution["phase"] != "moved" || execution["cloudTimeRunning"] != true {
+        return Ok(Value::Null);
+    }
+    let computer = execution["computerId"]
+        .as_str()
+        .context("The service did not return the handoff computer ID")?;
+    let runtime = super::computer::check_binding(&history, thread, computer)?;
+    let read = account.post(
+        &path,
+        json!({ "operation": { "kind": "read", "request": {} } }),
+        200,
+        None,
+    )?;
+    ensure!(
+        super::computer::check_binding(&read, thread, computer)? == runtime
+            && read["result"]["thread"]["id"] == runtime
+            && read["result"]["turns"].is_array()
+            && read["result"]["items"].is_array(),
+        "The computer did not confirm the original handoff's task history"
+    );
+    Ok(read["result"].clone())
 }
 
 fn output(out: &mut impl Write, value: &Value) -> Result<()> {

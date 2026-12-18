@@ -163,7 +163,7 @@ impl<T: CloudTransport> SessionClient<'_, '_, T> {
     }
 }
 
-fn check_binding(value: &Value, thread: &str, computer: &str) -> Result<String> {
+pub(super) fn check_binding(value: &Value, thread: &str, computer: &str) -> Result<String> {
     if value["threadId"].as_str() != Some(thread)
         || value["computerId"].as_str() != Some(computer)
         || value["state"] != "bound"
