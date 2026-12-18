@@ -76,19 +76,6 @@ pub(super) async fn poll_read_aloud(app: &mut App) {
     }
 }
 
-#[cfg(test)]
-mod read_aloud_tests {
-    use super::read_aloud_chunks;
-
-    #[test]
-    fn read_aloud_chunks_respect_paragraphs_and_unicode_limits() {
-        let chunks: Vec<_> = read_aloud_chunks("First.\n\nSecond sentence.", 10).collect();
-        assert_eq!(chunks, ["First.", "Second", "sentence."]);
-        let chunks: Vec<_> = read_aloud_chunks("鯨鯨鯨鯨鯨", 4).collect();
-        assert_eq!(chunks, ["鯨鯨", "鯨鯨", "鯨"]);
-    }
-}
-
 pub(super) fn start_fleet_preview(app: &mut App, engine: &EngineHandle, run_id: String) {
     launch_fleet_preview(app, engine, Some(run_id));
 }
@@ -4075,4 +4062,17 @@ pub(super) fn open_agent_transcript(app: &mut App, config: &Config, agent_id: &s
         config.approval_timeout(),
     );
     app.needs_redraw = true;
+}
+
+#[cfg(test)]
+mod read_aloud_tests {
+    use super::read_aloud_chunks;
+
+    #[test]
+    fn read_aloud_chunks_respect_paragraphs_and_unicode_limits() {
+        let chunks: Vec<_> = read_aloud_chunks("First.\n\nSecond sentence.", 10).collect();
+        assert_eq!(chunks, ["First.", "Second", "sentence."]);
+        let chunks: Vec<_> = read_aloud_chunks("鯨鯨鯨鯨鯨", 4).collect();
+        assert_eq!(chunks, ["鯨鯨", "鯨鯨", "鯨"]);
+    }
 }
