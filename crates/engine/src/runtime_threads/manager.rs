@@ -15842,14 +15842,13 @@ impl RuntimeThreadManager {
                         manager.store.save_turn(&turn)?;
                         if schema_changed
                             && let Ok(mut thread) = manager.store.load_thread(&turn.thread_id)
+                            && thread.schema_version < turn.schema_version
                         {
-                            if thread.schema_version < turn.schema_version {
-                                thread.schema_version = turn.schema_version;
-                                if let Err(err) = manager.store.save_thread(&thread) {
-                                    tracing::warn!(
-                                        "Failed to raise thread schema version after steer: {err}"
-                                    );
-                                }
+                            thread.schema_version = turn.schema_version;
+                            if let Err(err) = manager.store.save_thread(&thread) {
+                                tracing::warn!(
+                                    "Failed to raise thread schema version after steer: {err}"
+                                );
                             }
                         }
                         Ok(turn)
