@@ -2,6 +2,7 @@ use super::*;
 use codewhale_app_server_protocol::runtime::watch_event::WatchEventReceipt;
 
 pub(crate) mod child_outcome;
+mod delegated_worker;
 pub(super) mod external_agent;
 pub mod history;
 mod native_fleet;
@@ -16758,6 +16759,7 @@ impl RuntimeThreadManager {
         // start_turn_accepts_dynamic_tools_and_environment_id on windows-latest,
         // STATUS_STACK_OVERFLOW). Box::pin moves the whole frame to the heap so
         // no caller's stack carries it; behavior is unchanged.
+        let direct_message = launch.is_none();
         Box::pin(async move {
         // Keep config publication and turn admission in one ordering domain.
         // This read lease spans route/classifier resolution and the durable
@@ -16820,6 +16822,9 @@ impl RuntimeThreadManager {
         crate::tools::registry::validate_dynamic_tool_names(&req.dynamic_tools).map_err(anyhow::Error::msg)?;
 
         let thread = self.get_thread(thread_id).await?;
+        if direct_message && matches!(input_source, RuntimeTurnInputSource::ExternalUser) {
+            delegated_worker::keep_worker_route(&mut req, &thread);
+        }
         let assignment = self.native_assignment(&thread).await?;
         if let Some(binding) = assignment.clone() {
             let workspace = self.workspace.clone();
@@ -18628,8 +18633,7 @@ source_usage_records: Default::default(),
                     cfg.reasoning_only_reprompt_message().to_string(),
                 ),
                 allowed_tools: isolated_chat.then(Vec::new),
-                disallowed_tools: (!thread.disallowed_tools.is_empty())
-                    .then(|| thread.disallowed_tools.clone()),
+                disallowed_tools: delegated_worker::engine_disallowed_tools(&thread),
                 max_tool_calls: assignment
                     .as_ref()
                     .and_then(|binding| binding.runtime.max_tool_calls),

@@ -2664,11 +2664,14 @@ deferred follow-up.
   - `sandbox_read_denylist_defaults` (bool, default `true`): apply the built-in
     credential-store set — `~/.ssh`, `~/.gnupg`, cloud credential directories
     (`~/.aws`, `~/.config/gcloud`, `~/.azure`, `~/.kube`, …), `~/.netrc`,
-    `~/.npmrc`, `~/.git-credentials`, macOS keychains, browser profiles,
-    Codewhale's own secret stores, and `.env` files (but not `.env.example`
-    and friends). Ordinary source, `Cargo.toml`, `~/.gitconfig`, `~/.cargo`,
-    and `~/.npm` stay readable so builds and tests still work. Set `false` to
-    restore the pre-0.9.12 full-disk-read behavior.
+    `~/.npmrc`, `~/.git-credentials`, `~/.claude/.credentials.json`,
+    `~/.grok/auth.json`, `~/.dsh/.credentials.yaml`, macOS keychains, browser
+    profiles, Codewhale's own secret stores, and `.env` files (but not
+    `.env.example` and friends). Files named in a configured
+    `[providers.<name>.external_credentials]` grant are always denied to agent
+    tools and cannot be exempted. Ordinary source, `Cargo.toml`, `~/.gitconfig`,
+    `~/.cargo`, and `~/.npm` stay readable so builds and tests still work. Set
+    `false` to restore the pre-0.9.12 full-disk-read behavior.
   - `sandbox_denied_read_paths` (list of paths): additional denied subpaths.
     `~` expands. These can never be exempted.
   - `sandbox_read_denylist_exempt` (list of paths): subtract a path from the

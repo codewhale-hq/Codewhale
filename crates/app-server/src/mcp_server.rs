@@ -673,7 +673,7 @@ fn build_exposed_tools(names: &[String]) -> Vec<ExposedTool> {
     let mut tools = Vec::new();
     for name in names {
         let trimmed = name.trim();
-        if trimmed.is_empty() {
+        if !codewhale_engine::mcp::is_safe_mcp_name(trimmed) {
             continue;
         }
         let public = trimmed.to_string();
@@ -937,6 +937,21 @@ mod tests {
         let (result, output) = run_native_pipe(&input, 0).await;
         result.unwrap();
         assert!(output.is_empty());
+    }
+
+    #[test]
+    fn exposed_tool_names_reject_unsafe_characters() {
+        let names = vec![
+            "file_read".to_string(),
+            "bad name".to_string(),
+            "x\ny".to_string(),
+            "".to_string(),
+        ];
+        let exported: Vec<String> = build_exposed_tools(&names)
+            .into_iter()
+            .map(|tool| tool.public)
+            .collect();
+        assert_eq!(exported, vec!["file_read"]);
     }
 
     #[test]

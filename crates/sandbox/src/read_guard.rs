@@ -129,6 +129,31 @@ impl ReadDenial {
     }
 }
 
+fn configured_external_credential_paths(
+    config: &codewhale_runtime::config::Config,
+) -> Vec<PathBuf> {
+    let Some(providers) = config.providers.as_ref() else {
+        return Vec::new();
+    };
+    let mut paths = Vec::new();
+    for provider in [
+        &providers.openai_codex,
+        &providers.xai,
+        &providers.deepseek,
+        &providers.deepseek_anthropic,
+    ]
+    .into_iter()
+    .chain(providers.custom.values())
+    {
+        if let Some(consent) = provider.external_credentials.as_ref() {
+            paths.push(consent.path.clone());
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
 /// Which reads a rule applies to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DenyScope {
@@ -228,10 +253,12 @@ impl ReadDenylist {
     /// config.
     #[must_use]
     pub fn from_config(config: &codewhale_runtime::config::Config) -> Self {
-        Self::build(
+        let external_credentials = configured_external_credential_paths(config);
+        Self::build_effective(
             config.sandbox_read_denylist_defaults.unwrap_or(true),
             &config.sandbox_denied_read_paths,
             &config.sandbox_read_denylist_exempt,
+            &external_credentials,
         )
     }
 
@@ -244,6 +271,15 @@ impl ReadDenylist {
     ///   from the built-in defaults only.
     #[must_use]
     pub fn build(include_defaults: bool, extra: &[PathBuf], exempt: &[PathBuf]) -> Self {
+        Self::build_effective(include_defaults, extra, exempt, &[])
+    }
+
+    fn build_effective(
+        include_defaults: bool,
+        extra: &[PathBuf],
+        exempt: &[PathBuf],
+        external_credentials: &[PathBuf],
+    ) -> Self {
         // Each exemption is kept in both spellings too, so exempting the path a
         // denial named (`/private/etc/sudoers` on macOS) reopens the rule it
         // resolved from (`/etc/sudoers`), and vice versa.
@@ -291,6 +327,17 @@ impl ReadDenylist {
             subtrees.push(DenyRule::subtree(
                 path,
                 "a path in `sandbox_denied_read_paths`",
+                DenyScope::Process,
+            ));
+        }
+        for raw in external_credentials {
+            let path = normalize_lexically(&expand_home_prefix(raw.clone()));
+            if path.as_os_str().is_empty() {
+                continue;
+            }
+            subtrees.push(DenyRule::subtree(
+                path,
+                "an external provider credential file",
                 DenyScope::Process,
             ));
         }
@@ -518,6 +565,18 @@ fn default_denied_subtrees() -> Vec<(PathBuf, &'static str, DenyScope)> {
         "Codex CLI login (resolved auth file)",
         Process,
     ));
+    out.push((
+        codewhale_runtime::oauth::grok_auth_file_path(),
+        "Grok CLI login (resolved auth file)",
+        Process,
+    ));
+    if let Some(dsh_home) = std::env::var_os("DSH_HOME").filter(|value| !value.is_empty()) {
+        out.push((
+            PathBuf::from(dsh_home).join(".credentials.yaml"),
+            "DeepSeek Harness credentials (DSH_HOME)",
+            Process,
+        ));
+    }
     out.extend(runtime_daemon_socket_dirs());
     let Some(home) = dirs::home_dir() else {
         return out;
@@ -633,6 +692,16 @@ fn default_denied_subtrees() -> Vec<(PathBuf, &'static str, DenyScope)> {
         (
             h(".claude/.credentials.json"),
             "Claude Code credentials",
+            Process,
+        ),
+        (
+            h(".grok/auth.json"),
+            "Grok CLI login (~/.grok/auth.json)",
+            Process,
+        ),
+        (
+            h(".dsh/.credentials.yaml"),
+            "DeepSeek Harness credentials (~/.dsh/.credentials.yaml)",
             Process,
         ),
         (
@@ -1307,10 +1376,40 @@ mod tests {
             ".aws/credentials",
             ".config/gcloud/x",
             ".netrc",
+            ".grok/auth.json",
+            ".dsh/.credentials.yaml",
         ] {
             list.check(&home.join(rel))
                 .unwrap_err_or_panic(&format!("~/{rel} should be denied by default"));
         }
+    }
+
+    #[test]
+    fn configured_external_credential_files_are_unreachable_from_agent_tools() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let external = tmp.path().join("grok-auth.json");
+        let providers: codewhale_runtime::config::ProvidersConfig =
+            serde_json::from_value(serde_json::json!({
+                "xai": {
+                    "external_credentials": {
+                        "access": "read_only",
+                        "provider": "xai",
+                        "source": "grok_cli",
+                        "path": external,
+                        "consent_version": 1
+                    }
+                }
+            }))
+            .expect("providers config");
+        let mut config = codewhale_runtime::config::Config::default();
+        config.providers = Some(providers);
+        ReadDenylist::from_config(&config)
+            .check(&external)
+            .unwrap_err_or_panic("configured external credential file must be denied");
+        config.sandbox_read_denylist_exempt = vec![external.clone()];
+        ReadDenylist::from_config(&config)
+            .check(&external)
+            .unwrap_err_or_panic("an exempt entry must not reopen an external credential file");
     }
 
     #[test]

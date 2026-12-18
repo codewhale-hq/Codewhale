@@ -208,6 +208,8 @@ Supported in-TUI actions:
 /mcp add http <name> <url>
 /mcp login <name> [--scope scope]
 /mcp logout <name>
+/mcp reconnect <name>
+/mcp switch-account <name>
 /mcp enable <name>
 /mcp disable <name>
 /mcp remove <name>
@@ -262,7 +264,7 @@ not observed, and says when a `/mcp reload` is pending. It does not reconnect
 anything or change the catalog the model gets; `/mcp reload` is the fresh
 probe.
 
-`/mcp reload` (aliases `/mcp reconnect`, `/mcp restart`) is the hot-reload path.
+`/mcp reload` (alias `/mcp restart`) is the hot-reload path.
 It re-reads the MCP config sources and reconnects the servers session boot starts (see [Connection Lifecycle](#connection-lifecycle)) through the engine-owned pool,
 so the rebuilt catalog is the exact one the next model turn uses — no TUI
 restart. Config edits made from the TUI are written immediately and the manager
@@ -272,6 +274,16 @@ previous live pool intact and says so.
 Headless surfaces are the exception: the `ConfigReload` app-server request does
 **not** refresh MCP connections, so a headless runtime still needs a restart
 after MCP config changes.
+
+`/mcp reconnect <name>` and `/mcp switch-account <name>` (alias
+`/mcp switch_account <name>`) act on one OAuth server rather than the whole
+pool. Both clear that server's stored grant, ask the provider to revoke it when
+the provider supports revocation, start a fresh sign-in that prompts for an
+account choice, and reconnect the server so the new account's tools replace the
+old ones. Cancelling the sign-in leaves the server clearly signed out or the old
+connection intact, and the connected account or workspace is shown when the
+provider reports it. Use `/mcp reload` to re-read config and reconnect every
+server without signing in again.
 
 ## Remote network authority
 
@@ -389,6 +401,13 @@ hosted document must describe that client and its actual callback URLs. No
 Codewhale-hosted metadata document is supplied by this setting. Servers must
 publish discoverable authorization metadata; guessed legacy OAuth endpoints
 are not used for login or credential reload.
+
+Discovered OAuth endpoints (authorization, token, registration, issuer and
+JWKS, plus revocation and userinfo before use) must be HTTPS, or HTTP only on
+an explicit loopback host, without embedded credentials or a fragment.
+Codewhale also validates the authorization URL before opening the browser: it
+must be HTTPS or loopback HTTP and contain no credentials, fragment, whitespace
+or control characters.
 
 User-level config can set callback behavior when the provider requires a fixed
 redirect:
@@ -848,7 +867,10 @@ revalidated in place, on the five-second supervision sweep, when either:
 A list without `ttlMs` stays valid until one of those events. Because nothing
 is shared beyond the connection, `cacheScope: "public"` and `"private"` are
 both held to the stricter private rule. Pagination, item and byte bounds are
-the same as at connect, and ordering stays sorted. When revalidation changes
+the same as at connect, and ordering stays sorted. Tool, resource,
+resource-template and prompt listings are ordered by name regardless of
+connection or server iteration order, so identical MCP state produces the same
+model catalog and helper results across runs for prompt caching. When revalidation changes
 the catalog, a tool call resolved against the previous catalog is refused with
 "retry the call", a removed tool can no longer run, and the next model request
 carries the new tool list. When revalidation fails, the connection is retired
@@ -944,9 +966,18 @@ MCP tools go through approval (skipped in Full Access, except Computer Use conse
 `permissions.toml` (with no `path`), and `enabled_tools` / `disabled_tools` on
 the server. Read-only MCP helpers (resource/prompt listing and reads) can run
 without prompts in Ask and Auto-Review when policy permits, while side-effectful
-MCP tools require approval. In Full Access, explicit `deny` rules and
-`disabled_tools` still block an MCP tool, while repository law does not apply
-to MCP tools.
+MCP tools require approval. Auto-Review approves an MCP tool without the
+reviewer when the tool declares `readOnlyHint: true` and not
+`destructiveHint: true`; explicit `deny` and `ask` rules still win. In Full
+Access, explicit `deny` rules and `disabled_tools` still block an MCP tool,
+while repository law does not apply to MCP tools.
+
+MCP server names are limited to 1-128 ASCII letters, digits, `.`, `_` and `-`,
+must start with a letter, digit or `_`, and may not use the reserved `plugin-`
+prefix unless a reviewed plugin supplied the server. Tool names from a server
+must pass the same rule; unsafe entries are skipped. Reserved `_meta` and
+`resultType` fields are stripped recursively from MCP tool results before the
+model sees them.
 
 A local stdio MCP server is started as an ordinary child process with a
 scrubbed environment and no OS sandbox wrapper. Codewhale does not check MCP

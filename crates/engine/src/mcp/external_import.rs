@@ -179,7 +179,7 @@ fn checked_source(
         }
     };
     for (name, config) in extract_servers_map(&value) {
-        if !(super::mcp_name_is_command_safe(&name) && name.len() <= 128) {
+        if !super::mcp_server_name_is_valid(&name, false) {
             report("An entry with an unsupported server name was skipped".to_string());
             continue;
         }

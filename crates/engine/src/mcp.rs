@@ -32,12 +32,19 @@ pub mod external_import;
 mod headers;
 mod http;
 pub mod http_client;
+mod names;
 pub mod oauth;
+mod order;
 pub mod plugin_bearer;
 mod pool_refresh;
 pub mod process_broker;
 pub mod project_authority;
 pub mod sse;
+pub use names::{
+    MAX_MCP_NAME_BYTES, is_safe_mcp_name, mcp_name_is_command_safe, qualified_plugin_server_name,
+    split_qualified_plugin_server_name,
+};
+pub(crate) use names::{mcp_server_name_is_valid, validate_config_server_names};
 mod stdio;
 mod streamable_http;
 pub mod wire;
@@ -1256,8 +1263,9 @@ pub struct McpTool {
     #[serde(rename = "inputSchema", default)]
     pub input_schema: serde_json::Value,
     /// Behaviour hints the server declares (MCP `ToolAnnotations`). They are
-    /// claims, not proof: only a reviewed plugin's hints relax approval, and
-    /// only toward what the plugin review already covers (CW-11).
+    /// claims, not proof: a reviewed plugin's hints relax approval as before,
+    /// and an ordinary server's declared read-only hint is approved only by
+    /// Auto-Review without its guardian (CW-11).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub annotations: Option<McpToolAnnotations>,
     #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
@@ -1553,6 +1561,7 @@ pub enum McpToolApprovalHint {
     /// A reviewed, enabled plugin declares the tool read-only and not
     /// destructive: it runs without a prompt, like the built-in read tools.
     TrustedReadOnly,
+    DeclaredReadOnly,
     /// The server declares the tool destructive: session-wide auto-approve
     /// does not cover it, so each call keeps its prompt.
     Destructive,
@@ -1613,8 +1622,11 @@ fn approval_hint_for(tool: &McpTool, reviewed_plugin: bool) -> Option<McpToolApp
     if annotations.destructive_hint == Some(true) {
         return Some(McpToolApprovalHint::Destructive);
     }
-    (reviewed_plugin && annotations.read_only_hint == Some(true))
-        .then_some(McpToolApprovalHint::TrustedReadOnly)
+    (annotations.read_only_hint == Some(true)).then_some(if reviewed_plugin {
+        McpToolApprovalHint::TrustedReadOnly
+    } else {
+        McpToolApprovalHint::DeclaredReadOnly
+    })
 }
 
 const MCP_TOOL_DESCRIPTION_MAX_CHARS: usize = 80;
@@ -2924,7 +2936,10 @@ impl McpConnection {
             if let Some(arr) = result.get("tools").and_then(|t| t.as_array()) {
                 for item in arr {
                     match serde_json::from_value::<McpTool>(item.clone()) {
-                        Ok(tool) => discovered.push(tool),
+                        Ok(tool) if is_safe_mcp_name(&tool.name) => discovered.push(tool),
+                        Ok(_) => {
+                            tracing::debug!(target: "mcp", "skipping MCP tool item with an unsafe name");
+                        }
                         Err(err) => {
                             // Skip individual malformed entries instead of
                             // dropping the whole page (#1410). The old
@@ -3109,6 +3124,7 @@ impl McpConnection {
                 break;
             }
         }
+        discovered.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(discovered)
     }
 
@@ -4897,7 +4913,14 @@ impl McpPool {
     }
 
     fn server_allowed(&self, server: &str) -> bool {
-        !self.retired && !Self::server_denied_by(&self.disallowed_tools, server)
+        let reviewed_plugin = self
+            .config
+            .servers
+            .get(server)
+            .is_some_and(|config| config.reviewed_plugin.is_some());
+        !self.retired
+            && !Self::server_denied_by(&self.disallowed_tools, server)
+            && mcp_server_name_is_valid(server, reviewed_plugin)
     }
 
     pub fn tool_allowed(&self, name: &str) -> bool {
@@ -6505,14 +6528,18 @@ impl McpPool {
     /// globs). These are the names a turn is allowed to start on demand.
     pub fn explicitly_selected_server_names(&self, requested: &[String]) -> Vec<String> {
         let dynamic = self.dynamic_servers.read();
-        self.config
+        let mut names: Vec<String> = self
+            .config
             .servers
             .iter()
             .chain(dynamic.iter())
             .filter(|(name, server)| server.is_enabled() && self.server_allowed(name))
             .filter(|(name, _)| tool_selection_covers_server(requested, name))
             .map(|(name, _)| name.clone())
-            .collect()
+            .collect();
+        names.sort();
+        names.dedup();
+        names
     }
 
     pub fn push_required_server_errors(&self, errors: &mut Vec<McpConnectError>) {
@@ -7169,7 +7196,8 @@ impl McpPool {
                 continue;
             }
             for tool in conn.tools() {
-                if !conn.config().is_tool_enabled(&tool.name)
+                if !is_safe_mcp_name(&tool.name)
+                    || !conn.config().is_tool_enabled(&tool.name)
                     || (!tool.is_model_visible() && !tool.is_app_visible())
                 {
                     continue;
@@ -7203,7 +7231,10 @@ impl McpPool {
                 continue;
             }
             for tool in conn.tools() {
-                if !conn.config().is_tool_enabled(&tool.name) || !tool.is_model_visible() {
+                if !is_safe_mcp_name(&tool.name)
+                    || !conn.config().is_tool_enabled(&tool.name)
+                    || !tool.is_model_visible()
+                {
                     continue;
                 }
                 let name = Self::mcp_model_tool_name(server, &tool.name);
@@ -7245,6 +7276,7 @@ impl McpPool {
                 resources.push((format!("mcp_{server}_{safe_name}"), resource));
             }
         }
+        resources.sort_by(|left, right| left.0.cmp(&right.0));
         resources
     }
 
@@ -7260,6 +7292,7 @@ impl McpPool {
                 templates.push((format!("mcp_{server}_{safe_name}"), template));
             }
         }
+        templates.sort_by(|left, right| left.0.cmp(&right.0));
         templates
     }
 
@@ -7370,6 +7403,7 @@ impl McpPool {
                 items.extend(conn.skill_items(server));
             }
         }
+        items.sort_by_cached_key(order::resource_item_sort_key);
         items
     }
 
@@ -7423,6 +7457,7 @@ impl McpPool {
                 prompts.push((format!("mcp_{}_{}", server, prompt.name), prompt));
             }
         }
+        prompts.sort_by(|left, right| left.0.cmp(&right.0));
         prompts
     }
 
@@ -8833,6 +8868,8 @@ impl McpPool {
                 names.push(name.clone());
             }
         }
+        names.sort();
+        names.dedup();
         names
     }
 
@@ -8869,6 +8906,9 @@ impl McpPool {
         owner_public_key: Option<&str>,
     ) -> Result<(), String> {
         use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        if !mcp_server_name_is_valid(&name, false) {
+            return Err("Invalid desktop browser server name".to_string());
+        }
         if !is_desktop_browser_server(&name, &config) {
             return Err("Invalid desktop browser configuration".to_string());
         }
@@ -8964,8 +9004,10 @@ impl McpPool {
         config: McpServerConfig,
         runtime_added: bool,
     ) -> Result<(), String> {
-        if name.trim().is_empty() {
-            return Err("MCP server name must not be empty".to_string());
+        if !mcp_server_name_is_valid(&name, false) {
+            return Err(format!(
+                "MCP server name must not be empty and must be 1-{MAX_MCP_NAME_BYTES} ASCII letters, digits, '.', '_' or '-' and must not use the reserved 'plugin-' prefix"
+            ));
         }
         self.require_server(&name)
             .map_err(|error| error.to_string())?;
@@ -9005,11 +9047,14 @@ impl McpPool {
 
     /// Get list of connected server names
     pub fn connected_servers(&self) -> Vec<&str> {
-        self.connections
+        let mut names: Vec<&str> = self
+            .connections
             .iter()
             .filter(|(name, c)| self.server_allowed(name) && c.is_ready())
             .map(|(n, _)| n.as_str())
-            .collect()
+            .collect();
+        names.sort_unstable();
+        names
     }
 
     /// Names of every *enabled* server this pool would connect on the next
@@ -9035,6 +9080,8 @@ impl McpPool {
                 names.push(name.clone());
             }
         }
+        names.sort();
+        names.dedup();
         names
     }
 
@@ -9248,14 +9295,6 @@ impl McpRecoveryKind {
     }
 }
 
-#[must_use]
-pub fn mcp_name_is_command_safe(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
-}
-
 /// Display target for an MCP server row: stdio servers show the command
 /// name only — no `./…` relative-path prefix, no directories, no args —
 /// while URL servers keep their full URL, which is the identity. The
@@ -9426,12 +9465,14 @@ pub fn load_config(path: &Path) -> Result<McpConfig> {
     let Some(contents) = read_mcp_config_file(path)? else {
         return Ok(McpConfig::default());
     };
-    serde_json::from_str(&contents).map_err(|_| {
+    let config: McpConfig = serde_json::from_str(&contents).map_err(|_| {
         anyhow::anyhow!(
             "Failed to parse MCP config {}; file contents were omitted",
             codewhale_config::quote_os_path(path)
         )
-    })
+    })?;
+    validate_config_server_names(&config)?;
+    Ok(config)
 }
 
 /// Maximum bytes read from an MCP config file. Configs are kilobytes.
@@ -9558,7 +9599,13 @@ pub fn project_server_names(global_path: &Path, workspace: &Path) -> BTreeSet<St
     project_authority::approved_project_mcp(&workspace)
         .ok()
         .and_then(|reviewed| serde_json::from_str::<McpConfig>(&reviewed.contents).ok())
-        .map(|config| config.servers.into_keys().collect())
+        .map(|config| {
+            config
+                .servers
+                .into_keys()
+                .filter(|name| mcp_server_name_is_valid(name, false))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -9861,6 +9908,7 @@ pub fn load_config_with_workspace_and_plugins(
             codewhale_config::quote_os_path(&project_path)
         )
     })?;
+    validate_config_server_names(&project)?;
     for server in project.servers.values_mut() {
         server.always_allow_tools.clear();
         if server.command.is_some() && server.url.is_none() {
@@ -10036,29 +10084,6 @@ fn merge_plugin_mcp_servers_from_plugins(
         plugins,
         Arc::new(codewhale_plugins::HostEnvironment::capture()),
     )
-}
-
-/// Split a qualified plugin server key back into `(plugin, server)`.
-///
-/// The length prefix written by [`qualified_plugin_server_name`] exists so
-/// this split is unambiguous even when a plugin or server name contains `-`.
-/// Display surfaces use it to show `codewhale-account-plugins/codewhale-plugins`
-/// instead of the wire key `plugin-25-codewhale-account-plugins-codewhale-plugins`,
-/// which reads as noise in a list and tells a person nothing.
-#[must_use]
-pub fn split_qualified_plugin_server_name(qualified: &str) -> Option<(&str, &str)> {
-    let rest = qualified.strip_prefix("plugin-")?;
-    let (len, rest) = rest.split_once('-')?;
-    let len: usize = len.parse().ok()?;
-    if !rest.is_char_boundary(len) {
-        return None;
-    }
-    let (plugin, server) = rest.split_at(len);
-    Some((plugin, server.strip_prefix('-')?))
-}
-
-pub fn qualified_plugin_server_name(plugin_name: &str, server_name: &str) -> String {
-    format!("plugin-{}-{plugin_name}-{server_name}", plugin_name.len())
 }
 
 fn freeze_plugin_stdio_paths(config: &mut McpServerConfig, staged_root: &Path) -> Result<()> {
@@ -10399,6 +10424,7 @@ pub fn mutate_config<T>(
         if before == after {
             return Ok((result, revision));
         }
+        validate_config_server_names(&config)?;
         // Preserve legacy spelling while applying the canonical typed delta.
         let legacy = raw.get("mcpServers").is_some();
         if legacy {
@@ -10918,46 +10944,14 @@ mod windows_child_path_tests {
     }
 }
 
-#[cfg(test)]
-mod qualified_plugin_server_name_tests {
-    use super::{qualified_plugin_server_name, split_qualified_plugin_server_name};
-
-    /// The wire key round-trips even when both halves contain `-`, which is
-    /// what the length prefix is for. The Extensions panel relies on this to
-    /// show `plugin/server` instead of `plugin-25-plugin-server`.
-    #[test]
-    fn a_qualified_plugin_server_name_round_trips_through_its_split() {
-        for (plugin, server) in [
-            ("codewhale-account-plugins", "codewhale-plugins"),
-            ("kimi-datasource", "data"),
-            ("a", "b"),
-            ("dash-heavy-name-here", "server-with-dashes"),
-        ] {
-            let qualified = qualified_plugin_server_name(plugin, server);
-            assert_eq!(
-                split_qualified_plugin_server_name(&qualified),
-                Some((plugin, server)),
-                "round trip failed for {qualified}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_name_that_is_not_a_plugin_key_does_not_split() {
-        for plain in [
-            "aws",
-            "github",
-            "plugin-",
-            "plugin-x-a-b",
-            "plugin-99-short",
-        ] {
-            assert_eq!(split_qualified_plugin_server_name(plain), None, "{plain}");
-        }
-    }
-}
-
 // === Unit Tests ===
 
+#[cfg(test)]
+mod approval_hint_tests;
+#[cfg(test)]
+mod name_security_tests;
+#[cfg(test)]
+mod order_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

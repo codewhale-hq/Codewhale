@@ -188,6 +188,32 @@ fn mcp_transport_metadata_is_dropped_from_the_result() {
 }
 
 #[test]
+fn mcp_reserved_metadata_is_stripped_from_nested_responses() {
+    let payload = json!({
+        "_meta": {"top": true},
+        "resultType": "complete",
+        "content": [{"type": "text", "text": "{}", "_meta": {"item": 1}}],
+        "structuredContent": {"nested": {"_meta": {"spoof": true}, "resultType": "nope", "value": 1}},
+        "contents": [{"uri": "mem://1", "mimeType": "text/plain", "text": "hi", "_meta": {"nested": true}}],
+        "messages": [{"role": "user", "content": {"type": "text", "text": "hi", "_meta": {"m": 1}}}]
+    });
+
+    let rich = mcp_result_to_bounded_rich_tool_result(payload);
+
+    assert!(rich.result.success);
+    let sanitized: Value = serde_json::from_str(&rich.result.content).expect("MCP JSON");
+    assert_eq!(
+        sanitized,
+        json!({
+            "content": [{"type": "text", "text": "{}"}],
+            "structuredContent": {"nested": {"value": 1}},
+            "contents": [{"uri": "mem://1", "mimeType": "text/plain", "text": "hi"}],
+            "messages": [{"role": "user", "content": {"type": "text", "text": "hi"}}]
+        })
+    );
+}
+
+#[test]
 fn mcp_invalid_image_is_removed_with_a_visible_receipt() {
     let payload = json!({
         "content": [

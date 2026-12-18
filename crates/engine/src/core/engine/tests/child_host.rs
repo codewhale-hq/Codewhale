@@ -249,6 +249,78 @@ async fn child_shell_feature_flag_removes_shell_without_removing_write_tools() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn child_receives_interactive_tools_only_when_its_tools_list_names_them() {
+    let dir = tempdir().unwrap();
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let (_parent, _parent_handle, captured, _route) = fixture(dir.path(), None);
+    let capture = |owner: &str, scope: Option<Vec<String>>| {
+        ChildAuthority::capture(
+            captured.runtime.clone(),
+            FleetRole::Worker,
+            owner.into(),
+            "worker".into(),
+            scope,
+        )
+    };
+    let inherited = capture("child-inherited", None);
+    let named = capture(
+        "child-named",
+        Some(vec!["read".into(), "request_user_input".into()]),
+    );
+    let api = inherited.runtime.api_config.as_deref().unwrap().clone();
+    let child = admitted_child(dir.path(), &api, inherited.clone());
+    let registry = child
+        .build_turn_tool_registry_builder(AppMode::Agent, child.config.todos.clone())
+        .build(child.build_tool_context(AppMode::Agent, false));
+    assert!(registry.contains("request_user_input"));
+    for name in codewhale_tools::names::INTERACTIVE_TOOL_NAMES {
+        assert!(inherited.grant_blocks_tool(&registry, name), "{name}");
+        let error = inherited
+            .validate(&registry, name, &json!({}))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("waits for a person"), "{error}");
+    }
+    assert!(!inherited.grant_blocks_tool(&registry, "read"));
+    assert!(!named.grant_blocks_tool(&registry, "request_user_input"));
+    assert!(named.grant_blocks_tool(&registry, "request_plugin_install"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn child_approval_wait_is_bounded_by_the_sixty_second_limit() {
+    use crate::tools::subagent::engine::CHILD_APPROVAL_TIMEOUT;
+    use std::time::Duration;
+    assert_eq!(CHILD_APPROVAL_TIMEOUT, Duration::from_secs(60));
+    let dir = tempdir().unwrap();
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let (mut child, _handle, authority, _route) = fixture(dir.path(), None);
+    assert_eq!(
+        child.effective_approval_timeout(),
+        Some(CHILD_APPROVAL_TIMEOUT)
+    );
+    for (configured, expected) in [(5, 5), (600, 60)] {
+        let mut api = authority.runtime.api_config.as_deref().unwrap().clone();
+        api.approval = Some(codewhale_runtime::config::ApprovalConfig {
+            timeout_seconds: Some(configured),
+            ..Default::default()
+        });
+        child.api_config = api;
+        assert_eq!(
+            child.effective_approval_timeout(),
+            Some(Duration::from_secs(expected))
+        );
+    }
+    let (parent, _parent_handle) = Engine::new(
+        EngineConfig {
+            workspace: dir.path().into(),
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    assert_eq!(parent.effective_approval_timeout(), None);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn child_engine_gets_no_mcp_tools_from_the_acp_tool_build() {
     let dir = tempdir().unwrap();
     let _home = crate::test_support::SealedHome::at(dir.path());

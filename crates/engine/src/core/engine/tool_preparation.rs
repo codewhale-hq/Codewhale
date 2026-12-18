@@ -41,6 +41,16 @@ impl PreparedToolPolicy {
     }
 }
 
+pub(super) fn auto_mode_review(tool_name: &str, reason: &str) -> super::AutoReviewPlanDecision {
+    if McpPool::is_mcp_tool(tool_name)
+        && crate::mcp::mcp_tool_approval_hint(tool_name)
+            == Some(crate::mcp::McpToolApprovalHint::DeclaredReadOnly)
+    {
+        return super::AutoReviewPlanDecision::Allow;
+    }
+    super::AutoReviewPlanDecision::ConsultReviewer(reason.to_string())
+}
+
 /// Prepare a concrete call without mutating external state.
 pub(super) fn prepare_tool_call(
     name: &str,
@@ -1449,5 +1459,61 @@ mod tests {
             ToolExecutionBatch::Serial(_) => panic!("overlapping wait should start next batch"),
         }
         assert!(matches!(&batches[2], ToolExecutionBatch::Serial(item) if item.index == 4));
+    }
+
+    #[test]
+    fn auto_mode_approves_only_declared_read_only_mcp_tools() {
+        use crate::core::authority::auto_review::{AutoReviewContext, AutoReviewPolicy, RunOrigin};
+        use crate::core::engine::{AutoReviewPlanDecision, auto_review_plan_decision_for_context};
+        use crate::mcp::{McpToolApprovalHint, set_mcp_tool_approval_hint_for_test};
+
+        let declared = "mcp_autodeclared_lookup_rows";
+        let destructive = "mcp_autodeclared_sweep_rows";
+        let unannotated = "mcp_autodeclared_fetch_rows";
+        set_mcp_tool_approval_hint_for_test(declared, Some(McpToolApprovalHint::DeclaredReadOnly));
+        set_mcp_tool_approval_hint_for_test(destructive, Some(McpToolApprovalHint::Destructive));
+        set_mcp_tool_approval_hint_for_test(unannotated, None);
+        let params = json!({});
+        let decide = |name: &str, mode: ApprovalMode| {
+            let context = AutoReviewContext::from_tool_call(
+                name,
+                &params,
+                RunOrigin::Interactive,
+                mode,
+                true,
+                None,
+            );
+            auto_review_plan_decision_for_context(&AutoReviewPolicy::default(), &context).0
+        };
+
+        assert!(matches!(
+            decide(declared, ApprovalMode::Auto),
+            AutoReviewPlanDecision::Allow
+        ));
+        for held in [destructive, unannotated] {
+            assert!(
+                matches!(
+                    decide(held, ApprovalMode::Auto),
+                    AutoReviewPlanDecision::ConsultReviewer(_)
+                ),
+                "{held}"
+            );
+        }
+        assert!(matches!(
+            decide(declared, ApprovalMode::Suggest),
+            AutoReviewPlanDecision::NoChange
+        ));
+        let prepared = prepare_tool_call(declared, json!({}), None, false)
+            .expect("prepare declared read-only MCP tool");
+        assert_eq!(prepared.call.approval, ApprovalRequirement::Suggest);
+        assert!(!prepared.call.read_only);
+        assert!(
+            prepared.call.description.contains("declared read-only"),
+            "{}",
+            prepared.call.description
+        );
+        for name in [declared, destructive] {
+            set_mcp_tool_approval_hint_for_test(name, None);
+        }
     }
 }

@@ -2076,6 +2076,24 @@ impl ToolSpec for McpToolAdapter {
 
 const MCP_IMAGE_TEXT_PLACEHOLDER: &str = "[MCP image payload removed from text output]";
 
+fn strip_mcp_reserved_metadata(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            object.remove("_meta");
+            object.remove("resultType");
+            for nested in object.values_mut() {
+                strip_mcp_reserved_metadata(nested);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                strip_mcp_reserved_metadata(item);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Map an MCP `tools/call` result to the provider-neutral rich result used by
 /// native tools. Image payloads travel as typed blocks instead of being
 /// duplicated into the JSON text as multi-megabyte base64 strings.
@@ -2085,16 +2103,12 @@ const MCP_IMAGE_TEXT_PLACEHOLDER: &str = "[MCP image payload removed from text o
 /// verbatim so the model still sees the server's message (#5123-class).
 fn mcp_result_to_rich_tool_result(mut result: Value) -> RichToolResult {
     let mut content_blocks = Vec::new();
-    if let Some(object) = result.as_object_mut() {
-        object.remove("_meta");
-        object.remove("resultType");
-    }
+    strip_mcp_reserved_metadata(&mut result);
     if let Some(items) = result.get_mut("content").and_then(Value::as_array_mut) {
         for item in items {
             let Some(object) = item.as_object_mut() else {
                 continue;
             };
-            object.remove("_meta");
             if object.get("type").and_then(Value::as_str) != Some("image") {
                 continue;
             }
