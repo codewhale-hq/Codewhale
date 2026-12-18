@@ -95,7 +95,7 @@ static VIEW_PLAN_INFO: CommandInfo = CommandInfo {
 static THEME_INFO: CommandInfo = CommandInfo {
     name: "theme",
     aliases: &[],
-    usage: "/theme [name|underwater|custom:<name>|schema|path]",
+    usage: "/theme [name|underwater|custom:<name>|schema|path|import <file>]",
     description_key: "cmd_theme_description",
 };
 static VERBOSE_INFO: CommandInfo = CommandInfo {

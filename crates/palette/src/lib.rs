@@ -31,6 +31,8 @@ pub mod grammar;
 #[cfg(feature = "ratatui")]
 pub mod osc11;
 #[cfg(feature = "ratatui")]
+mod theme_import;
+#[cfg(feature = "ratatui")]
 mod themes;
 #[cfg(feature = "ratatui")]
 mod tokens;
@@ -58,6 +60,8 @@ pub use grammar::{ChromeInk, SemanticFamily, chrome_style};
 #[cfg(feature = "ratatui")]
 #[allow(unused_imports)]
 pub use osc11::*;
+#[cfg(feature = "ratatui")]
+pub use theme_import::*;
 #[cfg(feature = "ratatui")]
 #[allow(unused_imports)]
 pub use themes::*;

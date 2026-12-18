@@ -78,6 +78,8 @@ pub(super) struct SessionsQuery {
     /// Return archived sessions only. Overrides `include_archived`.
     #[serde(default)]
     archived_only: Option<bool>,
+    #[serde(default)]
+    include_non_interactive: Option<bool>,
     /// Restrict to sessions recorded against this workspace. Absent means
     /// every workspace, matching the historical behaviour of this route.
     #[serde(default)]
@@ -146,6 +148,9 @@ fn projection_query(query: &SessionsQuery) -> SessionQuery {
         )
         .with_search(query.search.clone().unwrap_or_default())
         .with_limit(query.limit.unwrap_or(50).clamp(1, 500));
+    if query.include_non_interactive.unwrap_or(false) {
+        projected = projected.including_non_interactive();
+    }
     if let Some(workspace) = query.workspace.as_deref() {
         projected = projected.scoped_to(workspace);
     }
@@ -1186,6 +1191,7 @@ mod session_query_tests {
             search: Some("whale".to_string()),
             include_archived,
             archived_only,
+            include_non_interactive: None,
             workspace: workspace.map(PathBuf::from),
             sort: sort.map(str::to_string),
         }

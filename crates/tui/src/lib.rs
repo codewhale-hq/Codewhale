@@ -11152,9 +11152,13 @@ fn list_sessions(limit: usize, search: Option<String>) -> Result<()> {
     let manager = SessionManager::default_location()?;
 
     let (sessions, interrupted) = if let Some(query) = search {
-        (manager.search_sessions(&query)?, Default::default())
+        (
+            codewhale_engine::search_visible_sessions(&manager, &query)?,
+            Default::default(),
+        )
     } else {
-        let (sessions, interrupted, warning) = manager.list_sessions_with_recovery()?;
+        let (sessions, interrupted, warning) =
+            codewhale_engine::visible_sessions_with_recovery(&manager)?;
         if let Some(warning) = warning {
             eprintln!("Some sessions could not be listed: {warning}");
             if sessions.is_empty() {
@@ -12679,7 +12683,7 @@ async fn prepare_mounted_session(
 
 fn pick_session_id() -> Result<String> {
     let manager = SessionManager::default_location()?;
-    let sessions = manager.list_sessions()?;
+    let sessions = codewhale_engine::visible_sessions(&manager)?;
     if sessions.is_empty() {
         bail!("No saved sessions found.");
     }

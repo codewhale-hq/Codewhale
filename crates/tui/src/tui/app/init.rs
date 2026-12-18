@@ -872,6 +872,7 @@ impl App {
             is_loading: false,
             feedback_dispatch: None,
             dispatch_completion_tx: None,
+            theme_reload: Default::default(),
             dispatch_in_flight: false,
             preparing_steers: Default::default(),
             steer_cancel: Default::default(),

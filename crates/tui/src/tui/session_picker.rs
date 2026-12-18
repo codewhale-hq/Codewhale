@@ -2618,6 +2618,37 @@ mod tests {
     }
 
     #[test]
+    fn exec_and_stream_json_sessions_stay_out_of_the_default_view() {
+        let workspace = std::path::Path::new("/tmp");
+        let mut exec = test_session(1, "Exec run");
+        exec.mode = Some("exec".to_string());
+        let mut stream = test_session(2, "Stream run");
+        stream.mode = Some("stream-json".to_string());
+        let mut legacy = test_session(3, "Legacy run");
+        legacy.mode = None;
+        let interactive = test_session(4, "Human run");
+        let mut view = SessionPickerView::new_with_sessions(
+            workspace,
+            Locale::En,
+            vec![exec, stream, legacy, interactive],
+        );
+
+        let mut ids = view.visible_session_ids();
+        ids.sort();
+        assert_eq!(
+            ids,
+            vec!["session-03".to_string(), "session-04".to_string()]
+        );
+
+        view.filtered.clear();
+        view.show_archived = true;
+        view.apply_sort_and_filter();
+        let mut archived_ids = view.visible_session_ids();
+        archived_ids.sort();
+        assert_eq!(archived_ids, ids);
+    }
+
+    #[test]
     fn empty_auto_created_sessions_stay_out_of_the_default_view() {
         let mut empty = test_session(0, codewhale_engine::session_manager::DEFAULT_SESSION_TITLE);
         empty.message_count = 0;

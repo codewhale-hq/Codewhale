@@ -261,6 +261,12 @@ pub trait CommandConfigContext {
     fn theme_schema(&self) -> String;
     /// `/theme path` — the user themes directory, rendered for display.
     fn themes_dir(&self) -> Result<String, String>;
+    fn import_theme(
+        &mut self,
+        source: &str,
+        name: Option<&str>,
+        replace: bool,
+    ) -> Result<String, String>;
     /// Current verbose-transcript flag.
     fn verbose_enabled(&self) -> bool;
     /// Set the verbose-transcript flag (the host also marks history updated).

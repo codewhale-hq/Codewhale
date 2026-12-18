@@ -71,6 +71,7 @@ pub mod session_projection;
 pub mod session_reconcile;
 pub mod session_resume;
 pub mod session_secret_scrub;
+pub mod session_visibility;
 pub mod superfast;
 pub mod task_manager;
 pub mod telemetry_notice;
@@ -92,6 +93,10 @@ pub use codewhale_workflow_py::{
     decode_reply as decode_schema_reply, repair_prompt as schema_repair_prompt,
 };
 pub use jsonschema::Validator as ResponseSchemaValidator;
+pub use session_visibility::{
+    promote_interactive_session, search_visible_sessions, visible_sessions,
+    visible_sessions_lenient, visible_sessions_with_recovery,
+};
 
 /// The platform HTTP client builder the engine's model, search, vision and
 /// catalog clients start from.

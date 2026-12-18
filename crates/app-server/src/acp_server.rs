@@ -322,7 +322,7 @@ async fn list_sessions_from_dir(
     let sessions = spawn_blocking_io(move || {
         codewhale_engine::session_manager::SessionManager::new(sessions_dir)
             .ok()
-            .map(|manager| manager.list_sessions_lenient())
+            .map(|manager| codewhale_engine::visible_sessions_lenient(&manager))
             .unwrap_or_default()
     })
     .await

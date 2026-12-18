@@ -716,6 +716,16 @@ docs = "docs/RUNTIME_API.md"
 owner = "crates/app-server/src/exec_agent.rs"
 
 [[feature]]
+id = "hidden-noninteractive-sessions"
+name = "Scripted sessions stay out of default lists"
+summary = "exec and stream-json sessions are hidden from default session lists until resumed interactively; --resume <id> still opens them and makes them visible."
+status = "stable"
+surfaces = { tui = "stable", api = "stable" }
+since = "0.10.6"
+docs = "docs/GUIDE.md#how-do-i-continue-previous-work"
+owner = "crates/engine/src/session_visibility.rs"
+
+[[feature]]
 id = "github-review"
 name = "GitHub PR review"
 summary = "codewhale review --pr N writes an advisory review; posting to GitHub is opt-in."
@@ -766,10 +776,10 @@ owner = "crates/tui/src/whats_new.rs"
 [[feature]]
 id = "themes"
 name = "Themes"
-summary = "/theme picks a built-in theme; user themes follow a JSON schema."
+summary = "/theme picks a theme; /theme import converts terminal color schemes with WCAG AA checks and live reload."
 status = "stable"
 surfaces = { tui = "stable" }
-docs = "docs/schemas/user-theme.schema.json"
+docs = "docs/CONFIGURATION.md"
 owner = "crates/palette"
 
 [[feature]]

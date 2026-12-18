@@ -1279,7 +1279,7 @@ as quoted third-party text inside a directional isolate (such as `<bdi>`) beside
 - `GET /health`
 
 **Sessions** (durable session manager)
-- `GET /v1/sessions?limit=50&search=<fuzzy>&include_archived=false&archived_only=false&workspace=<path>&sort=recent|name|size`
+- `GET /v1/sessions?limit=50&search=<fuzzy>&include_archived=false&archived_only=false&include_non_interactive=false&workspace=<path>&sort=recent|name|size`
 - `GET /v1/sessions/summary?…` (same query params; projected row shape)
 - `GET /v1/sessions/{id}` (add `?peek=true&entries=12` for a bounded, redacted
   read-only peek instead of the full transcript). The full response carries
@@ -1315,7 +1315,10 @@ with the same meaning, and `search` is the same fuzzy match (title, id,
 workspace — substring, then subsequence) the TUI session picker and the workbar
 Sessions list use. All three surfaces run one projection
 (`crates/engine/src/session_projection.rs`), so a listing cannot differ between
-the terminal and the dashboard.
+the terminal and the dashboard. Sessions saved by `exec` or
+`--output-format stream-json` are left out of the default listing until resumed
+interactively; pass `include_non_interactive=true` to include them, and note
+that `GET /v1/sessions/{id}` still serves them by id.
 
 `GET /v1/sessions/summary` returns rows that are field-compatible with
 `GET /v1/threads/summary` — `id`, `title`, `preview`, `model`, `mode`,

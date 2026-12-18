@@ -5637,7 +5637,7 @@ pub(crate) fn apply_loaded_session_with_goal(
         .as_ref()
         .map(|_| codewhale_engine::session_manager::SessionWriteOwner::control());
     app.session_title = Some(session.metadata.title.clone());
-    app.current_session_metadata = Some(session.metadata);
+    install_loaded_session_metadata(app, session.metadata);
     reset_approval_scope_for_new_conversation(app);
     if let Some(binding) = recovered_binding {
         if let Some(metadata) = app.current_session_metadata.as_mut() {
