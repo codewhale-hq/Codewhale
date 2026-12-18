@@ -3766,8 +3766,11 @@ changes or is revoked between preflight and admission, the Engine refuses
 that request before dispatch. An Auto chat classifier and its parent turn
 are admitted separately. If either is refused for a stale key, the same
 `operation_key` can be retried after installing a live key; usage from a
-classifier that already ran is retained. Requests already admitted keep
-their pinned client. Revocations are kept in memory until Engine restart.
+classifier that already ran is retained. A request already sent finishes,
+but every later model request from a client holding the revoked or replaced
+key is refused before it is sent, including requests from turns, agents and
+other actions already in progress. Revocations are kept in memory until
+Engine restart.
 
 Set `CODEWHALE_RUNTIME_KEY_SCOPE=session` before HTTP startup to require
 session-only provider keys. A durable request, including one that omits

@@ -1901,13 +1901,7 @@ impl CodewhaleClient {
         );
         let credentials = captured.credentials;
         let model_bound_secrets = captured.model_bound_secrets;
-        let session_key_admission = match &credentials {
-            CapturedRouteCredentials::ApiKey {
-                session_key_admission,
-                ..
-            } => session_key_admission.clone(),
-            _ => None,
-        };
+        let session_key_admission = credentials.session_key_admission();
         let root_cert = captured.root_cert;
         let admitted_identity = admitted.identity;
         let api_provider = admitted_identity.provider;
@@ -2245,6 +2239,7 @@ impl CodewhaleClient {
         &self,
         request: reqwest::RequestBuilder,
     ) -> Result<reqwest::RequestBuilder> {
+        self.refuse_revoked_session_key()?;
         anyhow::ensure!(
             !self.session_provider_keys_only || self.plugin_provider.is_none(),
             "Stored OAuth authorization is unavailable under session-only provider key policy"
@@ -4991,6 +4986,7 @@ impl CodewhaleClient {
     ) -> Result<SpeechSynthesisResponse> {
         let _inference = self.acquire_remote_control_inference_permit().await;
         let _permit = self.acquire_provider_request_permit().await;
+        self.refuse_revoked_session_key()?;
         if self.uses_minimax_speech() {
             return self.synthesize_minimax_speech(request).await;
         }
@@ -5385,6 +5381,8 @@ impl CodewhaleClient {
         request: reqwest::RequestBuilder,
         operation: crate::llm_client::RetryOperation,
     ) -> std::result::Result<(reqwest::Response, Option<String>), LlmError> {
+        self.refuse_revoked_session_key()
+            .map_err(|error| LlmError::Other(error.to_string()))?;
         let (request, sent_token) = match &self.claude_org {
             Some(_) if self.session_provider_keys_only => {
                 return Err(LlmError::Other(
@@ -5442,6 +5440,7 @@ impl CodewhaleClient {
         F: FnMut() -> Fut,
         Fut: std::future::Future<Output = std::result::Result<reqwest::Response, LlmError>>,
     {
+        self.refuse_revoked_session_key()?;
         if self.isolated_request_state {
             return self
                 .send_with_isolated_retry(attempt, disclosure, operation)

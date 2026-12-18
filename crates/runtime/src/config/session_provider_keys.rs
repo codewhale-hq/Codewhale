@@ -27,16 +27,18 @@ pub struct SessionProviderKeyAdmission {
     store: SessionProviderKeys,
     identity: ProviderIdentity,
     captured: Weak<SessionProviderKey>,
+    endpoint: String,
+    revision: String,
 }
 
 impl SessionProviderKeyAdmission {
     pub fn claim(&self, admit: impl FnOnce()) -> Result<(), &'static str> {
         let state = self.store.0.read();
-        if !state
-            .keys
-            .get(&self.identity)
-            .is_some_and(|key| self.captured.ptr_eq(&Arc::downgrade(key)))
-        {
+        if !state.keys.get(&self.identity).is_some_and(|key| {
+            self.captured.ptr_eq(&Arc::downgrade(key))
+                || (key.endpoint == self.endpoint
+                    && key.source_revision.as_deref() == Some(self.revision.as_str()))
+        }) {
             return Err("The session provider key changed while preparing the turn; retry");
         }
         admit();
@@ -132,12 +134,14 @@ impl Config {
     ) -> Option<String> {
         self.with_session_provider_key(identity, |key| {
             if let Some(admission) = admission
-                && key.source_revision.is_some()
+                && let Some(revision) = &key.source_revision
             {
                 *admission = Some(SessionProviderKeyAdmission {
                     store: self.session_provider_keys.clone(),
                     identity: identity.clone(),
                     captured: Arc::downgrade(key),
+                    endpoint: key.endpoint.clone(),
+                    revision: revision.clone(),
                 });
             }
             Some(key.credential.expose_secret().to_string())

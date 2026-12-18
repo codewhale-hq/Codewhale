@@ -279,3 +279,154 @@ async fn session_key_revisions_retry_refused_auto_parent_and_keep_classifier_usa
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn session_key_revisions_refuse_stored_client_requests_after_revoke() -> Result<()> {
+    use crate::llm_client::LlmClient;
+    let (server, config, identity, _manager, _thread, _request) = auto_fixture().await?;
+    let client = crate::client::CodewhaleClient::new(&config)?;
+    let request = || codewhale_models::MessageRequest {
+        model: "deepseek-v4-pro".to_string(),
+        messages: Vec::new(),
+        max_tokens: 16,
+        system: None,
+        tools: None,
+        tool_choice: None,
+        metadata: None,
+        thinking: None,
+        reasoning_effort: None,
+        stream: None,
+        temperature: None,
+        top_p: None,
+        safety_check: None,
+        title: None,
+    };
+    client.create_message(request()).await?;
+    let sent = server.received_requests().await.unwrap().len();
+    assert!(
+        config
+            .session_provider_keys
+            .revoke(&identity, OLD_REVISION.to_owned())
+    );
+    let error = client
+        .create_message(request())
+        .await
+        .expect_err("a stored client must not send a revoked key");
+    assert!(
+        error.to_string().contains("revoked or replaced"),
+        "{error:#}"
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), sent);
+    Ok(())
+}
+
+fn plain_request() -> codewhale_models::MessageRequest {
+    codewhale_models::MessageRequest {
+        model: "deepseek-v4-pro".to_string(),
+        messages: Vec::new(),
+        max_tokens: 16,
+        system: None,
+        tools: None,
+        tool_choice: None,
+        metadata: None,
+        thinking: None,
+        reasoning_effort: None,
+        stream: None,
+        temperature: None,
+        top_p: None,
+        safety_check: None,
+        title: None,
+    }
+}
+
+#[tokio::test]
+async fn session_key_revisions_refuse_a_retry_after_revocation_during_backoff() -> Result<()> {
+    use crate::llm_client::LlmClient;
+    let (_unused, config, identity, _manager, _thread, _request) = auto_fixture().await?;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "1"))
+        .mount(&server)
+        .await;
+    let mut config = config;
+    config
+        .providers
+        .as_mut()
+        .expect("fixture providers")
+        .deepseek
+        .base_url = Some(server.uri());
+    install_revision(&config, &identity, OLD_REVISION);
+    let client = crate::client::CodewhaleClient::new(&config)?;
+    let send = client.create_message(plain_request());
+    let revoke = async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while server.received_requests().await.unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("first attempt reached the provider");
+        assert!(
+            config
+                .session_provider_keys
+                .revoke(&identity, OLD_REVISION.to_owned())
+        );
+    };
+    let (result, ()) = tokio::join!(send, revoke);
+    assert!(
+        format!("{:#}", result.expect_err("revoked retry must be refused"))
+            .contains("revoked or replaced")
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_key_revisions_refuse_health_and_speech_after_revoke() -> Result<()> {
+    use crate::llm_client::LlmClient;
+    let (server, config, identity, _manager, _thread, _request) = auto_fixture().await?;
+    let client = crate::client::CodewhaleClient::new(&config)?;
+    assert!(
+        config
+            .session_provider_keys
+            .revoke(&identity, OLD_REVISION.to_owned())
+    );
+    let health = client.health_check().await;
+    assert!(!matches!(health, Ok(true)), "{health:?}");
+    let speech = client
+        .synthesize_speech(crate::client::SpeechSynthesisRequest {
+            model: "deepseek-tts".into(),
+            text: "hello".into(),
+            instruction: None,
+            audio_format: "wav".into(),
+            voice: None,
+        })
+        .await;
+    assert!(
+        format!(
+            "{:#}",
+            speech.expect_err("speech after revoke must be refused")
+        )
+        .contains("revoked or replaced")
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_key_revisions_keep_a_client_usable_when_the_same_revision_is_pushed_again()
+-> Result<()> {
+    use crate::llm_client::LlmClient;
+    let (server, config, identity, _manager, _thread, _request) = auto_fixture().await?;
+    let client = crate::client::CodewhaleClient::new(&config)?;
+    install_revision(&config, &identity, OLD_REVISION);
+    client.create_message(plain_request()).await?;
+    install_revision(&config, &identity, NEW_REVISION);
+    let error = client
+        .create_message(plain_request())
+        .await
+        .expect_err("a different revision replaces the captured key");
+    assert!(format!("{error:#}").contains("revoked or replaced"));
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    Ok(())
+}
